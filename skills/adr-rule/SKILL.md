@@ -6,7 +6,7 @@ disable-model-invocation: true
 
 # ADR Rule
 
-**Precedence:** `archgate check --strict` and `superman.config.json` override this file; flag any drift. Never approve, never merge, never add waivers.
+**Precedence:** `archgate check --strict` and `superman.config.json` override this file; flag any drift. Never add waivers; as the agent identity, never approve, never merge (spec §9.3).
 
 ## 1. Guard (`spec/*` only)
 
@@ -48,6 +48,6 @@ disable-model-invocation: true
 
 ## 6. Hand to Gate 1
 
-- Invoke Pocock's `pr` skill by installed name for the `spec/<slug>` PR body, listing the Archgate ADR ID, linked `<whyAdrs>/NNNN-slug.md`, rule IDs, `files` globs, and the red-before / green-after fixture output.
-- Stop for the approver's Gate 1 review; never approve or merge.
+- Invoke Pocock's `pr` skill by installed name for the `spec/<slug>` PR body, listing the Archgate ADR ID, linked `<whyAdrs>/NNNN-slug.md`, rule IDs, `files` globs, the red-before / green-after fixture output, and `## Agent's choices for review` (list any choices made by the agent, or `none`; missing section blocks merge — `WORKFLOW.md`, AM11, AM16, AM18).
+- Stop for an approver's Gate 1 review (human approver, or the review identity strictly where `docs/agents/review-identity.md` and spec §9.3 authorize it for this repository); as the agent identity, never approve or merge.
 - *Done when:* Gate 1 PR body carries the rule inventory and fixture proof.
