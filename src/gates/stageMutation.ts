@@ -835,7 +835,7 @@ function readOriginals(snapshotDir: string, files: readonly string[]): Map<strin
   return originals;
 }
 
-type StrykerRunOutput = Pick<ExecResult, "error" | "status" | "stdout" | "stderr">;
+type StrykerRunOutput = Pick<ExecResult, "error" | "status" | "signal" | "stdout" | "stderr">;
 
 function isOriginalIntact(full: string, original: string): boolean {
   try {
@@ -941,7 +941,8 @@ function buildStrykerFailureResult(
         )
       : "";
   const errHeadline = capHeadChars(errLines[0] ?? "", STRYKER_REASON_MAX_CHARS);
-  const msg = run.error?.message ?? (errHeadline || `exit ${String(run.status)}`);
+  const exitDetail = `exit ${run.status === null ? `signal ${String(run.signal)}` : String(run.status)}`;
+  const msg = run.error ? `${run.error.message} (${run.error.code})` : errHeadline || exitDetail;
   const detail = dryRunSummary ? `${msg}; ${dryRunSummary}` : msg;
   const tail = sanitizeStrykerTail(outLines, errLines, dryRunIdx);
   return {
