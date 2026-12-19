@@ -19,38 +19,34 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, dirname, join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { deflateRawSync } from "node:zlib";
 import { fixture, fixtureEnvironment, runOwned } from "../../ci/raw-fixture.ts";
 import { DENO_LAUNCH_FLAGS, DENO_PERMISSIONS } from "../exec.ts";
+import {
+  childEnvWithTools,
+  explicitDeno,
+  formatSpawnDiagnostic,
+  runGit,
+  writeQualityFixtureConfig,
+} from "./run-diagnostic.test.ts";
 
 const repository = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 const denoRoot = join(repository, ".superman/deno-bootstrap");
 const siblingEntry = join(denoRoot, "raw-gates.ts");
 const isolated = fixtureEnvironment();
 
-function explicitDeno(): string {
-  const binary = process.env.SUPERMAN_DENO_BIN;
-  if (!binary) throw new Error("explicit Deno path is required");
-  if (binary === process.execPath) throw new Error("Node is not a Deno launch fallback");
-  return binary;
-}
-
 function denoProfile(): string[] {
   return [...DENO_LAUNCH_FLAGS, ...DENO_PERMISSIONS];
 }
 
 function fixtureEnv(root: string, branch: string, extra: Record<string, string | undefined> = {}) {
-  return {
-    ...isolated,
-    PATH: `${join(root, ".tools")}${delimiter}${isolated.PATH}`,
-    HEAD_REF: branch,
-    NODE_TEST_CONTEXT: undefined,
+  return childEnvWithTools(root, branch, isolated, {
     ...(process.env.DENO_COVERAGE_DIR ? { DENO_COVERAGE_DIR: process.env.DENO_COVERAGE_DIR } : {}),
     ...extra,
-  };
+  });
 }
 
 function runDenoGate(
@@ -432,18 +428,19 @@ console.log(JSON.stringify({ result, kind: failure.kind, evidence: failure.evide
     shell: false,
     timeout: 60_000,
   });
+  const probeDiag = formatSpawnDiagnostic(probeRun);
   assert.ifError(probeRun.error);
-  assert.equal(probeRun.status, 0, `${probeRun.stdout}${probeRun.stderr}`);
+  assert.equal(probeRun.status, 0, probeDiag);
   const parsed = JSON.parse(probeRun.stdout) as {
     result: { gate: string; status: string; reason?: string };
     kind: string;
     evidence?: { slowLane?: { required: boolean; mutants: number; budget: number } };
   };
   if (!(process.platform === "linux" && process.arch === "x64")) {
-    assert.equal(parsed.result.status, "n/a");
-    assert.match(parsed.result.reason ?? "", /delegated to the required linux-x64 CI leg/u);
+    assert.equal(parsed.result.status, "n/a", probeDiag);
+    assert.match(parsed.result.reason ?? "", /delegated to the required linux-x64 CI leg/u, probeDiag);
   } else {
-    assert.equal(parsed.result.status, "pass");
+    assert.equal(parsed.result.status, "pass", probeDiag);
   }
   assert.equal(parsed.kind, "slow-lane-required");
   assert.deepEqual(parsed.evidence, { slowLane: { required: true, mutants: 50, budget: 40 } });
@@ -466,28 +463,7 @@ function qualityParityFixture(
   mutationPolicy: Record<string, unknown> = {},
 ) {
   const repo = fixture(t, "ticket/demo-01");
-  for (const file of [".jscpd.json", "stryker.config.json", "vitest.config.stryker.ts", "pnpm-lock.yaml", ".npmrc"])
-    repo.write(file, readFileSync(join(repository, file), "utf8"));
-  const config = JSON.parse(readFileSync(join(repo.root, ".superman/ci/bootstrap.json"), "utf8"));
-  config.policyInputs.push(".jscpd.json", "stryker.config.json", "vitest.config.stryker.ts");
-  config.quality = {
-    duplication: { corpus: "src/**/*.ts", minTokens: 50, minLines: 5 },
-    mutation: { scope: ["src/**/*.ts", "!**/*.test.ts"], ...mutationPolicy },
-  };
-  repo.write(".superman/ci/bootstrap.json", JSON.stringify(config));
-  const pkg = JSON.parse(readFileSync(join(repository, "package.json"), "utf8"));
-  repo.write(
-    "package.json",
-    JSON.stringify({
-      name: "quality-parity-fixture",
-      type: "module",
-      packageManager: pkg.packageManager,
-      engines: pkg.engines,
-      devDependencies: pkg.devDependencies,
-    }),
-  );
-  repo.write(".gitignore", "node_modules\n.tools/\n.superman-ci/\n.stryker-tmp/\nstryker-setup-*.js\n");
-  rmSync(join(repo.root, "src/value.ts"));
+  writeQualityFixtureConfig(repo, repository, { mutationPolicy });
   repo.commit();
   repo.git("update-ref", "refs/remotes/origin/main", "HEAD");
   for (const [file, content] of Object.entries(files)) repo.write(file, content);
@@ -702,16 +678,7 @@ test("measures lib/measured.ts", async () => {
     receipt: ".superman-ci/coverage-deno-*/coverage-receipt.json",
   };
   writeFileSync(join(root, ".superman/ci/coverage.json"), JSON.stringify(policy));
-  const git = (...args: string[]) => {
-    const res = runOwned("git", ["-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", ...args], {
-      cwd: root,
-      env: isolated,
-      encoding: "utf8",
-      shell: false,
-      timeout: 60_000,
-    });
-    assert.equal(res.status, 0, res.stderr);
-  };
+  const git = (...args: string[]) => runGit(root, isolated, ...args);
   git("init", "--quiet", "--initial-branch=main");
   git("config", "user.name", "Coverage Parity Fixture");
   git("config", "user.email", "fixture@example.invalid");

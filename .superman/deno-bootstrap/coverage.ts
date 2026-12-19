@@ -609,7 +609,7 @@ async function runCandidateSuites(
         ![0, 1, 2].includes(res.status ?? -1) ||
         (res.status !== 2 && /unknown argument/u.test(output))
       )
-        throw new Error(`Coverage candidate measurement failed: ${suite.file}`);
+        throw childFailure(`Coverage candidate measurement failed: ${suite.file}`, res);
       recorded.push({ file: suite.file, kind: suite.kind, outcome: "reported" });
       continue;
     }
@@ -633,7 +633,7 @@ async function runCandidateSuites(
       .map((match) => match[1])
       .filter((name) => name !== suite.file && name !== suitePath);
     if (res.error || res.signal || res.status !== 0 || /^not ok \d+ - /mu.test(output) || !selected.length)
-      throw new Error(`Coverage candidate measurement failed: ${suite.file}`);
+      throw childFailure(`Coverage candidate measurement failed: ${suite.file}`, res);
     recorded.push({
       file: suite.file,
       kind: suite.kind,
@@ -649,7 +649,7 @@ function childFailure(
   label: string,
   result: { status: number | null; signal: string | null; error?: { code?: string } },
 ): Error {
-  const code = (Object(result.error) as { code?: string }).code;
+  const code = result.error?.code ?? null;
   return new Error(
     `${label} (status=${String(result.status)}, signal=${String(result.signal)}, error.code=${String(code)})`,
   );
