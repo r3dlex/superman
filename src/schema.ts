@@ -1,7 +1,3 @@
-// Schema assets are resolved from this module's own URL, never from the
-// caller's cwd or an installed package. A source checkout and a
-// `deno compile --include schema` artifact therefore read the same relative
-// `schema/<name>.v1.json` path.
 import { createHash } from "node:crypto";
 import { lstatSync, readFileSync } from "node:fs";
 import { join, resolve as resolvePath } from "node:path";

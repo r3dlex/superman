@@ -1,4 +1,3 @@
-/** Answers the CLI's arguments with an exit code from spec §5.2 and the text of both streams. */
 import { runAffectedCommand } from "./affected/cli.ts";
 import { parseSince, runAudit } from "./audit.ts";
 import { runClaim } from "./claim.ts";
@@ -321,7 +320,6 @@ export async function run(args: readonly string[], options: RunOptions = { cwd: 
   return { code: 2, stdout: "", stderr: USAGE };
 }
 
-/** `superman audit [--since <date>]`: an ISO date, or by default the last seven days. */
 async function audit(rest: readonly string[], options: RunOptions): Promise<RunResult> {
   const [flag, date = ""] = rest;
   const given = rest.length === 2 && flag === "--since";
@@ -335,7 +333,6 @@ async function audit(rest: readonly string[], options: RunOptions): Promise<RunR
   });
 }
 
-/** `superman merge-ready <pr>`: exactly one PR number, as GitHub numbers them. */
 async function mergeReady(rest: readonly string[], options: RunOptions): Promise<RunResult> {
   const [pr = ""] = rest;
   if (rest.length !== 1 || !/^[1-9]\d*$/u.test(pr)) return { code: 2, stdout: "", stderr: USAGE };

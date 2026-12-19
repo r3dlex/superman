@@ -1,10 +1,6 @@
 {
   "version": 1,
-  "exclude": [
-    "pnpm-lock.yaml",
-    "superman.lock.json",
-    ".archgate/rules.d.ts"
-  ],
+  "exclude": ["pnpm-lock.yaml", "superman.lock.json", ".archgate/rules.d.ts"],
   "directives": [
     {
       "language": "typescript",
@@ -105,15 +101,6 @@
     "src/affected/turboProvider.ts": 3,
     "src/affected/types.ts": 8,
     "src/affected/workingTree.ts": 14,
-    "src/cli.ts": 3,
-    "src/main.ts": 3,
-    "src/receipt.ts": 13,
-    "src/repoConfig.ts": 1,
-    "src/runTool.ts": 7,
-    "src/runtime.ts": 11,
-    "src/schema.ts": 4,
-    "src/tickets.ts": 6,
-    "src/toolEnv.ts": 1,
     "test/affected.changeModel.test.ts": 6,
     "test/affected.elixir.test.ts": 15,
     "test/affected.elixir.unit.test.ts": 93,
