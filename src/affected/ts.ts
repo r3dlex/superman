@@ -1,11 +1,3 @@
-/**
- * Zero-runtime-dependency TypeScript/JavaScript import-graph provider
- * (spec §5.7, §5.10, ADR 0003, ADR 0010, ADR 0016). Computes base+candidate
- * reverse closure with exact deterministic reason chains, respects declared
- * broad CLI-process tests and runtime assets, independently verifies tsconfig
- * project references, and fails closed to all required targets whenever
- * closure is unproved.
- */
 import type { SupermanConfig } from "../config.ts";
 import { matchesAny } from "../glob.ts";
 import { compareText, expandChangedPaths, type PathTouch } from "./forceFull.ts";
@@ -60,10 +52,6 @@ type SnapshotRead = {
   unreadableSources: number;
 };
 
-/**
- * Reads one revision's import graph. Sources whose blob cannot be read are reported as issues, and the counts let the
- * caller tell a revision that is unavailable as a whole from one where only some evidence is missing.
- */
 async function readSnapshotGraph(params: {
   revision: string;
   files: readonly string[];
@@ -120,10 +108,6 @@ async function readSnapshotGraph(params: {
   };
 }
 
-/**
- * A revision whose every source read failed is not a snapshot at all (a shallow clone or unborn base), so a caller
- * that needs it only for stale edges can pass over it; a deleted input still has to be proved.
- */
 function isAbsentSnapshot(read: SnapshotRead, tolerateUnreadable: boolean): boolean {
   return tolerateUnreadable && read.unreadableSources === read.sourceCount;
 }
@@ -289,8 +273,6 @@ async function evaluateTsAffected(input: AffectedProviderInput): Promise<Provide
   const allFiles = [...new Set([...input.repo.baseFiles, ...input.repo.candidateFiles, ...touches.map((t) => t.path)])];
 
   const projectsOwnTypecheck = Boolean(config.affected?.typecheck.projects?.length);
-  // A deleted TS/JSON input is the one case that cannot be proved without the base snapshot, so a base revision that
-  // cannot be read at all is unproved there and absent (a shallow or unborn base) everywhere else.
   const deletedGraphInput = [...deletedSet].some((path) => isGraphInputFile(path, config));
   const baseRead =
     input.base !== "UNBORN"
@@ -382,11 +364,6 @@ function detectTsRepo(repo: RepoContext): boolean {
   return false;
 }
 
-/**
- * This provider owns typecheck scope only when no declared compiler projects exist: with `affected.typecheck.projects`
- * configured, the verified `projects` provider (ticket 13) owns it, and a competing fallback reason here would make
- * that provider's receipt reasons depend on how many providers happen to be auto-detected.
- */
 function tsTypecheckGraph(
   config: SupermanConfig,
   status: "verified" | "unavailable" | "not-applicable",
@@ -396,7 +373,6 @@ function tsTypecheckGraph(
   return { status, reason };
 }
 
-/** Creates the built-in zero-dependency TS/JS import-graph `AffectedProvider`. */
 export function createTsProvider(): AffectedProvider {
   return {
     id: "ts",

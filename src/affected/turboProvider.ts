@@ -1,10 +1,3 @@
-/**
- * Turborepo monorepo affected provider (Ticket 15, ADR 0010, spec §5.4–5.7).
- * Recorded against `turbo 2.11.14`:
- * - Primary affected query: `turbo ls --filter=...[<base>...<head>] --output=json`
- * - Workspace package inventory: `turbo ls --output=json`
- * - Native task-graph & fallback query: `turbo run test --dry-run=json [--filter=...[<base>...<head>]]`
- */
 import { posix } from "node:path";
 import { matchesAny } from "../glob.ts";
 import { asObject, nonEmptyText } from "../json.ts";
@@ -139,7 +132,6 @@ function parseTurboDryRun(raw: string, label: string): ParsedTurboDryRun {
   return { packages, globalFiles, tasks };
 }
 
-/** Strips JSONC comments and trailing commas outside string literals without joining adjacent tokens. */
 export function stripJsoncComments(raw: string): string {
   const withoutComments = raw.replace(/"(?:\\.|[^"\\])*"|\/\/[^\r\n]*|\/\*[\s\S]*?\*\//gu, (token) =>
     token.startsWith('"') ? token : " ",
@@ -250,7 +242,6 @@ async function runTurboDryRun(
   return parseTurboDryRun(out.stdout, label);
 }
 
-/** Creates the built-in `turbo` monorepo provider (recorded against turbo 2.11.14). */
 export function createTurboProvider(): AffectedProvider {
   return {
     id: "turbo",

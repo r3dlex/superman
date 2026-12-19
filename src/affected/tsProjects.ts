@@ -1,12 +1,3 @@
-/**
- * Independent TypeScript compiler-project reference verifier (`tsconfig.json`
- * `references` + explicit `tsrs` argv). A file/test import graph alone never
- * scopes a typecheck; absent/ambiguous references, unreferenced sibling
- * tsconfigs, unsafe compiler options, single-root-project configs, unverified
- * deno compiler-entry graphs, owned/unowned cross-boundary edges, or invalid
- * `tsrs` argv fall back to the full typecheck command (spec §5.7, §5.10,
- * ADR 0010, ADR 0016).
- */
 import { posix } from "node:path";
 import { type SupermanConfig, typecheckArgvs } from "../config.ts";
 import { asObject, text } from "../json.ts";
@@ -37,7 +28,6 @@ export type VerifiedProjectsResult =
       claimed: [];
     }
   | {
-      /** No compiler-project graph exists to verify, so this provider owns no typecheck scope for the change. */
       status: "not-applicable";
       reason: string;
       targets: [];
@@ -293,8 +283,6 @@ function discoverReferencedProjects(
       reason: "single-root-project or no tsconfig project references; falling back to full typecheck",
     };
   }
-  // Every config's direct references are resolved once, so a cycle or a shared target is never re-entered: there is
-  // no traversal state to lose, and a reference graph that points back at itself cannot recurse.
   type ReferenceResolution = { targets: string[]; reason?: string };
   const resolvedRefs = new Map<string, ReferenceResolution>();
   for (const cfg of env.tsconfigs.values()) {
@@ -316,8 +304,6 @@ function discoverReferencedProjects(
     resolvedRefs.set(cfg.path, { targets, reason });
   }
 
-  // Reachability is a monotone closure over at most one entry per config, so a fixed sweep count reaches it and no
-  // already-seen guard is needed. Iterating the growing set is safe: a sweep only ever adds entries it then visits.
   const reachable = new Set<string>(roots.map((root) => root.path));
   for (const _ of new Uint8Array(env.tsconfigs.size)) {
     for (const cfgPath of reachable) {
@@ -462,7 +448,6 @@ function selectAffectedProjects(params: {
     for (const _ of new Uint8Array(byPath.size)) {
       if (queue.length === 0) break;
       const cur = queue.shift() as { cfgPath: string; chain: string };
-      // Every reverse-map source is a root config, and roots iterate in path order, so this walk is already stable.
       for (const dep of reverse.get(cur.cfgPath) ?? []) {
         if (visited.has(dep)) continue;
         visited.add(dep);
@@ -491,7 +476,6 @@ function selectAffectedProjects(params: {
   return { targets, claimed: [...claimed].sort(compareText) };
 }
 
-/** Independently verifies tsconfig project references, compiler options, cross-project imports, and explicit tsrs argv. */
 export function evaluateTsCompilerProjects(params: {
   env: TsResolutionEnv;
   allFiles: readonly string[];

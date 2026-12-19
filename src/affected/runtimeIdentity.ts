@@ -1,7 +1,3 @@
-/**
- * §5.10 deno operational runtime identity, change-model hashing, distinct
- * per-target test/typecheck identities, and selection-model reuse validation.
- */
 import { createHash } from "node:crypto";
 import { canonicalJson } from "../canonicalJson.ts";
 import { type ExecHost, hostRuntimeIdentity, hostRuntimeVersion } from "../exec.ts";
@@ -61,7 +57,6 @@ async function hashCategoryInputs(
   return sha256Prefixed(canonicalJson(entries));
 }
 
-/** Collects actual host runtime & §5.10 input hashes for the evaluated snapshot. */
 export async function resolveRuntimeIdentity(options: {
   evaluatedFiles: readonly string[];
   readContent: (path: string) => Promise<string | undefined>;
@@ -97,7 +92,6 @@ export async function resolveRuntimeIdentity(options: {
   };
 }
 
-/** Computes distinct result/cache identities for a target's `test` and `typecheck` commands. */
 export function computeTargetIdentities(params: {
   targetId: string;
   provider: string;
@@ -128,7 +122,6 @@ export function computeTargetIdentities(params: {
   return identities;
 }
 
-/** Computes a deterministic identity hash for the whole change-model configuration + snapshot + runtime profile. */
 export function computeModelHash(params: {
   base: string;
   head: string;
@@ -152,7 +145,6 @@ export function computeModelHash(params: {
   );
 }
 
-/** Verifies whether a previously computed change model can be reused under current runtime/profile/snapshot inputs. */
 export function canReuseSelectionModel(
   previous: AffectedReceiptBlock,
   current: Pick<

@@ -1,20 +1,3 @@
-/**
- * Elixir affected provider (Ticket 16, ADR 0010, spec §5.7).
- *
- * Detects Elixir repositories by root `mix.exs`, discovers umbrella apps from
- * `apps/*\/mix.exs` (or root `apps_path`) and their `in_umbrella: true` / sibling
- * `path:` edges across base and candidate revisions, and runs `elixir --version`
- * plus `mix xref graph --format json --output -` (Elixir >= 1.19) strictly
- * through `src/exec.ts` (SUP-002).
- *
- * Q16/Q35 conservative rules: required tests always select complete affected
- * apps and transitive reverse dependents using each app's complete configured
- * `mix test` command (never `--stale`, `--failed`, or `--dry-run`; never
- * narrowed by module-name hints). Missing, unsupported, incomplete, or
- * ambiguous evidence selects all required targets and falls back to the
- * configured whole-repository typecheck command. Elixir < 1.19 degrades cleanly
- * to app-level `precision: "package"` using the verified umbrella graph.
- */
 import { posix } from "node:path";
 import { type SupermanConfig, typecheckArgvs } from "../config.ts";
 import { exec } from "../exec.ts";
@@ -82,7 +65,6 @@ type VerifiedElixirWorkspace = {
 type ElixirWorkspace = VerifiedElixirWorkspace | { ok: false; reason: string };
 type ReverseEdge = { dependent: string; reason: string };
 
-/** Parses the `Elixir X.Y.Z` line from `elixir --version` output. */
 export function parseElixirVersion(output: string): ElixirVersion | undefined {
   const match = /^Elixir\s+((\d+)\.(\d+)\.(\d+)(?:-[0-9A-Za-z.-]+)?)\b/mu.exec(output);
   if (!match) return undefined;
@@ -94,7 +76,6 @@ export function parseElixirVersion(output: string): ElixirVersion | undefined {
   };
 }
 
-/** `mix xref graph --format json` was introduced in Elixir 1.19.0. */
 export function supportsXrefJson(version: Pick<ElixirVersion, "major" | "minor">): boolean {
   return version.major > 1 || (version.major === 1 && version.minor >= 19);
 }
@@ -527,10 +508,6 @@ function isScopeableMixCompile(argv: readonly string[]): boolean {
   return argv.slice(2).every((token) => token.startsWith("-") && token !== "--" && !token.endsWith(","));
 }
 
-/**
- * The one configured typecheck argv, or `undefined` when the config lists several argvs (one per compiler
- * project). A multi-argv typecheck cannot be rewritten per Elixir app, so it keeps the full-command fallback.
- */
 function singleTypecheckArgv(config: SupermanConfig): readonly string[] | undefined {
   const argvs = typecheckArgvs(config.gates.typecheck);
   return argvs.length === 1 ? argvs[0] : undefined;
@@ -990,7 +967,6 @@ async function evaluateElixir(input: AffectedProviderInput): Promise<ProviderOut
   return evaluateVerifiedWorkspace({ workspace, touches, allFiles, input, unverified });
 }
 
-/** Creates the built-in Elixir affected provider (`id: "elixir"`). */
 export function createElixirProvider(): AffectedProvider {
   return {
     id: "elixir",

@@ -1,7 +1,3 @@
-/**
- * Domain types for the shared change model, provider interface, and the receipt
- * `affected` block (GLOSSARY.md, ADR 0010, ADR 0016, spec §5.5, §5.7, §5.10).
- */
 import type { AffectedTargetKind, ConfiguredTypecheck, SupermanConfig } from "../config.ts";
 import type { ExecHost } from "../exec.ts";
 
@@ -17,10 +13,6 @@ type ProviderPrecision = "file" | "package" | "project";
 type ProviderConfidence = "exact" | "heuristic";
 
 type TypecheckGraphStatus = {
-  /**
-   * `not-applicable` means the provider maps files and tests but does not own typecheck scope (another provider
-   * verifies it), so it contributes no typecheck fallback reason.
-   */
   status: "verified" | "unavailable" | "not-applicable";
   reason: string;
 };
@@ -50,14 +42,11 @@ export type ProviderForceFullTrigger = Pick<ForceFullTrigger, "reason" | "file">
 export type ProviderOutput = {
   targets: ProviderTarget[];
   claimed: string[];
-  /** Paths owned strictly under a project/package root (used for downstream precedence and verified compiler scope). */
   rootClaimed?: string[];
   precision: ProviderPrecision;
   confidence: ProviderConfidence;
   typecheckGraph: TypecheckGraphStatus;
-  /** Set true only when a heuristic provider has proved conservative coverage per spec §5.7. */
   conservativeCoverage?: boolean;
-  /** Explicit reasons forcing full required-target selection when impact closure is unproved. */
   forceFullReasons?: string[];
   forceFullTriggers?: ProviderForceFullTrigger[];
   toolVersion?: string;
@@ -82,7 +71,6 @@ export type AffectedProviderInput = {
   repo: RepoContext;
 };
 
-/** One ecosystem-specific mapping from changed inputs to affected targets (spec §5.7). */
 export interface AffectedProvider {
   readonly id: string;
   readonly version?: string;
@@ -122,7 +110,6 @@ export type ForceFullRecord = {
 
 export type TypecheckFallbackRecord = {
   reason: string;
-  /** The configured full typecheck, as configured. */
   command: ConfiguredTypecheck;
 };
 
@@ -190,7 +177,6 @@ export type AffectedProviderSummary = {
   error?: string;
 };
 
-/** The receipt `affected` block and `superman affected --json` output (spec §5.5, §5.7). */
 export type AffectedReceiptBlock = {
   mode: "affected" | "full";
   base: string;

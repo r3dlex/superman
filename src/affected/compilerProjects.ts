@@ -1,12 +1,3 @@
-/**
- * Compiler evidence for configured typecheck projects (spec §5.7 "Verified typecheck scope", ADR 0010). A
- * narrowed typecheck runs a subset of the configured full typecheck's own commands (André, 2026-12-12): the
- * full typecheck must be exactly one `tsrs --noEmit -p <config>` command per declared project, each declared
- * project edge must match the project's own compiler config, no declared project may have emitted outputs a
- * compile could read in place of its sources, no project may compile a changed file it does not select, and the
- * working tree must hold no undeclared project edge (`workingTree.ts`). Every check returns the reason it
- * refuses narrowing, or undefined.
- */
 import { posix } from "node:path";
 import type { AffectedTypecheckProject } from "../config.ts";
 import { matchesAny } from "../glob.ts";
@@ -22,34 +13,26 @@ import {
 
 type Verdict = { ok: true } | { ok: false; reason: string };
 
-/** Why narrowing is refused, or undefined when the compiler evidence holds. */
 type Refusal = string | undefined;
 
 type ConfigReader = (path: string) => Promise<string | undefined>;
 
 type ConfigFile = { path: string; config: Record<string, unknown> };
 
-/** A project's own tsconfig first, then every tsconfig it extends by relative path. */
 type LoadedProject = { project: AffectedTypecheckProject; path: string; chain: ConfigFile[] };
 
-/** The candidate's tracked files and the working tree a narrowed typecheck compiles in. */
 type Checkout = { candidateFiles: readonly string[]; root: string };
 
-/** A place a declared project emits files: the directory to list, and which files there are its outputs. */
 type OutputRule = { where: string; dir: string; holds: (file: string) => boolean };
 
-/** Files the compiler never emits, so even a composite project imports them with no reference (no TS6307). */
 const UNREFERENCED_IMPORTS = [".d.ts", ".d.mts", ".d.cts", ".json"];
 
 const PATH_OPTIONS = ["baseUrl", "rootDir", "rootDirs", "typeRoots"] as const;
 
-/** Options naming a directory that receives emitted files. */
 const OUTPUT_DIRS = ["outDir", "declarationDir"] as const;
 
-/** Options naming one emitted file; an `outFile`'s declarations and build info are named after its stem. */
 const OUTPUT_FILES = ["outFile", "tsBuildInfoFile"] as const;
 
-/** Each source extension and the declaration the compiler emits beside it. */
 const DECLARATIONS = [
   [".tsx", ".d.ts"],
   [".ts", ".d.ts"],
@@ -57,19 +40,16 @@ const DECLARATIONS = [
   [".cts", ".d.cts"],
 ] as const;
 
-/** TypeScript's template for the directory of the config being compiled, at the start of a path option. */
 const CONFIG_DIR = `\${configDir}`;
 
 const PROJECT_FLAGS = ["-p", "--project"];
 
-/** What a project's command may start with: nothing, or the `pnpm exec` launcher superman's own config uses. */
 const LAUNCHERS = [[], ["pnpm", "exec"]];
 
 function asList(value: unknown): unknown[] {
   return Array.isArray(value) ? value : value === undefined ? [] : [value];
 }
 
-/** A `-p`/`--project` or reference path names a tsconfig file or the directory holding `tsconfig.json`. */
 function tsconfigFile(path: string): string {
   return path.endsWith(".json") ? path : `${path}/tsconfig.json`;
 }
@@ -77,26 +57,19 @@ function tsconfigFile(path: string): string {
 function parseObject(raw: string): Record<string, unknown> | undefined {
   try {
     return asObject(JSON.parse(raw));
-  } catch {
-    // Unparseable JSON is not an object.
-  }
+  } catch {}
 }
 
 function ownConfig(loaded: LoadedProject): Record<string, unknown> {
   return (loaded.chain[0] as ConfigFile).config;
 }
 
-/** A path `file` names, from the repository root; `${configDir}` is the compiled project's own directory. */
 function resolveOption(file: ConfigFile, ownDir: string, value: string): string {
   return value.startsWith(CONFIG_DIR)
     ? posix.join(ownDir, value.slice(CONFIG_DIR.length))
     : posix.join(posix.dirname(file.path), value);
 }
 
-/**
- * Reads `path` and every tsconfig it extends into `chain`. A Set visits each path once, so an extends cycle
- * ends without a guard a mutant could remove. A package config is not read here, so its options are unknown.
- */
 async function loadChain(owner: string, path: string, read: ConfigReader, chain: ConfigFile[]): Promise<Refusal> {
   const pending = new Set([path]);
   for (const next of pending) {
@@ -115,12 +88,6 @@ async function loadChain(owner: string, path: string, read: ConfigReader, chain:
   return undefined;
 }
 
-/**
- * The tsconfig a project's command compiles, when the command is exactly `tsrs --noEmit -p|--project <config>`,
- * alone or after a known launcher (André, 2026-12-12). Any other flag can change what the compile proves: under
- * `--composite false` tsrs 0.20.1 no longer refuses an undeclared edge (TS6307), and build mode or a second `-p`
- * (tsrs compiles only the last) is not one compile under the project's own config.
- */
 function compiledConfig(command: readonly string[]): string | undefined {
   const [tool, noEmit, flag, config] = command.slice(-4);
   const launcher = JSON.stringify(command.slice(0, -4));
@@ -149,7 +116,6 @@ async function loadProject(
   return loadChain(project.id, path, read, chain);
 }
 
-/** Path-valued compiler inputs as `[key, resolved path]`; an absolute path stays as written. */
 function compilerInputs(file: ConfigFile, ownDir: string, own: boolean): [string, string][] {
   const { config } = file;
   const options = asObject(config.compilerOptions) ?? {};
@@ -169,7 +135,6 @@ function compilerInputs(file: ConfigFile, ownDir: string, own: boolean): [string
   );
 }
 
-/** Every path-valued compiler input of a project's config chain, with the config and option naming it. */
 function chainInputs(loaded: LoadedProject): { file: string; key: string; path: string }[] {
   const ownDir = posix.dirname(loaded.path);
   return loaded.chain.flatMap((file, index) =>
@@ -177,21 +142,17 @@ function chainInputs(loaded: LoadedProject): { file: string; key: string; path: 
   );
 }
 
-/** A project's root, from the repository root, without a trailing slash. */
 function projectRoot(project: AffectedTypecheckProject): string {
   return normalizeRepoPath(project.root).replace(/\/$/u, "");
 }
 
-/** A project's compiler inputs outside its root. */
 function outsideInputs(loaded: LoadedProject): { file: string; key: string; path: string }[] {
   const root = projectRoot(loaded.project);
   return chainInputs(loaded).filter(({ path }) => path !== root && !path.startsWith(`${root}/`));
 }
 
-/** Wildcards a tsconfig include may hold (`*`, `**`, `?`); every other character is read as written. */
 const WILDCARDS = ["*", "?"];
 
-/** The directory a compiler input reads from: above its last segment and above every segment with a wildcard. */
 function inputDirectory(path: string): string {
   const dir = posix.dirname(path);
   return WILDCARDS.some((wildcard) => dir.includes(wildcard)) ? inputDirectory(dir) : dir;
@@ -206,11 +167,6 @@ function ambientRefusal(loaded: LoadedProject): Refusal {
   );
 }
 
-/**
- * A project is selected by its match and inputs, but compiles what its include and files name (a name without a
- * wildcard may be a directory, so each also covers what lies below it). A changed file it could compile but does
- * not select would be skipped by a narrowed typecheck: two configs sharing a root, say, one of them a test config.
- */
 function compiledRefusal(loaded: LoadedProject, changedPaths: readonly string[]): Refusal {
   const { project } = loaded;
   const compiled = chainInputs(loaded)
@@ -234,7 +190,6 @@ function fileRule(option: string, path: string): OutputRule {
   return { where: `${option} ${path}`, dir, holds: (file) => file === path || file.startsWith(`${stem}.`) };
 }
 
-/** A build info file, or the declaration the compiler emits beside a tracked source. */
 function besideOutput(file: string, candidateFiles: readonly string[]): boolean {
   return (
     file.endsWith(".tsbuildinfo") ||
@@ -245,10 +200,6 @@ function besideOutput(file: string, candidateFiles: readonly string[]): boolean 
   );
 }
 
-/**
- * Where a declared project emits files: every output option in its config chain, overridden or not, and each
- * directory holding its tracked files (declarations and build info beside its sources).
- */
 function outputRules(loaded: LoadedProject, candidateFiles: readonly string[]): OutputRule[] {
   const ownDir = posix.dirname(loaded.path);
   const located = loaded.chain.flatMap((file) => {
@@ -275,11 +226,6 @@ function outputRules(loaded: LoadedProject, candidateFiles: readonly string[]): 
   return [...located, ...beside];
 }
 
-/**
- * Emitted declarations and build info are not evidence of a project's current sources: a compile reads them
- * in their place (André, 2026-12-12: no declared project's outputs may be present). Tracked ones are checked,
- * then those an earlier build or typecheck left in the working tree, untracked or ignored.
- */
 function outputRefusal(loaded: LoadedProject, checkout: Checkout): Refusal {
   const { id } = loaded.project;
   const rules = outputRules(loaded, checkout.candidateFiles);
@@ -301,7 +247,6 @@ function outputRefusal(loaded: LoadedProject, checkout: Checkout): Refusal {
   return undefined;
 }
 
-/** The tsconfig each of `file`'s project references names, or why one names none. */
 function referencedConfigs(file: ConfigFile): Found<string[]> {
   const paths: string[] = [];
   for (const entry of asList(file.config.references)) {
@@ -332,10 +277,6 @@ function referenceRefusal(loaded: LoadedProject, byPath: ReadonlyMap<string, Loa
   );
 }
 
-/**
- * A narrowed typecheck compiles each changed project alone under its own config, so a changed project with a
- * project reference, or one another project references, runs the full typecheck (André, 2026-12-12).
- */
 export function projectEdgeRefusal(
   changed: readonly AffectedTypecheckProject[],
   reverse: ReadonlyMap<string, ReadonlySet<string>>,
@@ -353,11 +294,6 @@ export function projectEdgeRefusal(
   return undefined;
 }
 
-/**
- * A composite project's compiler refuses a source file outside its own file list (TS6307), unless a
- * project reference maps it to declarations; without `composite` an undeclared edge compiles silently.
- * Every `composite` in the extends chain must be true, so an override cannot hide a `false`.
- */
 function compositeRefusal(loaded: LoadedProject): Refusal {
   const values = loaded.chain
     .map((file) => asObject(file.config.compilerOptions)?.composite)
@@ -366,10 +302,6 @@ function compositeRefusal(loaded: LoadedProject): Refusal {
   return `${loaded.path} does not set compilerOptions.composite: true, so the compiler does not refuse an import outside compiler project ${loaded.project.id}; an undeclared project edge is not proven absent`;
 }
 
-/**
- * A narrowed typecheck runs the changed projects' own commands from the configured full typecheck, so that
- * full typecheck must be exactly the declared projects' commands.
- */
 function fullTypecheckRefusal(
   typecheck: readonly (readonly string[])[],
   projects: readonly AffectedTypecheckProject[],
@@ -387,11 +319,9 @@ function fullTypecheckRefusal(
   );
 }
 
-/** Verifies every declared project edge against the projects' compiler configs at the candidate revision. */
 export async function verifyCompilerProjects(params: {
   projects: readonly AffectedTypecheckProject[];
   changedPaths: readonly string[];
-  /** The configured full typecheck, one argv per command. */
   typecheck: readonly (readonly string[])[];
   readConfig: ConfigReader;
   checkout: Checkout;
@@ -423,7 +353,6 @@ async function firstRefusal(params: Parameters<typeof verifyCompilerProjects>[0]
         compiledRefusal(loaded, params.changedPaths),
     )
     .find(Boolean);
-  // Where the projects read sources: each root, and the directory of each declared input outside it
   const read = loaded.flatMap((each) => [
     projectRoot(each.project),
     ...outsideInputs(each).map(({ path }) => inputDirectory(path)),
