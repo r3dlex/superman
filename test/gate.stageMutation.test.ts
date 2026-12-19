@@ -2487,6 +2487,7 @@ test("ticket 97: restores missing targets and nested backup paths", async () => 
   writeFile(dir, ".stryker-tmp/backup-1/test/nested/deep/aux.test.ts", AUX_ORIGINAL);
   const outcome = await sweepAtEntry(dir);
   expect(outcome.result).toMatchObject({ gate: "G6", status: "n/a" });
+  expect(existsSync(join(dir, "test/nested/deep/aux.test.ts"))).toBe(true);
   expect(readFileSync(join(dir, "test/nested/deep/aux.test.ts"), "utf8")).toBe(AUX_ORIGINAL);
   expect(existsSync(join(dir, ".stryker-tmp"))).toBe(false);
 });
@@ -2942,11 +2943,15 @@ test("ticket 97: surfaces dry-run temp-directory removal failure and retains .st
     },
   });
   let outcome: Awaited<ReturnType<typeof executeStageG6>> | undefined;
+  let thrown: unknown;
   try {
     outcome = await executeStageG6(makeCtx(dir, host.host));
+  } catch (error) {
+    thrown = error;
   } finally {
     chmodSync(dir, 0o755);
   }
+  expect(thrown).toBeUndefined();
   expect(outcome?.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
   expect(outcome?.result.reason).toContain("G6: cannot remove Stryker temp entry");
   expect(existsSync(join(dir, ".stryker-tmp"))).toBe(true);
@@ -2962,11 +2967,15 @@ test("ticket 97: returns incomplete-report when cleanup fails on Stryker spawn e
       throw new Error("spawn-cleanup-boom");
     });
     let outcome: Awaited<ReturnType<typeof executeStageG6>> | undefined;
+    let thrown: unknown;
     try {
       outcome = await executeStageG6(makeCtx(dir, host));
+    } catch (error) {
+      thrown = error;
     } finally {
       chmodSync(dir, 0o755);
     }
+    expect(thrown).toBeUndefined();
     expect(outcome?.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
     expect(outcome?.result.reason).toContain("G6: cannot remove Stryker temp entry");
     expect(existsSync(join(dir, ".stryker-tmp"))).toBe(true);
