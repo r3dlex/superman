@@ -334,13 +334,13 @@ test("Deno direct-gates G3 Knip and G10 Biome validate schemas, reports, finding
 
   writeFakePnpm(
     knipRepo,
-    'if (args[1] === "knip" && args.includes("--version")) { console.log("6.56.0"); process.exit(0); } console.log("not json");',
+    'if (args[1] === "knip" && args.includes("--version")) { console.log("6.56.2"); process.exit(0); } console.log("not json");',
   );
   assert.match(runDeno(knipRepo, ["--gate", "G3"], "spec/knip").output, /knip produced no readable report/u);
 
   writeFakePnpm(
     knipRepo,
-    'if (args[1] === "knip" && args.includes("--version")) { console.log("6.56.0"); process.exit(0); } console.log(JSON.stringify({ issues: [{ files: [{ name: "src/unused.ts" }] }] })); process.exit(1);',
+    'if (args[1] === "knip" && args.includes("--version")) { console.log("6.56.2"); process.exit(0); } console.log(JSON.stringify({ issues: [{ files: [{ name: "src/unused.ts" }] }] })); process.exit(1);',
   );
   assert.match(
     runDeno(knipRepo, ["--gate", "G3"], "spec/knip").output,
@@ -349,13 +349,13 @@ test("Deno direct-gates G3 Knip and G10 Biome validate schemas, reports, finding
 
   writeFakePnpm(
     knipRepo,
-    'if (args[1] === "knip" && args.includes("--version")) { console.log("6.56.0"); process.exit(0); } console.log(JSON.stringify({ issues: [{ file: "src/entry.ts", exports: [{ name: "e" }] }] })); process.exit(1);',
+    'if (args[1] === "knip" && args.includes("--version")) { console.log("6.56.2"); process.exit(0); } console.log(JSON.stringify({ issues: [{ file: "src/entry.ts", exports: [{ name: "e" }] }] })); process.exit(1);',
   );
   assert.match(runDeno(knipRepo, ["--gate", "G3"], "spec/knip").output, /knip reported 1 issue/u);
 
   writeFakePnpm(
     knipRepo,
-    'if (args[1] === "knip" && args.includes("--version")) { console.log("6.56.0"); process.exit(0); } console.log(JSON.stringify({ issues: [] })); process.exit(2);',
+    'if (args[1] === "knip" && args.includes("--version")) { console.log("6.56.2"); process.exit(0); } console.log(JSON.stringify({ issues: [] })); process.exit(2);',
   );
   assert.match(runDeno(knipRepo, ["--gate", "G3"], "spec/knip").output, /knip --no-progress --reporter json failed/u);
 
@@ -791,7 +791,7 @@ test("Deno direct-gates, raw-gates, and replay cover staged scopes, G11 guards, 
     dgRepo,
     `if (args[1] === "biome" && args.includes("--version")) { console.log("Version: 2.6.11"); process.exit(0); }
 if (args[1] === "biome") { console.log(JSON.stringify({ diagnostics: [{ severity: "info" }, { severity: "info", category: "lint/complexity/useMaxParams" }] })); process.exit(0); }
-if (args[1] === "tsrs" && args.includes("--version")) { console.log("Version 7.1.1-rc (tsrs 7.1.0-rc.4, microsoft/TypeScript@752806420946)"); process.exit(0); }
+if (args[1] === "tsrs" && args.includes("--version")) { console.log("Version 7.1.1-rc (tsrs 7.1.0-rc.5, microsoft/TypeScript@752806420946)"); process.exit(0); }
 if (args[1] === "tsc" && args.includes("--version")) { console.log("Version 7.1.1-rc"); process.exit(0); }
 if (args[1] === "tsrs") { process.exit(0); }
 process.exit(1);`,
