@@ -2456,13 +2456,22 @@ test("runTimeoutSignalCleanupCheck and binary runNoninteractivePermissionCheck e
 
   // Descendant remaining alive fails and invokes killDescendant (and default killDescendant handles ESRCH cleanly).
   const killedPids: number[] = [];
-  const aliveWithSpy = await runTimeoutCase({
-    pidContent: `${process.pid}\n`,
-    killDescendant: (pid) => killedPids.push(pid),
+  const aliveProbeSpy = vi.spyOn(process, "kill").mockImplementation((pid, signal) => {
+    if (pid === 9999999 && signal === 0) return true;
+    throw new Error(`unexpected process.kill(${String(pid)}, ${String(signal)})`);
   });
-  expect(aliveWithSpy.check?.status).toBe("fail");
-  expect(aliveWithSpy.check?.detail).toContain("descendant=alive");
-  expect(killedPids).toEqual([process.pid]);
+  try {
+    const aliveWithSpy = await runTimeoutCase({
+      pidContent: "9999999\n",
+      killDescendant: (pid) => killedPids.push(pid),
+    });
+    expect(aliveWithSpy.check?.status).toBe("fail");
+    expect(aliveWithSpy.check?.detail).toContain("descendant=alive");
+    expect(killedPids).toEqual([9999999]);
+    expect(aliveProbeSpy).toHaveBeenCalledWith(9999999, 0);
+  } finally {
+    aliveProbeSpy.mockRestore();
+  }
 
   const killSpy = vi.spyOn(process, "kill").mockImplementation(() => {
     throw Object.assign(new Error("ESRCH"), { code: "ESRCH" });
@@ -2495,10 +2504,18 @@ test("runTimeoutSignalCleanupCheck and binary runNoninteractivePermissionCheck e
   // Symlinked, missing, or malformed child.pid fail closed.
   expect((await runTimeoutCase({ pidContent: "symlink" })).check?.detail).toContain("descendant=missing");
   expect((await runTimeoutCase({ pidContent: undefined })).check?.detail).toContain("descendant=missing");
-  for (const badPid of ["0\n", "-5\n", "abc\n", "12x\n", "x12\n"]) {
-    const bad = await runTimeoutCase({ pidContent: badPid });
-    expect(bad.check?.status, badPid).toBe("fail");
-    expect(bad.check?.detail, badPid).toContain("descendant=invalid");
+  const badPidKillSpy = vi.spyOn(process, "kill").mockImplementation((pid, signal) => {
+    throw new Error(`unexpected process.kill(${String(pid)}, ${String(signal)})`);
+  });
+  try {
+    for (const badPid of ["0\n", "-5\n", "abc\n", "12x\n", "x12\n"]) {
+      const bad = await runTimeoutCase({ pidContent: badPid });
+      expect(bad.check?.status, badPid).toBe("fail");
+      expect(bad.check?.detail, badPid).toContain("descendant=invalid");
+    }
+    expect(badPidKillSpy).not.toHaveBeenCalled();
+  } finally {
+    badPidKillSpy.mockRestore();
   }
 
   // Wrong signal, non-null exit status, or missing ETIMEDOUT error fail even when other timeout fields match.
