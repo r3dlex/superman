@@ -69,6 +69,25 @@ describe("computeScope", () => {
     expect(scope.protectedPaths).toEqual(["superman.config.json"]);
   });
 
+  test("a config that protects no path still protects the effective config, the lock, the hook adapter and its wrapper", () => {
+    const scope = computeScope(
+      [
+        entry("M", "superman.config.json"),
+        entry("M", "superman.lock.json"),
+        entry("M", "lefthook.yml"),
+        entry("M", ".superman/hooks/pre-commit"),
+      ],
+      config(),
+      "main",
+    );
+    expect(scope.protectedPaths).toEqual([
+      "superman.config.json",
+      "superman.lock.json",
+      "lefthook.yml",
+      ".superman/hooks/pre-commit",
+    ]);
+  });
+
   test("a test-support path is not a source file", () => {
     const cfg = config({ tests: ["**/*.test.ts"], testSupport: ["test/**"] });
     const scope = computeScope([entry("M", "test/fixture.ts")], cfg, "main");

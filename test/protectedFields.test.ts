@@ -718,4 +718,23 @@ describe("protectedFieldChangesForRevisions", () => {
       ),
     ).toEqual([{ file: "data.json", pointer: "/~2", reason: "invalid JSON pointer" }]);
   });
+
+  test("a protected-field file that is a submodule at the candidate fails closed as a non-regular file mode", async () => {
+    const cwd = tmp();
+    const submoduleHost = fakeHost(
+      { "base:linked.json": { stdout: "{}" }, "head:linked.json": { stdout: "{}" } },
+      undefined,
+      { "base:linked.json": "100644", "head:linked.json": "160000" },
+    );
+    expect(
+      await protectedFieldChangesForRevisions(
+        cwd,
+        "base",
+        "head",
+        [],
+        [{ file: "linked.json", pointers: ["/k"] }],
+        submoduleHost,
+      ),
+    ).toEqual([{ file: "linked.json", pointer: "/", reason: "non-regular file mode" }]);
+  });
 });

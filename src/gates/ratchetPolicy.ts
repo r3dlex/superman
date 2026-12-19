@@ -1,14 +1,3 @@
-/**
- * Ratchet diff validator for G4 (`superman.ratchet.json`, spec §5.3).
- * Supports both the legacy scalar baseline shape (`mutationScore`, `jscpdPct`,
- * optional `qualityInputsHash`, `decision`) and the versioned per-profile shape
- * (`version`, `profiles: Record<string, ProfileRecord>`).
- *
- * Ticket PRs may only tighten existing comparable metrics (mutation up,
- * duplication down), refreshing measured counts, `inputsHash`, and compatible
- * run provenance atomically. Adding/deleting the file, profiles, metrics, or
- * changing scope/engine/semantics/dispositions requires a spec-kind PR.
- */
 import { canonicalJson } from "../canonicalJson.ts";
 import { asObject } from "../json.ts";
 import {
@@ -458,7 +447,6 @@ function validateSpecRatchetChange(afterText: string | undefined): RatchetValida
   return isM05VersionedDoc(afterSpec) ? validateSpecM05Doc(afterText) : { ok: true, errors: [] };
 }
 
-/** Validates a proposed `superman.ratchet.json` change under G4 and spec §5.3. */
 export function validateRatchetChange(options: RatchetValidationOptions): RatchetValidationResult {
   if (options.prKind === "spec") return validateSpecRatchetChange(options.afterText);
   if (options.prKind === "chore") {

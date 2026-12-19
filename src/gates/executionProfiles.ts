@@ -4,14 +4,6 @@ import { join } from "node:path";
 import { asObject, nonEmptyText } from "../json.ts";
 import { PLATFORM_SPECS } from "./ciAccounting.ts";
 
-/**
- * Protected execution profiles (`.superman/ci/execution-profiles.json`), read by the live
- * gate to stamp each CI receipt's `executionIdentity` with the reviewed profile identity.
- * `merge-ready` then validates the stamped receipts against the file at the base revision
- * (§8 execution identity). The file itself is operator evidence: André or an authorized
- * administrator supplies it, and it is never authored by a ticket PR.
- */
-
 type ExecutionProfileNativeInventory = {
   recordedAt: string;
   host: string;
@@ -20,7 +12,6 @@ type ExecutionProfileNativeInventory = {
 
 type ApprovedRunner = { id: number; name: string };
 
-/** The access boundary every reviewed profile and CI receipt declares (merge-ready refuses any other). */
 type AccessDeclaration = {
   tokenPermission: "read-only";
   persistedCredentials: false;
@@ -47,7 +38,6 @@ export type ExecutionProfile = {
   profileHash: string;
 };
 
-/** Canonical serialization: sorted keys, `profileHash` omitted. Shared with the file's hashes. */
 function sortValue(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(sortValue);
   if (value !== null && typeof value === "object") {
@@ -77,10 +67,6 @@ function parseApprovedRunners(raw: unknown): ApprovedRunner[] | undefined {
   return out;
 }
 
-/**
- * Parses one profile entry without verifying its `profileHash`. Exported so tests can observe
- * each validation independently; `parseExecutionProfiles` adds the hash binding on top.
- */
 export function parseExecutionProfile(entry: unknown): ExecutionProfile | undefined {
   const obj = asObject(entry);
   if (!obj) return undefined;
@@ -175,10 +161,6 @@ export function parseExecutionProfile(entry: unknown): ExecutionProfile | undefi
   };
 }
 
-/**
- * Returns the valid profiles of a version-1 file whose stored hash binds its declared content,
- * or `undefined` when the envelope is invalid.
- */
 export function parseExecutionProfiles(raw: unknown): ExecutionProfile[] | undefined {
   const doc = asObject(raw);
   if (doc?.version !== 1 || !Array.isArray(doc.profiles)) return undefined;
@@ -193,7 +175,6 @@ export function parseExecutionProfiles(raw: unknown): ExecutionProfile[] | undef
   return profiles;
 }
 
-/** Loads the protected profiles file from the checkout; an absent or invalid file yields `[]` (fail closed at merge). */
 export function loadExecutionProfiles(root: string): ExecutionProfile[] {
   try {
     const raw = JSON.parse(readFileSync(join(root, ".superman", "ci", "execution-profiles.json"), "utf8")) as unknown;
@@ -205,7 +186,6 @@ export function loadExecutionProfiles(root: string): ExecutionProfile[] {
 
 export type MatchedExecutionProfile = { profile: ExecutionProfile; runner: ApprovedRunner };
 
-/** The profile whose declared jobs include `job` and whose approved runners include `runnerName`, with that runner. */
 export function matchExecutionProfile(
   profiles: readonly ExecutionProfile[],
   job: string | undefined,
@@ -219,12 +199,6 @@ export function matchExecutionProfile(
   return undefined;
 }
 
-/**
- * Stamps the reviewed execution-profile identity onto a CI receipt's `executionIdentity`
- * (profile fields, the approved runner's declared `runnerId` and the profile's `runnerGroupId`)
- * when the observed `RUNNER_NAME`/`SUPERMAN_JOB` match a declared profile and the run is CI.
- * A local run, or an absent/unmatched profile, leaves the identity unstamped.
- */
 export function applyProfileIdentity(
   identity: Record<string, unknown>,
   profiles: readonly ExecutionProfile[],
@@ -249,8 +223,6 @@ export function applyProfileIdentity(
   identity.runsOn = profile.runsOn;
   identity.runnerId = runner.id;
   identity.runnerGroupId = profile.runnerGroupId;
-  // Stamp whichever environment identity the profile declares; a parsed profile carries
-  // exactly one kind, so the other fields stay absent from the receipt.
   if (profile.nativeInventory) identity.nativeInventory = profile.nativeInventory;
   if (profile.imageDigest) identity.imageDigest = profile.imageDigest;
   if (profile.imageProvenance) identity.imageProvenance = profile.imageProvenance;
