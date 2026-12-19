@@ -1,7 +1,3 @@
-/**
- * GC01 no-vacuous-green gate/rule status policy, GC02 per-leg G11 delegation,
- * and stage inventory/result completeness accounting (spec §5.4, §5.5).
- */
 import { nonEmptyText } from "../json.ts";
 
 export type PolicyStage = "pre-commit" | "pre-pr" | "ci" | "nightly";
@@ -75,7 +71,6 @@ function evaluateDeferredStatus(observation: GateObservation, stage: PolicyStage
   return { ok: true, status: "deferred", reason };
 }
 
-/** Evaluates a single gate outcome against GC01 declared status policy. */
 export function evaluateGateStatus(
   observation: GateObservation,
   declarations: readonly GateStatusDeclaration[],
@@ -128,7 +123,6 @@ export function evaluateGateStatus(
   return { ok: true, status: observation.status, reason: declaredReason, declaration: match };
 }
 
-/** Validates rule-level unarmed statuses against GC01 declarations. */
 export function validateRuleUnarmed(
   unarmedRules: readonly string[],
   declarations: readonly RuleUnarmedDeclaration[],
@@ -150,7 +144,6 @@ export function validateRuleUnarmed(
   return { ok: errors.length === 0, declared, errors };
 }
 
-/** Resolves GC02 per-leg G11 delegation for ci and nightly; local pre-pr never delegates. */
 export function resolveG11Delegation(
   declarations: readonly G11DelegationDeclaration[],
   context: { stage: "pre-pr" | "ci" | "nightly"; leg: string },
@@ -209,7 +202,6 @@ function validateStageGates(stage: PolicyStage, decl: StageDeclaration, errors: 
   }
 }
 
-/** Validates stage policy declarations and enforces identical pre-pr and ci inventories. */
 export function validateStagePolicy(stages: StageInventoryMap): { ok: boolean; errors: string[] } {
   const errors: string[] = [];
   for (const stage of ["pre-commit", "pre-pr", "ci", "nightly"] as const) {
@@ -230,7 +222,6 @@ export function validateStagePolicy(stages: StageInventoryMap): { ok: boolean; e
   return { ok: errors.length === 0, errors };
 }
 
-/** Enforces 1-to-1 gate accounting between expected stage gates and recorded outcomes. */
 export function assertCompleteAccounting(
   expected: readonly string[],
   recorded: readonly string[],

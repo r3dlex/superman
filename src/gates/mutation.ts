@@ -10,10 +10,8 @@ import { validateEngineDispositions } from "./mutationEngine.ts";
 import { type MutantLocation, mutantIdentity, sourceShape } from "./mutationScope.ts";
 import { type ChangedLineRange, mutantWithinSelection } from "./mutationSelection.ts";
 
-/** Mutation execution lanes with §5.4 hard deadlines and job caps. */
 export type MutationLaneKind = "normal" | "slow" | "broad";
 
-/** §5.4 hard deadlines and job caps per mutation lane (ms). */
 export const LANE_LIMITS: Record<
   MutationLaneKind,
   { targetMs?: number; aggregateDeadlineMs: number; jobCapMs: number }
@@ -29,18 +27,15 @@ const TOOL_MAX_BYTES = 16 * 1024 * 1024;
 const CRITICAL_CASE_DIR_PREFIX = ".superman/deno-bootstrap/critical/";
 const CRITICAL_VITEST_CONFIG = ".superman/deno-bootstrap/critical/vitest.config.mjs";
 
-/** Tracked mutation phases for budget accounting. */
 type MutationPhase =
   "startup" | "dryRun" | "baseRun" | "candidateRun" | "controls" | "replays" | "reporting" | "cleanup";
 
-/** Performance debt emitted when normal lane exceeds target but stays inside hard deadline. */
 type PerformanceDebt = {
   targetMs: number;
   actualMs: number;
   exceededByMs: number;
 };
 
-/** Budget check outcome. */
 type BudgetStatus =
   | {
       ok: true;
@@ -53,7 +48,6 @@ type BudgetStatus =
     }
   | { ok: false; kind: ResultKind; reason: string; elapsedMs: number; phases: Record<MutationPhase, number> };
 
-/** Mutable budget tracker enforcing §5.4 aggregate deadlines and job caps. */
 export type MutationBudgetTracker = {
   lane: MutationLaneKind;
   recordPhase: (phase: MutationPhase, durationMs: number) => void;
@@ -62,7 +56,6 @@ export type MutationBudgetTracker = {
   checkStatus: () => BudgetStatus;
 };
 
-/** Creates a budget tracker enforcing §5.4 aggregate deadlines and job caps across all phases. */
 export function createMutationBudgetTracker(
   lane: MutationLaneKind,
   now: () => number = () => Date.now(),
@@ -135,19 +128,15 @@ export function createMutationBudgetTracker(
   };
 }
 
-/** Evaluated H/B/M triple. */
 export type EvaluatedHbm = { headSha: string; baseSha: string; mergeSha?: string };
 
-/** Recorded prior failure preserved across slow-lane retries. */
 export type PriorFailureRecord = { attempt: number; gate: string; kind: ResultKind; reason: string };
 
-/** Valid slow-lane entry justifications. */
 export type SlowLaneJustification =
   | { kind: "resolved-scope-timing"; detail: string }
   | { kind: "normal-budget-exhausted"; detail: string }
   | { kind: "mutant-budget-exceeded"; mutants: number; budget: number };
 
-/** Validates justified slow-lane entry preserving H/B/M identity and prior failures. */
 export function evaluateSlowLaneEntry(request: {
   originatingHbm: EvaluatedHbm;
   currentHbm: EvaluatedHbm;
@@ -188,13 +177,10 @@ export function evaluateSlowLaneEntry(request: {
   };
 }
 
-/** One critical campaign group declaration. */
 type CampaignGroup = { id: string; case: string; name: string; platform: string };
 
-/** One named fail-open fault requiring an intended behavioral kill. */
 type NamedFault = { replaced: string; mutatorName: string; replacement: string; case: string };
 
-/** One resolved decision span in a campaign file. */
 export type CampaignSpan = {
   group: CampaignGroup;
   file: string;
@@ -246,7 +232,6 @@ function parseGroupSpans(groupRaw: Record<string, unknown>, root: string, group:
   });
 }
 
-/** Validates critical-campaign.json declarations. */
 export function validateCriticalCampaign(raw: unknown): CampaignSpan[] {
   if (raw === undefined) return [];
   const obj = asObject(raw);
@@ -270,7 +255,6 @@ export function validateCriticalCampaign(raw: unknown): CampaignSpan[] {
   return spans;
 }
 
-/** One reviewed mutation disposition bound to exact source assumptions. */
 export type ReviewedDisposition = {
   identity: string;
   file: string;
@@ -340,7 +324,6 @@ function parseSingleDisposition(
   };
 }
 
-/** Validates reviewed mutation dispositions and marks any with moved assumption bytes as reopened. */
 export function validateReviewedDispositions(
   raw: unknown,
   readCandidateBytes: (path: string) => string | undefined,
@@ -359,11 +342,9 @@ export function validateReviewedDispositions(
   return reviewed;
 }
 
-/** Raw Stryker mutant status union. */
 type StrykerStatus =
   "Killed" | "Survived" | "NoCoverage" | "Timeout" | "CompileError" | "RuntimeError" | "Ignored" | "Pending";
 
-/** Normalized mutant record preserving raw Stryker status and optional disposition/control metadata. */
 export type StrykerMutantRecord = {
   id: string;
   file: string;
@@ -384,7 +365,6 @@ export type StrykerMutantRecord = {
   replays?: { attempt: number; durationMs: number; status: string; statusReason?: string }[];
 };
 
-/** One validated Stryker mutation measurement. */
 export type MutationMeasurement = {
   files: string[];
   totalMutants: number;
@@ -396,7 +376,6 @@ export type MutationMeasurement = {
   restored: boolean;
 };
 
-/** Discovery/activation/attribution control flags required before NoCoverage is accepted. */
 type MutationControlChecks = {
   discoveryPassed: boolean;
   activationPassed: boolean;
@@ -586,7 +565,6 @@ function attachCampaignAndDisposition(
   };
 }
 
-/** Options for validating a Stryker JSON report. */
 export type ValidateReportOptions = {
   report: unknown;
   projectRoot: string;
@@ -869,7 +847,6 @@ function validateReportFiles(
   return finalizeMeasurement(options, allMutants, counts, excluded);
 }
 
-/** Validates a Stryker JSON report, test attribution, controls prerequisites, and campaign spans. */
 export function validateStrykerReport(
   options: ValidateReportOptions,
 ): { ok: true; measurement: MutationMeasurement } | { ok: false; kind: ResultKind; reason: string } {
@@ -924,7 +901,6 @@ async function replaySingleTimeoutMutant(
   return { confirmed: mutant.nontermination === "confirmed", attempts: replays.length };
 }
 
-/** Confirms Timeout mutants via at most 2 isolated replays inside the remaining lane budget. */
 export async function confirmTimeouts(options: {
   mutants: StrykerMutantRecord[];
   budget: MutationBudgetTracker;
@@ -959,7 +935,6 @@ export async function confirmTimeouts(options: {
   return { ok: true };
 }
 
-/** Identifies candidate survivors not already present in the approved base by mutant identity. */
 export function introducedSurvivors(
   base: { identity?: string; file?: string }[],
   candidate: { identity?: string; file?: string }[],
@@ -997,7 +972,6 @@ function findUnconfirmedTimeouts(mutants: readonly StrykerMutantRecord[]): Stryk
   return mutants.filter((m) => m.status === "Timeout" && m.nontermination !== "confirmed");
 }
 
-/** Options for evaluating same-scope mutation comparison and new-file all-killed checks. */
 export type MutationComparisonOptions = {
   base?: MutationMeasurement;
   candidate: MutationMeasurement;
@@ -1030,7 +1004,6 @@ function checkMutantResolution(options: MutationComparisonOptions): ReceiptResul
   };
 }
 
-/** Evaluates same-scope base vs candidate mutation results without enforcing a whole-repo floor on legacy files. */
 export function evaluateMutationComparison(options: MutationComparisonOptions): ReceiptResultInput {
   if (options.base && !sameFilePopulation(options.base.files, options.candidate.files)) {
     return {
@@ -1073,7 +1046,6 @@ export function evaluateMutationComparison(options: MutationComparisonOptions): 
   };
 }
 
-/** Declared critical test case executed fresh outside affected selection and caches. */
 export type CriticalCaseSpec = {
   id: string;
   module: string;
@@ -1094,7 +1066,6 @@ function numericCount(value: unknown): number {
   return typeof value === "number" ? value : 0;
 }
 
-/** Builds the fresh execution argv for a declared critical acceptance case. */
 export function criticalCaseArgv(root: string, entry: CriticalCaseSpec, outputFile?: string): string[] {
   if (entry.runner === "node-test") {
     return ["node", "--test", "--test-concurrency=1", entry.case];
@@ -1145,7 +1116,6 @@ function validateCriticalVitestReport(
   return undefined;
 }
 
-/** Executes all applicable ordinary critical cases fresh (--no-cache / isolated) regardless of empty selection. */
 export async function executeFreshCriticalCases(options: {
   root: string;
   cases: CriticalCaseSpec[];
@@ -1193,7 +1163,6 @@ export async function executeFreshCriticalCases(options: {
   return { ok: true, outcomes };
 }
 
-/** Returns true when bounded fault controls must rerun due to implementation, test, or runner-input changes. */
 export function shouldRerunFaultControls(
   changedPaths: string[],
   criticalCases: CriticalCaseSpec[],

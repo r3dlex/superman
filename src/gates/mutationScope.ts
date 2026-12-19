@@ -1,22 +1,17 @@
 import { createHash } from "node:crypto";
 import { asObject, nonEmptyText } from "../json.ts";
 
-/** A significant token of a TypeScript source: a word, a literal or a punctuator. */
 export type SourceToken = { text: string; kind: "word" | "literal" | "punct"; start: number; end: number };
 
-/** A unit a mutant's identity or enclosing selection binds to. */
 export type SourceUnit = { kind: "function" | "statement"; start: number; end: number };
 
-/** What a mutant's identity is computed from: source text, units, and line-start offsets. */
 export type SourceShape = { source: string; units: SourceUnit[] | undefined; lineStarts: number[] };
 
-/** One mutant location span (1-based line and column). */
 export type MutantLocation = {
   start: { line: number; column: number };
   end: { line: number; column: number };
 };
 
-/** One enclosing function unit selected for narrower mutation. */
 type EnclosingUnit = {
   file: string;
   kind: "function";
@@ -350,7 +345,6 @@ function matchArrowFunction(tokens: SourceToken[], index: number, brackets: Brac
   return { kind: "function", start: tokens[first].start, end: tokens[end].end };
 }
 
-/** Delimits functions and top-level statements, or returns undefined if syntax cannot be delimited. */
 export function sourceUnits(source: string): SourceUnit[] | undefined {
   const tokens = scanTokens(source);
   if (!tokens) return undefined;
@@ -369,7 +363,6 @@ export function sourceUnits(source: string): SourceUnit[] | undefined {
   return units;
 }
 
-/** Precomputes line-start offsets and delimited source units for a file. */
 export function sourceShape(source: string): SourceShape {
   let at = 0;
   const lineStarts = source.split("\n").map((line) => {
@@ -380,7 +373,6 @@ export function sourceShape(source: string): SourceShape {
   return { source, units: sourceUnits(source), lineStarts };
 }
 
-/** Computes a source-bound mutant identity tied to its outermost enclosing function, statement, or file. */
 export function mutantIdentity(
   mutant: { mutatorName: string; replacement: string; location: MutantLocation },
   shape: SourceShape,
@@ -403,7 +395,6 @@ export function mutantIdentity(
   };
 }
 
-/** Parses added candidate line numbers from a `git diff --unified=0` output. */
 export function parseAddedLinesFromUnifiedDiff(diff: string): Set<number> {
   const added = new Set<number>();
   let line = 0;
@@ -469,7 +460,6 @@ export function resolveEnclosingSelectors(
   return { selectors: entries.map((e) => e.selector), units: entries.map((e) => e.unit) };
 }
 
-/** Arguments for building an explicit Stryker CLI invocation. */
 export type StrykerArgOptions = {
   selectors: string[];
   concurrency?: number;
@@ -490,7 +480,6 @@ function isValidSelector(selector: string, allowRangeSelectors: boolean): boolea
   return !UNSUPPORTED_SELECTOR.test(selector);
 }
 
-/** Builds explicit Stryker arguments enforcing `--inPlace --force --mutate` and refusing unverified `--since`. */
 export function buildStrykerArgs(options: StrykerArgOptions): string[] {
   if (options.selectors.length === 0) throw new Error("G6: Stryker mutation scope cannot be empty");
   const allowRange = options.allowRangeSelectors === true;
@@ -531,7 +520,6 @@ export function buildStrykerArgs(options: StrykerArgOptions): string[] {
   return args;
 }
 
-/** Validates tracked `stryker.config.json`, forbidding incremental reuse and global break floors. */
 export function validateStrykerConfig(
   raw: unknown,
 ): { ok: true; excludedMutations: string[] } | { ok: false; reason: string } {
