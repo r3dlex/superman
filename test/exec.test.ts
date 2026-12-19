@@ -325,6 +325,30 @@ test("a stderr overflow is bounded and killed", async () => {
   expect(fake.childKills).toContain("SIGTERM");
 });
 
+test("an overflow whose child has already exited when it is killed still reports ENOBUFS", async () => {
+  const host: ExecHost = {
+    Command: class {
+      spawn() {
+        return {
+          pid: 325,
+          stdout: stream("x".repeat(64)),
+          stderr: stream(""),
+          status: Promise.resolve({ code: 0, signal: null }),
+          kill() {
+            throw new TypeError("the child has already exited");
+          },
+        };
+      }
+    } as unknown as ExecHost["Command"],
+    kill() {},
+    cwd: () => "/fake/cwd",
+  };
+  await expect(exec(["tool"], { maxBytes: 8 }, host)).resolves.toMatchObject({
+    status: 0,
+    error: { code: "ENOBUFS" },
+  });
+});
+
 test("execText reports a spawn failure", async () => {
   const host: ExecHost = {
     Command: class {

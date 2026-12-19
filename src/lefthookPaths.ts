@@ -1,9 +1,3 @@
-/**
- * The one list of Lefthook configuration paths. `init` refuses another hook
- * manager, the hook adapter refuses a discovered config, and the staged scope
- * protects every one; keeping the list in one module stops the three from
- * drifting apart.
- */
 const REVIEWED_LEFTHOOK = "lefthook.yml";
 
 export const LEFTHOOK_PATHS = [
@@ -42,8 +36,6 @@ export const LEFTHOOK_PATHS = [
 
 const OTHER_HOOK_MANAGERS = [".husky", ".pre-commit-config.yaml"] as const;
 
-/** Every Lefthook path except the reviewed wrapper this repository generates. */
 export const DISCOVERED_LEFTHOOK_PATHS = LEFTHOOK_PATHS.filter((path) => path !== REVIEWED_LEFTHOOK);
 
-/** A path whose presence means another hook manager owns the commit path. */
 export const HOOK_MANAGER_PATHS = [...OTHER_HOOK_MANAGERS, ...DISCOVERED_LEFTHOOK_PATHS];

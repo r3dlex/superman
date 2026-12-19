@@ -1,5 +1,3 @@
-// The reviewed lock is the pin source for doctor's tool checks. It is a
-// protected policy input; this reader names it in the one-line error shape.
 import { loadJsonFile } from "./load.ts";
 import type { SchemaError } from "./schema.ts";
 

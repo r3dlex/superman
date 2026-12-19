@@ -1,6 +1,3 @@
-// Loads the strict JSON config and validates it against the shipped
-// schema/config.v1.json. The schema is the one home of the accepted shape;
-// this module only names the file in the one-line error shape.
 import { posix } from "node:path";
 import { type MutationEngineConfigEntry, validateMutationEnginesConfig } from "./gates/mutationEngine.ts";
 import { loadJsonFile } from "./load.ts";
@@ -8,7 +5,6 @@ import type { SchemaError } from "./schema.ts";
 
 const BLANKET_MARKDOWN_IGNORE_RE = /^\/?(?:\*\*\/)*\*+\.(?:md|markdown)$/iu;
 
-/** Returns true when an `affected.ignore` pattern is a forbidden blanket Markdown ignore. */
 export function isBlanketMarkdownIgnore(rawPattern: string): boolean {
   const normalized = posix.normalize(rawPattern.replaceAll("\\", "/"));
   return BLANKET_MARKDOWN_IGNORE_RE.test(normalized);
@@ -130,21 +126,10 @@ export type SkillsConfig = {
   onDrift: "warn" | "fail";
 };
 
-/**
- * `gates.typecheck` as configured: one argv, or a list of argvs that together are the full typecheck (one per
- * compiler project). Only the config and the receipt hold this shape: whoever reads one converts it with
- * {@link typecheckArgvs}, and everything that runs the typecheck takes {@link TypecheckCommands}.
- */
 export type ConfiguredTypecheck = string[] | string[][];
 
-/** The full typecheck as the commands that run it, one argv each; the schema makes the list non-empty. */
 export type TypecheckCommands = readonly [readonly string[], ...(readonly string[])[]];
 
-/**
- * The validated shape the gate reads. The shipped schema owns the accepted
- * JSON; this type names only the fields this slice consumes, so the schema
- * and the consumers cannot drift into two hand-written contracts.
- */
 export type SupermanConfig = {
   forge: { kind: "github"; repo: string; baseBranch: string; requiredChecks: unknown[] };
   identity: { approvers: string[]; agent: AgentIdentity };
@@ -177,7 +162,6 @@ export type SupermanConfig = {
   skills?: SkillsConfig;
 };
 
-/** The configured typecheck as its commands: a single argv is a list of one. */
 export function typecheckArgvs(typecheck: ConfiguredTypecheck): TypecheckCommands {
   const [first, ...rest] = Array.isArray(typecheck[0]) ? (typecheck as string[][]) : [typecheck as string[]];
   return [[...first], ...rest.map((argv) => [...argv])];

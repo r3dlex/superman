@@ -1,7 +1,3 @@
-// One normalizer for the configured push remote: the forms Git accepts for
-// github.com, reduced to `owner/repo`. `doctor` and `pr open` must agree on the
-// comparison, so the rule lives here once.
-
 export function normalizeRemote(url: string): string {
   return url
     .trim()
