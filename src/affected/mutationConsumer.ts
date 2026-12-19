@@ -1,10 +1,3 @@
-/**
- * G6 mutation consumer on top of the shared change model (Ticket 12 AC 13,
- * spec §5.4, §5.7). Retains risk-affected product and owned operational
- * enforcement inputs, handles non-source invalidations, requires explicit
- * proof for function narrowing, preserves equivalent base/candidate vs new
- * populations, and keeps mutation execution fresh (`cacheReuseAllowed: false`).
- */
 import { resolveEnclosingSelectors } from "../gates/mutationScope.ts";
 import { matchesAny } from "../glob.ts";
 import { compareText, normalizeRepoPath } from "./forceFull.ts";
@@ -30,7 +23,6 @@ export type MutationConsumerOptions = {
   addedLinesByFile?: Record<string, number[]>;
   sourceByFile?: Record<string, string>;
   functionNarrowingProof?: { proved: boolean; reason?: string };
-  /** Why the caller already measures the whole scope (G6's ratchet tightening); it broadens like a force-full trigger. */
   broadenedBy?: "ratchet-tightening";
 };
 
@@ -295,7 +287,6 @@ function resolveSelectors(
   return { selectors, enclosingUnits, applied, reason };
 }
 
-/** Projects the shared `AffectedReceiptBlock` into G6's fresh mutation scope without recomputing git diffs. */
 export function selectMutationFromChangeModel(
   model: Pick<AffectedReceiptBlock, "changedFiles" | "forceFull">,
   options: MutationConsumerOptions,

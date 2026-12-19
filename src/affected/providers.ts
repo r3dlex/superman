@@ -1,8 +1,3 @@
-/**
- * Built-in affected providers: the configured `glob` fallback provider and the
- * verified compiler-project provider (`projects`), plus provider resolution.
- * Real ecosystem adapters follow in tickets 14–20 using the same `AffectedProvider` interface.
- */
 import {
   type AffectedGlobRule,
   type AffectedTargetKind,
@@ -394,7 +389,6 @@ function autoProviderRank(id: string): number {
   return AUTO_PROVIDER_RANK[id] ?? 3;
 }
 
-/** Resolves active providers in deterministic order from config plus any registered adapters. */
 export function resolveProviders(
   config: SupermanConfig,
   extraProviders: readonly AffectedProvider[] = [],

@@ -1,12 +1,3 @@
-/**
- * Conservative Elixir `mix.exs` lexical normalizer and manifest parser
- * (Ticket 16). Masks comments, heredocs, strings, charlists, and `?` char
- * literals before scanning keywords so documentation/description strings can
- * never hijack `app:`, `apps_path:`, `test_paths:`, `elixirc_paths:`, `deps:`,
- * `in_umbrella:`, or `path:` extraction, and fails closed on dynamic forms,
- * sigils, nested interpolation literals, duplicate keys, atom-tuple keywords,
- * and non-trivial string escapes.
- */
 import { compareText } from "./forceFull.ts";
 
 const INTERP_UNSAFE_CHARS = new Set(['"', "'", "#", "?", "~"]);
@@ -15,7 +6,6 @@ function isValidAfterValue(after: string): boolean {
   return /^(?:\s*(?:,|\}|\]|\)|;|\bend\b|$)|[ \t]*\r?\n\s*(?:defp?\b|@))/u.test(after);
 }
 
-/** Validates one relative path segment against empty/traversal segments, leading flags, and ExUnit `:line` filters. */
 export function isSafeElixirPathSegment(segment: string): boolean {
   return (
     segment.length > 0 && segment !== "." && segment !== ".." && !segment.startsWith("-") && !segment.includes(":")
@@ -164,7 +154,6 @@ function stepQuotedChar(state: LexState, source: string, index: number, ch: stri
   stepNonStringQuotedChar(state, source, index, ch);
 }
 
-/** Lexes Elixir source using exact UTF-16 code-unit offsets, stripping comments and masking literals. */
 export function lexElixir(source: string): { ok: true; lexed: LexedElixir } | { ok: false; reason: string } {
   const state: LexState = {
     mode: "code",
@@ -220,7 +209,6 @@ function checkSingleKeywordKey(
   return { ok: true, present: matches.length === 1 };
 }
 
-/** Extracts a unique static `app: :atom` declaration from lexed `mix.exs`, failing closed on duplicates. */
 export function parseAppAtom(
   lexed: LexedElixir,
   label: string,
@@ -465,7 +453,6 @@ function parseDepsBlock(
   return { ok: true, pathDeps: [...pathDeps].sort(compareText) };
 }
 
-/** Parses optional `apps_path:` from lexed root `mix.exs`, rejecting atom-tuple, duplicate, or dynamic forms. */
 export function parseRootAppsPath(lexed: LexedElixir): { ok: true; appsPath?: string } | { ok: false; reason: string } {
   const keyCheck = checkSingleKeywordKey(lexed.masked, "apps_path", "root mix.exs");
   if (!keyCheck.ok) return keyCheck;
@@ -481,7 +468,6 @@ export function parseRootAppsPath(lexed: LexedElixir): { ok: true; appsPath?: st
   return { ok: true, appsPath: dir };
 }
 
-/** Parses and conservatively validates one app's `mix.exs` manifest. */
 export function parseAppMixExs(
   source: string,
   dir: string,

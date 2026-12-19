@@ -1,8 +1,3 @@
-/**
- * Read-only `superman affected [--base <ref>] [--staged] [--json]` CLI command
- * (spec §5.2, §5.7). Emits the exact same `AffectedReceiptBlock` written to
- * gate receipts.
- */
 import { typecheckArgvs } from "../config.ts";
 import type { ExecHost } from "../exec.ts";
 import { line } from "../line.ts";
@@ -90,7 +85,6 @@ function formatHumanSummary(model: AffectedReceiptBlock): string {
   return `${lines.join("\n")}\n`;
 }
 
-/** Executes read-only `superman affected [--base <ref>] [--staged] [--json]`. */
 export async function runAffectedCommand(
   args: readonly string[],
   options: AffectedCommandOptions,
