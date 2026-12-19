@@ -159,6 +159,12 @@ test("handles leading-space fences as indentation and four-space fences as ordin
   );
   expect(validatePrBody(hiddenByIndentedFence)).toEqual({ ok: false, missing: ["Rule conflict"] });
 
+  const hiddenByThreeSpaceFence = validBody.replace(
+    "## Rule conflict\n\nNone.",
+    ["   ```md", "   ## Rule conflict", "", "   None.", "   ```"].join("\n"),
+  );
+  expect(validatePrBody(hiddenByThreeSpaceFence)).toEqual({ ok: false, missing: ["Rule conflict"] });
+
   const fourSpaceIndent = validBody.replace("Tests pass.", ["    ```", "    code", "Tests pass."].join("\n"));
   expect(validatePrBody(fourSpaceIndent)).toEqual({ ok: true });
 
@@ -167,6 +173,41 @@ test("handles leading-space fences as indentation and four-space fences as ordin
     ["```md", "  ## Rule conflict", "", "  None.", "  ```"].join("\n"),
   );
   expect(validatePrBody(indentedCloser)).toEqual({ ok: false, missing: ["Rule conflict"] });
+});
+
+test("parses heading boundaries, trailing whitespace, and tab-separated closing hashes", () => {
+  expect(validatePrBody(validBody.replace("## Summary", "## Summary\t"))).toEqual({ ok: true });
+  expect(validatePrBody(validBody.replace("## Summary", "## Summary\t###"))).toEqual({ ok: true });
+  expect(validatePrBody(validBody.replace("## Summary", "## Summary ###"))).toEqual({ ok: true });
+  expect(validatePrBody(validBody.replace("## Summary", "## Summary ###\t"))).toEqual({ ok: true });
+
+  const levelOneBoundary = validBody.replace("Tests pass.", ["# Top", "", "Tests pass."].join("\n"));
+  expect(validatePrBody(levelOneBoundary)).toEqual({ ok: false, missing: ["Evidence"] });
+
+  const levelZeroLikeLine = validBody.replace("Tests pass.", [" \tNote", "", "Tests pass."].join("\n"));
+  expect(validatePrBody(levelZeroLikeLine)).toEqual({ ok: true });
+
+  const subheadingOnlySummary = validBody.replace("Changes the thing.", ["### Child", "", "Child text."].join("\n"));
+  expect(validatePrBody(subheadingOnlySummary)).toEqual({ ok: true });
+});
+
+test("closes fences only on actual closing lines and preserves fenced-only content", () => {
+  const fenceWithPlainLine = validBody.replace(
+    "## Rule conflict\n\nNone.",
+    ["```md", "code", "## Rule conflict", "", "None.", "```"].join("\n"),
+  );
+  expect(validatePrBody(fenceWithPlainLine)).toEqual({ ok: false, missing: ["Rule conflict"] });
+
+  const trailingTabClose = validBody.replace(
+    "## Rule conflict\n\nNone.",
+    ["~~~~", "## Rule conflict", "", "None.", "~~~~\t", "", "## Rule conflict", "", "None."].join("\n"),
+  );
+  expect(validatePrBody(trailingTabClose)).toEqual({ ok: true });
+
+  const fencedOnlyEvidence = validBody
+    .replace("Tests pass.", ["```", "```"].join("\n"))
+    .replace("## Rule conflict\n\nNone.", "## Rule conflict\nNone.");
+  expect(validatePrBody(fencedOnlyEvidence)).toEqual({ ok: true });
 });
 
 test("reports missing and empty required sections", () => {
@@ -203,6 +244,15 @@ test("handles HTML comments line-wise without stripping delimiters inside fences
     .replace("Tests pass.", ["```html", "<!--", "```", "Tests pass."].join("\n"))
     .replace("None.", ["```html", "-->", "```", "None."].join("\n"));
   expect(validatePrBody(fencedCommentLike)).toEqual({ ok: true });
+
+  const commentedFence = validBody.replace(
+    "## Rule conflict\n\nNone.",
+    ["<!--", "```", "-->", "## Rule conflict", "", "None."].join("\n"),
+  );
+  expect(validatePrBody(commentedFence)).toEqual({ ok: true });
+
+  const multilineCommentClosedHeading = validBody.replace("## Summary", ["<!--", "-->## Summary"].join("\n"));
+  expect(validatePrBody(multilineCommentClosedHeading)).toEqual({ ok: true });
 });
 
 test("does not strip hashes that are not preceded by whitespace", () => {
@@ -262,4 +312,10 @@ test("prBodyFromEvent reads only pull_request event bodies and fails closed for 
   expect(() => prBodyFromEvent({ GITHUB_EVENT_NAME: "pull_request", GITHUB_EVENT_PATH: "" })).toThrow(
     "GITHUB_EVENT_PATH is missing",
   );
+  expect(() =>
+    prBodyFromEvent({
+      GITHUB_EVENT_NAME: "pull_request",
+      GITHUB_EVENT_PATH: join(tmpdir(), `superman-missing-event-${process.pid}-${Date.now()}.json`),
+    }),
+  ).toThrow();
 });

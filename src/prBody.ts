@@ -12,8 +12,7 @@ const PR_BODY_REQUIRED_SECTIONS = [
 type PrBodySection = (typeof PR_BODY_REQUIRED_SECTIONS)[number];
 export type PrBodyValidation = { ok: true } | { ok: false; missing: PrBodySection[] };
 
-type BodyLine = { index: number; line: string };
-type Heading = BodyLine & { level: number; title: string };
+type Heading = { index: number; level: number; title: string; line: string };
 type Fence = { char: string; length: number; rest: string };
 
 function isBlank(text: string): boolean {
@@ -23,26 +22,25 @@ function isBlank(text: string): boolean {
   return true;
 }
 
-function headingOf(line: string): { level: number; title: string } | undefined {
-  let index = 0;
-  while (line[index] === " ") index += 1;
-  if (index > 3) return undefined;
-  const start = index;
-  while (line[index] === "#") index += 1;
-  const level = index - start;
-  if (level < 1 || level > 6) return undefined;
-  if (line[index] !== " " && line[index] !== "\t") return undefined;
-  while (line[index] === " " || line[index] === "\t") index += 1;
+function headingOf(line: string, index: number): Heading[] {
+  let cursor = 0;
+  while (line[cursor] === " ") cursor += 1;
+  if (cursor > 3) return [];
+  const hashStart = cursor;
+  while (line[cursor] === "#") cursor += 1;
+  const level = cursor - hashStart;
+  if (level === 0) return [];
+  if (line[cursor] !== " " && line[cursor] !== "\t") return [];
+  while (line[cursor] === " " || line[cursor] === "\t") cursor += 1;
   let end = line.length;
-  while (end > index && (line[end - 1] === " " || line[end - 1] === "\t")) end -= 1;
-  let hashStart = end;
-  while (hashStart > index && line[hashStart - 1] === "#") hashStart -= 1;
-  if (hashStart < end && hashStart > index && (line[hashStart - 1] === " " || line[hashStart - 1] === "\t")) {
-    end = hashStart;
-    while (end > index && (line[end - 1] === " " || line[end - 1] === "\t")) end -= 1;
+  while (line[end - 1] === " " || line[end - 1] === "\t") end -= 1;
+  let closingHashes = end;
+  while (line[closingHashes - 1] === "#") closingHashes -= 1;
+  if (line[closingHashes - 1] === " " || line[closingHashes - 1] === "\t") {
+    end = closingHashes;
+    while (line[end - 1] === " " || line[end - 1] === "\t") end -= 1;
   }
-  const title = line.slice(index, end);
-  return { level, title };
+  return [{ index, level, title: line.slice(cursor, end), line }];
 }
 
 function fenceOf(line: string): Fence | undefined {
@@ -66,24 +64,22 @@ function closingFence(line: string, fence: Fence): boolean {
 function stripComments(line: string, inComment: boolean): { text: string; inComment: boolean } {
   let text = "";
   let index = 0;
-  while (index < line.length) {
-    if (inComment) {
-      const end = line.indexOf("-->", index);
-      if (end === -1) return { text, inComment: true };
-      index = end + 3;
-      inComment = false;
-    } else {
-      const start = line.indexOf("<!--", index);
-      if (start === -1) {
-        text += line.slice(index);
-        break;
-      }
-      text += line.slice(index, start);
-      index = start + 4;
-      inComment = true;
-    }
+  if (inComment) {
+    const end = line.indexOf("-->", index);
+    if (end === -1) return { text, inComment: true };
+    index = end + 3;
   }
-  return { text, inComment };
+  for (;;) {
+    const start = line.indexOf("<!--", index);
+    if (start === -1) {
+      text += line.slice(index);
+      return { text, inComment: false };
+    }
+    text += line.slice(index, start);
+    const end = line.indexOf("-->", start);
+    if (end === -1) return { text, inComment: true };
+    index = end + 3;
+  }
 }
 
 function parseBody(body: string): { lines: string[]; headings: Heading[] } {
@@ -111,8 +107,7 @@ function parseBody(body: string): { lines: string[]; headings: Heading[] } {
       const stripped = stripComments(raw, inComment);
       inComment = stripped.inComment;
       lines.push(stripped.text);
-      const heading = headingOf(stripped.text);
-      if (heading !== undefined) headings.push({ index, ...heading, line: stripped.text });
+      headings.push(...headingOf(stripped.text, index));
     });
   return { lines, headings };
 }

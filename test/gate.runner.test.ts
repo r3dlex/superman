@@ -549,6 +549,7 @@ describe("runStageGate — scoped G4, G8, G9 and GC03 unimplemented", () => {
       );
       const missing = await runStageGate({ cwd, stage: "ci", gate: "G8", host: nodeHost(), now: FIXED_NOW, env });
       expect(missing.code).toBe(1);
+      expect(missing.stdout).toBe("");
       expect(missing.stderr).toContain(
         "G8: PR body is missing required sections: Agent's choices for review, Evidence, Merge Danger, Rule conflict",
       );
@@ -599,6 +600,7 @@ describe("runStageGate — scoped G4, G8, G9 and GC03 unimplemented", () => {
       );
       const absent = await runStageGate({ cwd, stage: "ci", gate: "G8", host: nodeHost(), now: FIXED_NOW, env });
       expect(absent.code).toBe(1);
+      expect(absent.stdout).toBe("");
       expect(absent.stderr).toContain(
         "G8: PR body is missing required sections: Summary, Agent's choices for review, Evidence, Merge Danger, Rule conflict",
       );
