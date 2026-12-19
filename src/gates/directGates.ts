@@ -1,10 +1,3 @@
-/**
- * Direct quality gates for `superman gate pre-pr|ci|nightly` (spec §5.4, §5.10):
- * G1 Archgate (plus SUP-007 `.trivyignore` refusal), G2 Typecheck + supplemental
- * `deno check` + Tests, G3 Knip, G7 Skills verify, G10 Biome (explicit errors +
- * cohort-separated 15/50/4 advisories), G11 Trivy (local required + GC02 per-leg
- * delegation), and G12 Wiki (GC01 declared unarmed/n/a until ticket 28).
- */
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -52,7 +45,6 @@ export type DirectGateContext = {
   ruleDeclarations?: readonly RuleUnarmedDeclaration[];
   sourceFiles?: readonly string[];
   testFiles?: readonly string[];
-  /** G2's typecheck commands, as the stage resolved them from the config or planned them; none refuses G2. */
   typecheckCommands?: TypecheckCommands;
   typecheckUnits?: readonly G2TargetUnit[];
   testArgv?: readonly string[];
@@ -255,7 +247,6 @@ function evaluateArchgateReport(check: ExecResult, ctx: DirectGateContext, toolV
   return { gate: "G1", status: "pass", toolVersion, evidence: { unarmed: verdict.declared } };
 }
 
-/** G1: Strict Archgate check + SUP-007 `.trivyignore` refusal over `scanRoot`. */
 export async function runG1Archgate(ctx: DirectGateContext): Promise<ReceiptResultInput> {
   const forbidden = findTrivyIgnoreFiles(ctx.scanRoot);
   if (forbidden.length) {
@@ -451,7 +442,6 @@ function parseBiomeDiagnostics(rawDiagnostics: unknown[]): Record<string, unknow
   return diags;
 }
 
-/** G10: Biome correctness check with explicit error policy and cohort-separated 15/50/4 advisories. */
 export async function runG10Biome(ctx: DirectGateContext): Promise<ReceiptResultInput> {
   const cfgErr = readBiomeConfig(ctx.scanRoot);
   if (cfgErr) return cfgErr;
@@ -596,7 +586,6 @@ function evaluateTrivyReport(
   return { gate: "G11", status: "pass", toolVersion, metrics: { findings: 0, bySeverity } };
 }
 
-/** G11: Trivy vulnerability/secret/misconfig scan over `scanRoot` with GC02 per-leg delegation. */
 export async function runG11Trivy(ctx: DirectGateContext): Promise<ReceiptResultInput> {
   if (!existsSync(join(ctx.scanRoot, "pnpm-lock.yaml"))) {
     return failResult("G11", "policy-refusal", "G11: dependency scan requires pnpm-lock.yaml");
@@ -655,9 +644,7 @@ function resolveDenoPin(ctx: DirectGateContext): string | undefined {
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
-  } catch {
-    // Malformed tool-assets.json leaves parsed undefined.
-  }
+  } catch {}
   const deno = asObject(asObject(parsed)?.deno);
   return nonEmptyText(deno?.version);
 }
@@ -699,13 +686,6 @@ async function runDenoTypecheck(ctx: DirectGateContext): Promise<ReceiptResultIn
   return undefined;
 }
 
-/**
- * G2's typecheck: every command runs in turn. The commands are the stage's to resolve; G2 applies no default, so
- * a context or planned scope without one refuses. The first failing command decides the kind: missing-tool when
- * its tool is missing, failed-command otherwise. A lone command's reason reads as it always has: `G2: missing
- * typecheck tool <tool>`, or `G2: typecheck failed` and its output. A list's reason is `G2: typecheck failed`
- * and every failing command's report, in order (see {@link listOutcome}).
- */
 async function runPrimaryTypecheck(
   ctx: DirectGateContext,
   targetResults: ReceiptResultInput[],
@@ -947,7 +927,6 @@ function withG2TargetResults(
   return { ...result, evidence: { ...asObject(result.evidence), targetResults } };
 }
 
-/** G2: Exact-pinned `tsrs --noEmit`, supplemental `deno check`, and Vitest suite (never pass on zero tests). */
 export async function runG2TypecheckAndTests(ctx: DirectGateContext): Promise<ReceiptResultInput> {
   const targetResults: ReceiptResultInput[] = [];
   const tcFail = await runPrimaryTypecheck(ctx, targetResults);
@@ -1077,7 +1056,6 @@ function validateKnipConfig(ctx: DirectGateContext): ReceiptResultInput | undefi
   return undefined;
 }
 
-/** G3: Knip dependency/export model verification with fail-closed JSON report parsing. */
 export async function runG3Knip(ctx: DirectGateContext): Promise<ReceiptResultInput> {
   const cfgFailure = validateKnipConfig(ctx);
   if (cfgFailure) return cfgFailure;
@@ -1124,7 +1102,6 @@ export async function runG3Knip(ctx: DirectGateContext): Promise<ReceiptResultIn
   return { gate: "G3", status: "pass", toolVersion };
 }
 
-/** G7: Pinned skills verification (active lock/catalog) or GC01-declared `n/a`. */
 export async function runG7Skills(ctx: DirectGateContext): Promise<ReceiptResultInput> {
   const active = existsSync(join(ctx.scanRoot, "superman.lock.json"));
   if (!active) {
@@ -1143,7 +1120,6 @@ export async function runG7Skills(ctx: DirectGateContext): Promise<ReceiptResult
     : failResult("G7", "policy-refusal", res.stderr.trim() || "G7: skills verify --ci failed");
 }
 
-/** G12: Governed wiki/vault status (declared `unarmed` until ticket 28 activates it; undeclared fails). */
 export function runG12Wiki(ctx: DirectGateContext): ReceiptResultInput {
   const verdict = evaluateGateStatus(
     { gate: "G12", status: "unarmed", reason: "wiki not activated until ticket 28" },

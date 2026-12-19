@@ -1,10 +1,3 @@
-/**
- * Protected quality inventory and policy declaration validator (ticket 05,
- * carried from ticket 02). Validates `.superman/ci/bootstrap.json`,
- * `.superman/ci/critical-campaign.json`, `.superman/ci/mutation-dispositions.json`,
- * `.superman/ci/coverage.json`, and `biome.json`, failing closed on missing,
- * empty, stale, weakened, or malformed declarations.
- */
 import { createHash } from "node:crypto";
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { join, posix, sep } from "node:path";
@@ -59,9 +52,7 @@ function defaultReader(root: string): Reader {
       if (!lstatSync(target).isFile()) return undefined;
       const resolved = realpathSync(target);
       if (resolved.startsWith(`${canonicalRoot}${sep}`)) return readFileSync(resolved);
-    } catch {
-      // Missing root, missing file, or unreadable path fails closed as undefined.
-    }
+    } catch {}
     return undefined;
   };
 }

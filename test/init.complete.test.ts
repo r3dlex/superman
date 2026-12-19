@@ -460,6 +460,23 @@ test("init spawns only its read-only Git queries and the one repo-local hooksPat
   ]);
 });
 
+test("init --force spawns the same read-only Git queries and one repo-local hooksPath write as init without it", async () => {
+  const cwd = fixture();
+  const calls: string[] = [];
+  expect((await init(cwd, ["--force"], calls)).code).toBe(0);
+  expect(calls).toEqual([
+    "git rev-parse --show-toplevel",
+    "git rev-parse --git-path hooks",
+    "git config --global --get core.hooksPath",
+    "git config --local --get core.hooksPath",
+    "git config --worktree --get core.hooksPath",
+    "git config --local --get core.hooksPath",
+    "git config --worktree --get core.hooksPath",
+    "git rev-parse --path-format=absolute --git-dir --git-common-dir",
+    "git config --local core.hooksPath .superman/hooks",
+  ]);
+});
+
 test("a linked worktree leaves the shared core.hooksPath unchanged and says hooks are off", async () => {
   const cwd = fixture();
   const worktree = join(cwd, "..", `superman-wt-${Date.now()}`);

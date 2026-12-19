@@ -77,16 +77,12 @@ type Generated = {
   file: string;
   text: string;
   mode?: number;
-  /** A polyglot config's gate argv belongs to the user; init never owns it. */
   userOwnedGates?: boolean;
-  /** The hook compares this file's bytes, so init does too, not its JSON meaning. */
   exact?: boolean;
 };
 
-/** The reviewed wrapper's one static job and no file/argument placeholders. */
 const HOOKS_PATH = ".superman/hooks";
 
-/** The flags that take one non-empty path or name. */
 const VALUE_FLAGS = new Map<string, "whyAdrs" | "glossary" | "ciProfile" | "approver" | "appSlug">([
   ["--why-adrs", "whyAdrs"],
   ["--glossary", "glossary"],
@@ -280,11 +276,6 @@ function generatedFiles(
 
 type Inputs = { ciProfile: string; approver: string; appSlug: string };
 
-/**
- * The adopting repository's own inputs, one refusal at a time. The
- * repository comes from the CI profile, which also yields the required
- * checks; nothing falls back to a built-in identity.
- */
 function requiredInputs({
   ciProfile,
   approver,
@@ -363,11 +354,6 @@ function profileErrors(path: string, existingCargoMutantsPin?: string): { errors
     : { errors: [], profile: value as CiProfile };
 }
 
-/**
- * `--git-path hooks` is the directory Git runs hooks from: the shared common
- * dir in a linked worktree, or `core.hooksPath` when set. Superman's own
- * hooksPath is not a conflict; any other pre-commit there is.
- */
 async function conflictingHookManager(root: string, target: GitOptions): Promise<string | undefined> {
   for (const manager of HOOK_MANAGER_PATHS) if (existsSync(join(root, manager))) return manager;
   const hooks = await gitPath(root, "hooks", target);
@@ -425,7 +411,6 @@ function symlinkConflict(root: string, files: readonly string[]): string | undef
   return undefined;
 }
 
-/** One line per existing generated file that differs, followed by unified diffs. */
 function conflictReport(root: string, files: Generated[]): string | undefined {
   const conflicts: string[] = [];
   const diffs: string[] = [];
@@ -438,7 +423,6 @@ function conflictReport(root: string, files: Generated[]): string | undefined {
   return conflicts.length ? `${conflicts.join("")}${diffs.join("")}` : undefined;
 }
 
-/** Write each file whose bytes change; the hook asset is made executable. */
 function writeFiles(root: string, files: Generated[], force: boolean): string | undefined {
   for (const generated of files) {
     const path = join(root, generated.file);
@@ -457,11 +441,6 @@ function writeFiles(root: string, files: Generated[], force: boolean): string | 
   return undefined;
 }
 
-/**
- * Write the reviewed files, then set only the safe repo-local hooksPath.
- * `--force` rewrites generated files; it is never translated into a native
- * Lefthook install, reset, stage or stash.
- */
 export async function init(cwd: string, args: readonly string[], options: InitOptions = {}): Promise<InitResult> {
   const env = options.env ?? process.env;
   const gitTarget: GitOptions = { host: options.host, env };
@@ -482,8 +461,6 @@ export async function init(cwd: string, args: readonly string[], options: InitOp
   const earlyLink = symlinkConflict(root, [".npmrc", "AGENTS.md"]);
   if (earlyLink) return { code: 1, stdout: "", stderr: earlyLink };
 
-  // Validate the repository's actual `.npmrc` against provisioning rules when
-  // present (unless `--force` will replace it with the reviewed template).
   const existingNpmrc = read(join(root, ".npmrc"));
   const checkExistingNpmrc = existingNpmrc !== undefined && !flags.force;
   const provisioning = provisioningErrors(
@@ -554,7 +531,6 @@ export async function init(cwd: string, args: readonly string[], options: InitOp
   const unwritable = writeFiles(root, files, flags.force);
   if (unwritable) return { code: 2, stdout: "", stderr: unwritable };
 
-  // Files written with the hook left off is not "ok": the commit path is not the reviewed one.
   const hooksOff = await enableHooks(root, gitTarget);
   if (hooksOff) return { code: 1, stdout: "", stderr: hooksOff };
   return { code: 0, stdout: "init: ok\n", stderr: "" };

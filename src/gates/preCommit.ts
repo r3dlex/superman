@@ -1,13 +1,3 @@
-/**
- * `superman gate pre-commit`: fast, partial feedback on the staged index.
- *
- * The stage reads the staged path list once and runs every check against
- * that scope. It is not an index-only execution sandbox: `archgate --staged`
- * and the configured lint/test commands read the checkout the caller has,
- * and the receipt says the feedback is partial. The stage never stages,
- * unstages, stashes, restores or rewrites the index; the process tests assert
- * that the index, worktree and stash are unchanged afterwards.
- */
 import { copyFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -161,7 +151,6 @@ function testToolOptions(options: PreCommitOptions): PreCommitOptions {
   return { ...options, env };
 }
 
-/** Run every test argv in turn; the first failure, or else the last pass, is the outcome. */
 async function testRun(
   root: string,
   commands: string[][],
@@ -198,22 +187,12 @@ function fromTool(gate: string, toolRun: ToolRun): Check {
   };
 }
 
-/**
- * G2's typecheck from one run per configured command, in order. The first failing run decides the check: a tool
- * error (exit 2) when that run errored, a failure (exit 1) otherwise; with none, it passes. A lone command's check
- * reads as any tool's. A list's output is every failing run's report in order (see {@link listOutcome}), whichever
- * run decides, so a run that errors hides no later type error.
- */
 function typecheckCheck(runs: readonly [ToolRun, ...ToolRun[]]): Check {
   const { decisive, report } = listOutcome(runs);
   const check = fromTool("G2 typecheck", decisive);
   return runs.length > 1 ? { ...check, output: report } : check;
 }
 
-/**
- * The tests read the checkout, not an index-only sandbox, so G9 names the
- * working tree it checked and keeps the failure's own reason.
- */
 function workingTreeG9(check: Check): Check {
   return check.status === "pass"
     ? { ...check, reason: "selected tests are green on the working tree, not an index-only sandbox" }
@@ -285,11 +264,6 @@ type RefusalDetail = {
   stderr: string;
 };
 
-/**
- * The fail-closed receipt for a refusal that stops before any tool runs. The
- * gate keeps its own 1 for a policy refusal and 2 for a receipt/tool error;
- * the caller only supplies the reason and the one-line stderr.
- */
 async function refuseBeforeTools(identity: RunIdentity, detail: RefusalDetail): Promise<GateOutcome> {
   const checks: Check[] = [
     { gate: "G4", status: "fail", reason: detail.reason, durationMs: 0 },
@@ -414,10 +388,6 @@ type StagedPolicyPreflight =
   | { mode: "fail"; detail: RefusalDetail }
   | { mode: "error"; stderr: string };
 
-/**
- * Builds a temporary commit of the staged index outside the repository (with
- * HEAD + any MERGE_HEAD parents) and runs G8 + G4 against `origin/<baseBranch>`.
- */
 async function stagedSnapshotPreflight(
   root: string,
   config: SupermanConfig,
@@ -533,12 +503,6 @@ async function stagedSnapshotPreflight(
   }
 }
 
-/**
- * The stage. A protected path or field fails before any tool runs; every
- * other failure still runs the remaining independent checks so one commit
- * gets the whole staged picture. A missing tool is a tool error (exit 2), a
- * failed check is a gate failure (exit 1).
- */
 export async function preCommit(cwd: string, options: PreCommitOptions = {}): Promise<GateOutcome> {
   const now = options.now ?? (() => new Date());
   const startDate = now();

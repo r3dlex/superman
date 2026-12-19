@@ -1,9 +1,3 @@
-/**
- * Protected JSON-pointer fields. Supports both staged-index comparison
- * (`:0` against `HEAD` + `MERGE_HEAD` parents for pre-commit) and revision-pair
- * comparison (`baseSha` against `candidateSha` for G4 PR evaluation) with
- * built-in `package.json` pointers and RFC 6901 validation.
- */
 import { canonicalJson } from "../canonicalJson.ts";
 import type { ProtectedField } from "../config.ts";
 import { type GitTarget, mergeParents, type StagedEntry, showBlob, stagedMode, treeMode } from "../git.ts";
@@ -21,12 +15,10 @@ function hasInvalidTilde(pointer: string): boolean {
   return /~(?![01])/u.test(pointer);
 }
 
-/** Built-in `package.json` protected pointers reused from `src/templates/config.ts`. */
 export function builtInPackagePointers(): readonly string[] {
   return PROTECTED_PACKAGE_POINTERS;
 }
 
-/** Strict RFC 6901 JSON Pointer syntax validation (`""` or `/...` with only `~0`/`~1` escapes). */
 export function isValidJsonPointer(pointer: string): boolean {
   return pointer === "" || (pointer.startsWith("/") && !hasInvalidTilde(pointer));
 }
@@ -106,12 +98,6 @@ function recordAliasChanges(file: string, paths: readonly string[], changes: Fie
   }
 }
 
-/**
- * The protected-field changes in the staged index. A file the base does not
- * hold is judged as `{}`, so every protected pointer that appears is a
- * change. A file the index deletes is judged the same way: every protected
- * pointer disappears. Invalid JSON on either side fails closed.
- */
 export async function protectedFieldChanges(
   cwd: string,
   entries: StagedEntry[],
@@ -126,8 +112,6 @@ export async function protectedFieldChanges(
   for (const field of fields) {
     recordAliasChanges(field.file, entryPaths, changes);
     const status = staged.get(field.file);
-    // A merge can leave the index equal to HEAD while another parent differs;
-    // the file then has no staged diff, but the merge still records it.
     if (status === undefined && !merge) continue;
     if (status === "T" || (status !== "D" && isNonRegularMode(await stagedMode(cwd, field.file, target)))) {
       changes.push({ file: field.file, pointer: "/", reason: "non-regular file mode" });
@@ -190,13 +174,6 @@ function mergeBuiltInFields(fields: readonly ProtectedField[]): RevisionFieldEnt
   return [...byFile.values()];
 }
 
-/**
- * Revision-pair protected-field evaluation for G4 PR checks (`baseSha` vs
- * `candidateSha`). Always includes built-in `package.json` protected pointers
- * alongside configured `fields`, validates strict RFC 6901 pointer syntax,
- * rejects symlinks/submodules, invalid JSON, unsafe paths, and case/Unicode
- * aliases, while leaving unrelated `package.json` metadata editable.
- */
 export async function protectedFieldChangesForRevisions(
   cwd: string,
   baseSha: string,

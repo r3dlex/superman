@@ -1,8 +1,3 @@
-/**
- * Quality gate stage runner for `superman gate pre-pr|ci|nightly` (Ticket 05 &
- * Ticket 06): G1-G12 full-stage & scoped evaluation, H/B/M CI identity binding,
- * GC01/GC02/GC05 enforcement, input-integrity checks, and schema-valid receipts.
- */
 import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { buildForceFullRecord } from "../affected/forceFull.ts";
@@ -57,10 +52,8 @@ export type GateRunnerOptions = {
   env?: Record<string, string | undefined>;
   now?: () => Date;
   timeoutMs?: number;
-  /** Not exposed by the CLI: ticket 21 supplies the stored passes. */
   cachedPasses?: CachedPassLookup;
   gateCache?: GateCacheRuntimeOptions;
-  /** Not exposed by the CLI: the trusted safety state; the change model defaults it to on. */
   safetyLedger?: SafetyLedgerSummary;
   latestTrustedAudit?: LatestTrustedAuditIdentity;
   requireSignedLedger?: boolean;
@@ -422,9 +415,7 @@ async function readBootstrapPolicyInputs(
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw ?? "");
-  } catch {
-    // Missing or malformed bootstrap.json yields no policyInputs.
-  }
+  } catch {}
   const list = asObject(parsed)?.policyInputs;
   return Array.isArray(list) && list.every((entry): entry is string => typeof entry === "string") ? list : undefined;
 }
@@ -673,12 +664,10 @@ async function evaluatePolicyOnly(
   return runG9(root, config, identity, policy, resolution, options, target);
 }
 
-/** A scoped run of one of these gates evaluates its policy alone, outside the quality stage. */
 function isPolicyGate(gate: string | undefined): gate is (typeof POLICY_GATES)[number] {
   return POLICY_GATES.some((policyGate) => policyGate === gate);
 }
 
-/** Under --affected, a scoped G4/G8/G9 run records the gate's planned fresh-policy scope on each result, as the full stage does. */
 function withFreshPolicyScopes(
   res: Evaluation,
   model: AffectedReceiptBlock,
@@ -828,7 +817,6 @@ async function resolveStageAffected(
   return computed.ok ? { ok: true, model: computed.model } : computed;
 }
 
-/** Runs `superman gate pre-pr|ci|nightly` and writes a schema-valid `superman.receipt/1`. */
 export async function runStageGate(options: GateRunnerOptions): Promise<GateRunnerOutcome> {
   const now = options.now ?? (() => new Date());
   const startDate = now();

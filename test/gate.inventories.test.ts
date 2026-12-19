@@ -212,6 +212,16 @@ describe("validatePolicyInventories — disk reader and bootstrap.json", () => {
     expect(result.errors.length).toBeGreaterThanOrEqual(5);
   });
 
+  it("fails closed when a policy file is missing from an existing root", () => {
+    const files = validFixtureFiles();
+    files.delete(".superman/ci/bootstrap.json");
+    const root = writeFixtureTree(files);
+    expect(validatePolicyInventories({ root })).toEqual({
+      ok: false,
+      errors: [".superman/ci/bootstrap.json: missing required policy declaration"],
+    });
+  });
+
   it("refuses symlinks and symlinked directories escaping root", () => {
     const root = writeFixtureTree(validFixtureFiles());
     const outside = mkdtempSync(join(tmpdir(), "superman-outside-"));

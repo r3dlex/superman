@@ -1,8 +1,3 @@
-/**
- * G8 ticket traceability, brought-ticket resolution, and GC09 tracker
- * validation (derived readiness, requirement ownership, and citation
- * integrity; spec §5.2–§5.4).
- */
 import { posix } from "node:path";
 import { exec } from "../exec.ts";
 import { type GitTarget, parseLsTreeZ, showBlob, type TreeEntry } from "../git.ts";
@@ -174,11 +169,6 @@ async function changedTrackerFiles(input: TraceabilityInput, trackerRoot: string
   return stdout === undefined ? undefined : stdout.split("\0").filter(Boolean);
 }
 
-/**
- * Direct Markdown ticket files under `<trackerRoot>/<slug>/issues/`.
- * G8 and G9 share this exact counter so nested files and non-Markdown files
- * never count as tickets.
- */
 export function listTicketFiles(entries: readonly TreeEntry[], trackerRoot: string, slug: string): TicketTreeEntry[] {
   const prefix = `${normalizeRoot(trackerRoot)}/${slug}/issues/`;
   const tickets: TicketTreeEntry[] = [];
@@ -191,10 +181,6 @@ export function listTicketFiles(entries: readonly TreeEntry[], trackerRoot: stri
   return tickets;
 }
 
-/**
- * Verifies that a unified diff touches at least one content line and that
- * every changed content line is a `Status:` / `**Status:**` field edit.
- */
 export function onlyStatusLineChanged(diffText: string): boolean {
   const changed = diffText
     .split(/\r?\n/u)
@@ -204,10 +190,6 @@ export function onlyStatusLineChanged(diffText: string): boolean {
   return changed.length > 0 && changed.every((line) => STATUS_DIFF_LINE.test(line));
 }
 
-/**
- * Parses a ticket's `Kind:` declaration strictly: fails closed when missing,
- * repeated, empty, or outside `behavior | refactor | knowledge`.
- */
 export function parseTicketKind(markdown: string): TicketKindResult {
   const kinds = extractFieldLines(markdown, "Kind");
   if (kinds.length === 0) return { ok: false, reason: "missing Kind line" };
@@ -380,9 +362,6 @@ async function resolveBroughtTicket(ctx: ResolvedContext, errors: string[]): Pro
   };
 }
 
-/**
- * Full G8 ticket traceability resolver for approved-base and brought tickets.
- */
 export async function resolveTicketTraceability(input: TraceabilityInput): Promise<TraceabilityResult> {
   const compiled = compileTicketBranch(input.ticketTemplate ?? DEFAULT_TICKET_TEMPLATE);
   if (!compiled) return { ok: false, errors: ["G8: invalid ticket branch template"] };
@@ -512,11 +491,6 @@ function checkTicketMapEntry(
   }
 }
 
-/**
- * GC09 derived-readiness check (spec §5.2/§5.3): verifies each ticket's
- * declared `Status:` agrees with its `Blocked by:` grammar and optional
- * `ticketMap` entries.
- */
 export function checkDerivedReadiness(input: DerivedReadinessInput): TraceabilityCheckResult {
   const findings: TraceabilityFinding[] = [];
   const seenNumbers = new Set<number>();
@@ -598,11 +572,6 @@ function checkOwnerCell(
   }
 }
 
-/**
- * GC09 requirement-ownership check (spec §5.3): verifies disposition and
- * requirement tables reference valid ticket IDs and contain no unowned/TBD/none
- * entries.
- */
 export function checkRequirementOwnership(
   specMarkdown: string,
   validTicketIds: ReadonlySet<number>,
@@ -749,11 +718,6 @@ function checkInlineCitations(loc: SourceLocation, line: string, index: Citation
   }
 }
 
-/**
- * GC09 citation-integrity check (C4): validates relative Markdown links,
- * GitHub-style heading anchors, and inline `path:line` citations resolve to
- * existing files, valid anchors, and non-blank / non-table-separator lines.
- */
 export function checkMarkdownCitations(files: ReadonlyMap<string, string>): TraceabilityCheckResult {
   const linesMap = new Map<string, string[]>();
   const anchorsMap = new Map<string, Set<string>>();

@@ -1,10 +1,3 @@
-/**
- * §8.1 / §8.2 / M07 CI execution accounting:
- * - Existing self-hosted routing validation (cumulative labels/groups, no hosted fallback)
- * - Required-check matrix accounting (exact identities, H/B/M, no aggregators, prior attempt preservation)
- * - Broad-mutation canonical Linux-x64 delegation and native boundary verification
- * - Locked job-local tool artifact validation (exact lock pin, sha256, runner temp dir, lifecycle suppression)
- */
 import { posix } from "node:path";
 import { nonEmptyText } from "../json.ts";
 
@@ -365,7 +358,6 @@ function resolveAuthorizedRouteChange(
   return dispatchVerdict(target, true);
 }
 
-/** Validates §8.1/§8.2 existing self-hosted routing and authorized route changes. */
 export function validateSelfHostedRouting(
   request: RoutingRequest,
   reviewedProfiles: readonly ReviewedSelfHostedProfile[],
@@ -555,7 +547,6 @@ function flagSuccessAggregators(state: MatrixEvalState): void {
   }
 }
 
-/** Verifies §8.2 required-check matrix completeness, H/B/M bindings, and prior attempt preservation. */
 export function evaluateCiMatrixAccounting(input: CiMatrixAccountingInput): CiMatrixAccountingResult {
   const prior = validatePriorAttempts(input);
   const state: MatrixEvalState = {
@@ -664,7 +655,6 @@ function buildVerifiedCanonicalRun(
   };
 }
 
-/** Verifies broad-mutation canonical Linux-x64 execution and non-x64 delegation/boundary proof. */
 export function verifyBroadMutationDelegation(input: BroadMutationDelegationInput): BroadMutationDelegationResult {
   const reasons: string[] = [];
   if (!COMMIT_SHA.test(input.expectedEvaluatedSha)) {
@@ -769,7 +759,6 @@ function validateProvisionArgv(argv: readonly string[]): string[] {
   return errors;
 }
 
-/** Validates a locked job-local tool artifact against pin, sha256, job temp path, and lifecycle suppression. */
 export function validateJobLocalToolArtifact(
   artifact: JobLocalToolArtifact,
   lockTools: Record<string, string>,

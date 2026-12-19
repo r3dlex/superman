@@ -1,13 +1,3 @@
-/**
- * Effective config-closure discovery for G4. A protected config such as
- * `tsconfig.json`, `biome.jsonc`, `lefthook.yml`, `vitest.config.ts`,
- * `stryker.config.json`, `deno.json(c)`, `.superman/runtime.json` or
- * `.archgate/config.json` may pull in local files through `extends`,
- * `references`, `include`, `importMap` or static module imports. Every file
- * reached through that closure across the staged index, `HEAD` and merge
- * parents is protected on a `ticket/*` branch even when its filename matches
- * no root glob.
- */
 import { posix } from "node:path";
 import type { SupermanConfig } from "../config.ts";
 import { exec } from "../exec.ts";
@@ -41,22 +31,16 @@ const MAX_GIT_BYTES = 16 * 1024 * 1024;
 const REGULAR_FILE_MODE = /^100(?:644|755)$/u;
 export const KNOWLEDGE_PATTERNS = ["wiki/**.md", ".superman/vault/candidates/**.md"] as const;
 
-/** Whether a git ls-tree mode represents a regular file (100644 or 100755). */
 export function isRegularFileMode(mode: string): boolean {
   return REGULAR_FILE_MODE.test(mode);
 }
 
 const BUILT_IN_PROTECTED_PATHS: readonly string[] = protectedList("docs/adr");
 
-/** Built-in protected path globs reused from `src/templates/config.ts`. */
 export function builtInProtectedPaths(): readonly string[] {
   return BUILT_IN_PROTECTED_PATHS;
 }
 
-/**
- * Full-path anchored glob matching matching `pr-policy.ts`: patterns without `/`
- * match only at the repository root (not at arbitrary subdirectories).
- */
 export function matchesAnchored(patterns: readonly string[], path: string, options?: MatchOptions): boolean {
   const normalized = path.normalize("NFC").replaceAll("\\", "/").replace(/^\.\//u, "");
   const hasSlash = normalized.includes("/");
@@ -66,13 +50,11 @@ export function matchesAnchored(patterns: readonly string[], path: string, optio
   });
 }
 
-/** Normalizes an optional `GitTarget` (raw host or `{ host, env }`) into `GitOptions`. */
 export function unpackTarget(target?: GitTarget): GitOptions {
   if (!target) return {};
   return "Command" in target ? { host: target } : target;
 }
 
-/** Lists every tree entry (mode, oid, path) in a Git revision via `ls-tree -r -z`. */
 export async function lsTreeEntries(
   cwd: string,
   revision: string,
@@ -122,7 +104,6 @@ function configRootKind(file: string, strict = false): ConfigKind | undefined {
   return undefined;
 }
 
-/** Comment- and trailing-comma-safe JSONC parser that throws descriptive errors. */
 function parseJsoncStrict(text: string): Record<string, unknown> {
   let cleaned = "";
   let quoted = false;
@@ -159,7 +140,6 @@ function parseJsoncStrict(text: string): Record<string, unknown> {
   return object;
 }
 
-/** Comment- and trailing-comma-safe JSONC parser without dependencies. */
 export function parseJsonc(text: string): Record<string, unknown> | undefined {
   try {
     return parseJsoncStrict(text);
@@ -417,12 +397,6 @@ function formatResult(paths: ReadonlySet<string>, errors: ReadonlyMap<string, st
   };
 }
 
-/**
- * Pure closure resolver over a file inventory and async content reader.
- * Returns only files pulled in by config references (sorted), not the roots
- * themselves (which `paths.protected` already owns), plus any unparsable
- * protected JSON/JSONC configs so G4 fails closed.
- */
 export async function resolveEffectiveProtected(
   files: readonly string[],
   read: (file: string) => Promise<string | undefined>,
@@ -461,12 +435,6 @@ export async function resolveEffectiveProtected(
   return formatResult(closure, errors);
 }
 
-/**
- * Inspect both the staged index (`:0`) and base trees (`HEAD` plus any
- * `MERGE_HEAD` parents) so deleting or renaming an effective-config target
- * cannot drop it out of G4's closure. Blob reads are deduplicated by Git OID
- * across `:0` and parent trees so unchanged configs spawn `git show` once.
- */
 export async function effectiveProtectedPaths(root: string, target?: GitTarget): Promise<EffectiveConfigResult> {
   const paths = new Set<string>();
   const errors = new Map<string, string>();
@@ -510,12 +478,6 @@ export async function effectiveProtectedPaths(root: string, target?: GitTarget):
   return formatResult(paths, errors);
 }
 
-/**
- * Hardened JS/TS executable policy config scanner matching `pr-policy.ts`.
- * Static string-literal includes stay supported; comments, slash expressions,
- * templates, dynamic loaders, filesystem calls, reflection/globals, computed
- * access and escaped identifiers fail closed.
- */
 export function executablePolicyRefs(text: string): string[] {
   if (
     [...text.matchAll(/"(?:\\[\s\S]|[^"\\\r\n])*"|'(?:\\[\s\S]|[^'\\\r\n])*'|[/`]/gu)].some(
@@ -739,7 +701,6 @@ function assertSafePolicyRef(ref: string, packageName: unknown): void {
   }
 }
 
-/** Parses a strict JSON object, returning `null` on invalid JSON or non-object roots. */
 export function parseStrictJsonObject(text: string | undefined): Record<string, unknown> | null {
   try {
     return asObject(JSON.parse(text as string)) ?? null;
@@ -820,14 +781,6 @@ async function scanRevisionPolicy(
   }
 }
 
-/**
- * Revision-pair effective policy closure matching `pr-policy.ts:198-383`.
- * Scans every revision (typically `[baseSha, candidateSha]`) for config roots,
- * runtime/config/lock/import-map/profile inputs, `.superman/ci/bootstrap.json`
- * `policyInputs`, and `superman.config.json` `paths.protected`, failing closed on
- * symlinks, knowledge-root policy files, unmodeled JS/hook indirection, repo escapes,
- * unresolved local refs, and unreviewed external packages.
- */
 export async function collectProtectedRevisions(
   cwd: string,
   revisions: readonly string[],

@@ -1,10 +1,3 @@
-/**
- * GC05 `tool-assets.json` validator and leg-admission gate (spec §5.4, §5.10).
- *
- * Every entry carries a `candidate` or `accepted` status and the reviewed
- * approval record that authorized it. Required legs refuse `candidate` assets;
- * only an explicitly declared non-required candidate leg may execute one.
- */
 import { asObject, nonEmptyText } from "../json.ts";
 
 type ToolAssetStatus = "candidate" | "accepted";
@@ -134,7 +127,6 @@ function validateToolEntry(name: string, raw: unknown, errors: string[]): void {
   }
 }
 
-/** Validates every entry in `tool-assets.json` for GC05 status, approval, URL, and digests. */
 export function validateToolAssets(doc: unknown): ToolAssetsValidation {
   const root = asObject(doc);
   if (!root || Object.keys(root).length === 0) {
@@ -147,7 +139,6 @@ export function validateToolAssets(doc: unknown): ToolAssetsValidation {
   return { ok: errors.length === 0, errors };
 }
 
-/** Enforces GC05 leg admission: required legs refuse `candidate` tool assets. */
 export function assertToolAssetAllowed(
   doc: unknown,
   tool: string,

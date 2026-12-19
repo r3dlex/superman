@@ -1,9 +1,3 @@
-/**
- * The staged scope, computed once from the index. Selection reads the staged
- * list and nothing else: an unstaged edit, an untracked file or a stash entry
- * never widens it. Deletions stay in the scope as deletions so a check can
- * broaden rather than pretend the path disappeared.
- */
 import type { SupermanConfig } from "../config.ts";
 import type { StagedEntry } from "../git.ts";
 import { branchMatches, matchesAny } from "../glob.ts";
@@ -22,11 +16,6 @@ export type Scope = {
 
 const SOURCE = /\.(?:[cm]?[jt]sx?|vue|exs?|rs|cs|py|hs|go)$/u;
 
-/**
- * Paths protected even when a target config forgets them: the effective
- * config, the lock, the hook adapter and the wrapper that runs it. A config
- * may add paths; it cannot remove these built-ins by omission.
- */
 const BUILT_IN_PROTECTED = [
   "superman.config.json",
   "superman.lock.json",
@@ -85,14 +74,6 @@ export function computeScope(
   };
 }
 
-/**
- * The argv list the test gate runs. An explicit test file uses `gates.test`; a
- * source file uses `gates.testRelated` when configured or falls back to
- * `gates.test` when omitted (polyglot); both staged run both when
- * `testRelated` is configured, or `gates.test` once otherwise. A deletion
- * falls back to the complete test command. An empty list is recorded as `n/a`,
- * never as a pass.
- */
 export function testCommands(scope: Scope, config: SupermanConfig): string[][] {
   if (!config.gates.test.length) return [];
   if (scope.deleted.length) return [[...config.gates.test]];
@@ -105,12 +86,10 @@ export function testCommands(scope: Scope, config: SupermanConfig): string[][] {
   return commands;
 }
 
-/** The changed paths a lint runner checks; a deletion has no content to lint. */
 export function lintPaths(scope: Scope): string[] {
   return scope.changed.map((entry) => entry.path);
 }
 
-/** The duplication runner reads source files only; a deletion has no bytes. */
 export function duplicationPaths(scope: Scope): string[] {
   return scope.sourceFiles;
 }

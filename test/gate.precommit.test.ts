@@ -216,6 +216,31 @@ test("the first failing test command is the gate outcome", async () => {
   expect(result.code).toBe(1);
 });
 
+test("when two test commands fail, the first one's output is the gate's report", async () => {
+  const { cwd } = fixture({
+    branch: "ticket/demo-01",
+    gates: {
+      typecheck: ["node", "tools/fake.mjs", "typecheck"],
+      lint: ["node", "tools/fake.mjs", "lint"],
+      lintStaged: ["node", "tools/fake.mjs", "lint", "--staged"],
+      test: ["node", "-e", "process.stdout.write(['explicit', 'test'].join(' ')); process.exit(1)"],
+      testRelated: ["node", "-e", "process.stdout.write(['related', 'test'].join(' ')); process.exit(1)"],
+      knip: { enabled: false },
+      jscpd: { enabled: false },
+      archgate: { strict: false },
+    },
+  });
+  mkdirSync(join(cwd, "test"), { recursive: true });
+  writeFileSync(join(cwd, "test", "a.test.ts"), "export const t = 1;\n");
+  writeFileSync(join(cwd, "src", "a.ts"), "export const a = 2;\n");
+  stage(cwd, "test/a.test.ts");
+  stage(cwd, "src/a.ts");
+  const result = await preCommit(cwd, { host: nodeHost() });
+  expect(result.code).toBe(1);
+  expect(result.stderr).toContain("explicit test");
+  expect(result.stderr).not.toContain("related test");
+});
+
 test("a typecheck configured as a list runs every command and reports each failing one with its output", async () => {
   const gates = (typecheck: string[][]): GateSpec => ({
     typecheck,
@@ -268,6 +293,30 @@ test("a typecheck configured as a list runs every command and reports each faili
   expect(errored.code).toBe(2);
   expect(errored.stderr).toContain("process.stdout.write('x'.repeat(100000)): spawn node ENOBUFS\n");
   expect(errored.stderr).toContain("TS2304 in app");
+});
+
+test("a failing typecheck does not hide a failing lint: both are reported and recorded", async () => {
+  const { cwd } = fixture({
+    branch: "ticket/demo-01",
+    gates: {
+      typecheck: ["node", "-e", "process.stdout.write(['TS2322', 'in core'].join(' ')); process.exit(1)"],
+      lint: ["node", "tools/fake.mjs", "lint"],
+      lintStaged: ["node", "-e", "process.stdout.write(['lint', 'finding'].join(' ')); process.exit(1)"],
+      test: ["node", "tools/fake.mjs", "test"],
+      testRelated: ["node", "tools/fake.mjs", "testRelated"],
+      knip: { enabled: false },
+      jscpd: { enabled: false },
+      archgate: { strict: false },
+    },
+  });
+  writeFileSync(join(cwd, "src", "a.ts"), "export const a = 2;\n");
+  stage(cwd, "src/a.ts");
+  const result = await preCommit(cwd, { host: nodeHost() });
+  expect(result.code).toBe(1);
+  expect(result.stderr).toContain("TS2322 in core");
+  expect(result.stderr).toContain("lint finding");
+  const failed = (receipt(cwd).results as { gate: string; status: string }[]).filter((r) => r.status === "fail");
+  expect(failed.map((r) => r.gate)).toEqual(["G2 typecheck", "G10"]);
 });
 
 test("a failing related-test command is still a gate failure", async () => {
