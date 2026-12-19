@@ -1,10 +1,6 @@
 import { CODEGRAPH_PIN } from "../codegraph.ts";
 import { DENO_VERSION } from "./runtime.ts";
 
-/**
- * The initial reviewed lock. It records the exact pins the bootstrap already
- * uses; it contains no per-file skill hashes until `skills sync` runs.
- */
 export function lockTemplate(options?: { codegraph?: boolean; cargoMutantsVersion?: string }): string {
   const tools: Record<string, string> = {
     deno: DENO_VERSION,

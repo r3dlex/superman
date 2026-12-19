@@ -139,20 +139,6 @@ export function protectedList(whyAdrs: string): string[] {
   return [...new Set([...PROTECTED_PATHS, customAdrs])];
 }
 
-/**
- * The initial reviewed config. It is deliberately minimal: every section the
- * schema requires, no optional section the follow-up init slices have not
- * reviewed yet. The dynamic values are the release-owned schema URI, the
- * adopting repository and the checks its generated workflow produces, its
- * approver and App, repo kind and why-ADR/glossary paths. A polyglot repo gets
- * empty gate argv arrays: the commands are the repository's own, so `init`
- * leaves them for the user instead of guessing a language's toolchain. The
- * empty arrays are intentionally not schema-valid: `doctor` names the exact
- * pointers until the user fills them, and `gate pre-commit` refuses the config
- * rather than running an empty command. The generated CI template names the
- * reviewed future `superman gate ci`/`gate nightly` verbs; they are adopted
- * with ticket 06, so the template is reviewed but not runnable in bootstrap.
- */
 export function configTemplate(options: ConfigOptions): string {
   const repoKind = options.repoKind ?? "ts";
   const gates =

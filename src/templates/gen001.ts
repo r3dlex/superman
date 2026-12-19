@@ -1,8 +1,3 @@
-/**
- * Generated GEN-001 Archgate ADR and executable rule (spec §5.2, §10, §11.1).
- * Links every Archgate ADR back to an existing why-ADR file under the
- * configured `paths.whyAdrs` directory so enforced rules stay traceable.
- */
 import { escapeRegex } from "../remote.ts";
 import { normalizeAdrsDir } from "./config.ts";
 
