@@ -483,6 +483,24 @@ describe("Ticket 31 — warning-only superman doctor CodeGraph diagnostics", () 
     expect(badProbe.reason).toContain("no valid JSON-RPC initialize response");
   });
 
+  test("a non-JSON stdout line before the initialize reply is skipped, so the MCP probe still succeeds", async () => {
+    const fx = createDoctorFixture();
+    const { host } = makeFakeHost(
+      [
+        {
+          program: "codegraph",
+          startsWith: "serve --mcp --no-watch --path ",
+          stdout: `codegraph: indexing\n${mcpInitResponse()}`,
+        },
+      ],
+      fx.denoBin,
+    );
+    const probe = await probeCodegraphMcpSession({ repoPath: fx.root, env: fx.env, host, owned: false });
+    expect(probe.ok).toBe(true);
+    expect(probe.protocolVersion).toBe("2024-11-05");
+    expect(probe.instructionsIgnored).toBe(false);
+  });
+
   test("covers missing lock pin, missing host config, symlinked config/.gitignore, daemon env override, age/.git/index staleness, nested .codegraph-wsl, and unclean shutdown", async () => {
     // 1. Missing lock pin + symlinked .gitignore + CODEGRAPH_DAEMON_SOCKET + age-stale nested .codegraph-wsl index + --version failure.
     const fx1 = createDoctorFixture({ lockPin: null, freshIndex: false });

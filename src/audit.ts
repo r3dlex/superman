@@ -1,6 +1,3 @@
-// `superman audit [--since <date>]` (spec §5.2; §9.2 condition 7). It reads the
-// merges into the base branch since a date from the forge and reports every one
-// that bypassed the approval rules. It is read-only.
 import { evaluateAuditSafetyState } from "./audit/incidents.ts";
 import type { AuditSafetyEvaluationInput, AuditSafetyEvaluationResult } from "./audit/types.ts";
 import { loadConfigOrFail, type SupermanConfig } from "./config.ts";
@@ -27,7 +24,6 @@ export type AuditOptions = {
   safetyAudit?: AuditSafetyEvaluationInput;
 };
 
-/** Per-PR incident input supplied to ticket 23's attribution ledger (spec §5.7). */
 export type AuditIncidentInput = {
   pr: number;
   branch: string;
@@ -80,10 +76,8 @@ type RunEvidence = {
   baseSha?: string;
   testedMergeSha?: string;
 };
-/** One entry of the base branch's push history, as GitHub's activity feed records it. */
 type Activity = { activity_type: string; after: string; timestamp: string; actor: { login: string } | null };
 
-/** What one audit window judged: a line per merge, its direct pushes, violations and ticket-23 inputs. */
 type Findings = {
   records: string[];
   merges: number;
@@ -92,15 +86,12 @@ type Findings = {
   incidentInputs: AuditIncidentInput[];
 };
 
-// A merge through a PR is `pr_merge`; these reach the base without one.
 const DIRECT = new Set(["push", "force_push"]);
-// Spec §9.3 rapid-approval timing heuristic window relative to earliest run creation.
 const RAPID_APPROVAL_SECONDS = 30;
 const RAPID_APPROVAL_MS = RAPID_APPROVAL_SECONDS * 1000;
 const RAPID_APPROVAL_PRE_ENQUEUE_MS = 60_000;
 const ISO_SINCE = /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2}):(\d{2})(?:\.\d{3})?(?:Z|[+-](\d{2}):(\d{2})))?$/u;
 
-/** Parse a strict ISO-8601 UTC date (`YYYY-MM-DD`) or offset timestamp into epoch milliseconds. */
 export function parseSince(since: string): number | undefined {
   const match = ISO_SINCE.exec(since);
   if (!match) return undefined;
@@ -118,12 +109,10 @@ export function parseSince(since: string): number | undefined {
   return Date.parse(since);
 }
 
-/** Who merged a PR, or pushed; a deleted account leaves nobody. */
 function login(account: { login: string } | null): string {
   return account?.login ?? "an unknown account";
 }
 
-/** §9.2 condition 7 and §9.3 heuristic for one merge: an approver merged it and approved its final head. */
 async function mergeFindings(
   config: SupermanConfig,
   context: ForgeContext,
@@ -175,7 +164,6 @@ function matchingCiReceipt(receipt: Record<string, unknown>, pull: MergedPull): 
   );
 }
 
-/** The tested merge CI's latest required run per workflow recorded for the PR's final head, if its receipts remain. */
 async function runEvidence(config: SupermanConfig, context: ForgeContext, pull: MergedPull): Promise<RunEvidence> {
   const workflows = new Set((config.forge.requiredChecks as { workflow: string }[]).map((check) => check.workflow));
   const matchingRuns = (
@@ -225,7 +213,6 @@ async function runEvidence(config: SupermanConfig, context: ForgeContext, pull: 
   };
 }
 
-/** The tree SHA of a commit object, read from GitHub's lightweight Git Data API. */
 async function commitTree(context: ForgeContext, sha: string): Promise<string> {
   if (typeof sha !== "string" || !SHA_PATTERN.test(sha)) {
     throw new ToolFailure(`invalid commit ${String(sha)}`);
@@ -240,10 +227,6 @@ async function commitTree(context: ForgeContext, sha: string): Promise<string> {
   return treeSha;
 }
 
-/**
- * The squash relates to the tested integration by content, not by SHA: it must
- * carry the tree of the merge CI tested, on a strict base and a best-effort one.
- */
 async function squashFindings(context: ForgeContext, pull: MergedPull, testedMergeSha: string | undefined) {
   if (!testedMergeSha) {
     return { violations: [], notes: [`PR #${pull.number}: no CI receipt is left to map its squash; unverifiable`] };
@@ -259,7 +242,6 @@ async function squashFindings(context: ForgeContext, pull: MergedPull, testedMer
   };
 }
 
-/** Every push to the base branch since the date that no PR merge made, read from GitHub's activity feed. */
 async function directPushes(config: SupermanConfig, context: ForgeContext, sinceMs: number): Promise<string[]> {
   const branch = config.forge.baseBranch;
   const activity = await listSince<Activity>(context, {
@@ -289,7 +271,6 @@ async function findings(config: SupermanConfig, context: ForgeContext, sinceMs: 
   const records: string[] = [];
   const incidentInputs: AuditIncidentInput[] = [];
   for (const entry of summaries) {
-    // GitHub's closed-PR list endpoint omits `merged_by`; read each merged PR directly.
     const pull = await gh<MergedPull>(
       context,
       ["api", `repos/${context.repo}/pulls/${entry.number}`],

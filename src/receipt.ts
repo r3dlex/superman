@@ -1,8 +1,3 @@
-// Deterministic receipt writer. The shipped schema owns the accepted shape;
-// this module maps a gate observation to the one status vocabulary, refuses a
-// disabled gate reported as pass, and refuses a missing tool or report
-// reported as n/a. It writes only when the result validates against the
-// schema and only after sorting every object key.
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import type { AffectedReceiptBlock } from "./affected/types.ts";
@@ -96,15 +91,10 @@ type ReceiptOptionalFields = {
   prKind?: "spec" | "ticket" | "chore";
   tools?: Record<string, unknown>;
   unarmed?: { rule: string; reason: string }[];
-  /** A pre-commit or scoped CI receipt is partial/scoped feedback, never the full bar. */
   feedback?: "partial" | "full" | "scoped";
-  /** The gate's own exit code, which Lefthook collapses to 1. */
   exitCode?: 0 | 1 | 2;
-  /** A merge-ready receipt's admission evidence (spec §5.5); the shipped schema owns its shape. */
   mergeReady?: Record<string, unknown>;
-  /** G9 behavior replay evidence (spec §5.4). */
   behaviorReplay?: BehaviorReplay;
-  /** G9 refactor commit-history replay evidence (spec §5.4). */
   refactorReplay?: RefactorReplay;
   inputIntegrity?: InputIntegrityRecord;
   profile?: Record<string, unknown>;
@@ -328,7 +318,6 @@ export function createReceipt(input: ReceiptInput): Receipt {
   return receipt as Receipt;
 }
 
-/** Formats the CI receipt artifact name bound to run, attempt, evaluated SHA, and leg (spec §5.5). */
 export function formatCiArtifactName(identity: {
   runId: number;
   attempt: number;
@@ -358,7 +347,6 @@ function escapeAnnotationProperty(value: string): string {
   return escapeAnnotation(value).replaceAll(":", "%3A").replaceAll(",", "%2C");
 }
 
-/** Formats GitHub Actions annotations for failing and deferred gates, preserving H/B/M identities. */
 export function formatCiAnnotations(
   results: readonly ReceiptResult[],
   context: { baseSha: string; headSha: string; testedMergeSha: string; leg: string },
@@ -393,11 +381,6 @@ export function serializeReceipt(receipt: Receipt): string {
   return `${JSON.stringify(sorted(receipt), null, 2)}\n`;
 }
 
-/**
- * The local receipt directory from `git rev-parse --git-path superman/receipts`.
- * A linked worktree's `.git` is a file, so the caller must use Git's answer
- * rather than append to `.git`; this helper only resolves that answer.
- */
 export function receiptDirectory(cwd: string, gitPath: string): string {
   return resolve(cwd, gitPath);
 }

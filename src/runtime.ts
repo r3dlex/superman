@@ -1,8 +1,3 @@
-// Actual-runtime identity at doctor scope (spec §5.10). A deno-compatible
-// version label or an executable named `node` is not identity: the probe binds
-// the selected executable content, the deno/V8/bundled-TypeScript versions,
-// the source form and entrypoint, and proves the Node tool host is real Node.
-// Nothing here installs, repairs, widens a grant or falls back to Node.
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { resolve } from "node:path";
@@ -56,7 +51,6 @@ export type RuntimeProbe = {
   assetVersions: Record<string, string>;
 };
 
-/** A missing runtime or failed probe, printed as one doctor line. */
 export class RuntimeProbeError extends Error {
   constructor(message: string) {
     super(message);
@@ -75,9 +69,7 @@ function setExecutableDigest(observed: RuntimeObservation, execPath: string | un
   try {
     const resolved = realpathSync(execPath as string);
     if (statSync(resolved).isFile()) observed.executableSha256 = sha256File(resolved);
-  } catch {
-    // verifyRuntime reports the missing executable digest.
-  }
+  } catch {}
 }
 
 function sameRealPath(left: string, right: string): boolean {
@@ -231,9 +223,7 @@ function readPolicy(
   let assets: unknown;
   try {
     assets = JSON.parse(readFileSync(resolve(cwd, ".superman/ci/tool-assets.json"), "utf8"));
-  } catch {
-    // Missing or malformed JSON leaves assets undefined; the root check below refuses it.
-  }
+  } catch {}
   const root = asObject(assets);
   if (!root) throw new RuntimeProbeError("tool-assets.json is missing or invalid");
   const platformName = options.platform ?? platformKey();
@@ -242,8 +232,6 @@ function readPolicy(
   const denoVersion = text(deno?.version);
   const denoBinarySha256 = text(platform?.binarySha256);
   if (!denoVersion || !denoBinarySha256) throw new RuntimeProbeError("deno pin is missing from tool-assets.json");
-  // Compiled-binary admission stays inert until a release-time `superman`
-  // section is pinned into tool-assets.json (ticket 11); missing pins fail closed.
   const supermanRoot = asObject(root.superman);
   const supermanEntry =
     supermanRoot && text(supermanRoot.status) === "accepted" ? asObject(supermanRoot[platformName]) : undefined;
@@ -270,9 +258,7 @@ function collectDeclaredDigests(policy: RuntimePolicy, cwd: string, observed: Ru
   for (const digest of policy.digests) {
     try {
       observed.digests[digest.name] = sha256File(resolve(cwd, digest.path));
-    } catch {
-      // verifyRuntime reports the missing digest.
-    }
+    } catch {}
   }
 }
 

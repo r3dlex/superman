@@ -1,8 +1,3 @@
-// `superman pr open <ticket> [--draft] [--body-file <path>]` (spec §5.2, §5.4).
-// It pushes through the selected agent identity, opens or reuses that ticket's
-// one PR, and never approves, merges or requests a review. A brought ticket is
-// accepted only when the branch adds exactly its one regular ticket file,
-// numbered as the branch.
 import { lstatSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { loadConfigOrFail, type SupermanConfig } from "./config.ts";

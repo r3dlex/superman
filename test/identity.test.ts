@@ -334,6 +334,22 @@ test("an app key that is not a PEM private key fails closed", async () => {
   await expect(identity.token()).rejects.toThrow("app key is not a PEM private key");
 });
 
+test("app mode mints a token with a PKCS#1 App key", async () => {
+  const { privateKey } = generateKeyPairSync("rsa", {
+    modulusLength: 2048,
+    publicKeyEncoding: { type: "spki", format: "pem" },
+    privateKeyEncoding: { type: "pkcs1", format: "pem" },
+  });
+  expect(privateKey).toMatch(/^-----BEGIN RSA PRIVATE KEY-----\n/u);
+  const identity = createIdentity(config({ mode: "app", app }), {
+    cwd: "/repo",
+    env: { SUPERMAN_APP_KEY_PATH: keyFileWith(privateKey) },
+    http: fakeHttp(appRoutes()).http,
+    now: () => now,
+  });
+  await expect(identity.token()).resolves.toBe("ghs_installation_token");
+});
+
 test.each<[string, Record<string, { status?: number; body: unknown }>, string]>([
   ["a null App body", { "https://api.github.com/app": { body: null } }, "App id is undefined, expected 123456"],
   [

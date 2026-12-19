@@ -1,9 +1,3 @@
-/**
- * Byte-stable scaffold templates for the governed vault and OKF v0.2 wiki
- * (spec §5.8, ADR 0012). Emits the exact adopted `vault.json` policy, root
- * `wiki/index.md` declaring quoted `okf_version: "0.2"`, and frontmatter-free
- * `wiki/log.md` with no fabricated timestamps or personal data.
- */
 import {
   DEFAULT_VAULT_BUDGETS,
   OKF_CONCEPTS_SPEC_COMMIT,

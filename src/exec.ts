@@ -1,7 +1,3 @@
-// The product's only spawn seam. `Deno.Command` is the sole product spawn API
-// (spec §5.10, SUP-002); this module resolves the host once and every caller
-// passes an argv array, an explicit cwd and an explicit child environment.
-// Tests pass a fake host, so no unit test starts a process or needs Deno.
 import { resolve } from "node:path";
 
 const DEFAULT_MAX_BYTES = 1024 * 1024;
@@ -14,7 +10,6 @@ export type ExecOptions = {
   maxBytes?: number;
   killSignal?: "SIGTERM" | "SIGKILL";
   stopOnStdoutLine?: (line: string) => boolean;
-  /** Accepted only to refuse it: the seam never uses a shell. */
   shell?: boolean;
 };
 
@@ -77,19 +72,12 @@ export const NODE_DENO_GLOBAL_PROBE = "typeof Deno";
 const ALL_DENO_PERMISSIONS = ["read", "write", "env", "run", "net", "ffi", "sys"] as const;
 type DenoPermissions = { querySync(desc: { name: string }): { state?: string } };
 
-/**
- * Probes whether the Deno host was launched with blanket permissions (all seven
- * permission classes granted simultaneously). Returns `undefined` when not
- * running under a Deno host exposing `Deno.permissions.querySync`.
- */
 export function hostRuntimeAllowAll(): boolean | undefined {
   let granted: boolean | undefined;
   try {
     const perms = (globalThis as unknown as { Deno: { permissions: DenoPermissions } }).Deno.permissions;
     granted = ALL_DENO_PERMISSIONS.every((name) => perms.querySync({ name })?.state === "granted");
-  } catch {
-    // Missing or throwing Deno.permissions leaves granted undefined.
-  }
+  } catch {}
   return granted;
 }
 
@@ -97,11 +85,6 @@ function productHost(): ExecHost {
   return (globalThis as unknown as { Deno: ExecHost }).Deno;
 }
 
-/**
- * The actual operational runtime versions. The lookup belongs to this seam so
- * no other product module resolves the host; callers compare the values with
- * the reviewed inventory.
- */
 export function hostRuntimeVersions(): HostRuntimeVersions {
   const host = (globalThis as unknown as { Deno?: { version?: { deno?: string; v8?: string; typescript?: string } } })
     .Deno;
@@ -132,12 +115,6 @@ const STRIPPED_CHILD_ENV_PREFIX = /^(?:GIT_|GITHUB_|GH_|RUNNER_|SUPERMAN_)/u;
 const PRESERVED_CHILD_ENV_KEYS = new Set(["SUPERMAN_DENO_BIN", "SUPERMAN_NODE_BIN"]);
 const STRIPPED_CHILD_ENV_KEYS = new Set(["HEAD_SHA", "BASE_SHA", "HEAD_REF", "BASE_REF"]);
 
-/**
- * Strips caller Git/CI/runner/forge/superman identity and control variables
- * from child test and mutation runner environments (preserving pinned tool
- * binary paths such as `SUPERMAN_DENO_BIN` and `SUPERMAN_NODE_BIN`) so nested
- * fixtures do not inherit outer CI workflow, job, leg, runner, or Git state.
- */
 export function sanitizeChildToolEnv(env: Record<string, string | undefined>): Record<string, string | undefined> {
   const clean: Record<string, string | undefined> = {};
   for (const [key, value] of Object.entries(env)) {
@@ -213,7 +190,6 @@ async function writeInput(stream: WritableStream<Uint8Array> | undefined, input:
     if (input.byteLength > 0) await writer.write(input);
     await writer.close();
   } catch {
-    // The child exited or closed stdin early; its status carries the outcome.
   } finally {
     writer.releaseLock();
   }
@@ -266,15 +242,11 @@ async function run(
     if (detached && child.pid > 0) {
       try {
         host.kill(-child.pid, killSignal);
-      } catch {
-        // Process group may already have exited; child.kill below still runs.
-      }
+      } catch {}
     }
     try {
       child.kill(killSignal);
-    } catch {
-      // The child already exited; its status carries the outcome.
-    }
+    } catch {}
   };
   const timer = options.timeoutMs
     ? setTimeout(() => {

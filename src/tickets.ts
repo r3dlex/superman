@@ -1,6 +1,3 @@
-// Shared merged-base ticket, open-PR, forge auth, and common-dir claim
-// namespace helpers for `superman pr`, `superman claim`, and `superman next`
-// (spec §5.2, §5.3, §5.4).
 import { isAbsolute, join, resolve } from "node:path";
 import type { SupermanConfig } from "./config.ts";
 import { type ExecHost, exec } from "./exec.ts";
@@ -42,7 +39,6 @@ export type BaseTicket = {
   path: string;
   title: string;
   status: string;
-  /** `null` when the `Blocked by:` field is missing or blank (fail closed). */
   blockedBy: string[] | null;
 };
 
@@ -97,9 +93,7 @@ export function parsePaginatedJsonArray(raw: string): unknown[] | undefined {
     let page: unknown;
     try {
       page = JSON.parse(line);
-    } catch {
-      // Non-JSON lines leave `page` undefined and fail the array check below.
-    }
+    } catch {}
     if (!Array.isArray(page)) return undefined;
     for (const item of page) items.push(item);
   }
@@ -329,7 +323,6 @@ function blockerSatisfied(
 ): boolean {
   if (NUMERIC_BLOCKER.test(blocker)) return resolvedNumbers.has(Number(blocker));
   if (SPEC_BLOCKER.test(blocker)) return mergedSpecs.has(blocker);
-  // Unknown, blank, or ambiguous prerequisites remain ineligible (spec §5.2, §5.3).
   return false;
 }
 

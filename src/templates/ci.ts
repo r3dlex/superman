@@ -1,13 +1,3 @@
-/**
- * The reviewed CI workflow template. `init` renders it only from a resolved
- * self-hosted profile: three native platforms, exact labels, a runner group,
- * an access boundary, an image or native-environment inventory, and the
- * lock's exact tool pins. A profile with only an owner name, a hosted label,
- * a missing platform or an unpinned action is refused before anything is
- * written. There is no hosted fallback, no new VM/image platform and no
- * `continue-on-error` failover.
- */
-
 import {
   CARGO_MUTANTS_DEFAULT_VERSION,
   CARGO_MUTANTS_ENGINE_NAME,
@@ -75,7 +65,6 @@ export type RequiredCheck = { workflow: string; job: string; app: string };
 
 export const MUTATION_DELEGATIONS_PATH = ".superman/ci/mutation-delegations.json";
 
-/** The path the workflow is written to; the required checks name the same file. */
 export const CI_WORKFLOW = ".github/workflows/superman.yml";
 
 const REQUIRED_PLATFORMS: CiPlatform["id"][] = ["macos-arm64", "linux-x64", "linux-arm64"];
@@ -429,10 +418,6 @@ function cargoMutantsConsistencyErrors(
   return errors;
 }
 
-/**
- * Every missing or unapproved fact, one line each. An empty array is the
- * only shape that may render a workflow.
- */
 export function ciProfileErrors(profile: unknown, lockTools: Record<string, string>): string[] {
   if (!isRecord(profile)) return ["ci profile: expected an object"];
   const value = profile as Partial<CiProfile>;
@@ -760,11 +745,6 @@ export function mutationDelegationsTemplate(engines: readonly MutationEngineConf
   return `${JSON.stringify({ version: 1, declarations: buildPolyglotMutationDelegations(engines) }, null, 2)}\n`;
 }
 
-/**
- * The checks the rendered workflow produces: the gates job is named by each
- * matrix entry's `check`, so the required checks are derived from the same
- * profile entries the matrix is, never written separately.
- */
 export function requiredChecks(
   profile: CiProfile,
   mutationEngines?: readonly MutationEngineConfigEntry[],
@@ -780,10 +760,6 @@ export function requiredChecks(
   ];
 }
 
-/**
- * Render the reviewed workflow. The caller validates first; this function
- * only emits the accepted profile and the Superman entrypoints.
- */
 export function ciTemplate(
   profile: CiProfile,
   mutationEngines?: readonly MutationEngineConfigEntry[],

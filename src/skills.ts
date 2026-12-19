@@ -1,7 +1,3 @@
-// `superman skills sync [--harness claude|codex|opencode] [--copy] | lock --pocock <sha> | verify [--ci]`
-// (spec §5.2, §5.3, §5.6, §12.1). Orchestrates upstream fetch, settings/lock
-// writes, copy fallback, and local/CI verification while delegating policy and
-// drift checks to `src/skills-policy.ts`.
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -443,7 +439,6 @@ export async function runSkillsLock(options: SkillsLockOptions): Promise<SkillsR
     }
     const prepared = await prepareSkillsOutputs(options, options.pocockSha);
 
-    // Prepare every output in memory before writing so failures never leave partial state.
     const nextLock = buildUpdatedLock({
       cwd: options.cwd,
       skills: prepared.skills,
