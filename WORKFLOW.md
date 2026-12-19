@@ -401,6 +401,22 @@ superman gate pre-pr --base origin/main
 
 The full blocking quality portfolio: tsrs plus the supplemental Deno checks, tests and overall coverage, fresh critical acceptance, strict Archgate, Biome, Trivy, knip, the full-corpus duplication baseline, risk-affected Stryker, and the applicable policy, integrity, traceability, replay and wiki checks.
 
+**PR body template.** The `pr` skill composes every PR description from this one template; a missing or empty section is not `none`, and `## Agent's choices for review` lists every choice the approver did not decide or reads `none`. Every ticket PR starts with its `Ticket:` line.
+
+```markdown
+Ticket: .scratch/<spec-slug>/issues/<NN>-<ticket-slug>.md
+
+## Summary
+
+## Agent's choices for review
+
+## Evidence
+
+## Merge Danger
+
+## Rule conflict
+```
+
 ### Understand what a change requires
 
 ```text
