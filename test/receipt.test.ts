@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
@@ -187,6 +187,16 @@ test("writeReceipt refuses a receipt that does not validate against its schema",
   directories.push(directory);
   const bad = { ...input(), kind: "doctor" as const, prKind: "bogus" as "ticket" };
   expect(() => writeReceipt(join(directory, "bad.json"), bad)).toThrow("invalid receipt");
+});
+
+test("writeReceipt writes no file for a receipt that does not validate against its schema", () => {
+  const directory = mkdtempSync(join(tmpdir(), "superman-receipt-invalid-"));
+  directories.push(directory);
+  const bad = { ...input(), kind: "doctor" as const, prKind: "bogus" as "ticket" };
+  const path = join(directory, "nested", "bad.json");
+  expect(() => writeReceipt(path, bad)).toThrow("invalid receipt");
+  expect(existsSync(path)).toBe(false);
+  expect(existsSync(join(directory, "nested"))).toBe(false);
 });
 
 test("SHA validation anchors both ends, accepts SHA-256, and enforces gate.ci commit ids", () => {

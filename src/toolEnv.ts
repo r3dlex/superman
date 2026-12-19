@@ -11,12 +11,6 @@ import {
 } from "node:fs";
 import { delimiter, join, resolve } from "node:path";
 
-/**
- * The child environment for a reviewed tool: the caller's environment with
- * the repository's `node_modules/.bin` first on PATH and `TSRS_FAST`
- * removed. Both the gate and the hook adapter use this one helper so a tool
- * sees the same environment whichever entrypoint ran it.
- */
 export function toolEnvironment(
   root: string,
   extra: Record<string, string | undefined> | undefined,

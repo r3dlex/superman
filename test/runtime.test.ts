@@ -376,6 +376,21 @@ test("a missing tool-assets policy is a probe failure", async () => {
   ).rejects.toThrow("tool-assets.json is missing or invalid");
 });
 
+test("an unparseable tool-assets policy is a probe failure", async () => {
+  const root = directory();
+  mkdirSync(join(root, ".superman", "ci"), { recursive: true });
+  writeFileSync(join(root, ".superman", "ci", "tool-assets.json"), "{");
+  await expect(
+    probeRuntime({
+      cwd: root,
+      env: { SUPERMAN_DENO_BIN: join(root, "deno") },
+      host: fakeHost(routes()).host,
+      platform: "test-platform",
+      nodeMajor: "26",
+    }),
+  ).rejects.toThrow("tool-assets.json is missing or invalid");
+});
+
 test("a tool-assets policy without a deno pin is a probe failure", async () => {
   const root = directory();
   mkdirSync(join(root, ".superman", "ci"), { recursive: true });
