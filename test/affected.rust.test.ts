@@ -1447,12 +1447,20 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
       "crates/core/src/adv_r7_distinct_raw.rs",
       "crates/core/src/adv_r7_nested_doc.rs",
     ];
+    const rejoinInner = rustWorkloadSize(380, 80);
+    const rejoinTail = rustWorkloadSize(1400, 200);
+    const rejoinDup = rustWorkloadSize(3, 2);
+    const useVisitedRepeats = rustWorkloadSize(750, 150);
+    const useVisitedDup = rustWorkloadSize(8, 2);
+    const distinctRawCount = rustWorkloadSize(240, 40);
+    const distinctRawQuotes = rustWorkloadSize(14000, 500);
+    const nestedDocDepth = rustWorkloadSize(1000, 200);
     const dupDoc = (doc: string, times: number) =>
       Array.from({ length: times }, (_, idx) => `${doc}\npub fn f${idx}() {}`).join("\n");
     const distinctRaw = `${Array.from(
-      { length: 240 },
+      { length: distinctRawCount },
       (_, i) => `use #[r${"#".repeat(i + 1)}" a "${"#".repeat(i + 1)}]`,
-    ).join(" ")}${' "'.repeat(14000)}`;
+    ).join(" ")}${' "'.repeat(distinctRawQuotes)}`;
     const { host } = responderHost([
       [(call) => call.args[0] === "--version", { stdout: `${CARGO_VERSION_TEXT}\n` }],
       [() => true, { stdout: CORE_API_CLI_METADATA }],
@@ -1461,22 +1469,28 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
       files,
       sources: {
         "crates/core/src/adv_r7_blk_rejoin.rs": dupDoc(
-          `/// ${"use #[/* ".repeat(380)}${" */".repeat(380)} ${"a ".repeat(1400)}]`,
-          3,
+          `/// ${"use #[/* ".repeat(rejoinInner)}${" */".repeat(rejoinInner)} ${"a ".repeat(rejoinTail)}]`,
+          rejoinDup,
         ),
-        "crates/core/src/adv_r7_line_rejoin.rs": dupDoc(`/// ${"use #[// ".repeat(380)}\n/// ${"a ".repeat(1400)}]`, 3),
-        "crates/core/src/adv_r7_raw_rejoin.rs": dupDoc(`/// ${'use #[r#" '.repeat(380)}"# ${"a ".repeat(1400)}]`, 3),
+        "crates/core/src/adv_r7_line_rejoin.rs": dupDoc(
+          `/// ${"use #[// ".repeat(rejoinInner)}\n/// ${"a ".repeat(rejoinTail)}]`,
+          rejoinDup,
+        ),
+        "crates/core/src/adv_r7_raw_rejoin.rs": dupDoc(
+          `/// ${'use #[r#" '.repeat(rejoinInner)}"# ${"a ".repeat(rejoinTail)}]`,
+          rejoinDup,
+        ),
         "crates/core/src/adv_r7_quote_rejoin.rs": dupDoc(
-          `/// use #[" ${'use #[\\" '.repeat(380)}" ${"a ".repeat(1400)}]`,
-          3,
+          `/// use #[" ${'use #[\\" '.repeat(rejoinInner)}" ${"a ".repeat(rejoinTail)}]`,
+          rejoinDup,
         ),
         "crates/core/src/adv_r7_quote_suffix.rs": dupDoc(
-          `/// use #[" ${'use #[\\" '.repeat(380)}"${"r".repeat(1400)}]`,
-          3,
+          `/// use #[" ${'use #[\\" '.repeat(rejoinInner)}"${"r".repeat(rejoinTail)}]`,
+          rejoinDup,
         ),
-        "crates/core/src/adv_r7_use_visited.rs": dupDoc(`/// ${"use ::".repeat(750)}`, 8),
+        "crates/core/src/adv_r7_use_visited.rs": dupDoc(`/// ${"use ::".repeat(useVisitedRepeats)}`, useVisitedDup),
         "crates/core/src/adv_r7_distinct_raw.rs": `/// ${distinctRaw}`,
-        "crates/core/src/adv_r7_nested_doc.rs": `${"#[cfg_attr(".repeat(1000)}${"]".repeat(1000)}`,
+        "crates/core/src/adv_r7_nested_doc.rs": `${"#[cfg_attr(".repeat(nestedDocDepth)}${"]".repeat(nestedDocDepth)}`,
       },
     });
     const started = process.cpuUsage();
@@ -1492,7 +1506,9 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
     expect(elapsedMs).toBeLessThan(rustTimingBudgetMs(2200));
     expectCoreClosure(model);
 
-    const crateCount = 200;
+    const crateCount = rustWorkloadSize(200, 40);
+    const pathRepeats = rustWorkloadSize(4000, 500);
+    const lastCrate = `c${crateCount - 1}`;
     const chainPkgs = Array.from({ length: crateCount }, (_, i) => {
       const name = `c${i}`;
       const dir = `crates/${name}`;
@@ -1538,10 +1554,10 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
       [(call) => call.args[0] === "--version", { stdout: `${CARGO_VERSION_TEXT}\n` }],
       [() => true, { stdout: chainMeta }],
     ]).host;
-    const chainDiff = workspaceDiff([{ path: "crates/c199/src/lib.rs", status: "M" }], {
+    const chainDiff = workspaceDiff([{ path: `crates/${lastCrate}/src/lib.rs`, status: "M" }], {
       files: chainFiles,
       sources: {
-        "crates/c0/src/lib.rs": `#[macro_export]\nmacro_rules! m { () => {}; }\n${'#[path = "inner.rs"]\nmod m;\n'.repeat(4000)}`,
+        "crates/c0/src/lib.rs": `#[macro_export]\nmacro_rules! m { () => {}; }\n${'#[path = "inner.rs"]\nmod m;\n'.repeat(pathRepeats)}`,
       },
     });
     const chainStarted = process.cpuUsage();
@@ -1555,7 +1571,7 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
     const chainElapsedMs = cpuElapsedMs(chainStarted);
 
     expect(chainElapsedMs).toBeLessThan(rustTimingBudgetMs(3000));
-    expectNarrowedTo(chainModel, ["rust:c199"]);
+    expectNarrowedTo(chainModel, [`rust:${lastCrate}`]);
   });
 
   test("an unclosed raw string at offset zero still narrows cleanly", async () => {
@@ -2318,19 +2334,20 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
       "crates/core/src/adv_doc_comment.rs",
       "crates/core/src/adv_suffix.rs",
     ];
+    const repeat = rustWorkloadSize(8000, 600);
     const started = process.cpuUsage();
     const model = await affectedFor(CORE_API_CLI_METADATA, [{ path: "crates/core/src/lib.rs", status: "M" }], {
       files,
       sources: {
-        "crates/core/src/adv_unclosed_attr.rs": "#[cfg_attr(".repeat(8000),
-        "crates/core/src/adv_nested_attr.rs": "#[cfg_attr(".repeat(8000) + "]".repeat(8000),
-        "crates/core/src/adv_unclosed_comment.rs": "#/*".repeat(8000),
-        "crates/core/src/adv_unclosed_raw.rs": `#[cfg_attr(${'r#"'.repeat(8000)}`,
-        "crates/core/src/adv_unclosed_include.rs": "include_str!(".repeat(8000),
-        "crates/core/src/adv_doc_cfg.rs": "/// #[cfg_attr(".repeat(8000),
-        "crates/core/src/adv_doc_attr.rs": '#[doc = "a"]'.repeat(8000),
-        "crates/core/src/adv_doc_comment.rs": "/// /*".repeat(8000),
-        "crates/core/src/adv_suffix.rs": '"a"r'.repeat(8000),
+        "crates/core/src/adv_unclosed_attr.rs": "#[cfg_attr(".repeat(repeat),
+        "crates/core/src/adv_nested_attr.rs": "#[cfg_attr(".repeat(repeat) + "]".repeat(repeat),
+        "crates/core/src/adv_unclosed_comment.rs": "#/*".repeat(repeat),
+        "crates/core/src/adv_unclosed_raw.rs": `#[cfg_attr(${'r#"'.repeat(repeat)}`,
+        "crates/core/src/adv_unclosed_include.rs": "include_str!(".repeat(repeat),
+        "crates/core/src/adv_doc_cfg.rs": "/// #[cfg_attr(".repeat(repeat),
+        "crates/core/src/adv_doc_attr.rs": '#[doc = "a"]'.repeat(repeat),
+        "crates/core/src/adv_doc_comment.rs": "/// /*".repeat(repeat),
+        "crates/core/src/adv_suffix.rs": '"a"r'.repeat(repeat),
       },
     });
     const elapsedMs = cpuElapsedMs(started);
@@ -2741,19 +2758,27 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
       "crates/core/src/adv_doc_spaces.rs",
       "crates/core/src/adv_doc_quotes.rs",
     ];
+    const docUnclosedAttr = rustWorkloadSize(8000, 600);
+    const useNestedAttr = rustWorkloadSize(1800, 600);
+    const useUnclosedAttr = rustWorkloadSize(1500, 500);
+    const useChain = rustWorkloadSize(4000, 2400);
+    const docUnclosedCmt = rustWorkloadSize(4000, 600);
+    const docLineCmt = rustWorkloadSize(4000, 600);
+    const docSpaces = rustWorkloadSize(100000, 10000);
+    const docQuotes = rustWorkloadSize(50000, 5000);
     const started = process.cpuUsage();
     const model = await affectedFor(CORE_API_CLI_METADATA, [{ path: "crates/core/src/lib.rs", status: "M" }], {
       files,
       sources: {
         "crates/core/src/lib.rs": clean,
-        "crates/core/src/adv_doc_unclosed_attr.rs": "/// a\n#[\n".repeat(8000),
-        "crates/core/src/adv_use_nested_attr.rs": `/// ${"use #[".repeat(1800)}${"]".repeat(1800)}`,
-        "crates/core/src/adv_use_unclosed_attr.rs": `/// ${"use #[".repeat(1500)}`,
-        "crates/core/src/adv_use_chain.rs": `/// ${"use ::".repeat(4000)}`,
-        "crates/core/src/adv_doc_unclosed_cmt.rs": `/// ${"include /*".repeat(4000)}`,
-        "crates/core/src/adv_doc_line_cmt.rs": "/// // include\n".repeat(4000),
-        "crates/core/src/adv_doc_spaces.rs": `/// ${" ".repeat(100000)}a`,
-        "crates/core/src/adv_doc_quotes.rs": `/// ${"> ".repeat(50000)}a`,
+        "crates/core/src/adv_doc_unclosed_attr.rs": "/// a\n#[\n".repeat(docUnclosedAttr),
+        "crates/core/src/adv_use_nested_attr.rs": `/// ${"use #[".repeat(useNestedAttr)}${"]".repeat(useNestedAttr)}`,
+        "crates/core/src/adv_use_unclosed_attr.rs": `/// ${"use #[".repeat(useUnclosedAttr)}`,
+        "crates/core/src/adv_use_chain.rs": `/// ${"use ::".repeat(useChain)}`,
+        "crates/core/src/adv_doc_unclosed_cmt.rs": `/// ${"include /*".repeat(docUnclosedCmt)}`,
+        "crates/core/src/adv_doc_line_cmt.rs": "/// // include\n".repeat(docLineCmt),
+        "crates/core/src/adv_doc_spaces.rs": `/// ${" ".repeat(docSpaces)}a`,
+        "crates/core/src/adv_doc_quotes.rs": `/// ${"> ".repeat(docQuotes)}a`,
       },
     });
     const elapsedMs = cpuElapsedMs(started);
@@ -3208,11 +3233,15 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
       [() => true, { stdout: CORE_API_CLI_METADATA }],
     ]);
     const config = affectedTestConfig();
+    const rawCacheRepeats = rustWorkloadSize(400, 120);
+    const rawCacheQuotes = rustWorkloadSize(24000, 3000);
+    const unclosedCacheRepeats = rustWorkloadSize(350, 120);
+    const unclosedCacheTail = rustWorkloadSize(14000, 3000);
     const diff = workspaceDiff([{ path: "crates/core/src/lib.rs", status: "M" }], {
       files,
       sources: {
-        "crates/core/src/adv_r6_raw_cache.rs": `/// ${'use #[r#" '.repeat(400)}${' "# x ]'.repeat(400)}${' "'.repeat(24000)}`,
-        "crates/core/src/adv_r6_unclosed_cache.rs": `/// ${"use #[".repeat(350)}${" a".repeat(14000)}`,
+        "crates/core/src/adv_r6_raw_cache.rs": `/// ${'use #[r#" '.repeat(rawCacheRepeats)}${' "# x ]'.repeat(rawCacheRepeats)}${' "'.repeat(rawCacheQuotes)}`,
+        "crates/core/src/adv_r6_unclosed_cache.rs": `/// ${"use #[".repeat(unclosedCacheRepeats)}${" a".repeat(unclosedCacheTail)}`,
       },
     });
     const started = process.cpuUsage();
@@ -3241,18 +3270,24 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
       "crates/core/src/adv_r6_quoted_str.rs",
       "crates/core/src/adv_r6_merge_nest.rs",
     ];
+    const unclosedBlk = rustWorkloadSize(8000, 400);
+    const balancedBlk = rustWorkloadSize(4000, 400);
+    const lineCmt = rustWorkloadSize(4000, 400);
+    const rawStr = rustWorkloadSize(4000, 3100);
+    const quotedStr = rustWorkloadSize(4000, 3700);
+    const mergeNest = rustWorkloadSize(8000, 400);
     const started = process.cpuUsage();
     const model = await affectedFor(CORE_API_CLI_METADATA, [{ path: "crates/core/src/lib.rs", status: "M" }], {
       files,
       sources: {
         "crates/core/src/adv_r6_nested_line.rs": `/// ${"use #[/* use #[// */ ] ".repeat(30)}`,
         "crates/core/src/adv_r6_nested_raw.rs": `/// ${'use #[/* use #[r#" */ ] '.repeat(30)} "# x ]`,
-        "crates/core/src/adv_r6_unclosed_blk.rs": `/// ${"use #[/* ".repeat(8000)}`,
-        "crates/core/src/adv_r6_balanced_blk.rs": `/// ${"use #[/* ".repeat(4000)}${" */]".repeat(4000)}`,
-        "crates/core/src/adv_r6_line_cmt.rs": `/// ${"use #[// ".repeat(4000)}`,
-        "crates/core/src/adv_r6_raw_str.rs": `/// ${'use #[r#" '.repeat(4000)}${' "# x ]'.repeat(4000)}`,
-        "crates/core/src/adv_r6_quoted_str.rs": `/// ${'use #[" '.repeat(4000)}${' "]'.repeat(4000)}`,
-        "crates/core/src/adv_r6_merge_nest.rs": `/// x\n${"#[a(/** b */ ".repeat(8000)}${")]".repeat(8000)}`,
+        "crates/core/src/adv_r6_unclosed_blk.rs": `/// ${"use #[/* ".repeat(unclosedBlk)}`,
+        "crates/core/src/adv_r6_balanced_blk.rs": `/// ${"use #[/* ".repeat(balancedBlk)}${" */]".repeat(balancedBlk)}`,
+        "crates/core/src/adv_r6_line_cmt.rs": `/// ${"use #[// ".repeat(lineCmt)}`,
+        "crates/core/src/adv_r6_raw_str.rs": `/// ${'use #[r#" '.repeat(rawStr)}${' "# x ]'.repeat(rawStr)}`,
+        "crates/core/src/adv_r6_quoted_str.rs": `/// ${'use #[" '.repeat(quotedStr)}${' "]'.repeat(quotedStr)}`,
+        "crates/core/src/adv_r6_merge_nest.rs": `/// x\n${"#[a(/** b */ ".repeat(mergeNest)}${")]".repeat(mergeNest)}`,
       },
     });
     const elapsedMs = cpuElapsedMs(started);
@@ -3910,7 +3945,7 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
   });
 
   test("deeply nested non-literal path, doc, and cfg_attr attributes emit bounded O(N) reasons and stringify cleanly", async () => {
-    const depth = 4000;
+    const depth = rustWorkloadSize(4000, 600);
     const files = [
       ...WORKSPACE_FILES,
       "crates/core/src/deep_path.rs",
@@ -4376,7 +4411,7 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
 
   test("Round-9 binary search in tokenIndexAtOrAfter and docAfterNonPunctSep memoization stay linear at k=16000", async () => {
     const r1k = isUnderStryker() ? 1600 : 16000;
-    const r2k = isUnderStryker() ? 6000 : 16000;
+    const r2k = isUnderStryker() ? 7500 : 16000;
     const fanIn = `${"/// // $\n".repeat(r2k)}/// () `;
     const config = affectedTestConfig();
     const { host } = responderHost([
@@ -4713,4 +4748,8 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
 
 function rustTimingBudgetMs(baseMs: number): number {
   return scaledTimingBudgetMs(baseMs, { strykerMultiplier: 1.5, maxStrykerMs: 5000 });
+}
+
+function rustWorkloadSize(normal: number, stryker: number): number {
+  return isUnderStryker() ? stryker : normal;
 }
