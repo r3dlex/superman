@@ -3625,3 +3625,204 @@ test("ticket 79: protects UTF-16 surrogate pairs at head-cap, two-stream join, a
   expect(stdoutScanSplit.tail).toBe(expectedScanTail);
   expect(stdoutScanSplit.outcome.quality?.failureTail).toBe(expectedScanTail);
 });
+
+function writeZeroMutantStrykerReport(
+  cwd: string,
+  selectors: string[],
+  files: Record<string, unknown> = {},
+): RunHookResult {
+  writeFile(
+    cwd,
+    ".superman-ci/mutation.json",
+    JSON.stringify({
+      schemaVersion: "1.0",
+      framework: { name: "StrykerJS", version: "10.1.1", dependencies: { typescript: "5.9.3" } },
+      projectRoot: realpathSync(cwd),
+      thresholds: { high: 80, low: 60, break: null },
+      config: {
+        inPlace: true,
+        force: true,
+        incremental: false,
+        dryRunOnly: false,
+        testRunner: "vitest",
+        mutate: selectors,
+        mutator: { excludedMutations: ["StringLiteral"] },
+      },
+      testFiles: { "test/a.test.ts": { tests: [{ id: "t1", name: "adds numbers" }] } },
+      files,
+    }),
+  );
+  return { skipReport: true };
+}
+
+test("ticket 90: changed-line lane passes bounded fault controls when selected lines hold 0 mutants but whole-file dry run discovers mutants, keeping fast-lane routing", async () => {
+  const dir = setupRepo();
+  writeFile(
+    dir,
+    "src/a.ts",
+    [
+      "export function run(fn: () => number): number {",
+      "  try {",
+      "    return fn();",
+      "  } catch {}",
+      "  return 0;",
+      "}",
+      "",
+    ].join("\n"),
+  );
+  writeFile(dir, "src/b.ts", SRC_A);
+  writeCampaign(dir, "grp-b", "b.ts");
+  const catchDiff = "@@ -4,3 +4,1 @@\n-  } catch {\n-    // ignore\n-  }\n+  } catch {}\n";
+  const makeZeroSelectedHost = () =>
+    changedLineHost(dir, { selected: 0, whole: 400 }, (parsed) => writeZeroMutantStrykerReport(dir, parsed.selectors));
+
+  const prePrHost = makeZeroSelectedHost();
+  const prePr = await executeStageG6(
+    changedLineCtx(dir, prePrHost.host, {
+      stage: "pre-pr",
+      baseFiles: ["src/a.ts", "src/b.ts", "README.md"],
+      candidateFiles: ["src/a.ts", "src/b.ts", "README.md"],
+      changedFiles: ["src/a.ts"],
+      mutationPolicy: { ...CHANGED_LINE_POLICY, budget: 10 },
+      readUnifiedDiff: async () => catchDiff,
+    }),
+  );
+  expect(prePr.result.status, prePr.result.reason).toBe("pass");
+  expect(prePr.result.score).toBe(100);
+  expect(prePr.result.metrics).toMatchObject({ mutants: 0, dryRunMutants: 0 });
+  expect(prePr.quality).toMatchObject({
+    lane: "normal",
+    faultControlsTriggered: true,
+    controls: { discoveryPassed: true, activationPassed: true, attributionPassed: true },
+  });
+  expect(prePr.quality?.selection).toEqual({
+    rule: "changed-line (D15)",
+    files: [
+      {
+        path: "src/a.ts",
+        mode: "changed-lines",
+        ranges: [{ start: 4, end: 4 }],
+        selectors: ["src/a.ts:4-4"],
+      },
+    ],
+    selectedMutants: 0,
+    unselectedMutants: 400,
+  });
+  expect(prePrHost.calls.filter((call) => !call.args.includes("--dryRunOnly"))).toHaveLength(1);
+
+  const ciHost = makeZeroSelectedHost();
+  const ci = await executeStageG6(
+    changedLineCtx(dir, ciHost.host, {
+      stage: "ci",
+      baseFiles: ["src/a.ts", "src/b.ts", "README.md"],
+      candidateFiles: ["src/a.ts", "src/b.ts", "README.md"],
+      changedFiles: ["src/a.ts"],
+      mutationPolicy: { ...CHANGED_LINE_POLICY, budget: 10 },
+      readUnifiedDiff: async () => catchDiff,
+    }),
+  );
+  expect(ci.result.status, ci.result.reason).toBe("pass");
+  expect(ci.result.metrics).toMatchObject({ mutants: 0, dryRunMutants: 0 });
+  expect(ci.quality).toMatchObject({
+    lane: "normal",
+    controls: { discoveryPassed: true, activationPassed: true, attributionPassed: true },
+  });
+});
+
+test("ticket 90: changed-line lane still fails closed when both changed-line and whole-file dry runs instrument 0 mutants", async () => {
+  const dir = setupRepo();
+  writeFile(dir, "src/b.ts", SRC_A);
+  writeCampaign(dir, "grp-b", "b.ts");
+  const zeroBoth = changedLineHost(dir, { selected: 0, whole: 0 }, (parsed) =>
+    writeZeroMutantStrykerReport(dir, parsed.selectors),
+  );
+  const failed = await executeStageG6(
+    changedLineCtx(dir, zeroBoth.host, {
+      baseFiles: ["src/a.ts", "src/b.ts", "README.md"],
+      candidateFiles: ["src/a.ts", "src/b.ts", "README.md"],
+      changedFiles: ["src/a.ts"],
+    }),
+  );
+  expect(failed.result).toMatchObject({
+    gate: "G6",
+    status: "fail",
+    kind: "incomplete-report",
+    reason: "G6: bounded fault controls failed: dry run instrumented 0 mutants",
+  });
+  expect(failed.quality).toMatchObject({ lane: "normal", dryRunMutants: 0 });
+  expect(zeroBoth.calls.filter((call) => !call.args.includes("--dryRunOnly"))).toHaveLength(0);
+});
+
+test("ticket 90: changed-line ratchet tightening counts full-scope dry-run mutants for discovery and routing when changed file holds 0 mutants", async () => {
+  const dir = setupRepo();
+  writeFile(dir, "src/a.ts", "export type Marker = { id: string };\n");
+  writeFile(dir, "src/b.ts", SRC_A);
+  writeCampaign(dir, "grp-b", "b.ts");
+  const hunksHash = computeTestRatchetHash({ pullRequestSelection: "changed-hunks" });
+  const { host } = makeHost(dir, {
+    onDryRun: (_call, parsed) => ({
+      stdout: `Instrumented ${parsed.files.length} source file(s) with ${parsed.files.includes("src/b.ts") ? 2 : 0} mutant(s)\n`,
+    }),
+    onRun: (_call, parsed) =>
+      parsed.files.includes("src/b.ts")
+        ? writeZeroMutantStrykerReport(dir, parsed.selectors, {
+            "src/b.ts": {
+              language: "typescript",
+              source: readFileSync(join(dir, "src/b.ts"), "utf8"),
+              mutants: [
+                makeMutant(1, { status: "Killed", replacement: "a - b" }),
+                makeMutant(2, { status: "Killed", replacement: "a * b" }),
+              ],
+            },
+          })
+        : writeZeroMutantStrykerReport(dir, parsed.selectors),
+  });
+  const outcome = await executeStageG6(
+    changedLineCtx(dir, host, {
+      branch: "ticket/superman-v0-90",
+      policyInputs: [],
+      baseFiles: ["src/a.ts", "src/b.ts", "superman.ratchet.json"],
+      candidateFiles: ["src/a.ts", "src/b.ts", "superman.ratchet.json"],
+      changedFiles: ["src/a.ts", "superman.ratchet.json"],
+      readUnifiedDiff: async () => "@@ -1,0 +1,1 @@\n+export type Marker = { id: string };\n",
+      readGitBlob: ratchetBlobReader(
+        { jscpdPct: 0, mutationScore: 80, qualityInputsHash: hunksHash },
+        { jscpdPct: 0, mutationScore: 100, qualityInputsHash: hunksHash },
+      ),
+    }),
+  );
+  expect(outcome.result.status, outcome.result.reason).toBe("pass");
+  expect(outcome.result.metrics).toMatchObject({ mutants: 0, dryRunMutants: 2 });
+  expect(outcome.quality).toMatchObject({
+    lane: "normal",
+    controls: { discoveryPassed: true, activationPassed: true, attributionPassed: true },
+    selection: { selectedMutants: 0, unselectedMutants: 0 },
+    ratchetTightening: { mutationScore: 100, totalMutants: 2 },
+  });
+});
+
+test("ticket 90: new-file-only changed-line selection passes bounded fault controls when wholeCount is 0", async () => {
+  const dir = setupRepo();
+  writeFile(dir, "src/b.ts", SRC_A);
+  writeFile(dir, "src/c.ts", SRC_B);
+  writeCampaign(dir, "grp-b", "b.ts");
+  const newOnly = changedLineHost(dir, { selected: 1, whole: 1 }, () => ({
+    mutantsByFile: {
+      "src/c.ts": [makeMutant(1, { status: "Killed", location: INSIDE_LINE_2 })],
+    },
+  }));
+  const outcome = await executeStageG6(
+    changedLineCtx(dir, newOnly.host, {
+      baseFiles: ["src/a.ts", "src/b.ts"],
+      candidateFiles: ["src/a.ts", "src/b.ts", "src/c.ts"],
+      changedFiles: ["src/c.ts"],
+    }),
+  );
+  expect(outcome.result.status, outcome.result.reason).toBe("pass");
+  expect(outcome.result.metrics).toMatchObject({ mutants: 1, dryRunMutants: 1 });
+  expect(outcome.quality).toMatchObject({
+    lane: "normal",
+    controls: { discoveryPassed: true, activationPassed: true, attributionPassed: true },
+    selection: { selectedMutants: 1, unselectedMutants: 0 },
+  });
+});

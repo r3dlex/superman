@@ -2017,6 +2017,7 @@ function runDryRunAndRouteCount(
   prep: MeasuredLanePrep,
   scope: SelectedScopeInfo,
   totalMutantCount: number,
+  discoveryMutants = totalMutantCount,
 ): RoutedLaneResult {
   const snap = prep.budget?.checkStatus();
   const dryRunMs = mergedPhases(prep, snap?.phases).dryRun;
@@ -2074,7 +2075,7 @@ function runDryRunAndRouteCount(
   const ctrlRes = evaluateFaultControls(ctx, {
     faultControlsTriggered: prep.faultControlsTriggered,
     campaign: prep.campaign,
-    dryRunMutants: totalMutantCount,
+    dryRunMutants: discoveryMutants,
     budget,
   });
   if (!ctrlRes.ok) {
@@ -2466,7 +2467,13 @@ async function runChangedLineLane(ctx: StageMutationContext, prep: MeasuredLaneP
       targetMs: FAST_CHANGED_LINE_TARGET_MS,
     });
   }
-  const routed = runDryRunAndRouteCount(ctx, prep, scope, scopeDry.mutantCount + fullDryCount);
+  const routed = runDryRunAndRouteCount(
+    ctx,
+    prep,
+    scope,
+    scopeDry.mutantCount + fullDryCount,
+    scopeDry.mutantCount + wholeCount.count + fullDryCount,
+  );
   if (!routed.ok) return routed.outcome;
   scope.selection = { ...scope.selection, unselectedMutants: wholeCount.count };
   const params = buildMeasurementParams(prep, routed.budget, scope, routed, true, selectionRanges(rangesByFile));
