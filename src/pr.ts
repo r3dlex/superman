@@ -5,6 +5,7 @@ import { type ExecHost, type ExecResult, exec } from "./exec.ts";
 import { compileTicketBranch, parseTicketBranch } from "./glob.ts";
 import { createIdentity, defaultHttp, type Http } from "./identity.ts";
 import { asObject, text } from "./json.ts";
+import { validatePrBody } from "./prBody.ts";
 import { normalizeRemote, parseHttpsRemoteUrl } from "./remote.ts";
 import {
   paddedTicket as padded,
@@ -271,6 +272,12 @@ async function openTicketPr(config: SupermanConfig, context: Context, options: P
   const number = parseTicketId(options.ticket);
   if (number === undefined) throw new Refusal(`ticket ${options.ticket} is not a ticket number`);
   const customBody = options.bodyFile !== undefined ? readBodyFile(options.bodyFile, context.cwd) : undefined;
+  if (customBody !== undefined) {
+    const validation = validatePrBody(customBody);
+    if (!validation.ok) {
+      throw new Refusal(`PR body is missing required sections: ${validation.missing.join(", ")}`);
+    }
+  }
   const branch = (
     await gitText(["rev-parse", "--abbrev-ref", "HEAD"], context, "cannot read the current branch")
   ).trim();

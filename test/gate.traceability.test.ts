@@ -1143,72 +1143,32 @@ describe("checkDerivedReadiness (GC09)", () => {
     ]);
   });
 
-  test("accepts Status: open with derived readiness for both satisfied and unsatisfied blockers while enforcing Blocked by grammar and ticketMap", () => {
-    const openStatus: TicketStatus = "open";
-    const tickets: ReadinessTicket[] = [
-      { number: 1, path: "01-open-none.md", content: ticketDoc(openStatus, "none") },
-      {
-        number: 2,
-        path: "02-open-satisfied.md",
-        content: ticketDoc(openStatus, "01, spec/superman-v0-act, Gate 1 bootstrap", false),
-      },
-      { number: 3, path: "03-open-blocked-ticket.md", content: ticketDoc(openStatus, "02") },
-      { number: 4, path: "04-open-blocked-spec.md", content: ticketDoc(openStatus, "spec/superman-v0-missing") },
-      { number: 5, path: "05-open-blocked-gate1.md", content: ticketDoc(openStatus, "Gate 1 bootstrap") },
+  test("rejects Status: open as an unknown status while enforcing Blocked by grammar and ticketMap", () => {
+    const openTickets: ReadinessTicket[] = [
+      { number: 1, path: "01-open-none.md", content: ticketDoc("open", "none") },
+      { number: 2, path: "02-open-blocked.md", content: ticketDoc("open", "01") },
     ];
-    const ticketMap = new Map<number, string>([
-      [1, "none"],
-      [2, "01, spec/superman-v0-act, Gate 1 bootstrap"],
-      [3, "02"],
-      [4, "spec/superman-v0-missing"],
-      [5, "Gate 1 bootstrap"],
-    ]);
-
-    expect(
-      checkDerivedReadiness({
-        tickets,
-        resolvedTickets: new Set([1]),
-        satisfiedSelectors: new Set(["spec/superman-v0-act"]),
-        gate1Satisfied: true,
-        ticketMap,
-      }),
-    ).toEqual({ ok: true, findings: [] });
-
-    expect(
-      checkDerivedReadiness({
-        tickets,
-        resolvedTickets: new Set(),
-        satisfiedSelectors: new Set(),
-        gate1Satisfied: false,
-        ticketMap,
-      }),
-    ).toEqual({ ok: true, findings: [] });
-
-    // Status: open still fails closed on missing/malformed Blocked by or ticketMap disagreement.
-    const invalidOpen = checkDerivedReadiness({
-      tickets: [
-        { number: 1, path: "open-no-blocked.md", content: "**Status:** open\n" },
-        { number: 2, path: "open-bad-blocked.md", content: ticketDoc("open", "not valid prose") },
-        { number: 3, path: "open-map-mismatch.md", content: ticketDoc("open", "01") },
-      ],
+    const result = checkDerivedReadiness({
+      tickets: openTickets,
       resolvedTickets: new Set([1]),
       satisfiedSelectors: new Set(),
       gate1Satisfied: true,
-      ticketMap: new Map([
-        [1, "none"],
-        [2, "none"],
-        [3, "02"],
-      ]),
     });
-    expect(invalidOpen.ok).toBe(false);
-    expect(invalidOpen.findings.map((f: TraceabilityFinding) => f.file)).toEqual([
-      "open-no-blocked.md",
-      "open-bad-blocked.md",
-      "open-map-mismatch.md",
-    ]);
+    expect(result.ok).toBe(false);
+    expect(result.findings.map((f: TraceabilityFinding) => f.file)).toEqual(["01-open-none.md", "02-open-blocked.md"]);
+    expect(result.findings[0]?.message).toContain("invalid or missing Status (open)");
 
-    expect(onlyStatusLineChanged("-**Status:** open\n+**Status:** resolved\n")).toBe(true);
-    expect(onlyStatusLineChanged("-Status: open\n+Status: resolved\n")).toBe(true);
+    const missingBlocked = checkDerivedReadiness({
+      tickets: [{ number: 1, path: "open-no-blocked.md", content: "**Status:** blocked\n" }],
+      resolvedTickets: new Set(),
+      satisfiedSelectors: new Set(),
+      gate1Satisfied: true,
+    });
+    expect(missingBlocked.ok).toBe(false);
+    expect(missingBlocked.findings[0]?.message).toContain("expected exactly one Blocked by line");
+
+    expect(onlyStatusLineChanged("-**Status:** blocked\n+**Status:** resolved\n")).toBe(true);
+    expect(onlyStatusLineChanged("-Status: blocked\n+Status: resolved\n")).toBe(true);
   });
 });
 
