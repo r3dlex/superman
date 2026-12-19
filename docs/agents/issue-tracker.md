@@ -7,7 +7,7 @@ Tickets and specs for this repo live as markdown files in `.scratch/`.
 - One feature per directory: `.scratch/<feature-slug>/`
 - The spec is `.scratch/<feature-slug>/spec.md`
 - Tickets are one file each at `.scratch/<feature-slug>/issues/<NN>-<slug>.md`, numbered from `01`, never a single combined tickets file
-- Each ticket carries `**Blocked by:**`, `**Status:**` and `**Kind:**` lines near the top. `Kind` is `behavior`, `refactor` or `knowledge`, and `Status` is `blocked`, `ready-for-agent`, `resolved` or `post-v0`: it agrees with the readiness its `Blocked by:` line computes, where a blocker counts once it has merged, and `resolved` takes effect when its PR merges (spec §5.3)
+- Each ticket carries `**Blocked by:**`, `**Status:**` and `**Kind:**` lines near the top. `Kind` is `behavior`, `refactor` or `knowledge`, and `Status` is `blocked`, `ready-for-agent`, `resolved` or `post-v0` (no other value): it agrees with the readiness its `Blocked by:` line computes, where a blocker counts once it has merged, and `resolved` takes effect when its PR merges (spec §5.3)
 - A ticket is claimed with `superman claim <ticket>` (spec §5.2), never by a `Status:` edit
 - Comments and conversation history append to the bottom of the file under a `## Comments` heading
 
