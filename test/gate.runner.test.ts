@@ -607,6 +607,37 @@ describe("runStageGate — scoped G4, G8, G9 and GC03 unimplemented", () => {
     }
   });
 
+  test("G8 returns a structured failure and receipt when local PR event data cannot be read", async () => {
+    const { cwd } = createRepo({ includeTicket: false });
+    git(cwd, "checkout", "-b", "spec/demo-followup");
+    writeFile(cwd, ".scratch/demo/notes.md", "notes\n");
+    git(cwd, "add", ".");
+    git(cwd, "commit", "-m", "spec note");
+
+    const missingPath = await runStageGate({
+      cwd,
+      stage: "pre-pr",
+      gate: "G8",
+      host: nodeHost(),
+      now: FIXED_NOW,
+      env: { PATH: process.env.PATH, GITHUB_EVENT_NAME: "pull_request" },
+    });
+    expect(missingPath.code).toBe(1);
+    expect(missingPath.stdout).toBe("");
+    expect(missingPath.stderr).toContain("G8: cannot read PR body from GitHub event: GITHUB_EVENT_PATH is missing");
+    expect(missingPath.receipt).toBeDefined();
+    const missingReceipt = JSON.parse(readFileSync(missingPath.receipt as string, "utf8"));
+    expect(missingReceipt.verdict).toBe("fail");
+    expect(missingReceipt.results).toEqual([
+      { gate: "G4", status: "pass" },
+      {
+        gate: "G8",
+        status: "fail",
+        reason: "G8: cannot read PR body from GitHub event: GITHUB_EVENT_PATH is missing",
+      },
+    ]);
+  });
+
   test("validates --receipt path safety, rejecting tracked files, symlinks, and paths outside allowed roots", async () => {
     const { cwd } = createRepo();
     git(cwd, "checkout", "-b", "ticket/demo-01");

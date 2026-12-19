@@ -1321,6 +1321,7 @@ test("claim refuses blocked, unknown-status, and missing-blocker tickets without
     ".scratch/superman-v0/issues/09-unknown-status.md":
       "# 09: Unknown status\n\n**Blocked by:** none\n\n**Status:** draft\n",
     ".scratch/superman-v0/issues/10-missing-status.md": "# 10: Missing status\n\n**Blocked by:** none\n",
+    ".scratch/superman-v0/issues/13-legacy-open.md": "# 13: Legacy open\n\n**Blocked by:** none\n\n**Status:** open\n",
     ".scratch/spec-b/issues/11-cross-spec.md": "# 11: Cross spec\n\n**Blocked by:** 01\n\n**Status:** blocked\n",
     ".scratch/spec-c/issues/01-done.md": "# 01: Done\n\n**Blocked by:** none\n\n**Status:** resolved\n",
     ".scratch/spec-c/issues/01-reopened.md": "# 01: Reopened\n\n**Blocked by:** 99\n\n**Status:** blocked\n",
@@ -1336,6 +1337,7 @@ test("claim refuses blocked, unknown-status, and missing-blocker tickets without
     ["08", "claim: ticket 08 is missing a valid Blocked by field on origin/main\n"],
     ["09", 'claim: ticket 09 has unknown status "draft" on origin/main\n'],
     ["10", 'claim: ticket 10 has unknown status "(missing)" on origin/main\n'],
+    ["13", 'claim: ticket 13 has unknown status "open" on origin/main\n'],
     [".scratch/spec-b/issues/11-cross-spec.md", "claim: ticket 11 is blocked by: 01\n"],
     [".scratch/spec-c/issues/12-dup-blocker.md", "claim: ticket 12 is blocked by: 01\n"],
   ];

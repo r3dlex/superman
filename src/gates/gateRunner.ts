@@ -653,7 +653,19 @@ async function evaluatePolicyOnly(
     };
   }
   if (options.gate === "G8") {
-    const body = prBodyFromEvent(options.env ?? process.env);
+    let body: string | undefined;
+    try {
+      body = prBodyFromEvent(options.env ?? process.env);
+    } catch (error) {
+      const reason = `G8: cannot read PR body from GitHub event: ${(error as Error).message}`;
+      return {
+        results: [g4, { gate: "G8", status: "fail", reason }],
+        prKind,
+        stdout: "",
+        stderr: line(reason),
+        code: 1,
+      };
+    }
     if (body !== undefined) {
       const validation = validatePrBody(body);
       if (!validation.ok) {
@@ -661,7 +673,7 @@ async function evaluatePolicyOnly(
         return {
           results: [g4, { gate: "G8", status: "fail", reason }],
           prKind,
-          stdout: line(reason),
+          stdout: "",
           stderr: line(reason),
           code: 1,
         };

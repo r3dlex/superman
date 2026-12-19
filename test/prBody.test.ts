@@ -41,8 +41,58 @@ const validBody = [
   "None.",
 ].join("\n");
 
+const allSections = ["Summary", "Agent's choices for review", "Evidence", "Merge Danger", "Rule conflict"] as const;
+
 test("accepts a body carrying every required section with content", () => {
   expect(validatePrBody(validBody)).toEqual({ ok: true });
+  expect(validatePrBody(validBody.replaceAll("\n", "\r\n"))).toEqual({ ok: true });
+});
+
+test("recognizes required sections only as level-two ATX headings with valid spacing and indentation", () => {
+  expect(validatePrBody(validBody.replace("## Summary", "Text ## Summary"))).toEqual({
+    ok: false,
+    missing: ["Summary"],
+  });
+  expect(validatePrBody(validBody.replace("## Summary", "####### Summary"))).toEqual({
+    ok: false,
+    missing: ["Summary"],
+  });
+  expect(validatePrBody(validBody.replace("## Summary", "##  Summary"))).toEqual({ ok: true });
+  expect(validatePrBody(validBody.replace("## Summary", "##\tSummary"))).toEqual({ ok: true });
+  expect(validatePrBody(validBody.replace("## Summary", "  ## Summary"))).toEqual({ ok: true });
+  expect(validatePrBody(validBody.replace("## Summary", "   ## Summary"))).toEqual({ ok: true });
+  expect(validatePrBody(validBody.replace("## Summary", "    ## Summary"))).toEqual({
+    ok: false,
+    missing: ["Summary"],
+  });
+  expect(validatePrBody(validBody.replace("## Summary", "##Summary"))).toEqual({
+    ok: false,
+    missing: ["Summary"],
+  });
+  expect(validatePrBody(validBody.replace("## Summary", "## summary"))).toEqual({ ok: true });
+  expect(validatePrBody(validBody.replace("## Summary", "## Summary   "))).toEqual({ ok: true });
+  expect(validatePrBody(validBody.replace("## Summary", "## Summary ###   "))).toEqual({ ok: true });
+
+  const nested = [
+    "## Summary",
+    "done",
+    "",
+    "### Agent's choices for review",
+    "none",
+    "",
+    "### Evidence",
+    "ok",
+    "",
+    "### Merge Danger",
+    "Low",
+    "",
+    "### Rule conflict",
+    "None.",
+  ].join("\n");
+  expect(validatePrBody(nested)).toEqual({
+    ok: false,
+    missing: ["Agent's choices for review", "Evidence", "Merge Danger", "Rule conflict"],
+  });
 });
 
 test("ignores heading-shaped lines inside fenced code blocks", () => {
@@ -97,6 +147,26 @@ test("closes fences only with the same character and at least the opening length
     ["````md", "intro", "```", "## Rule conflict", "", "None.", "````"].join("\n"),
   );
   expect(validatePrBody(longerOpener)).toEqual({ ok: false, missing: ["Rule conflict"] });
+
+  const fencedEvidence = validBody.replace("Tests pass.", ["```", "code", "```", "Tests pass."].join("\n"));
+  expect(validatePrBody(fencedEvidence)).toEqual({ ok: true });
+});
+
+test("handles leading-space fences as indentation and four-space fences as ordinary content", () => {
+  const hiddenByIndentedFence = validBody.replace(
+    "## Rule conflict\n\nNone.",
+    ["  ```md", "  ## Rule conflict", "", "  None.", "  ```"].join("\n"),
+  );
+  expect(validatePrBody(hiddenByIndentedFence)).toEqual({ ok: false, missing: ["Rule conflict"] });
+
+  const fourSpaceIndent = validBody.replace("Tests pass.", ["    ```", "    code", "Tests pass."].join("\n"));
+  expect(validatePrBody(fourSpaceIndent)).toEqual({ ok: true });
+
+  const indentedCloser = validBody.replace(
+    "## Rule conflict\n\nNone.",
+    ["```md", "  ## Rule conflict", "", "  None.", "  ```"].join("\n"),
+  );
+  expect(validatePrBody(indentedCloser)).toEqual({ ok: false, missing: ["Rule conflict"] });
 });
 
 test("reports missing and empty required sections", () => {
@@ -113,6 +183,26 @@ test("accepts subheadings inside a required section and ignores commented-out he
 
   const commentedOut = validBody.replace("## Rule conflict\n\nNone.", "<!--\n## Rule conflict\n\nCommented out.\n-->");
   expect(validatePrBody(commentedOut)).toEqual({ ok: false, missing: ["Rule conflict"] });
+});
+
+test("handles HTML comments line-wise without stripping delimiters inside fences", () => {
+  expect(validatePrBody(`<!--\n${validBody}`)).toEqual({ ok: false, missing: [...allSections] });
+  expect(validatePrBody(validBody.replace("Tests pass.", "<!-- hidden -->"))).toEqual({
+    ok: false,
+    missing: ["Evidence"],
+  });
+  expect(validatePrBody(validBody.replace("Tests pass.", ["<!--", "hidden", "-->", "Tests pass."].join("\n")))).toEqual(
+    {
+      ok: true,
+    },
+  );
+  expect(validatePrBody(validBody.replace("## Evidence", "<!-- note -->\n## Evidence"))).toEqual({ ok: true });
+  expect(validatePrBody(validBody.replace("## Summary", "<!-- note -->## Summary"))).toEqual({ ok: true });
+
+  const fencedCommentLike = validBody
+    .replace("Tests pass.", ["```html", "<!--", "```", "Tests pass."].join("\n"))
+    .replace("None.", ["```html", "-->", "```", "None."].join("\n"));
+  expect(validatePrBody(fencedCommentLike)).toEqual({ ok: true });
 });
 
 test("does not strip hashes that are not preceded by whitespace", () => {
@@ -168,5 +258,8 @@ test("prBodyFromEvent reads only pull_request event bodies and fails closed for 
       GITHUB_EVENT_PATH: eventFile("{broken"),
     }),
   ).toThrow();
-  expect(() => prBodyFromEvent({ GITHUB_EVENT_NAME: "pull_request" })).toThrow();
+  expect(() => prBodyFromEvent({ GITHUB_EVENT_NAME: "pull_request" })).toThrow("GITHUB_EVENT_PATH is missing");
+  expect(() => prBodyFromEvent({ GITHUB_EVENT_NAME: "pull_request", GITHUB_EVENT_PATH: "" })).toThrow(
+    "GITHUB_EVENT_PATH is missing",
+  );
 });
