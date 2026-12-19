@@ -45,8 +45,8 @@
     "repo": "r3dlex/superman",
     "version": "0.1.0",
     "files": {
-      "skills/adr-rule/SKILL.md": "sha256-ecc6ad436ebeeb4809143a02fd0a44bed6ea253657e6a127f3a74561f783b4a2",
-      "skills/ship/SKILL.md": "sha256-9beba566f64b760e64806344029d84d77ce1803d5eb3b4c0c9adb95661c0a2e4"
+      "skills/adr-rule/SKILL.md": "sha256-562a6f9670f40ec972682a91e27faeb7fc169e5273d321f64a2523cd4a8b83f3",
+      "skills/ship/SKILL.md": "sha256-d563813751ccb615d6994477681767491196afe2b4467fb598dbf19d1b56cb90"
     }
   },
   "tools": {
