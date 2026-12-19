@@ -1,10 +1,3 @@
-/**
- * Dependency provisioning. Lefthook's npm postinstall runs its native
- * installer, so the approved provisioning suppresses lifecycle scripts and
- * the pnpmfile; `LEFTHOOK=0` alone is not a safe installer outside CI. The
- * same rule is already carried by this repository's `.npmrc` and CI install
- * command; `init` renders it for an adopting repository.
- */
 const PROVISION_ARGV = ["pnpm", "install", "--frozen-lockfile", "--ignore-scripts", "--ignore-pnpmfile"] as const;
 
 export function npmrcTemplate(): string {
@@ -24,12 +17,6 @@ function suppressedByNpmrc(npmrc: string | undefined): boolean {
   return suppressed;
 }
 
-/**
- * The provisioning errors, one line each. A frozen lockfile is required; a
- * lifecycle script must be suppressed by the argv or the reviewed `.npmrc`;
- * `LEFTHOOK=0` is never accepted as the suppression; `--force` and a native
- * installer are refused.
- */
 export function provisioningErrors(
   argv: readonly string[],
   npmrc: string | undefined,

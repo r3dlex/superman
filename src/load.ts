@@ -1,6 +1,3 @@
-// One reader for the strict JSON policy inputs. A missing, unparsable or
-// schema-invalid file becomes the same one-line error shape; the caller owns
-// the file name it prints.
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { readSchema, type SchemaError, validateSchema } from "./schema.ts";

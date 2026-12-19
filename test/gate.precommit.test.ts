@@ -270,6 +270,29 @@ test("a typecheck configured as a list runs every command and reports each faili
   expect(errored.stderr).toContain("TS2304 in app");
 });
 
+test("a typecheck list starts each command only after the one before it has exited", async () => {
+  const marker = JSON.stringify(join(".git", "first-typecheck.done"));
+  const { cwd } = fixture({
+    branch: "ticket/demo-01",
+    gates: {
+      typecheck: [
+        ["node", "-e", `setTimeout(() => require("node:fs").writeFileSync(${marker}, ""), 300)`],
+        ["node", "-e", `process.exit(require("node:fs").existsSync(${marker}) ? 0 : 1)`],
+      ],
+      lint: ["node", "tools/fake.mjs", "lint"],
+      lintStaged: ["node", "tools/fake.mjs", "lint", "--staged"],
+      test: ["node", "tools/fake.mjs", "test"],
+      testRelated: ["node", "tools/fake.mjs", "testRelated"],
+      knip: { enabled: false },
+      jscpd: { enabled: false },
+      archgate: { strict: false },
+    },
+  });
+  writeFileSync(join(cwd, "src", "a.ts"), "export const a = 2;\n");
+  stage(cwd, "src/a.ts");
+  expect((await preCommit(cwd, { host: nodeHost() })).code).toBe(0);
+});
+
 test("a failing related-test command is still a gate failure", async () => {
   const { cwd } = fixture({
     branch: "ticket/demo-01",
