@@ -2375,6 +2375,59 @@ test("ticket 95: removes leftover stryker-setup-<worker>.js files after Stryker 
   expect(existsSync(join(dryDir, "stryker-setup-0.js"))).toBe(false);
 });
 
+const AUX_ORIGINAL = "export const aux = (a: number): number => a + 1;\n";
+
+function plantInPlaceResidue(dir: string): void {
+  writeFile(dir, "test/aux.test.ts", `// @ts-nocheck\n${AUX_ORIGINAL}`);
+  writeFile(dir, ".stryker-tmp/backup-97Xk2q/test/aux.test.ts", AUX_ORIGINAL);
+  writeFile(dir, "stryker-setup-0.js", "export {};\n");
+}
+
+function expectResidueSwept(dir: string): void {
+  expect(readFileSync(join(dir, "test/aux.test.ts"), "utf8")).toBe(AUX_ORIGINAL);
+  expect(existsSync(join(dir, "stryker-setup-0.js"))).toBe(false);
+  expect(existsSync(join(dir, ".stryker-tmp"))).toBe(false);
+}
+
+test("ticket 97: restores non-scope in-place residue from the Stryker backup and removes root setup files after a hard-killed run", async () => {
+  const dir = setupRepo();
+  const baseHost = makeHost(dir).host as NonNullable<StageMutationContext["host"]>;
+  const killedHost = interceptCommand(baseHost, (opts, delegate) => {
+    if (!opts.args.includes("stryker") || opts.args.includes("--dryRunOnly")) return delegate();
+    plantInPlaceResidue(dir);
+    const encoder = new TextEncoder();
+    return {
+      pid: 4242,
+      stdout: new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(encoder.encode("Mutation testing 12% (6/50)\n"));
+          controller.close();
+        },
+      }),
+      stderr: new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.close();
+        },
+      }),
+      status: Promise.resolve({ code: 143, signal: "SIGKILL" }),
+      kill() {},
+    };
+  });
+
+  const outcome = await executeStageG6(makeCtx(dir, killedHost));
+  expect(outcome.result).toMatchObject({ gate: "G6", status: "fail", kind: "failed-command" });
+  expectResidueSwept(dir);
+});
+
+test("ticket 97: sweeps in-place residue at gate entry so a previously hard-killed run cannot poison the next gate run", async () => {
+  const dir = setupRepo();
+  plantInPlaceResidue(dir);
+
+  const outcome = await executeStageG6(makeCtx(dir, makeHost(dir).host, { changedFiles: ["README.md"] }));
+  expect(outcome.result).toMatchObject({ gate: "G6", status: "n/a" });
+  expectResidueSwept(dir);
+});
+
 test("ticket 59: preserves dryRun phases, fallback reason, and numeric zeros on normal-lane and pre-spawn dryRun failures", async () => {
   const dir = setupRepo();
   writeFile(dir, "test/crit.test.ts", "export const ok = true;\n");

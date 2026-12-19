@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import {
+  type Dirent,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -11,7 +12,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, posix } from "node:path";
+import { dirname, join, posix, relative } from "node:path";
 import { pathToFileURL } from "node:url";
 import { selectMutationFromChangeModel } from "../affected/mutationConsumer.ts";
 import type { AffectedReceiptBlock } from "../affected/types.ts";
@@ -989,6 +990,9 @@ function removeStrykerSetupFiles(snapshotDir: string, preexisting: ReadonlySet<s
   }
 }
 
+const STRYKER_TMP_DIR = ".stryker-tmp";
+const STRYKER_BACKUP_PREFIX = "backup-";
+
 function restoreOriginalsAndCleanTemp(
   snapshotDir: string,
   originals: Map<string, string>,
@@ -997,10 +1001,75 @@ function restoreOriginalsAndCleanTemp(
   for (const [file, original] of originals) {
     restoreSingleOriginal(join(snapshotDir, file), original);
   }
+  restoreStrykerInPlaceBackups(snapshotDir);
   try {
-    rmSync(join(snapshotDir, ".stryker-tmp"), { recursive: true });
+    rmSync(join(snapshotDir, STRYKER_TMP_DIR), { recursive: true });
   } catch {}
   removeStrykerSetupFiles(snapshotDir, preexistingSetupFiles);
+}
+
+function readDirEntries(dir: string): Dirent[] {
+  try {
+    return readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+}
+
+function entryMtimeMs(path: string): number {
+  try {
+    return lstatSync(path).mtimeMs;
+  } catch {
+    return 0;
+  }
+}
+
+function restoreBackedUpFile(target: string, backup: string): void {
+  try {
+    const original = readFileSync(backup);
+    const stat = lstatSync(target, { throwIfNoEntry: false });
+    if (stat?.isFile() && readFileSync(target).equals(original)) return;
+    if (stat && !stat.isFile()) rmSync(target, { recursive: true });
+    mkdirSync(dirname(target), { recursive: true });
+    writeFileSync(target, original);
+  } catch {}
+}
+
+function restoreBackupTree(snapshotDir: string, backupRoot: string, current: string): void {
+  for (const entry of readDirEntries(current)) {
+    const full = join(current, entry.name);
+    if (entry.isDirectory()) {
+      restoreBackupTree(snapshotDir, backupRoot, full);
+      continue;
+    }
+    if (entry.isFile()) restoreBackedUpFile(join(snapshotDir, relative(backupRoot, full)), full);
+  }
+}
+
+function restoreStrykerInPlaceBackups(snapshotDir: string): void {
+  const tempDir = join(snapshotDir, STRYKER_TMP_DIR);
+  const backups = readDirEntries(tempDir)
+    .filter((entry) => entry.isDirectory() && entry.name.startsWith(STRYKER_BACKUP_PREFIX))
+    .map((entry) => ({ path: join(tempDir, entry.name), mtimeMs: entryMtimeMs(join(tempDir, entry.name)) }))
+    .sort((left, right) => left.mtimeMs - right.mtimeMs);
+  for (const backup of backups) {
+    restoreBackupTree(snapshotDir, backup.path, backup.path);
+  }
+}
+
+function sweepStrykerInPlaceResidue(snapshotDir: string): void {
+  const tempDir = join(snapshotDir, STRYKER_TMP_DIR);
+  if (!existsSync(tempDir)) return;
+  restoreStrykerInPlaceBackups(snapshotDir);
+  for (const entry of listStrykerSetupFiles(snapshotDir)) {
+    const full = join(snapshotDir, entry);
+    try {
+      if (lstatSync(full).isFile()) rmSync(full, { force: true });
+    } catch {}
+  }
+  try {
+    rmSync(tempDir, { recursive: true });
+  } catch {}
 }
 
 function requireRemainingBudget(
@@ -2741,6 +2810,7 @@ function resolveSeamLane(ctx: StageMutationContext): MutationEngineLane {
 }
 
 export async function executeStageG6(ctx: StageMutationContext): Promise<StageMutationOutcome> {
+  sweepStrykerInPlaceResidue(ctx.scanRoot);
   if (ctx.incremental && (ctx.stage === "ci" || ctx.stage === "nightly")) {
     return {
       result: {
