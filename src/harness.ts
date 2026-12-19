@@ -1,6 +1,3 @@
-// Thin harness plugin manifests, repo catalogs, on-disk release-root resolution,
-// and per-harness project config builders for Claude Code, Codex, and OpenCode
-// (spec §5.6, §12.1; ADR 0006, ADR 0016).
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { SkillsConfig } from "./config.ts";
@@ -677,7 +674,6 @@ function skipTomlInlineValue(src: string, start: number): number {
   return start + bare[0].length;
 }
 
-/** Returns decoded top-level first key segments of a TOML inline table, or undefined if unscannable. */
 export function scanTomlInlineTableTopKeys(raw: string): string[] | undefined {
   if (!raw.startsWith("{")) return undefined;
   const end = raw.length - 1;

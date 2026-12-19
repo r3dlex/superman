@@ -1,5 +1,3 @@
-// Claim-record and reclaim-lock JSON validation plus POSIX PID liveness
-// checks for `superman claim` (spec §5.2).
 import { readFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { asObject } from "./json.ts";
@@ -31,9 +29,7 @@ function parseJsonObject(raw: string): Record<string, unknown> | undefined {
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
-  } catch {
-    // Malformed JSON leaves `parsed` undefined and returns undefined below.
-  }
+  } catch {}
   return asObject(parsed);
 }
 
@@ -77,9 +73,7 @@ export function readClaimFile(
 ): ClaimRecord | undefined {
   try {
     return parseClaimRecord(readUtf8(path));
-  } catch {
-    // Missing or unreadable claim files return undefined.
-  }
+  } catch {}
   return undefined;
 }
 

@@ -1,6 +1,3 @@
-// Warning-only CodeGraph diagnostics and bounded MCP stdio session probe
-// (spec §5.2, §5.9, ADR 0013). Never installs, repairs, modifies files, or
-// fails a gate; every subprocess goes through `src/exec.ts`.
 import { lstatSync, readdirSync, readFileSync, type Stats } from "node:fs";
 import { join, resolve } from "node:path";
 import {
@@ -20,7 +17,7 @@ import { findSymlinkSegment } from "./vault.ts";
 
 const DEFAULT_PROBE_TIMEOUT_MS = 10_000;
 const DEFAULT_PROBE_MAX_BYTES = 262_144;
-const INDEX_MAX_AGE_MS = 604_800_000; // 7 days
+const INDEX_MAX_AGE_MS = 604_800_000;
 const MAX_INDEX_META_BYTES = 65_536;
 const INDEX_DIRS = [".codegraph", ".codegraph-wsl"] as const;
 const DAEMON_MARKERS = new Set(["daemon.pid", "daemon.sock", "daemon.lock", "writer.pid", "rebuild.pid"]);
@@ -113,9 +110,7 @@ function parseInitializeReply(stdout: string): {
     let parsed: unknown;
     try {
       parsed = JSON.parse(rawLine);
-    } catch {
-      // Ignore non-JSON stdout lines.
-    }
+    } catch {}
     const obj = asObject(parsed);
     if (obj?.jsonrpc !== "2.0" || obj.id !== 1) continue;
     const rpcError = asObject(obj.error);
@@ -179,11 +174,6 @@ function classifyProbeOutcome(
   };
 }
 
-/**
- * Starts one session-scoped stdio MCP `initialize` probe with exact spec §5.9
- * argv and opt-outs, closes stdin for explicit shutdown, and cleans up the
- * child process group via `src/exec.ts`.
- */
 export async function probeCodegraphMcpSession(
   options: CodegraphSessionProbeOptions,
 ): Promise<CodegraphSessionProbeResult> {
@@ -356,9 +346,7 @@ function inspectIndexMetadata(filePath: string, state: IndexWalk): void {
   let raw: unknown;
   try {
     raw = JSON.parse(readFileSync(filePath, "utf8"));
-  } catch {
-    // Unparseable optional metadata is ignored; mtime freshness still applies.
-  }
+  } catch {}
   const parsed = asObject(raw);
   if (!parsed) return;
   const commit =
@@ -400,9 +388,7 @@ function walkIndexDir(
 function tryLstat(path: string): Stats | undefined {
   try {
     return lstatSync(path);
-  } catch {
-    // Missing or inaccessible paths return undefined.
-  }
+  } catch {}
   return undefined;
 }
 
@@ -515,7 +501,6 @@ async function probeVersionAndSession(
   return { version, probeOk: probe.ok, instructionsIgnored: probe.instructionsIgnored };
 }
 
-/** Runs all warning-only CodeGraph diagnostics for `superman doctor`. */
 export async function inspectCodegraphDoctor(options: CodegraphDoctorOptions): Promise<CodegraphDoctorReport> {
   const root = resolve(options.cwd);
   const scan = scanHostMcpConfigs(root);

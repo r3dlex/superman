@@ -1,6 +1,3 @@
-// `superman next` (spec §5.2, §5.3, §5.4). Lists eligible tickets strictly
-// from merged-base state, verifying numeric and named activation blockers per
-// spec and excluding clone-wide claims, open ticket PRs, post-v0 and brought tickets.
 import { existsSync, readdirSync } from "node:fs";
 import { loadConfigOrFail, type SupermanConfig } from "./config.ts";
 import type { ExecHost } from "./exec.ts";
