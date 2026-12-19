@@ -1306,25 +1306,26 @@ test("claim refuses blocked, unknown-status, and missing-blocker tickets without
 
   const blockedTickets: Record<string, string> = {
     ".scratch/superman-v0/issues/01-resolved.md": "# 01: Done\n\n**Blocked by:** none\n\n**Status:** resolved\n",
-    ".scratch/superman-v0/issues/02-open.md": "# 02: Still open\n\n**Blocked by:** none\n\n**Status:** open\n",
+    ".scratch/superman-v0/issues/02-open.md": "# 02: Still open\n\n**Blocked by:** none\n\n**Status:** blocked\n",
     ".scratch/superman-v0/issues/03-unresolved-num.md":
-      "# 03: Blocked by 02\n\n**Blocked by:** 01, 02\n\n**Status:** open\n",
+      "# 03: Blocked by 02\n\n**Blocked by:** 01, 02\n\n**Status:** blocked\n",
     ".scratch/superman-v0/issues/04-multi-num.md":
       "# 04: Blocked by two\n\n**Blocked by:** 02, 99\n\n**Status:** ready-for-agent\n",
     ".scratch/superman-v0/issues/05-unknown-blocker.md":
       "# 05: Unknown blocker\n\n**Blocked by:** Gate 1 bootstrap\n\n**Status:** blocked\n",
     ".scratch/superman-v0/issues/06-empty-comma.md":
-      "# 06: Empty comma\n\n**Blocked by:** 01, , 01\n\n**Status:** open\n",
-    ".scratch/superman-v0/issues/07-missing-blocked.md": "# 07: Missing blocked\n\n**Status:** open\n",
+      "# 06: Empty comma\n\n**Blocked by:** 01, , 01\n\n**Status:** blocked\n",
+    ".scratch/superman-v0/issues/07-missing-blocked.md": "# 07: Missing blocked\n\n**Status:** blocked\n",
     ".scratch/superman-v0/issues/08-blank-blocked.md":
-      "# 08: Blank blocked\n\n**Blocked by:**   \n\n**Status:** open\n",
+      "# 08: Blank blocked\n\n**Blocked by:**   \n\n**Status:** blocked\n",
     ".scratch/superman-v0/issues/09-unknown-status.md":
       "# 09: Unknown status\n\n**Blocked by:** none\n\n**Status:** draft\n",
     ".scratch/superman-v0/issues/10-missing-status.md": "# 10: Missing status\n\n**Blocked by:** none\n",
-    ".scratch/spec-b/issues/11-cross-spec.md": "# 11: Cross spec\n\n**Blocked by:** 01\n\n**Status:** open\n",
+    ".scratch/superman-v0/issues/13-legacy-open.md": "# 13: Legacy open\n\n**Blocked by:** none\n\n**Status:** open\n",
+    ".scratch/spec-b/issues/11-cross-spec.md": "# 11: Cross spec\n\n**Blocked by:** 01\n\n**Status:** blocked\n",
     ".scratch/spec-c/issues/01-done.md": "# 01: Done\n\n**Blocked by:** none\n\n**Status:** resolved\n",
-    ".scratch/spec-c/issues/01-reopened.md": "# 01: Reopened\n\n**Blocked by:** 99\n\n**Status:** open\n",
-    ".scratch/spec-c/issues/12-dup-blocker.md": "# 12: Dup blocker\n\n**Blocked by:** 01\n\n**Status:** open\n",
+    ".scratch/spec-c/issues/01-reopened.md": "# 01: Reopened\n\n**Blocked by:** 99\n\n**Status:** blocked\n",
+    ".scratch/spec-c/issues/12-dup-blocker.md": "# 12: Dup blocker\n\n**Blocked by:** 01\n\n**Status:** blocked\n",
   };
 
   const cases: readonly [string, string][] = [
@@ -1336,6 +1337,7 @@ test("claim refuses blocked, unknown-status, and missing-blocker tickets without
     ["08", "claim: ticket 08 is missing a valid Blocked by field on origin/main\n"],
     ["09", 'claim: ticket 09 has unknown status "draft" on origin/main\n'],
     ["10", 'claim: ticket 10 has unknown status "(missing)" on origin/main\n'],
+    ["13", 'claim: ticket 13 has unknown status "open" on origin/main\n'],
     [".scratch/spec-b/issues/11-cross-spec.md", "claim: ticket 11 is blocked by: 01\n"],
     [".scratch/spec-c/issues/12-dup-blocker.md", "claim: ticket 12 is blocked by: 01\n"],
   ];
@@ -1352,21 +1354,21 @@ test("claim refuses blocked, unknown-status, and missing-blocker tickets without
   expect(existsSync(claimsDir)).toBe(false);
 });
 
-test("claim verifies spec blockers from merged PRs, shares one App token, and allows open/blocked/ready-for-agent when satisfied", async () => {
+test("claim verifies spec blockers from merged PRs, shares one App token, and allows blocked and ready-for-agent when satisfied", async () => {
   const { root, common, keyPath } = claimFixture("app");
   const env = { PATH: "/bin", HOSTNAME: "host-a", SUPERMAN_APP_KEY_PATH: keyPath };
   const baseTickets: Record<string, string> = {
     ".scratch/superman-v0/issues/01-done.md": "# 01: Done\n\n**Blocked by:** none\n\n**Status:** resolved\n",
     ".scratch/superman-v0/issues/02-done.md": "# 02: Done 2\n\n**Blocked by:** 01\n\n**Status:** resolved\n",
-    ".scratch/superman-v0/issues/03-open.md": "# 03: Open\n\n**Blocked by:** 01, 02\n\n**Status:** open\n",
+    ".scratch/superman-v0/issues/03-open.md": "# 03: Open\n\n**Blocked by:** 01, 02\n\n**Status:** ready-for-agent\n",
     ".scratch/superman-v0/issues/04-legacy-blocked.md":
       "# 04: Legacy blocked\n\n**Blocked by:** 01\n\n**Status:** blocked\n",
     ".scratch/superman-v0/issues/05-spec-ok.md":
-      "# 05: Spec satisfied\n\n**Blocked by:** 01, spec/superman-v0-act\n\n**Status:** open\n",
+      "# 05: Spec satisfied\n\n**Blocked by:** 01, spec/superman-v0-act\n\n**Status:** ready-for-agent\n",
     ".scratch/superman-v0/issues/06-spec-missing.md":
-      "# 06: Spec missing\n\n**Blocked by:** 01, spec/superman-v0-missing\n\n**Status:** open\n",
+      "# 06: Spec missing\n\n**Blocked by:** 01, spec/superman-v0-missing\n\n**Status:** blocked\n",
     ".scratch/superman-v0/issues/07-mixed-partial.md":
-      "# 07: Mixed partial\n\n**Blocked by:** 03, spec/superman-v0-act\n\n**Status:** open\n",
+      "# 07: Mixed partial\n\n**Blocked by:** 03, spec/superman-v0-act\n\n**Status:** blocked\n",
   };
   const closedPrs = [
     { merged_at: "2026-12-06T00:00:00Z", head: { ref: "spec/superman-v0-act" } },
@@ -1433,7 +1435,7 @@ test("claim verifies spec blockers from merged PRs, shares one App token, and al
   for (const call of ghCalls) expect(call.env.GH_TOKEN).toBe(APP_TOKEN);
   expect(fakeHttp.calls.filter((call) => call.url.endsWith("/access_tokens"))).toHaveLength(1);
 
-  // Status: open with satisfied numeric blockers (01, 02) and legacy Status: blocked with satisfied blocker both claim cleanly without closed-PR lookup.
+  // Satisfied numeric and spec blockers claim cleanly for ready-for-agent and legacy blocked statuses without closed-PR lookup.
   const noSpecHost = fakeHostWithCalls(multiTicketRoutes(common, { baseTickets, openPrs: [] }));
   const okOpen = await run(["claim", "03"], {
     cwd: root,
@@ -1480,7 +1482,7 @@ test("claim --reclaim refuses blocked or resolved tickets without touching exist
   const blockedHost = fakeHost(
     multiTicketRoutes(common, {
       baseTickets: {
-        [TICKET_08]: "# 08: Blocked\n\n**Blocked by:** 01\n\n**Status:** open\n",
+        [TICKET_08]: "# 08: Blocked\n\n**Blocked by:** 01\n\n**Status:** blocked\n",
       },
     }),
   );

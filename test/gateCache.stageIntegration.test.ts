@@ -570,7 +570,7 @@ describe("Non-eligible gates, worktree sharing, and Actions namespace isolation"
         }),
         "wiki/index.md": "# Wiki\n",
         ".scratch/demo/spec.md": "# Spec\n",
-        ".scratch/demo/issues/01-demo.md": "# Demo\n\n**Status:** open\n\n**Kind:** knowledge\n",
+        ".scratch/demo/issues/01-demo.md": "# Demo\n\n**Status:** blocked\n\n**Kind:** knowledge\n",
       },
     );
     gitIn(cwd, "checkout", "-b", "ticket/demo-01");

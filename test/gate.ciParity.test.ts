@@ -1333,6 +1333,7 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
           head: { sha: headSha, ref: "spec/demo-gate-ci" },
           base: { sha: prBaseSha },
           merge_commit_sha: mergeSha,
+          body: "## Summary\n\nA note.\n\n## Agent's choices for review\n\nnone\n\n## Evidence\n\nTests pass.\n\n## Merge Danger\n\nLow.\n\n## Rule conflict\n\nNone.\n",
         },
       }),
     );
@@ -4607,6 +4608,27 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
         pull_request: {
           base: { sha: specBaseSha, ref: "main" },
           head: { sha: unrelatedHead, ref: "spec/demo-unrelated" },
+          body: [
+            "## Summary",
+            "",
+            "Unrelated spec edit.",
+            "",
+            "## Agent's choices for review",
+            "",
+            "none",
+            "",
+            "## Evidence",
+            "",
+            "Spec edit only.",
+            "",
+            "## Merge Danger",
+            "",
+            "Low.",
+            "",
+            "## Rule conflict",
+            "",
+            "None.",
+          ].join("\n"),
         },
       }),
     );
@@ -4661,8 +4683,33 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       now: FIXED_NOW,
     });
     const unscopedCiRec = JSON.parse(readFileSync(unscopedCiRun.receipt as string, "utf8"));
+    expect(unscopedCiRun.code, unscopedCiRun.stderr).toBe(1);
+    expect(unscopedCiRun.stderr).toContain("GC05: missing .superman/ci/tool-assets.json");
+    expect(unscopedCiRun.stderr).not.toContain("G8: PR body");
     expect(unscopedCiRec.stage).toBe("ci");
     expect(unscopedCiRec.feedback).toBe("full");
+    const scopedG8 = await runStageGate({
+      cwd: specRepo,
+      stage: "ci",
+      gate: "G8",
+      base: specBaseSha,
+      host: nodeHost(),
+      env: {
+        PATH: process.env.PATH,
+        GITHUB_ACTIONS: "true",
+        GITHUB_EVENT_NAME: "pull_request",
+        GITHUB_EVENT_PATH: unrelatedEv,
+        GITHUB_SHA: unrelatedMerge,
+        HEAD_REF: "spec/demo-unrelated",
+      },
+      now: FIXED_NOW,
+    });
+    expect(scopedG8.code, scopedG8.stderr).toBe(0);
+    const scopedG8Rec = JSON.parse(readFileSync(scopedG8.receipt as string, "utf8"));
+    expect(scopedG8Rec.results).toEqual([
+      { gate: "G4", status: "pass" },
+      { gate: "G8", status: "n/a", reason: "spec-kind" },
+    ]);
     // (b) spec/* PR touching .superman/ci/mutation-dispositions.json fails G4 on the stale assumption
     git(specRepo, "checkout", "spec/demo-unrelated");
     writeFile(

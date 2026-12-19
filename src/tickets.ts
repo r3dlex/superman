@@ -13,7 +13,7 @@ const SLUG_PATTERN = /^[A-Za-z0-9._-]+$/u;
 const NUMERIC_BLOCKER = /^\d+$/u;
 
 export const SPEC_BLOCKER = /^spec\/[A-Za-z0-9._-]+$/u;
-export const OPEN_STATUSES: ReadonlySet<string> = new Set(["open", "blocked", "ready-for-agent"]);
+export const OPEN_STATUSES: ReadonlySet<string> = new Set(["blocked", "ready-for-agent"]);
 
 export class TrackerError extends Error {
   constructor(

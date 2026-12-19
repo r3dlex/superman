@@ -517,6 +517,129 @@ describe("runStageGate — scoped G4, G8, G9 and GC03 unimplemented", () => {
     }
   });
 
+  test("CI G8 requires the composed PR body sections and fails closed on a missing section", async () => {
+    const { cwd, baseSha } = createRepo({ includeTicket: false });
+    git(cwd, "checkout", "-b", "spec/demo-followup");
+    writeFile(cwd, ".scratch/demo/notes.md", "notes\n");
+    git(cwd, "add", ".");
+    git(cwd, "commit", "-m", "spec note");
+    const headSha = git(cwd, "rev-parse", "HEAD");
+    git(cwd, "checkout", "--detach", baseSha);
+    git(cwd, "merge", "--no-ff", "--no-edit", headSha);
+    const mergeSha = git(cwd, "rev-parse", "HEAD");
+    const eventPath = join(cwd, "..", `event-pr-body-${Date.now()}.json`);
+    const env = cleanAffectedEnv({
+      GITHUB_ACTIONS: "true",
+      GITHUB_EVENT_NAME: "pull_request",
+      GITHUB_EVENT_PATH: eventPath,
+      GITHUB_SHA: mergeSha,
+      HEAD_REF: "spec/demo-followup",
+    });
+    try {
+      writeFileSync(
+        eventPath,
+        JSON.stringify({
+          pull_request: {
+            head: { sha: headSha, ref: "spec/demo-followup" },
+            base: { sha: baseSha },
+            merge_commit_sha: mergeSha,
+            body: "## Summary\n\nOnly a summary.\n",
+          },
+        }),
+      );
+      const missing = await runStageGate({ cwd, stage: "ci", gate: "G8", host: nodeHost(), now: FIXED_NOW, env });
+      expect(missing.code).toBe(1);
+      expect(missing.stdout).toBe("");
+      expect(missing.stderr).toContain(
+        "G8: PR body is missing required sections: Agent's choices for review, Evidence, Merge Danger, Rule conflict",
+      );
+
+      writeFileSync(
+        eventPath,
+        JSON.stringify({
+          pull_request: {
+            head: { sha: headSha, ref: "spec/demo-followup" },
+            base: { sha: baseSha },
+            merge_commit_sha: mergeSha,
+            body: [
+              "## Summary",
+              "",
+              "A note.",
+              "",
+              "## Agent's choices for review",
+              "",
+              "none",
+              "",
+              "## Evidence",
+              "",
+              "Tests pass.",
+              "",
+              "## Merge Danger",
+              "",
+              "Low.",
+              "",
+              "## Rule conflict",
+              "",
+              "None.",
+            ].join("\n"),
+          },
+        }),
+      );
+      const complete = await runStageGate({ cwd, stage: "ci", gate: "G8", host: nodeHost(), now: FIXED_NOW, env });
+      expect(complete.code, complete.stderr).toBe(0);
+
+      writeFileSync(
+        eventPath,
+        JSON.stringify({
+          pull_request: {
+            head: { sha: headSha, ref: "spec/demo-followup" },
+            base: { sha: baseSha },
+            merge_commit_sha: mergeSha,
+          },
+        }),
+      );
+      const absent = await runStageGate({ cwd, stage: "ci", gate: "G8", host: nodeHost(), now: FIXED_NOW, env });
+      expect(absent.code).toBe(1);
+      expect(absent.stdout).toBe("");
+      expect(absent.stderr).toContain(
+        "G8: PR body is missing required sections: Summary, Agent's choices for review, Evidence, Merge Danger, Rule conflict",
+      );
+    } finally {
+      rmSync(eventPath, { force: true });
+    }
+  });
+
+  test("G8 returns a structured failure and receipt when local PR event data cannot be read", async () => {
+    const { cwd } = createRepo({ includeTicket: false });
+    git(cwd, "checkout", "-b", "spec/demo-followup");
+    writeFile(cwd, ".scratch/demo/notes.md", "notes\n");
+    git(cwd, "add", ".");
+    git(cwd, "commit", "-m", "spec note");
+
+    const missingPath = await runStageGate({
+      cwd,
+      stage: "pre-pr",
+      gate: "G8",
+      host: nodeHost(),
+      now: FIXED_NOW,
+      env: { PATH: process.env.PATH, GITHUB_EVENT_NAME: "pull_request" },
+    });
+    expect(missingPath.code).toBe(1);
+    expect(missingPath.stdout).toBe("");
+    expect(missingPath.stderr).toContain("G8: cannot read PR body from GitHub event: GITHUB_EVENT_PATH is missing");
+    expect(missingPath.receipt).toBeDefined();
+    const missingReceipt = JSON.parse(readFileSync(missingPath.receipt as string, "utf8"));
+    expect(missingReceipt.verdict).toBe("fail");
+    expect(missingReceipt.results).toEqual([
+      { gate: "G4", status: "pass" },
+      {
+        gate: "G8",
+        status: "fail",
+        reason: "G8: cannot read PR body from GitHub event: GITHUB_EVENT_PATH is missing",
+      },
+    ]);
+  });
+
   test("validates --receipt path safety, rejecting tracked files, symlinks, and paths outside allowed roots", async () => {
     const { cwd } = createRepo();
     git(cwd, "checkout", "-b", "ticket/demo-01");

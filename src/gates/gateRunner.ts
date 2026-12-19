@@ -12,6 +12,7 @@ import { type ExecHost, exec, hostRuntimeVersion } from "../exec.ts";
 import { currentBranch, type GitOptions, receiptDirectory, showBlob } from "../git.ts";
 import { asObject, nonEmptyText, text } from "../json.ts";
 import { line } from "../line.ts";
+import { prBodyFromEvent, validatePrBody } from "../prBody.ts";
 import {
   type BehaviorReplay,
   type InputIntegrityRecord,
@@ -652,6 +653,32 @@ async function evaluatePolicyOnly(
     };
   }
   if (options.gate === "G8") {
+    let body: string | undefined;
+    try {
+      body = prBodyFromEvent(options.env ?? process.env);
+    } catch (error) {
+      const reason = `G8: cannot read PR body from GitHub event: ${(error as Error).message}`;
+      return {
+        results: [g4, { gate: "G8", status: "fail", reason }],
+        prKind,
+        stdout: "",
+        stderr: line(reason),
+        code: 1,
+      };
+    }
+    if (body !== undefined) {
+      const validation = validatePrBody(body);
+      if (!validation.ok) {
+        const reason = `G8: PR body is missing required sections: ${validation.missing.join(", ")}`;
+        return {
+          results: [g4, { gate: "G8", status: "fail", reason }],
+          prKind,
+          stdout: "",
+          stderr: line(reason),
+          code: 1,
+        };
+      }
+    }
     if (!resolution) return nonTicketEvaluation("G8", policy);
     return {
       results: [g4, { gate: "G8", status: "pass" }],
