@@ -2319,7 +2319,7 @@ test("ticket 59: handles real ETIMEDOUT with partial stdout, preserving strykerT
     gate: "G6",
     status: "fail",
     kind: "failed-command",
-    reason: "G6: Stryker run failed: spawn pnpm ETIMEDOUT",
+    reason: "G6: Stryker run failed: spawn pnpm ETIMEDOUT (ETIMEDOUT)",
   });
   expect((outcome.result.evidence as Record<string, unknown> | undefined)?.strykerTail).toBe(
     "Mutation testing 42% (21/50)",
@@ -3624,7 +3624,7 @@ test("ticket 79: combines spawn ETIMEDOUT with DryRunExecutor stdout summary", a
   });
   const timedOut = await executeStageG6(makeCtx(dir, timedOutHost, { timeoutMs: 30 }));
   expect(timedOut.result.reason).toBe(
-    "G6: Stryker run failed: spawn pnpm ETIMEDOUT; 12:00:00 (1) ERROR DryRunExecutor Initial test run timed out! | still running",
+    "G6: Stryker run failed: spawn pnpm ETIMEDOUT (ETIMEDOUT); 12:00:00 (1) ERROR DryRunExecutor Initial test run timed out! | still running",
   );
   expect((timedOut.result.evidence as Record<string, unknown> | undefined)?.strykerTail).toBe(
     "12:00:00 (1) ERROR DryRunExecutor Initial test run timed out!\nstill running\nignored stderr headline",
@@ -3871,4 +3871,64 @@ test("ticket 90: new-file-only changed-line selection passes bounded fault contr
     controls: { discoveryPassed: true, activationPassed: true, attributionPassed: true },
     selection: { selectedMutants: 1, unselectedMutants: 0 },
   });
+});
+
+test("ticket 96: names the killing signal in the reason of a signal-killed Stryker run", async () => {
+  const dir = setupRepo();
+  const baseHost = makeHost(dir).host as NonNullable<StageMutationContext["host"]>;
+  const killedHost = interceptCommand(baseHost, (opts, delegate) => {
+    if (!opts.args.includes("stryker") || opts.args.includes("--dryRunOnly")) return delegate();
+    return {
+      pid: 4244,
+      stdout: new ReadableStream({
+        start(controller) {
+          controller.close();
+        },
+      }),
+      stderr: new ReadableStream({
+        start(controller) {
+          controller.close();
+        },
+      }),
+      status: Promise.resolve({ code: 0, signal: "SIGKILL" }),
+      kill() {},
+    };
+  });
+
+  const killed = await executeStageG6(makeCtx(dir, killedHost));
+  expect(killed.result).toMatchObject({ gate: "G6", status: "fail", kind: "failed-command" });
+  expect(killed.result.reason).toBe("G6: Stryker run failed: exit signal SIGKILL");
+});
+
+test("ticket 96: names the error code in the reason of an errored Stryker run", async () => {
+  const dir = setupRepo();
+  const baseHost = makeHost(dir).host as NonNullable<StageMutationContext["host"]>;
+  const timedOutHost = interceptCommand(baseHost, (opts, delegate) => {
+    if (!opts.args.includes("stryker") || opts.args.includes("--dryRunOnly")) return delegate();
+    let resolveStatus!: (val: { code: number; signal: string | null }) => void;
+    const status = new Promise<{ code: number; signal: string | null }>((resolve) => {
+      resolveStatus = resolve;
+    });
+    return {
+      pid: 4245,
+      stdout: new ReadableStream({
+        start(controller) {
+          controller.close();
+        },
+      }),
+      stderr: new ReadableStream({
+        start(controller) {
+          controller.close();
+        },
+      }),
+      status,
+      kill(signal: string) {
+        resolveStatus({ code: 143, signal });
+      },
+    };
+  });
+
+  const timedOut = await executeStageG6(makeCtx(dir, timedOutHost, { timeoutMs: 30 }));
+  expect(timedOut.result).toMatchObject({ gate: "G6", status: "fail", kind: "failed-command" });
+  expect(timedOut.result.reason).toBe("G6: Stryker run failed: spawn pnpm ETIMEDOUT (ETIMEDOUT)");
 });
