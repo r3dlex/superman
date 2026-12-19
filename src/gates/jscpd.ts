@@ -1,11 +1,3 @@
-/**
- * G5 full-corpus jscpd duplication ratchet evaluator (spec §5.4).
- *
- * Scans the complete approved corpus inside an owned commit snapshot, refuses
- * missing/partial/undersized reports, clipped percentages, escaped clones,
- * source-level ignore ranges, and total-percentage regressions while preserving
- * non-zero approved baselines.
- */
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { isAbsolute, join, relative } from "node:path";
 import type { ExecHost } from "../exec.ts";
@@ -98,7 +90,6 @@ function knownKeys(value: unknown, required: readonly string[]): value is Record
   return required.every((key) => Object.hasOwn(obj, key)) && Object.keys(obj).every((key) => required.includes(key));
 }
 
-/** Validates `.jscpd.json` clone floors and forbids threshold or ignore overrides. */
 export function validateJscpdConfig(
   raw: unknown,
   expectedFloors: { minTokens: number; minLines: number },
@@ -118,7 +109,6 @@ export function validateJscpdConfig(
   return { ok: errors.length === 0, errors };
 }
 
-/** Matches jscpd 5.4.3's slash-comment scan for forbidden source-level jscpd ignore directives. */
 export function detectSourceIgnoreRange(source: string): boolean {
   const prefix = "jscpd:";
   return source.includes(`${prefix}ignore-start`) || source.includes(`${prefix}ignore-end`);
@@ -315,7 +305,6 @@ function verifyBelowFloorFiles(options: {
   return { ok: true, belowFloor };
 }
 
-/** Validates a parsed `jscpd-report.json` against the full approved corpus. */
 export function validateJscpdReport(options: {
   report: unknown;
   snapshot: string;
@@ -593,7 +582,6 @@ function checkReportFreshness(
   return undefined;
 }
 
-/** Runs full-corpus jscpd inside `snapshot` and enforces baseline/proposed duplication limits. */
 export async function evaluateFullCorpusDuplication(
   options: FullCorpusDuplicationOptions,
 ): Promise<FullCorpusDuplicationOutcome> {

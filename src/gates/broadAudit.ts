@@ -1,7 +1,3 @@
-/**
- * Explicit-clock broad-audit applicability and freshness state machine (§5.4)
- * plus §13 mutation ROI outcome/cost records and cohort-separated summary.
- */
 import { nonEmptyText } from "../json.ts";
 
 export const MS_PER_DAY = 86_400_000;
@@ -265,7 +261,6 @@ function requireText(value: string, label: string): string {
   return text;
 }
 
-/** Advances a UTC timestamp by the given number of working days (Mon–Fri, skipping Sat/Sun). */
 export function addWorkingDays(start: Date | string, workingDays: number): Date {
   const startMs = typeof start === "string" ? parseIsoMs(start, "start") : parseDateMs(start, "start");
   if (!Number.isInteger(workingDays) || workingDays < 0) {
@@ -369,7 +364,6 @@ function evaluateCadenceApplicability(
   };
 }
 
-/** Evaluates §5.4 broad-audit applicability for daily, weekly, first-audit, release, and model-change triggers. */
 export function evaluateBroadAuditApplicability(input: BroadAuditApplicabilityInput): BroadAuditApplicabilityResult {
   const nowMs = parseDateMs(input.now, "now");
   const activatedMs = parseIsoMs(input.activatedAt, "activatedAt");
@@ -576,7 +570,6 @@ function isRecovered(attempts: AttemptAnalysis, sourceMergeBlocked: boolean, fin
   return attempts.hadPriorNonAccepted || attempts.lastAcceptedGapMs >= daysToMs(WEEKLY_AUDIT_CADENCE_DAYS);
 }
 
-/** Evaluates §5.4 explicit-clock freshness, 7d/14d deadlines, triage, critical blocking, and recovery. */
 export function evaluateBroadAuditClock(input: BroadAuditClockInput): BroadAuditClockResult {
   const nowMs = parseDateMs(input.now, "now");
   const activatedMs = parseIsoMs(input.activatedAt, "activatedAt");
@@ -673,7 +666,6 @@ function validateSignals(signals: MutationCostSignals): void {
   }
 }
 
-/** Creates and validates one §13 mutation outcome/cost record, preserving failed and slow attempts. */
 export function createMutationCostRecord(input: MutationCostRecordInput): MutationCostRecord {
   const prId = requireText(input.prId, "prId");
   assertNonNegativeFinite(input.wallMs, "wallMs");
@@ -855,7 +847,6 @@ function evaluateReviewTriggers(
   };
 }
 
-/** Summarizes §13 mutation ROI records, isolating preparation probes from product-pilot metrics. */
 export function summarizeMutationRoi(
   records: readonly MutationCostRecord[],
   options: MutationRoiOptions = {},

@@ -1,12 +1,3 @@
-/**
- * Full G6 mutation execution pipeline wired into `stageQuality.ts`:
- * fresh critical cases, nightly broad-audit applicability/clock, risk-affected
- * scope selection (separating existing base/candidate from new files), dry-run
- * mutant budget routing, bounded fault controls, real Stryker candidate/base/new
- * execution with strict pre-spawn budget checks, report validation, timeout
- * replays, same-scope comparison, and source-bound broad floor read-back.
- */
-
 import { createHash } from "node:crypto";
 import {
   existsSync,
@@ -139,10 +130,6 @@ export type StageMutationContext = {
   readGitBlob: (sha: string, path: string) => Promise<string | undefined>;
   readUnifiedDiff: (file: string) => Promise<string | undefined>;
   materializeBaseSnapshot?: (files: readonly string[], baseShaOverride: string) => Promise<string | undefined>;
-  /**
-   * The shared change model's force-full record. It only broadens the risk-affected lane; that lane's
-   * changed files stay `changedFiles`, the diff of the evaluated revision (B4: H's model never narrows M).
-   */
   affectedForceFull?: AffectedReceiptBlock["forceFull"];
   mutationEngines?: readonly MutationEngineConfigEntry[];
   mutationEngine?: string;
@@ -183,15 +170,11 @@ type CombinedMutationSummary = {
 };
 
 const STRYKER_MAX_BYTES = 32 * 1024 * 1024;
-/** Decoupled pre-routing dry-run count timeout for the fast/normal lane (Decision 67, matches stryker dryRunTimeoutMinutes: 10). */
 const DRY_RUN_COUNT_MS = 660_000;
 const FAST_CHANGED_LINE_TARGET_MS = 15_000;
-/** In-budget whole-scope baseline refresh or ratchet tightening cap in the fast pull-request lane (Decisions 62 and 67). */
 const FAST_REFRESH_STRYKER_MS = 1_500_000;
-/** Over-budget whole-scope baseline refresh or ratchet tightening cap in g6-slow (135m Stryker inside 150m job cap). */
 const SLOW_REFRESH_STRYKER_MS = 8_100_000;
 const SLOW_REFRESH_JOB_CAP_MS = 9_000_000;
-/** Whole-scope cap for nightly / off-PR broad mutation runs (135m Stryker inside 150m job cap). */
 const WHOLE_SCOPE_MS = 60 * 60_000;
 const WHOLE_SCOPE_JOB_CAP_MS = 9_000_000;
 
@@ -328,7 +311,6 @@ export function normalizedPolicyText(path: string, text: string, _baseText?: str
   return text.replace(field.pattern, (_match, prefix: string) => `${prefix}${field.canonical}`);
 }
 
-/** Computes the canonical `superman.bootstrap-quality/3` qualityInputsHash matching `.superman/deno-bootstrap/quality.ts`. */
 async function computeCanonicalQualityInputsHash(
   params: QualityInputsHashParams,
 ): Promise<{ ok: true; hash: string } | { ok: false; reason: string }> {
@@ -486,7 +468,6 @@ function failRatchetPolicy(
   };
 }
 
-/** Validates base/candidate `superman.ratchet.json` presence, schema, `qualityInputsHash`, refresh authority, and monotonicity for G5 and G6. */
 export async function inspectQualityRatchet(
   gate: "G5" | "G6",
   params: QualityInputsHashParams & { baseSha: string; branch?: string; toolVersion?: string },
@@ -633,10 +614,6 @@ function createLaneBudget(
   return createMutationBudgetTracker(lane, now);
 }
 
-/**
- * Per-worker TMPDIR isolation for concurrent Stryker runs (Decision 67).
- * Mirrors `.superman/deno-bootstrap/quality.ts` `strykerWorkerTmpEnv`.
- */
 function createStrykerWorkerTmpEnv(temporary: string): Record<string, string> {
   const workerTmpRoot = join(temporary, "stryker-workers");
   mkdirSync(workerTmpRoot);
@@ -682,7 +659,6 @@ function assertInstrumentedCount(
   };
 }
 
-/** Reads an optional JSON object from disk, returning a prefixed failure on malformed or non-object JSON. */
 export function readOptionalJsonObject(
   path: string,
   prefix = "G6: ",
@@ -1446,9 +1422,7 @@ function parsePriorFailures(rawPrior: string | undefined): PriorFailureRecord[] 
   let parsed: unknown;
   try {
     parsed = JSON.parse(rawPrior);
-  } catch {
-    // Malformed JSON leaves parsed undefined.
-  }
+  } catch {}
   return Array.isArray(parsed) ? (parsed as PriorFailureRecord[]) : undefined;
 }
 
@@ -1483,10 +1457,6 @@ function validateSlowLaneIfNeeded(
   return entry.ok ? undefined : { gate: "G6", status: "fail", kind: entry.kind, reason: entry.reason };
 }
 
-/**
- * Ticket 12's change-model consumer selects the risk-affected lane's scope (spec §5.4, §5.7). G6's diff
- * is names-only (`--no-renames`), so each changed path is a plain touch; the consumer reads only paths.
- */
 function buildScopeContext(ctx: StageMutationContext, lane: MutationLaneKind, ratchetTightening: boolean) {
   return selectMutationFromChangeModel(
     {
@@ -1808,11 +1778,9 @@ type MeasuredLanePrep = {
   strykerEnv: Record<string, string>;
   ratchet: RatchetInspection;
   broadAudit?: Record<string, unknown>;
-  /** The scope of the lane that ran, set where the lane is chosen; every lane sets one before it measures or returns. */
   governing?: GateScope;
 };
 
-/** The mode and reason of a mutation lane, recorded with its files as G6's governing scope (ticket 13 AC 4). */
 type LaneScope = Pick<GateScope, "mode" | "reason">;
 
 const BASELINE_REFRESH: LaneScope = {
@@ -1835,7 +1803,6 @@ const CHANGED_LINES_TIGHTENING: LaneScope = {
   mode: "full",
   reason: `${CHANGED_LINES.reason}, and ratchet tightening the whole declared mutation scope`,
 };
-/** GLOSSARY "Broad audit": G6's part of the whole approved operational inventory is its declared scope (decision 2026-11-28). */
 const BROAD_AUDIT: LaneScope = {
   mode: "full",
   reason: "the broad audit measures the whole approved operational mutation inventory G6 declares",
@@ -1873,7 +1840,6 @@ function ensureBudget(ctx: StageMutationContext, prep: MeasuredLanePrep): Mutati
   return prep.budget;
 }
 
-/** Records the chosen lane's governing scope (the latest selection wins) and, once, the startup phase. */
 function recordSelection(
   ctx: StageMutationContext,
   prep: MeasuredLanePrep,
@@ -2725,7 +2691,6 @@ async function executeStrykerStageG6(ctx: StageMutationContext): Promise<StageMu
       broadAudit,
     };
     const outcome = await runMeasuredLane(ctx, prep);
-    // Every lane of runMeasuredLane records its governing scope before it measures or returns.
     return {
       ...outcome,
       result: withScope(stampStrykerIdentity(ctx, outcome.result, selectionRule), prep.governing as GateScope),
@@ -2742,7 +2707,6 @@ function resolveSeamLane(ctx: StageMutationContext): MutationEngineLane {
   return ctx.mutationLane === "slow" ? "slow" : "normal";
 }
 
-/** Runs the full G6 mutation gate pipeline (fresh criticals, scope, dry-run, fault controls, real Stryker, comparison). */
 export async function executeStageG6(ctx: StageMutationContext): Promise<StageMutationOutcome> {
   if (ctx.incremental && (ctx.stage === "ci" || ctx.stage === "nightly")) {
     return {

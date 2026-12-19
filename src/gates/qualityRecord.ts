@@ -1,8 +1,3 @@
-/**
- * Product quality-record reader, source-bound profile read-back, same-scope
- * mutation evaluator, broad-floor guard, and baseline transition validator
- * (spec §5.3–§5.4, M05, Ticket 02 carried bullets 6–7).
- */
 import { createHash } from "node:crypto";
 import { canonicalJson } from "../canonicalJson.ts";
 import { asObject, nonEmptyText } from "../json.ts";
@@ -240,12 +235,10 @@ const ASSUMPTION_KEYS = new Set(["path", "sha256"]);
 const NARROWED_LANES = new Set(["pr", "pull-request"]);
 const NARROWED_SCOPE_PATTERN = /(?:changed-hunks|changed-lines|(?:^|[^a-z0-9])(?:pr|pull-request)(?:[^a-z0-9]|$))/iu;
 
-/** Computes lowercase hex SHA-256 of raw bytes or UTF-8 text. */
 export function sha256Hex(content: Buffer | string): string {
   return createHash("sha256").update(content).digest("hex");
 }
 
-/** Computes the canonical sorted file-hash digest binding a profile's file map. */
 export function computeSourceDigest(files: Record<string, string>): string {
   return sha256Hex(canonicalJson(files));
 }
@@ -477,7 +470,6 @@ function validateVersionedRecord(doc: Record<string, unknown>): QualityRecordRea
     : { ok: true, format: "versioned", record: doc as unknown as VersionedQualityRecord };
 }
 
-/** Reads and strictly validates a versioned or legacy scalar quality record JSON string. */
 export function readQualityRecord(text: string): QualityRecordReadResult {
   let parsed: unknown;
   try {
@@ -491,7 +483,6 @@ export function readQualityRecord(text: string): QualityRecordReadResult {
   return isVersioned ? validateVersionedRecord(doc) : validateLegacyRecord(doc);
 }
 
-/** Looks up one profile; absent or legacy records return uninitialized, never 0 or an inherited baseline. */
 export function lookupQualityProfile(
   record: VersionedQualityRecord | LegacyQualityRecord | undefined,
   profile: QualityProfileKind,
@@ -651,7 +642,6 @@ function validateProfileDispositions(
   }
 }
 
-/** Validates source-bound read-back of a profile record identically for proposed and approved-base roles. */
 export function validateProfileReadBack(options: ProfileReadBackOptions): ProfileReadBackResult {
   const { record, role, expectedProfile, expectedScope, expectedEngine, readFile } = options;
   const prefix = `[${role}]`;
@@ -792,7 +782,6 @@ function evaluateSameScopeScores(
   return { baseScore, candidateScore };
 }
 
-/** Evaluates same-scope mutation non-regression, critical blockers, dispositions, and temporal/fail-open contracts. */
 export function evaluateSameScopeMutation(options: SameScopeMutationOptions): SameScopeMutationResult {
   const errors: string[] = [];
   const { baseScore, candidateScore } = evaluateSameScopeScores(options, errors);
@@ -842,7 +831,6 @@ function compareBroadFloorMetrics(cand: QualityProfileRecord, floor: QualityProf
   }
 }
 
-/** Enforces an accepted broad floor (even when stored number is unchanged) or initializes the first broad profile. */
 export function evaluateBroadFloor(options: BroadFloorOptions): BroadFloorResult {
   const candCheck = validateProfileReadBack({
     record: options.candidate,
@@ -1169,7 +1157,6 @@ function evaluateParsedTransition(
   return evaluateLegacyOnlyTransition(base, proposed, prKind, errors);
 }
 
-/** Compares approved-base and proposed quality records with dual read-back and PR-kind policy enforcement. */
 export function compareQualityRecordTransition(options: QualityTransitionOptions): QualityTransitionResult {
   if (options.prKind === "chore") {
     return { ok: false, profiles: [], errors: ["chore PRs may not modify quality records"] };

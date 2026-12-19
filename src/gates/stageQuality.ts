@@ -1,11 +1,3 @@
-/**
- * Full-stage quality gate orchestration for `superman gate pre-pr|ci|nightly`
- * (G1-G12, strict GC01 declarations & stage parity, GC02 G11 delegation, GC05
- * tool-assets admission, fail-closed input integrity, owned commit snapshots,
- * G2 coverage policy/inventory/floor/freshness checks, G5 full-corpus jscpd
- * with base read-back and proposed-ratchet check, G6 real mutation pipeline,
- * authentic runtime identity, and CI annotations/artifact names).
- */
 import { createHash } from "node:crypto";
 import {
   existsSync,
@@ -137,7 +129,6 @@ export type StageQualityOptions = {
   releaseRevision?: string;
   approvers?: readonly string[];
   baseBranch?: string;
-  /** The configured full typecheck (`gates.typecheck`) as its commands; without one, the default typecheck runs. */
   typecheck?: TypecheckCommands;
   testArgv?: readonly string[];
   commentsConfig?: CommentsGateConfig;
@@ -711,10 +702,8 @@ function stageTestArgv(options: StageQualityOptions, stageCache: StageGateCacheC
     : baseTestArgv;
 }
 
-/** G2's typecheck when the options name none (SUP-006: the pinned tsrs, default mode). No other default exists. */
 const DEFAULT_TYPECHECK: TypecheckCommands = [["pnpm", "exec", "tsrs", "--noEmit"]];
 
-/** The full typecheck: the configured commands, or the default. */
 function configuredTypecheck(options: StageQualityOptions): TypecheckCommands {
   return options.typecheck ?? DEFAULT_TYPECHECK;
 }
@@ -1370,16 +1359,11 @@ async function runStageG10(d: GateDispatchContext): Promise<ReceiptResultInput> 
   return enforceDeclaredOutcome(await executeFresh(), d);
 }
 
-/** A planned gate's handler receives its scope from the plan before it runs (undefined without --affected). */
 type PlannedHandler<S> = (
   d: GateDispatchContext,
   scope: S | undefined,
 ) => Promise<ReceiptResultInput> | ReceiptResultInput;
 
-/**
- * Handlers by gate, each handed its planned scope before it runs. The plan types every scope but
- * G2's as a `FullScope`, so every other handler receives only a whole-check scope.
- */
 const PLANNED_HANDLERS: { [G in keyof GateScopePlan]: PlannedHandler<GateScopePlan[G]> } = {
   G1: runStageG1,
   G2: runStageG2,
@@ -1439,7 +1423,6 @@ function isPlannedGate(gate: string): gate is keyof GateScopePlan {
   return Object.hasOwn(PLANNED_HANDLERS, gate);
 }
 
-/** An eligible planned scope with a cached pass is not run again; the result's `cached` names the pass it reused. */
 function cachedPassResult(
   gate: keyof GateScopePlan,
   scope: GateScopePlan[keyof GateScopePlan] | undefined,
@@ -1460,7 +1443,6 @@ async function runPlannedGate<G extends keyof GateScopePlan>(
   return scope && !asObject(result.evidence)?.scope ? withScope(result, scope) : result;
 }
 
-/** G6 is unplanned: its handler records the scope of the mutation lane that ran. */
 async function dispatchSingleGate(gate: string, d: GateDispatchContext): Promise<ReceiptResultInput> {
   if (gate === "G6") return runStageG6Wrapper(d);
   if (!isPlannedGate(gate)) {
@@ -1508,8 +1490,6 @@ export function buildExecutionIdentity(
   const osPlatform = process.platform === "darwin" ? "macos" : process.platform;
   const isCi = Number.isSafeInteger(numericRunId);
   if (isCi) {
-    // The workflow's token is read-only (`permissions: contents: read`), and no step
-    // persists credentials or reads privileged secrets; the CI receipt declares that.
     optional.access = { tokenPermission: "read-only", persistedCredentials: false, privilegedSecrets: false };
   }
   const workerId = workerIdOverride ?? nonEmptyText(env.SUPERMAN_WORKER_ID);
@@ -1527,7 +1507,6 @@ export function buildExecutionIdentity(
   };
 }
 
-/** Builds the base CI execution identity and stamps the reviewed profile identity on top (fail closed when absent). */
 function applyExecutionProfileIdentity(
   stage: QualityStage,
   evaluatedSha: string,
@@ -1588,9 +1567,7 @@ function readJsonFileInRoot(scanRoot: string, relPath: string): Record<string, u
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
-  } catch {
-    // Malformed JSON stays undefined.
-  }
+  } catch {}
   return asObject(parsed);
 }
 
@@ -1627,7 +1604,6 @@ function readRuntimeDiskEvidence(scanRoot: string | undefined): {
   };
 }
 
-/** Authentically probes the external Node tool host (`--version` and runtime global check) when running under deno. */
 export async function probeNodeToolHost(
   cwd: string,
   env: Record<string, string | undefined>,
@@ -1666,9 +1642,7 @@ function readInstalledPackageVersion(scanRoot: string, pkgName: string): string 
   let parsed: unknown;
   try {
     parsed = JSON.parse(readFileSync(pkgPath, "utf8"));
-  } catch {
-    // Missing, non-file, or malformed package.json leaves parsed undefined.
-  }
+  } catch {}
   return nonEmptyText(asObject(parsed)?.version);
 }
 
@@ -2143,7 +2117,6 @@ async function executePreparedStage(params: {
   return finalizeStageOutcome({ selected, results, inputIntegrity, nodeHost, pnpmVersion }, d, preparedMeta);
 }
 
-/** Executes full-stage or single quality gate evaluation for `pre-pr`, `ci`, and `nightly`. */
 export async function evaluateFullStageQuality(options: StageQualityOptions): Promise<StageQualityOutcome> {
   const env = options.env ?? process.env;
   const now = options.now ?? (() => new Date());

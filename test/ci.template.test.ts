@@ -227,6 +227,14 @@ test("ciTemplate renders no YAML comments and the matrix platform lines", () => 
   expect(rendered).toContain('            platform: "linux-x64"');
 });
 
+test("ciTemplate's workflow holds the access a CI receipt declares: a read-only token, no persisted checkout credentials and no secret", () => {
+  const rendered = ciTemplate(profile() as unknown as CiProfile);
+  expect(rendered.match(/permissions:/gu)).toHaveLength(1);
+  expect(rendered).toContain("\npermissions:\n  contents: read\nenv:\n");
+  expect(rendered.match(/persist-credentials: false/gu)?.length).toBe(rendered.match(/actions\/checkout@/gu)?.length);
+  expect(rendered).not.toContain("secrets.");
+});
+
 test("ciTemplate emits real runs-on group/labels and schedule guard on jobs.gates", () => {
   const rendered = ciTemplate(profile() as unknown as CiProfile);
   const gatesSection = rendered.slice(rendered.indexOf("  gates:"), rendered.indexOf("  nightly:"));

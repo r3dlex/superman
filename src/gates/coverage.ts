@@ -1,7 +1,3 @@
-/**
- * Unified four-metric coverage inventory, unloaded-file denominator,
- * fresh-profile, and deno SWC inline source-map parity validator (spec §5.4, §5.10).
- */
 import { lstatSync, realpathSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { matchesAny } from "../glob.ts";
@@ -200,7 +196,6 @@ function parseMinimumFloors(
   return uniformMinimum(floors.length > 0 ? Math.min(...floors) : 90);
 }
 
-/** Strictly parses and validates either structured `{ inventories }` or repo `.superman/ci/coverage.json` policies. */
 export function parseCoverageInventoryPolicy(raw: unknown): CoveragePolicyParseResult {
   const root = asObject(raw);
   if (!root) return { ok: false, errors: ["coverage policy: must be a JSON object"] };
@@ -254,7 +249,6 @@ function checkSourceDirectives(file: string, content: string | undefined, errors
   }
 }
 
-/** Validates tracked source modeling across all coverage inventories and forbids suppressions. */
 export function validateCoverageInventory(input: CoverageInventoryInput): CoverageInventoryResult {
   const errors: string[] = [];
   validatePolicyFloors(input.policy, errors);
@@ -365,7 +359,6 @@ function checkInventoryMembership(
   }
 }
 
-/** Evaluates coverage reports across all declared inventories, enforcing >=90% floors and fresh uncached full/nightly. */
 export function evaluateCoverageReport(input: CoverageReportInput): CoverageReportResult {
   const errors: string[] = [];
   validatePolicyFloors(input.policy, errors);
@@ -429,7 +422,6 @@ function extractInlineSourceMap(
   return { ok: true, source: parsed.sources[0], sourceContent: parsed.sourcesContent[0] };
 }
 
-/** Verifies deno SWC emit inline V3 source-map byte binding and zero dropped AST counts. */
 export function validateDenoSourceMapBinding(
   input: DenoSourceMapCheckInput,
 ): { ok: true } | { ok: false; reason: string } {
