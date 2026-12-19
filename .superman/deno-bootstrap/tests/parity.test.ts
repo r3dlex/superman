@@ -380,9 +380,31 @@ test("the Deno G2 reads its Deno pin from tool-assets.json and checks both deno-
   assert.equal(noTemplate.status, 0, `${noTemplate.stdout}${noTemplate.stderr}`);
 });
 
+function standInTrivy(repo: { root: string }): string {
+  const trivyVersion = (
+    JSON.parse(readFileSync(join(repo.root, ".superman/ci/bootstrap.json"), "utf8")) as { tools: { trivy: string } }
+  ).tools.trivy;
+  const binary = join(repo.root, ".git/trivy-stand-in");
+  writeFileSync(
+    binary,
+    `#!${process.execPath}
+const args = process.argv.slice(2);
+if (args.includes("--version")) {
+  console.log(${JSON.stringify(`Version: ${trivyVersion}`)});
+  process.exit(0);
+}
+console.log(JSON.stringify({ CreatedAt: new Date().toISOString(), Results: [] }));
+process.exit(0);
+`,
+    { mode: 0o755 },
+  );
+  return binary;
+}
+
 test("the Deno G11 delegates on nightly off linux-x64 and raw-gates validates --mutation-lane", (t) => {
   const repo = fixture(t, "ticket/demo-01");
   repo.commit();
+  const trivy = standInTrivy(repo);
   // Calling directGate("G11", { ..., stage: "nightly" }) directly on non-linux/x64 delegates to linux-x64.
   const probeDir = mkdtempSync(join(tmpdir(), "superman-deno-g11-nightly-"));
   t.after(() => rmSync(probeDir, { recursive: true, force: true }));
@@ -405,7 +427,7 @@ console.log(JSON.stringify({ result, kind: failure.kind, evidence: failure.evide
   );
   const probeRun = runOwned(explicitDeno(), ["run", ...denoProfile(), probe], {
     cwd: repo.root,
-    env: fixtureEnv(repo.root, "main"),
+    env: fixtureEnv(repo.root, "main", { TRIVY_BIN: trivy }),
     encoding: "utf8",
     shell: false,
     timeout: 60_000,
@@ -420,6 +442,8 @@ console.log(JSON.stringify({ result, kind: failure.kind, evidence: failure.evide
   if (!(process.platform === "linux" && process.arch === "x64")) {
     assert.equal(parsed.result.status, "n/a");
     assert.match(parsed.result.reason ?? "", /delegated to the required linux-x64 CI leg/u);
+  } else {
+    assert.equal(parsed.result.status, "pass");
   }
   assert.equal(parsed.kind, "slow-lane-required");
   assert.deepEqual(parsed.evidence, { slowLane: { required: true, mutants: 50, budget: 40 } });
