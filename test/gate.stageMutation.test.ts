@@ -2329,6 +2329,46 @@ test("ticket 59: handles real ETIMEDOUT with partial stdout, preserving strykerT
   expect(existsSync(join(dir, ".stryker-tmp"))).toBe(false);
 });
 
+test("ticket 95: removes leftover stryker-setup-<worker>.js files after Stryker run or dry-run failure while preserving unrelated files and isolating errors", async () => {
+  const dir = setupRepo();
+  const outsideDir = makeDir("superman-g6-setup-outside-");
+  const outsideSentinel = join(outsideDir, "sentinel.txt");
+  writeFileSync(outsideSentinel, "do-not-overwrite\n", "utf8");
+  const runFailHost = makeHost(dir, {
+    onRun: () => {
+      writeFile(dir, "stryker-setup-0.js", "setup-0\n");
+      writeFile(dir, "stryker-setup-1.js", "setup-1\n");
+      writeFile(dir, "stryker-setup-dir.js/nested.txt", "nested\n");
+      writeFile(dir, "stryker-setup-2.js", "setup-2\n");
+      symlinkSync(outsideSentinel, join(dir, "stryker-setup-link.js"));
+      writeFile(dir, "stryker-setup-keep.txt", "keep-ext\n");
+      writeFile(dir, "other-setup-1.js", "keep-prefix\n");
+      return { status: 1, stderr: "stryker killed" };
+    },
+  });
+  const runRes = await executeStageG6(makeCtx(dir, runFailHost.host));
+  expect(runRes.result).toMatchObject({ gate: "G6", status: "fail", kind: "failed-command" });
+  expect(existsSync(join(dir, "stryker-setup-0.js"))).toBe(false);
+  expect(existsSync(join(dir, "stryker-setup-1.js"))).toBe(false);
+  expect(existsSync(join(dir, "stryker-setup-2.js"))).toBe(false);
+  expect(existsSync(join(dir, "stryker-setup-link.js"))).toBe(false);
+  expect(readFileSync(outsideSentinel, "utf8")).toBe("do-not-overwrite\n");
+  expect(existsSync(join(dir, "stryker-setup-dir.js/nested.txt"))).toBe(true);
+  expect(existsSync(join(dir, "stryker-setup-keep.txt"))).toBe(true);
+  expect(existsSync(join(dir, "other-setup-1.js"))).toBe(true);
+
+  const dryDir = setupRepo();
+  const dryFailHost = makeHost(dryDir, {
+    onDryRun: () => {
+      writeFile(dryDir, "stryker-setup-0.js", "dry-setup\n");
+      return { status: 1, stderr: "dry run killed" };
+    },
+  });
+  const dryRes = await executeStageG6(makeCtx(dryDir, dryFailHost.host));
+  expect(dryRes.result).toMatchObject({ gate: "G6", status: "fail", kind: "failed-command" });
+  expect(existsSync(join(dryDir, "stryker-setup-0.js"))).toBe(false);
+});
+
 test("ticket 59: preserves dryRun phases, fallback reason, and numeric zeros on normal-lane and pre-spawn dryRun failures", async () => {
   const dir = setupRepo();
   writeFile(dir, "test/crit.test.ts", "export const ok = true;\n");

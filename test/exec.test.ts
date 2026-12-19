@@ -1,6 +1,6 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import {
   type ExecHost,
   type ExecOptions,
@@ -12,6 +12,7 @@ import {
   runOwned,
   sanitizeChildToolEnv,
 } from "../src/exec.ts";
+import { nodeHost } from "./support/execHost.ts";
 import { scaledTimingBudgetMs } from "./support/timingBudget.ts";
 
 type FakeCall = { program: string; options: Record<string, unknown> };
@@ -848,4 +849,21 @@ test("stopOnStdoutLine buffers 20,000 non-newline chunks in linear time before m
   expect(stoppedEarlyFlag(result)).toBe(true);
   expect(seenLengths).toEqual([1_000_000, "Testing 1 mutation(s)".length]);
   expect(chunked.pulled()).toBe(20_001);
+});
+
+test("nodeHost refuses to signal pid 0, -1, or unowned pids while allowing spawned child pids", async () => {
+  const host = nodeHost();
+  const killSpy = vi.spyOn(process, "kill").mockImplementation(() => true);
+  try {
+    for (const badPid of [0, -0, 1, -1, 999_999, -999_999, Number.NaN, Number.POSITIVE_INFINITY, 1.5]) {
+      expect(() => host.kill(badPid, "SIGKILL"), String(badPid)).toThrow(RangeError);
+    }
+    expect(killSpy).not.toHaveBeenCalled();
+  } finally {
+    killSpy.mockRestore();
+  }
+
+  const owned = await runOwned([process.execPath, "-e", "process.exit(0)"], { env: { PATH: process.env.PATH } }, host);
+  expect(owned.status).toBe(0);
+  expect(owned.pid).toBeGreaterThan(0);
 });

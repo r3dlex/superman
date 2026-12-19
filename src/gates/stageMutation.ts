@@ -4,6 +4,7 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -963,6 +964,18 @@ function restoreSingleOriginal(full: string, original: string): void {
   } catch {}
 }
 
+function removeStrykerSetupFiles(snapshotDir: string): void {
+  try {
+    for (const entry of readdirSync(snapshotDir)) {
+      if (entry.startsWith("stryker-setup-") && entry.endsWith(".js")) {
+        try {
+          rmSync(join(snapshotDir, entry));
+        } catch {}
+      }
+    }
+  } catch {}
+}
+
 function restoreOriginalsAndCleanTemp(snapshotDir: string, originals: Map<string, string>): void {
   for (const [file, original] of originals) {
     restoreSingleOriginal(join(snapshotDir, file), original);
@@ -970,6 +983,7 @@ function restoreOriginalsAndCleanTemp(snapshotDir: string, originals: Map<string
   try {
     rmSync(join(snapshotDir, ".stryker-tmp"), { recursive: true });
   } catch {}
+  removeStrykerSetupFiles(snapshotDir);
 }
 
 function requireRemainingBudget(

@@ -41,6 +41,7 @@ export function inheritedEnvironment(cwd: string): Record<string, string | undef
  * argv strings when a `record` array is passed.
  */
 export function nodeHost(record?: string[]): ExecHost {
+  const spawnedPids = new Set<number>();
   type Options = {
     args: string[];
     cwd?: string;
@@ -66,6 +67,7 @@ export function nodeHost(record?: string[]): ExecHost {
       const child = pipedStdin
         ? spawn(this.program, this.options.args, { ...spawnBase, stdio: ["pipe", "pipe", "pipe"] })
         : spawn(this.program, this.options.args, { ...spawnBase, stdio: ["ignore", "pipe", "pipe"] });
+      if (child.pid !== undefined && child.pid > 0) spawnedPids.add(child.pid);
       if (child.stdin) child.stdin.on("error", () => {});
       const status = new Promise<{ code: number; signal: string | null }>((resolve) => {
         child.on("close", (code, signal) => resolve({ code: code ?? 0, signal }));
@@ -85,6 +87,9 @@ export function nodeHost(record?: string[]): ExecHost {
   return {
     Command: Command as unknown as ExecHost["Command"],
     kill(pid: number, signal: string) {
+      if (!Number.isInteger(pid) || pid === 0 || !spawnedPids.has(Math.abs(pid))) {
+        throw new RangeError(`nodeHost refused to signal unowned pid ${String(pid)} (${signal})`);
+      }
       process.kill(pid, signal as NodeJS.Signals);
     },
     cwd: () => process.cwd(),
