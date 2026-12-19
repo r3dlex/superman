@@ -853,17 +853,38 @@ test("stopOnStdoutLine buffers 20,000 non-newline chunks in linear time before m
 
 test("nodeHost refuses to signal pid 0, -1, or unowned pids while allowing spawned child pids", async () => {
   const host = nodeHost();
+  const otherHost = nodeHost();
   const killSpy = vi.spyOn(process, "kill").mockImplementation(() => true);
   try {
     for (const badPid of [0, -0, 1, -1, 999_999, -999_999, Number.NaN, Number.POSITIVE_INFINITY, 1.5]) {
       expect(() => host.kill(badPid, "SIGKILL"), String(badPid)).toThrow(RangeError);
     }
     expect(killSpy).not.toHaveBeenCalled();
+
+    const owned = await runOwned(
+      [process.execPath, "-e", "process.exit(0)"],
+      { env: { PATH: process.env.PATH } },
+      host,
+    );
+    expect(owned.status).toBe(0);
+    expect(owned.pid).toBeGreaterThan(0);
+    const ownedPid = owned.pid as number;
+    expect(killSpy).toHaveBeenCalledWith(-ownedPid, "SIGKILL");
+    expect(() => otherHost.kill(ownedPid, "SIGKILL")).toThrow(RangeError);
+    expect(() => otherHost.kill(-ownedPid, "SIGKILL")).toThrow(RangeError);
+
+    killSpy.mockClear();
+    const nonDetached = await exec(
+      [process.execPath, "-e", "process.exit(0)"],
+      { env: { PATH: process.env.PATH } },
+      host,
+    );
+    expect(nonDetached.status).toBe(0);
+    const nonDetachedPid = nonDetached.pid as number;
+    expect(() => host.kill(-nonDetachedPid, "SIGKILL")).toThrow(RangeError);
+    expect(() => host.kill(nonDetachedPid, "SIGKILL")).toThrow(RangeError);
+    expect(killSpy).not.toHaveBeenCalled();
   } finally {
     killSpy.mockRestore();
   }
-
-  const owned = await runOwned([process.execPath, "-e", "process.exit(0)"], { env: { PATH: process.env.PATH } }, host);
-  expect(owned.status).toBe(0);
-  expect(owned.pid).toBeGreaterThan(0);
 });
