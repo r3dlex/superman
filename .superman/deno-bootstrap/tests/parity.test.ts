@@ -69,10 +69,12 @@ function runDenoGate(
       timeout: 600_000,
     },
   );
-  assert.ifError(result.error);
   return {
     status: result.status,
+    signal: result.signal,
+    errorCode: (result.error as NodeJS.ErrnoException | undefined)?.code ?? null,
     output: `${result.stdout}${result.stderr}`,
+    diagnostic: formatSpawnDiagnostic(result, `deno gate ${gate}`),
     receipt: existsSync(receiptPath) ? JSON.parse(readFileSync(receiptPath, "utf8")) : undefined,
   };
 }
@@ -160,7 +162,7 @@ test("the Deno replay confirms a newly added src/ module via TS2307 (decisions 1
   );
   repo.commit();
   const deno = runDenoGate(repo, "G9", "ticket/demo-01");
-  assert.equal(deno.status, 0, deno.output);
+  assert.equal(deno.status, 0, deno.diagnostic);
   const replay = deno.receipt?.behaviorReplay as {
     baseOutcome?: { status?: string; category?: string; testsCompleted?: number };
     candidateOutcome?: { status?: string; testsCompleted?: number };
@@ -315,7 +317,7 @@ test("the Deno G2 reads its Deno pin from tool-assets.json and checks both deno-
   );
   repo.commit();
   const observed = runDenoGate(repo, "G2", "ticket/demo-01");
-  assert.equal(observed.status, 0, observed.output);
+  assert.equal(observed.status, 0, observed.diagnostic);
   const g2 = observed.receipt?.results?.[0] as {
     status?: string;
     denoCheck?: { product?: { status?: string; modules?: string[] }; scope?: string };
@@ -330,7 +332,7 @@ test("the Deno G2 reads its Deno pin from tool-assets.json and checks both deno-
   broken.write("test/value.test.ts", GREEN_VALUE_TEST);
   broken.commit();
   const brokenRun = runDenoGate(broken, "G2", "ticket/demo-01");
-  assert.equal(brokenRun.status, 1, brokenRun.output);
+  assert.equal(brokenRun.status, 1, brokenRun.diagnostic);
   const brokenG2 = brokenRun.receipt?.results?.[0] as { status?: string; kind?: string; reason?: string };
   assert.equal(brokenG2?.status, "fail");
   assert.equal(brokenG2?.kind, "failed-command");
@@ -343,7 +345,7 @@ test("the Deno G2 reads its Deno pin from tool-assets.json and checks both deno-
   emptySrc.write("test/support.ts", "export {};\n");
   emptySrc.commit();
   const emptyRun = runDenoGate(emptySrc, "G2", "ticket/demo-01");
-  assert.equal(emptyRun.status, 0, emptyRun.output);
+  assert.equal(emptyRun.status, 0, emptyRun.diagnostic);
   const emptyG2 = emptyRun.receipt?.results?.[0] as {
     status?: string;
     denoCheck?: { product?: { status?: string; reason?: string } };
@@ -429,7 +431,6 @@ console.log(JSON.stringify({ result, kind: failure.kind, evidence: failure.evide
     timeout: 60_000,
   });
   const probeDiag = formatSpawnDiagnostic(probeRun);
-  assert.ifError(probeRun.error);
   assert.equal(probeRun.status, 0, probeDiag);
   const parsed = JSON.parse(probeRun.stdout) as {
     result: { gate: string; status: string; reason?: string };
@@ -447,13 +448,13 @@ console.log(JSON.stringify({ result, kind: failure.kind, evidence: failure.evide
 
   // raw-gates validates --mutation-lane (valid only with --gate G6, value fast|slow)
   const badGate = runDenoGate(repo, "G5", "ticket/demo-01", ["--mutation-lane", "slow"]);
-  assert.equal(badGate.status, 1, badGate.output);
-  assert.match(badGate.output, /--mutation-lane is fast or slow, with --gate G6/u);
+  assert.equal(badGate.status, 1, badGate.diagnostic);
+  assert.match(badGate.output, /--mutation-lane is fast or slow, with --gate G6/u, badGate.diagnostic);
   const badValue = runDenoGate(repo, "G6", "ticket/demo-01", ["--mutation-lane", "bogus"]);
-  assert.equal(badValue.status, 1, badValue.output);
-  assert.match(badValue.output, /--mutation-lane is fast or slow, with --gate G6/u);
+  assert.equal(badValue.status, 1, badValue.diagnostic);
+  assert.match(badValue.output, /--mutation-lane is fast or slow, with --gate G6/u, badValue.diagnostic);
   const slowOpt = runDenoGate(repo, "G6", "ticket/demo-01", ["--mutation-lane", "slow"]);
-  assert.equal(slowOpt.receipt?.mutationLane, "slow", slowOpt.output);
+  assert.equal(slowOpt.receipt?.mutationLane, "slow", slowOpt.diagnostic);
 });
 
 /** Build a quality-ready fixture repo with jscpd + stryker config and optional mutation policy. */
@@ -477,7 +478,7 @@ test("the Deno G5 handles below-clone-floor files with empty and mixed corpora",
     "src/tiny.ts": "export const tiny = 1;\n",
   });
   const denoTiny = runDenoGate(tinyOnly, "G5", "ticket/demo-01");
-  assert.equal(denoTiny.status, 0, denoTiny.output);
+  assert.equal(denoTiny.status, 0, denoTiny.diagnostic);
   const denoG5 = denoTiny.receipt?.results?.[0] as {
     status?: string;
     metrics?: { sources?: number; jscpdPct?: number; clones?: number };
@@ -501,8 +502,12 @@ test("the Deno G6 implements changed-hunks PR lane, budget routing, ci deferral,
     { pullRequestSelection: "changed-hunks", budget: 0 },
   );
   const denoBadBudget = runDenoGate(badBudget, "G6", "ticket/demo-01");
-  assert.equal(denoBadBudget.status, 1, denoBadBudget.output);
-  assert.match(denoBadBudget.output, /needs a declared positive integer quality\.mutation\.budget/u);
+  assert.equal(denoBadBudget.status, 1, denoBadBudget.diagnostic);
+  assert.match(
+    denoBadBudget.output,
+    /needs a declared positive integer quality\.mutation\.budget/u,
+    denoBadBudget.diagnostic,
+  );
 
   // 2. Establish a reviewed base with a recorded Deno ratchet for changed-hunks tests.
   const repo = qualityParityFixture(
@@ -515,14 +520,14 @@ test("the Deno G6 implements changed-hunks PR lane, budget routing, ci deferral,
     { pullRequestSelection: "changed-hunks", budget: 2 },
   );
   const initRun = runDenoGate(repo, "G6", "ticket/demo-01");
-  assert.equal(initRun.status, 0, initRun.output);
+  assert.equal(initRun.status, 0, initRun.diagnostic);
   const initEvidence = initRun.receipt?.results?.[0] as {
     evidence?: { qualityInputsHash?: string };
     metrics?: { mutationScore?: number };
   };
   const denoHash = initEvidence?.evidence?.qualityInputsHash;
   const initialScore = initEvidence?.metrics?.mutationScore;
-  assert.ok(denoHash && typeof initialScore === "number", initRun.output);
+  assert.ok(denoHash && typeof initialScore === "number", initRun.diagnostic);
 
   repo.write(
     "superman.ratchet.json",
@@ -541,7 +546,7 @@ test("the Deno G6 implements changed-hunks PR lane, budget routing, ci deferral,
   repo.commit();
 
   const ciFast = runDenoGate(repo, "G6", "ticket/demo-01", ["--stage", "ci", "--mutation-lane", "fast"]);
-  assert.equal(ciFast.status, 0, ciFast.output);
+  assert.equal(ciFast.status, 0, ciFast.diagnostic);
   assert.equal(ciFast.receipt?.verdict, "deferred");
   const ciResult = ciFast.receipt?.results?.[0] as {
     status?: string;
@@ -557,12 +562,12 @@ test("the Deno G6 implements changed-hunks PR lane, budget routing, ci deferral,
   assert.ok((ciResult?.slowLane?.mutants ?? 0) > 2);
 
   const localFast = runDenoGate(repo, "G6", "ticket/demo-01", ["--mutation-lane", "fast"]);
-  assert.equal(localFast.status, 1, localFast.output);
+  assert.equal(localFast.status, 1, localFast.diagnostic);
   assert.equal(localFast.receipt?.verdict, "fail");
   assert.equal(localFast.receipt?.results?.[0]?.kind, "slow-lane-required");
 
   const slowPass = runDenoGate(repo, "G6", "ticket/demo-01", ["--mutation-lane", "slow"]);
-  assert.equal(slowPass.status, 0, slowPass.output);
+  assert.equal(slowPass.status, 0, slowPass.diagnostic);
   assert.equal(slowPass.receipt?.results?.[0]?.status, "pass");
 
   // 4. Surviving mutant on an added line -> fails with kind "mutation-survivor".
@@ -573,9 +578,9 @@ test("the Deno G6 implements changed-hunks PR lane, budget routing, ci deferral,
   );
   repo.commit();
   const survivorRun = runDenoGate(repo, "G6", "ticket/demo-01", ["--mutation-lane", "slow"]);
-  assert.equal(survivorRun.status, 1, survivorRun.output);
+  assert.equal(survivorRun.status, 1, survivorRun.diagnostic);
   assert.equal(survivorRun.receipt?.results?.[0]?.kind, "mutation-survivor");
-  assert.match(survivorRun.output, /changed-line mutation survivor\(s\):/u);
+  assert.match(survivorRun.output, /changed-line mutation survivor\(s\):/u, survivorRun.diagnostic);
 
   // 5. Spec-kind baseline refresh requires cited decision and reports evidence.floor.
   repo.git("switch", "--quiet", "-c", "spec/refresh-demo", "origin/main");
@@ -584,9 +589,9 @@ test("the Deno G6 implements changed-hunks PR lane, budget routing, ci deferral,
   repo.commit();
   // Probe actual new hash from mismatch refusal.
   const probeMismatch = runDenoGate(repo, "G6", "spec/refresh-demo");
-  assert.equal(probeMismatch.status, 1, probeMismatch.output);
+  assert.equal(probeMismatch.status, 1, probeMismatch.diagnostic);
   const newHash = /actual ([a-f0-9]{64})/u.exec(probeMismatch.output)?.[1];
-  assert.ok(newHash && newHash !== denoHash, probeMismatch.output);
+  assert.ok(newHash && newHash !== denoHash, probeMismatch.diagnostic);
   // Missing decision key -> refused.
   repo.write(
     "superman.ratchet.json",
@@ -594,8 +599,12 @@ test("the Deno G6 implements changed-hunks PR lane, budget routing, ci deferral,
   );
   repo.commit();
   const missingDecision = runDenoGate(repo, "G6", "spec/refresh-demo");
-  assert.equal(missingDecision.status, 1, missingDecision.output);
-  assert.match(missingDecision.output, /a baseline refresh must cite the decision that approves it/u);
+  assert.equal(missingDecision.status, 1, missingDecision.diagnostic);
+  assert.match(
+    missingDecision.output,
+    /a baseline refresh must cite the decision that approves it/u,
+    missingDecision.diagnostic,
+  );
   // Valid decision key -> slow lane is n/a for an in-budget (2-mutant <= budget 2) refresh,
   // and fast lane verifies the refresh and records evidence.floor.
   repo.write(
@@ -604,11 +613,11 @@ test("the Deno G6 implements changed-hunks PR lane, budget routing, ci deferral,
   );
   repo.commit();
   const slowSkip = runDenoGate(repo, "G6", "spec/refresh-demo", ["--mutation-lane", "slow"]);
-  assert.equal(slowSkip.status, 0, slowSkip.output);
+  assert.equal(slowSkip.status, 0, slowSkip.diagnostic);
   assert.equal(slowSkip.receipt?.results?.[0]?.status, "n/a");
   assert.match(String(slowSkip.receipt?.results?.[0]?.reason ?? ""), /within the fast lane's budget/u);
   const refreshOk = runDenoGate(repo, "G6", "spec/refresh-demo", ["--mutation-lane", "fast"]);
-  assert.equal(refreshOk.status, 0, refreshOk.output);
+  assert.equal(refreshOk.status, 0, refreshOk.diagnostic);
   const refreshResult = refreshOk.receipt?.results?.[0] as {
     status?: string;
     reason?: string;
