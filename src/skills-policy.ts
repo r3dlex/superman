@@ -1,5 +1,3 @@
-// Policy, catalog, lock, canonical overlay-tree, and local drift checks for
-// `superman skills` (spec §5.2, §5.3, §5.6, §12.1).
 import { createHash } from "node:crypto";
 import { type Dirent, existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -54,9 +52,7 @@ function sha256RegularFile(path: string): string | undefined {
   try {
     if (!lstatSync(path).isFile()) return undefined;
     return sha256Bytes(readFileSync(path));
-  } catch {
-    // Missing or unreadable files are reported by callers as drift or hash failures.
-  }
+  } catch {}
   return undefined;
 }
 

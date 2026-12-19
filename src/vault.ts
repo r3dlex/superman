@@ -1,8 +1,3 @@
-// Governed vault policy schema validation, defaults and path-safety predicates
-// (spec §5.8, ADR 0012). The shipped schema/vault.v1.json owns the structural
-// contract; this module adds cross-field invariants and strict path checks so
-// unknown controls, fictional versions, traversal, symlinks and case/Unicode
-// aliases all fail closed.
 import { lstatSync } from "node:fs";
 import { join, posix } from "node:path";
 import { loadJsonFile } from "./load.ts";
@@ -80,11 +75,6 @@ function invariantErrors(policy: VaultPolicy): SchemaError[] {
   return errors;
 }
 
-/**
- * Returns the first symlink path prefix inside `root` along `relativePath`, if any.
- * Missing segments (`ENOENT`, `ENOTDIR`) stop the probe; any other `lstat` error
- * (such as `EACCES`, `EIO`, or `ELOOP`) is rethrown so callers fail closed.
- */
 export function findSymlinkSegment(
   root: string,
   relativePath: string,
@@ -106,14 +96,12 @@ export function findSymlinkSegment(
   return undefined;
 }
 
-/** Validates an in-memory vault policy against `schema/vault.v1.json` and cross-field invariants. */
 export function validateVaultPolicy(value: unknown): SchemaError[] {
   const errors = validateSchema(value, readSchema("vault"));
   if (errors.length) return errors;
   return invariantErrors(value as VaultPolicy);
 }
 
-/** Loads and strictly validates `.superman/vault/vault.json` relative to `cwd`, refusing symlinks. */
 export function loadVaultPolicy(cwd: string): { policy?: VaultPolicy; errors: SchemaError[] } {
   let link: string | undefined;
   try {
@@ -129,19 +117,16 @@ export function loadVaultPolicy(cwd: string): { policy?: VaultPolicy; errors: Sc
   return { policy: value, errors: [] };
 }
 
-/** Formats a vault policy schema error using the same one-line convention as config/lock errors. */
 export function formatVaultError(error: SchemaError): string {
   return error.pointer
     ? `${VAULT_POLICY_PATH}: ${error.pointer}: ${error.message}`
     : `${VAULT_POLICY_PATH}: ${error.message}`;
 }
 
-/** Whether a branch name identifies a wiki-maintenance chore PR (`chore/wiki-<name>`). */
 export function isWikiChoreBranch(branch: string): boolean {
   return /^chore\/wiki-[a-z0-9-]+$/u.test(branch);
 }
 
-/** Whether a repo-relative path uses unsafe traversal, backslashes, empty segments, or NUL bytes. */
 export function hasUnsafePathSyntax(path: string): boolean {
   if (path.includes("\\") || path.includes("\0")) return true;
   return path.split("/").some((segment) => segment === "" || segment === "." || segment === "..");
@@ -151,12 +136,10 @@ function foldSlashed(slashed: string): string {
   return slashed.replace(/^\/+/u, "").normalize("NFC").toLowerCase();
 }
 
-/** Slash-, leading-slash-, NFC-, and lowercase-normalized path for governed comparisons. */
 export function normalizeGovernedPath(path: string): string {
   return foldSlashed(path.replaceAll("\\", "/"));
 }
 
-/** Canonical slash-, leading-slash-, NFC-, and lowercase-normalized identities (raw and posix-resolved). */
 export function foldedGovernedIdentity(path: string): { raw: string; resolved: string } {
   const slashed = path.replaceAll("\\", "/");
   return {
@@ -169,22 +152,18 @@ function hasPathPrefix(path: string, prefix: string): boolean {
   return path === prefix || path.startsWith(`${prefix}/`);
 }
 
-/** Whether a folded lowercase identity targets the `.superman` root path itself. */
 export function isSupermanRootIdentity(identity: string): boolean {
   return identity === SUPERMAN_DIR;
 }
 
-/** Whether a folded lowercase identity targets the governed `wiki` or `.superman/vault/candidates` roots. */
 export function isKnowledgeIdentity(identity: string): boolean {
   return hasPathPrefix(identity, "wiki") || hasPathPrefix(identity, VAULT_CANDIDATES_DIR);
 }
 
-/** Whether a folded lowercase identity targets the governed `.superman/vault` root (policy, raw, or candidates). */
 export function isVaultIdentity(identity: string): boolean {
   return hasPathPrefix(identity, VAULT_DIR);
 }
 
-/** Whether a governed vault/wiki path uses non-NFC Unicode or non-canonical root/reserved-file casing. */
 export function isGovernedCaseOrUnicodeAlias(path: string, raw: string): boolean {
   if (path !== path.normalize("NFC")) return true;
   for (const prefix of GOVERNED_PREFIXES) {
@@ -193,17 +172,12 @@ export function isGovernedCaseOrUnicodeAlias(path: string, raw: string): boolean
   return false;
 }
 
-/**
- * Whether `path` is a canonical, traversal-free, NFC-normalized Markdown file
- * inside the writable knowledge roots (`wiki/**.md` or `.superman/vault/candidates/**.md`).
- */
 export function isWritableKnowledgePath(path: string): boolean {
   if (hasUnsafePathSyntax(path) || !path.endsWith(".md")) return false;
   if (isGovernedCaseOrUnicodeAlias(path, normalizeGovernedPath(path))) return false;
   return path.startsWith("wiki/") || path.startsWith(`${VAULT_CANDIDATES_DIR}/`);
 }
 
-/** Whether `path` targets or traverses into any governed vault, wiki, or `.superman` root. */
 export function targetsGovernedRoot(path: string): boolean {
   const { raw, resolved } = foldedGovernedIdentity(path);
   return (
@@ -215,11 +189,6 @@ export function targetsGovernedRoot(path: string): boolean {
   );
 }
 
-/**
- * Whether `path` targets a governed vault/wiki/`.superman` root in a form forbidden to
- * ordinary ticket/maintenance writes (policy, raw, `.superman` root, non-Markdown
- * wiki/candidates, traversal escapes, or case/Unicode root/reserved-file aliases).
- */
 export function isDisallowedGovernedWrite(path: string): boolean {
   return targetsGovernedRoot(path) && !isWritableKnowledgePath(path);
 }

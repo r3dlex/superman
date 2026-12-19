@@ -1058,6 +1058,18 @@ test.each([[["merge-ready"]], [["merge-ready", "42", "43"]], [["merge-ready", "#
   },
 );
 
+test.each([[["merge-ready", "0"]], [["merge-ready", "042"]]])(
+  "superman %j, a PR number GitHub never assigns, prints the usage and exits 2",
+  async (args) => {
+    expect(await cliRun(args, { cwd: "/nonexistent" })).toEqual({
+      code: 2,
+      stdout: "",
+      stderr:
+        "usage: superman --version | doctor | pr open <ticket> [--draft] [--body-file <path>] | init [--force] | gate pre-commit | gate pre-pr|ci|nightly [--base <ref>] [--gate <gate>] [--receipt <path>] [--mutation-lane <fast|slow>] [--incremental] [--affected] [--broad-audit] [--release-revision <sha>] | affected [--base <ref>] [--staged] [--json] | comments record | next | claim <ticket> [--release|--reclaim] | skills sync [--harness claude|codex|opencode] [--copy] | skills lock --pocock <sha> | skills verify [--ci] | merge-ready <pr> | audit [--since <date>] | wiki check [--base <ref>] [--staged] [--full] [--pr <number>] [--receipt <path>]\n",
+    });
+  },
+);
+
 test("a run of another workflow than the required one does not count", async () => {
   const forge = passingForge();
   forge.runs = [{ ...forge.runs[0], path: ".github/workflows/other.yml" }];

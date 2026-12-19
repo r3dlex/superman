@@ -1,7 +1,3 @@
-// `superman doctor` (spec §5.2, §9.3, §5.10). Every check is independent and
-// prints one line; a missing Trivy is a diagnostic that keeps exit 0 but says
-// the full local pre-PR/CI is blocked. The doctor never installs, repairs,
-// widens a grant or falls back to Node, and it never prints a credential.
 import { existsSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseElixirVersion, supportsXrefJson } from "./affected/elixir.ts";
@@ -81,9 +77,7 @@ const ALLOWED_CREDENTIAL_HELPER = /^!(?:[A-Za-z0-9._/@:-]+\/)?gh[ \t]+auth[ \t]+
 function parseJsonObject(raw: string): Record<string, unknown> | undefined {
   try {
     return asObject(JSON.parse(raw));
-  } catch {
-    // Malformed JSON is reported as a tool error by the caller.
-  }
+  } catch {}
   return undefined;
 }
 
@@ -410,8 +404,6 @@ function checkAssetPins(lock: Lock, assetVersions: Record<string, string>): { ch
 export async function runDoctor(options: DoctorOptions): Promise<DoctorResult> {
   const loaded = loadConfigOrFail(options.cwd);
   if (!loaded.ok) return loaded.failure;
-  // A host-less run is the config-only doctor ticket 02 shipped; main.ts always
-  // wires the host, and `pr open` has no such mode.
   if (!options.host) return { code: 0, stdout: "doctor: ok\n", stderr: "" };
 
   const typed = loaded.config;
@@ -599,7 +591,6 @@ export async function runDoctor(options: DoctorOptions): Promise<DoctorResult> {
 
   const nodeMajor = lock?.tools.node;
   if (!lock) {
-    // The lock failure above already names the missing policy input.
   } else if (!nodeMajor) fail("runtime", "Node pin is missing from superman.lock.json");
   else {
     try {

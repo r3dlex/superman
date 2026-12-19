@@ -1,7 +1,3 @@
-// Fixture allowlisted source/assets release archive builder, serializer,
-// extractor, and verifier (spec §12.1; ADR 0006, ADR 0016).
-// Zero third-party runtime dependencies; no npm/`pnpm pack` or upstream Pocock
-// redistribution. Final production bundle assembly remains ticket 33.
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";

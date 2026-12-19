@@ -715,6 +715,32 @@ test("reclaim restores a concurrent winner on rawAfter mismatch and fails if ano
   expect(secondRace.stderr).toContain(`already claimed by pid ${process.pid} on host-a`);
 });
 
+test("a newer claim another worker places while the stale one is moved aside stays, and reclaim reports it as already claimed", async () => {
+  const { root, host, env, claimsDir, claimPath, freshText, resetStale } = staleClaimFixture();
+  resetStale();
+  const otherText = freshText.replace('"hostname": "host-a"', '"hostname": "host-b"');
+  const raced = await runClaim({
+    cwd: root,
+    host,
+    env,
+    ticket: "08",
+    reclaim: true,
+    now: () => NOW + 7,
+    fs: {
+      ...DEFAULT_CLAIM_FS,
+      rename(oldPath: string, newPath: string) {
+        writeFileSync(oldPath, freshText);
+        DEFAULT_CLAIM_FS.rename(oldPath, newPath);
+        writeFileSync(oldPath, otherText);
+      },
+    },
+  });
+  expect(raced.code).toBe(1);
+  expect(raced.stderr).toContain(`already claimed by pid ${process.pid} on host-b`);
+  expect(readFileSync(claimPath, "utf8")).toBe(otherText);
+  expect(readdirSync(claimsDir)).toEqual([CLAIM_08_FILE]);
+});
+
 test("ticket and host helpers validate holder pid, ticket IDs, host fallbacks, and EPERM liveness", () => {
   expect(resolveHolderPid(42, 99)).toBe(42);
   expect(resolveHolderPid(1, 99)).toBe(99);

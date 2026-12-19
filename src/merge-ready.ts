@@ -1,6 +1,3 @@
-// `superman merge-ready <pr>` (spec §5.2, §9.2). It re-checks a PR's admission
-// against the forge, never against what CI claims, and prints the head-pinned
-// merge command for the approver. It never approves or merges.
 import { resolve } from "node:path";
 import { loadConfigOrFail, type SupermanConfig } from "./config.ts";
 import { type ExecHost, exec } from "./exec.ts";
@@ -49,7 +46,6 @@ type CheckIdentity = {
   runAttempt: number;
   checkRunId: number;
 };
-/** What the checks observed, for the receipt: the producing jobs and the tested integration. */
 type Evidence = { checks: CheckIdentity[]; paired: PairedJobReceipt[]; testedBase?: string; testedMerge?: string };
 type Context = ForgeContext & { evidence: Evidence; clock: { started: number; now: () => number } };
 type Pull = {
@@ -64,16 +60,12 @@ type Pull = {
 };
 type RequiredCheck = RequiredCheckSpec;
 type Run = ForgeRunSummary;
-/** A job as its run's latest attempt lists it; a job a re-run carried over keeps its own start and end. */
 type Job = ForgeJob;
 type JudgedJob = { check: RequiredCheck; job: Job };
-/** A CI receipt as an artifact carried it: untrusted JSON. */
 type CiReceipt = Carried["receipt"];
 type ResultEntry = { gate?: unknown; status?: unknown; reason?: unknown };
 type Base = { branch: string; sha: string };
-/** What CI's evidence is judged against: the PR now, its head's runs and the current base. */
 type Integration = { pull: Pull; runs: Run[]; base: Base };
-/** What merge-ready concluded about the PR: its reasons to refuse, and what the receipt records. */
 type Admission = {
   pull: Pull;
   approval?: Review;
@@ -84,14 +76,11 @@ type Admission = {
 };
 type PrKind = "spec" | "ticket" | "chore";
 
-// A gate's non-failing outcome statuses (spec §5.5), with the ci stage's slow-lane deferral (decision 52).
 const PASSING_OUTCOMES: ReadonlySet<unknown> = new Set(["pass", "n/a", "unarmed", "deferred"]);
 const REASON_REQUIRED: ReadonlySet<unknown> = new Set(["n/a", "unarmed", "deferred"]);
-// §5.4's chore kinds are patterns, not configured templates.
 const CHORE = /^chore\/(?:skills|wiki)-[A-Za-z0-9._-]+$/u;
 const SCOPE =
   "merge-ready: checked §9.2 conditions 1–6, execution identities, runtime identities, quality accounting, and mutation-audit consequences; audit checks condition 7 after the merge\n";
-// The receipt's results: each judged §9.2 condition and the prefix its reasons carry.
 const CONDITIONS: [string, string][] = [
   ["§9.2 condition 1", "condition 1:"],
   ["§9.2 condition 3", "condition 3:"],
@@ -106,7 +95,6 @@ function pullAuthor(pull: Pull): string {
   return pull.user?.login ?? "an unknown account";
 }
 
-/** Condition 1: the agent identity authored the PR from the repository it pushes to. */
 function authorReasons(config: SupermanConfig, context: Context, pull: Pull): string[] {
   const identity = createIdentity(config, { cwd: context.cwd, env: context.env });
   const author = identity.expectedAuthor();
@@ -116,7 +104,6 @@ function authorReasons(config: SupermanConfig, context: Context, pull: Pull): st
   else if (config.identity.approvers.includes(author))
     reasons.push(`condition 1: the PR author ${author} is an approver`);
   const headRepo = identity.pushRemote().repo;
-  // A deleted fork leaves the PR with no head repository.
   const headName = pull.head.repo?.full_name ?? "a deleted repository";
   if (headName.toLowerCase() !== headRepo.toLowerCase()) {
     reasons.push(`condition 1: the head repository is ${headName}, not ${headRepo}`);
@@ -124,12 +111,10 @@ function authorReasons(config: SupermanConfig, context: Context, pull: Pull): st
   return reasons;
 }
 
-/** The configured spec and ticket branch templates, or §5.3's defaults. */
 function templates(config: SupermanConfig): { spec: string; ticket: string } {
   return { spec: config.branches?.spec ?? "spec/{slug}", ticket: config.branches?.ticket ?? "ticket/{slug}-{nn}" };
 }
 
-/** Every PR kind the head branch names under §5.3's templates and §5.4's chore patterns. */
 function prKinds(config: SupermanConfig, ref: string): PrKind[] {
   const { spec, ticket } = templates(config);
   const patterns: [PrKind, RegExp][] = [
@@ -140,7 +125,6 @@ function prKinds(config: SupermanConfig, ref: string): PrKind[] {
   return patterns.filter(([, pattern]) => pattern.test(ref)).map(([kind]) => kind);
 }
 
-/** Condition 5's PR-kind check: the head branch names exactly one PR kind. */
 function kindReasons(config: SupermanConfig, pull: Pull): string[] {
   const [kind, ...more] = prKinds(config, pull.head.ref);
   if (more.length) {
@@ -151,7 +135,6 @@ function kindReasons(config: SupermanConfig, pull: Pull): string[] {
   return [`condition 5: branch ${pull.head.ref} names no PR kind (${spec}, ${ticket}, chore/skills-* or chore/wiki-*)`];
 }
 
-/** Condition 6: the PR is open, targets the configured base branch, is not a draft and GitHub reports it mergeable. */
 function baseReasons(config: SupermanConfig, pull: Pull, number: string): string[] {
   const reasons: string[] = [];
   if (pull.base.ref !== config.forge.baseBranch) {
@@ -170,7 +153,6 @@ function baseReasons(config: SupermanConfig, pull: Pull, number: string): string
   return reasons;
 }
 
-/** Condition 3: the latest approver review approves the exact head, is not self-approval, and none requests changes. */
 function approvalReasons(reviews: Review[], approvers: string[], head: string, author: string | undefined): string[] {
   const reasons = approvers
     .filter((approver) => latestApproverReview(reviews, [approver])?.state === "CHANGES_REQUESTED")
@@ -188,7 +170,6 @@ function approvalReasons(reviews: Review[], approvers: string[], head: string, a
   return reasons;
 }
 
-/** Condition 4: an Actions job's check run shares its id, and its App is the producer GitHub recorded. */
 async function producerReasons(context: Context, run: Run, job: Job, required: RequiredCheck): Promise<string[]> {
   const checkRun = await gh<{ app?: { slug?: string } | null }>(
     context,
@@ -210,10 +191,6 @@ async function producerReasons(context: Context, run: Run, job: Job, required: R
   return [];
 }
 
-/**
- * Condition 4: every required job of the run exists, and every job carrying a
- * required name succeeded, so a success cannot hide its namesake's failure.
- */
 async function jobReasons(context: Context, run: Run, required: RequiredCheck[]) {
   const jobs = await pages<Job>(
     context,
@@ -239,13 +216,11 @@ async function jobReasons(context: Context, run: Run, required: RequiredCheck[])
   return { reasons, judged };
 }
 
-/** Whether the job was running when the artifact was uploaded: its own steps uploaded it. */
 function ranDuring(job: Job, upload: RunArtifact): boolean {
   const at = Date.parse(upload.created_at);
   return at >= Date.parse(job.started_at) && at <= Date.parse(job.completed_at ?? "");
 }
 
-/** Conditions 4 and 5: the receipt is CI's evidence for this head on this branch, not another integration's. */
 function bindingReasons(receipt: CiReceipt, run: Run, pull: Pull): string[] {
   const reasons: string[] = [];
   if (receipt.stage !== "ci") {
@@ -268,7 +243,6 @@ function hasReason(entry: ResultEntry): boolean {
   return typeof entry.reason === "string" && entry.reason.trim().length > 0;
 }
 
-/** One gate's outcome check: every recorded outcome for `gate` must be a valid passing outcome. */
 function gateOutcomeReason(results: ResultEntry[], gate: string, runId: number): string | undefined {
   const entries = results.filter((result) => result.gate === gate);
   if (entries.some((entry) => entry.status === "fail")) {
@@ -298,10 +272,8 @@ function validVerdict(receipt: CiReceipt, hasDeferred: boolean): boolean {
   return false;
 }
 
-/** Condition 4: the receipt passed integrity/verdict and every gate in its declared scope has a valid passing outcome. */
 function outcomeReasons(receipt: CiReceipt, run: Run): string[] {
   const reasons: string[] = [];
-  // A malformed entry is no outcome; dropping it leaves the gate without one unless another names it.
   const results = Array.isArray(receipt.results)
     ? receipt.results.map(asObject).filter((entry): entry is ResultEntry => entry !== undefined)
     : [];
@@ -346,7 +318,6 @@ function outcomeReasons(receipt: CiReceipt, run: Run): string[] {
   return reasons;
 }
 
-/** Parent commit SHAs of the tested merge, read from GitHub's lightweight Git Data API. */
 async function testedMergeParents(context: ForgeContext, sha: string): Promise<string[]> {
   const commit = asObject(
     await gh<unknown>(context, ["api", `repos/${context.repo}/git/commits/${sha}`], "the tested merge"),
@@ -363,7 +334,6 @@ async function testedMergeParents(context: ForgeContext, sha: string): Promise<s
   return parents;
 }
 
-/** Conditions 4 and 6: the receipt's tested merge joins its base and this head, and that base is current. */
 async function mergeReasons(context: Context, receipt: CiReceipt, pull: Pull, base: Base): Promise<string[]> {
   const head = pull.head.sha;
   if (typeof receipt.testedMergeSha !== "string" || !SHA_PATTERN.test(receipt.testedMergeSha)) {
@@ -386,11 +356,6 @@ async function mergeReasons(context: Context, receipt: CiReceipt, pull: Pull, ba
 
 type CarriedUpload = { artifact: string; uploaded: RunArtifact; receipts: CiReceipt[] };
 
-/**
- * Maximum 1:1 matching of required jobs to distinct uploaded receipt artifacts
- * active during each job: one artifact uploaded during overlapping matrix jobs
- * can satisfy at most one job, preferring artifacts whose receipt names that job.
- */
 function matchJobsToUploads(
   judged: JudgedJob[],
   uploads: CarriedUpload[],
@@ -433,12 +398,6 @@ function matchJobsToUploads(
   return { unmatched, pairs };
 }
 
-/**
- * Condition 4: each required job uploaded a distinct CI receipt while it ran.
- * A re-run keeps every attempt's uploads, and `gh run download` fetches the
- * newest of each name, so an upload no judged job was running for is another
- * attempt's and no evidence.
- */
 async function evidenceReasons(
   context: Context,
   workflow: string,
@@ -447,7 +406,6 @@ async function evidenceReasons(
   integration: Integration,
 ) {
   const artifacts = await runArtifacts(context, run.id);
-  // GitHub lists the newest upload of a name first, the one gh downloads.
   const newestByName = new Map<string, RunArtifact>();
   for (const artifact of artifacts) {
     if (!newestByName.has(artifact.name)) newestByName.set(artifact.name, artifact);
@@ -494,7 +452,6 @@ async function evidenceReasons(
   return [...new Set(reasons)];
 }
 
-/** The required workflow's latest run for this head and branch, judged whole. */
 async function workflowReasons(context: Context, workflow: string, checks: RequiredCheck[], integration: Integration) {
   const { pull, runs } = integration;
   const run = runs
@@ -506,10 +463,6 @@ async function workflowReasons(context: Context, workflow: string, checks: Requi
   return [...reasons, ...(await evidenceReasons(context, workflow, run, judged, integration))];
 }
 
-/**
- * Whether the base's rules make GitHub refuse a merge whose checks are not up to
- * date with it. Rulesets GitHub hides or lacks mean best effort.
- */
 async function strictBase(context: Context, branch: string): Promise<boolean> {
   const rules = await ghOrAbsent<
     { type: string; parameters?: { strict_required_status_checks_policy?: boolean } | null }[][]
@@ -526,7 +479,6 @@ async function strictBase(context: Context, branch: string): Promise<boolean> {
     );
 }
 
-/** What the printed command guards: the head always, the base only where GitHub enforces freshness. */
 function pinLine(branch: string, strict: boolean): string {
   if (strict) {
     return `merge-ready: the command pins the head only; ${branch} requires up-to-date checks, so GitHub refuses the merge once ${branch} moves\n`;
@@ -606,7 +558,6 @@ async function check(config: SupermanConfig, context: Context, number: string): 
   return { pull, approval, base, reasons, strict: await strictBase(context, config.forge.baseBranch), mutationAudit };
 }
 
-/** The merge-ready receipt (spec §5.5): one result per judged condition, the evidence and the listed scope. */
 async function writeMergeReadyReceipt(config: SupermanConfig, context: Context, number: string, admission: Admission) {
   const gitPath = await exec(
     ["git", "rev-parse", "--git-path", "superman/receipts"],

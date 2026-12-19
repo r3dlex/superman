@@ -1,6 +1,3 @@
-// `superman claim <ticket> [--release|--reclaim]` (spec §5.2). Atomically
-// reserves one ticket in the clone's common Git metadata directory across
-// worktrees without editing tracked Status lines.
 import { randomBytes } from "node:crypto";
 import {
   existsSync,
@@ -91,9 +88,7 @@ function basenameOf(path: string): string {
 function unlinkQuiet(path: string, fs: ClaimFs): void {
   try {
     fs.unlink(path);
-  } catch {
-    // Cleanup of temporary lock or tombstone files is best-effort.
-  }
+  } catch {}
 }
 
 function writeFileAtomically(path: string, payload: string, fs: ClaimFs, errorLabel: string): boolean {
@@ -122,9 +117,7 @@ function removeStaleFile(path: string, rawBefore: string, fs: ClaimFs, errorLabe
   if (rawAfter !== rawBefore) {
     try {
       fs.link(tombstone, path);
-    } catch {
-      // Another worker already placed a newer file at path.
-    }
+    } catch {}
     unlinkQuiet(tombstone, fs);
     return "replaced";
   }

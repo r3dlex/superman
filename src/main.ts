@@ -1,6 +1,3 @@
-// The Deno entry: runs the CLI on the host's arguments, writes its output and
-// exits with its code. tsrs carries Node types only, so the entry names the
-// part of the Deno host it uses; `deno check` checks the same file.
 import { run } from "./cli.ts";
 import type { ExecHost } from "./exec.ts";
 
