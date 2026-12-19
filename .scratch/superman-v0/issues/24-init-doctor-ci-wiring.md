@@ -4,7 +4,7 @@
 
 **What to build:** Init/doctor/CI adoption of the complete v0 provider set, verified-project typecheck settings and conservative safety/cache contract (spec §5.7–§8). Render GEN-002 in target repos with a local reviewed why-ADR under configured paths; retain SUP-008 locally. Main selects all applicable targets with eligible reuse; nightly checks are uncached. Preserve §5.4's fresh mutation/profile/cadence contract already proved before ticket 01. Separate data-only writers hold Environment credentials. Doctor reports graph verification/fallback, cache quarantine, optimization safety evidence and mutation-audit state distinctly.
 
-**Blocked by:** 14, 15, 16, 17, 18, 19, 20, 21, 22, 23
+**Blocked by:** None
 
 **Status:** ready-for-agent
 
