@@ -1,12 +1,9 @@
-// The forge reads merge-ready and audit share (spec §9.2): `gh api` through the
-// exec seam, bounded Link-header pagination, safe artifact reading, and review selection.
 import { lstatSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type ExecHost, type ExecResult, exec } from "./exec.ts";
 import { asObject } from "./json.ts";
 
-/** A forge read that failed or answered something unreadable: exit 2, never a verdict. */
 export class ToolFailure extends Error {
   constructor(message: string) {
     super(message);
@@ -18,10 +15,8 @@ export type ForgeContext = { cwd: string; host: ExecHost; env: Record<string, st
 
 export type Review = { id: number; user: { login: string }; state: string; commit_id: string; submitted_at: string };
 
-/** Metadata for one artifact uploaded by a workflow run. */
 export type RunArtifact = { name: string; created_at: string; expired?: boolean };
 
-/** Options for bounded Link-header pagination with early cutoff at `sinceMs`. */
 export type ListSinceOptions<T> = {
   path: string;
   what: string;
@@ -29,10 +24,8 @@ export type ListSinceOptions<T> = {
   timestamp: (item: T) => string | undefined;
 };
 
-/** A commit SHA-1 or SHA-256 id, as the receipt schema accepts it. */
 export const SHA_PATTERN = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u;
 
-/** Explicit command timeout for forge API and local Git lookups. */
 export const TOOL_TIMEOUT_MS = 30_000;
 
 const DOWNLOAD_TIMEOUT_MS = 60_000;
@@ -44,12 +37,10 @@ const API_ORIGIN = "https://api.github.com";
 const HEADER_BREAK = /\r?\n\r?\n/u;
 const HTTP_STATUS = /^HTTP\/\d(?:\.\d)?\s+\d{3}/u;
 
-// A comment neither grants nor withdraws an approval, so only these states decide.
 const DECIDING = new Set(["APPROVED", "CHANGES_REQUESTED", "DISMISSED"]);
 
 type GhOptions = { maxBytes?: number };
 
-/** A `gh` answer as JSON: a failed run or an unreadable answer is a tool failure. */
 function parsed<T>(result: ExecResult, what: string): T {
   if (result.error || result.status !== 0) throw new ToolFailure(`cannot read ${what}`);
   try {
@@ -69,17 +60,12 @@ export async function gh<T>(context: ForgeContext, args: string[], what: string,
   return parsed<T>(await exec(["gh", ...args], execOptions, context.host), what);
 }
 
-/**
- * Like `gh`, but a resource GitHub hides or lacks (HTTP 404, or a non-rate-limit
- * HTTP 403 such as a private repository's rulesets without a paid plan) reads as absent.
- */
 export async function ghOrAbsent<T>(context: ForgeContext, args: string[], what: string): Promise<T | undefined> {
   const result = await exec(
     ["gh", ...args],
     { cwd: context.cwd, env: context.env, timeoutMs: TOOL_TIMEOUT_MS, maxBytes: PAGINATED_MAX_BYTES },
     context.host,
   );
-  // gh prints the HTTP status of a refused request on stderr; rate limits and exec errors stay tool failures.
   if (
     !result.error &&
     result.status !== 0 &&
@@ -90,7 +76,6 @@ export async function ghOrAbsent<T>(context: ForgeContext, args: string[], what:
   return parsed<T>(result, what);
 }
 
-/** A CI receipt as the artifact that carried it holds it: untrusted JSON. */
 export type Carried = { artifact: string; receipt: Record<string, unknown> };
 
 function readReceiptFile(path: string, label: string): Record<string, unknown> | undefined {
@@ -119,7 +104,6 @@ function readArtifactDir(dirPath: string, artifact: string): Carried[] {
   return found;
 }
 
-/** Non-expired artifacts uploaded by a workflow run. */
 export async function runArtifacts(context: ForgeContext, runId: number): Promise<RunArtifact[]> {
   const artifacts = await pages<RunArtifact>(
     context,
@@ -149,11 +133,6 @@ function collectDownloaded(directory: string, names: string[]): Carried[] {
   return found;
 }
 
-/**
- * The CI receipts a run's artifacts carry, as `gh run download` writes them:
- * one directory per requested artifact name (or flat top-level files in `--dir`
- * when a single `--name` is requested, ignoring internal subdirectories).
- */
 export async function carriedReceipts(context: ForgeContext, runId: number, names: string[]): Promise<Carried[]> {
   if (names.length === 0) return [];
   const directory = mkdtempSync(join(tmpdir(), "superman-forge-"));
@@ -171,7 +150,6 @@ export async function carriedReceipts(context: ForgeContext, runId: number, name
   }
 }
 
-/** Every page of a paginated list, each page's array under `key`. */
 export async function pages<T>(context: ForgeContext, path: string, key: string, what: string): Promise<T[]> {
   const all = await gh<Record<string, T[]>[]>(context, ["api", "--paginate", "--slurp", path], what, {
     maxBytes: PAGINATED_MAX_BYTES,
@@ -179,7 +157,6 @@ export async function pages<T>(context: ForgeContext, path: string, key: string,
   return all.flatMap((page) => page[key] ?? []);
 }
 
-/** Every page of a list the forge answers as a bare array. */
 async function list<T>(context: ForgeContext, path: string, what: string): Promise<T[]> {
   return (
     await gh<T[][]>(context, ["api", "--paginate", "--slurp", path], what, { maxBytes: PAGINATED_MAX_BYTES })
@@ -267,9 +244,7 @@ function parseArray<T>(body: string, what: string): T[] {
   try {
     const parsedBody: unknown = JSON.parse(body);
     if (Array.isArray(parsedBody)) return parsedBody as T[];
-  } catch {
-    // Handled by the parse failure below.
-  }
+  } catch {}
   throw new ToolFailure(`cannot parse ${what}`);
 }
 
@@ -288,12 +263,6 @@ async function fetchLinkedPage<T>(
   return { items: parseArray<T>(body, what), next: nextLink(headers, what) };
 }
 
-/**
- * Bounded Link-header (`rel="next"`) pagination for descending list endpoints
- * (works for both page-based `/pulls` and cursor-based `/activity`). Stops
- * early on an empty page, when the last item is older than `sinceMs`, or when
- * no `rel="next"` link is returned.
- */
 export async function listSince<T>(context: ForgeContext, options: ListSinceOptions<T>): Promise<T[]> {
   const { path, what, sinceMs, timestamp } = options;
   const all: T[] = [];
@@ -315,7 +284,6 @@ export async function listSince<T>(context: ForgeContext, options: ListSinceOpti
   return all;
 }
 
-/** Every review of a PR, all pages. */
 export async function reviewsOf(context: ForgeContext, number: string | number): Promise<Review[]> {
   return list<Review>(
     context,
@@ -324,7 +292,6 @@ export async function reviewsOf(context: ForgeContext, number: string | number):
   );
 }
 
-/** The latest deciding review by any of these approvers, tie-broken by monotonic review id. */
 export function latestApproverReview(reviews: Review[], approvers: string[]): Review | undefined {
   return reviews
     .filter((review) => approvers.includes(review.user?.login) && DECIDING.has(review.state))
