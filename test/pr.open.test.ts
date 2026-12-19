@@ -24,6 +24,32 @@ const HEAD_SHA = "b".repeat(40);
 const APP_TOKEN = "ghs_installation_token";
 const MACHINE_TOKEN = "bot-pat";
 const now = 1_700_000_000_000;
+
+function validBody(summary: string): string {
+  return [
+    "Ticket: .scratch/superman-v0/issues/03-doctor.md",
+    "",
+    "## Summary",
+    "",
+    summary,
+    "",
+    "## Agent's choices for review",
+    "",
+    "none",
+    "",
+    "## Evidence",
+    "",
+    "Tests pass.",
+    "",
+    "## Merge Danger",
+    "",
+    "Low.",
+    "",
+    "## Rule conflict",
+    "",
+    "None.",
+  ].join("\n");
+}
 const BRANCH = "ticket/superman-v0-03";
 const TICKET = ".scratch/superman-v0/issues/03-doctor.md";
 const BROUGHT_BRANCH = "ticket/superman-v0-77";
@@ -1662,7 +1688,7 @@ test("pr open passes ticket content as --body when --body-file is omitted", asyn
 
 test("pr open --body-file resolves relative and absolute paths and passes UTF-8 content to gh pr create", async () => {
   const data = fixture("app");
-  const relativeBody = "## Summary\n\nCustom body with Unicode — ✓\n";
+  const relativeBody = validBody("Custom body with Unicode — ✓");
   mkdirSync(join(data.root, "notes"), { recursive: true });
   writeFileSync(join(data.root, "notes", "pr-body.md"), relativeBody, "utf8");
 
@@ -1687,7 +1713,8 @@ test("pr open --body-file resolves relative and absolute paths and passes UTF-8 
   const externalDir = mkdtempSync(join(tmpdir(), "superman-pr-body-"));
   directories.push(externalDir);
   const absPath = join(externalDir, "body.md");
-  writeFileSync(absPath, "CompactSummaryWithoutWhitespace", "utf8");
+  const absoluteBody = validBody("CompactSummaryWithoutWhitespace");
+  writeFileSync(absPath, absoluteBody, "utf8");
   const draftView = {
     number: 42,
     url: "https://github.com/r3dlex/superman/pull/42",
@@ -1712,9 +1739,23 @@ test("pr open --body-file resolves relative and absolute paths and passes UTF-8 
     "--title",
     "03: Agent identity",
     "--body",
-    "CompactSummaryWithoutWhitespace",
+    absoluteBody,
     "--draft",
   ]);
+});
+
+test("pr open refuses a --body-file missing required sections before any push or gh call", async () => {
+  const data = fixture("app");
+  writeFileSync(join(data.root, "summary-only.md"), "## Summary\n\nOnly a summary.\n", "utf8");
+  const { result, calls, http } = await open(data, prRoutes(), ["pr", "open", "03", "--body-file", "summary-only.md"]);
+  expect(result).toEqual({
+    code: 1,
+    stdout: "",
+    stderr:
+      "pr open: PR body is missing required sections: Agent's choices for review, Evidence, Merge Danger, Rule conflict\n",
+  });
+  expect(calls).toEqual([]);
+  expect(http).toEqual([]);
 });
 
 test("pr open refuses missing, symlink, non-regular, unreadable, empty, and whitespace-only --body-file before any push or gh call", async () => {
@@ -1749,9 +1790,31 @@ test("pr open refuses missing, symlink, non-regular, unreadable, empty, and whit
   }
 });
 
+const PUBLISHABLE_BODY = [
+  "## Summary",
+  "",
+  "Updated summary.",
+  "",
+  "## Agent's choices for review",
+  "",
+  "none",
+  "",
+  "## Evidence",
+  "",
+  "Tests pass.",
+  "",
+  "## Merge Danger",
+  "",
+  "Low.",
+  "",
+  "## Rule conflict",
+  "",
+  "None.",
+].join("\n");
+
 test("pr open validates --body-file before pushing when reusing an existing PR and preserves reuse behavior", async () => {
   const data = fixture("app");
-  writeFileSync(join(data.root, "body.md"), "## Updated summary\n", "utf8");
+  writeFileSync(join(data.root, "body.md"), PUBLISHABLE_BODY, "utf8");
   const existingPr: Pr = {
     number: 42,
     headRefName: BRANCH,

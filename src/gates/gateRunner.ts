@@ -12,6 +12,7 @@ import { type ExecHost, exec, hostRuntimeVersion } from "../exec.ts";
 import { currentBranch, type GitOptions, receiptDirectory, showBlob } from "../git.ts";
 import { asObject, nonEmptyText, text } from "../json.ts";
 import { line } from "../line.ts";
+import { prBodyFromEvent, validatePrBody } from "../prBody.ts";
 import {
   type BehaviorReplay,
   type InputIntegrityRecord,
@@ -652,6 +653,20 @@ async function evaluatePolicyOnly(
     };
   }
   if (options.gate === "G8") {
+    const body = prBodyFromEvent(options.env ?? process.env);
+    if (body !== undefined) {
+      const validation = validatePrBody(body);
+      if (!validation.ok) {
+        const reason = `G8: PR body is missing required sections: ${validation.missing.join(", ")}`;
+        return {
+          results: [g4, { gate: "G8", status: "fail", reason }],
+          prKind,
+          stdout: line(reason),
+          stderr: line(reason),
+          code: 1,
+        };
+      }
+    }
     if (!resolution) return nonTicketEvaluation("G8", policy);
     return {
       results: [g4, { gate: "G8", status: "pass" }],
