@@ -84,7 +84,12 @@ import {
   readQualityRecord,
   validateProfileReadBack,
 } from "./qualityRecord.ts";
-import { executeStageG6, inspectQualityRatchet, readOptionalJsonObject } from "./stageMutation.ts";
+import {
+  executeStageG6,
+  inspectQualityRatchet,
+  readOptionalJsonObject,
+  sweepStrykerInPlaceResidue,
+} from "./stageMutation.ts";
 import { STRYKER_ENGINE_NAME } from "./strykerEngine.ts";
 import { assertToolAssetAllowed, type ToolAssetsDocument, validateToolAssets } from "./toolAssets.ts";
 
@@ -2013,6 +2018,16 @@ async function executePreparedStage(params: {
   const preflight = preflightSnapshotPolicy(scanRoot, options, env, preparedMeta);
   if (!preflight.ok) return preflight.outcome;
   const policyInputs = stagePolicyInputs(options, preflight.policy.policyInputs);
+  const residueFailures = sweepStrykerInPlaceResidue(options.root);
+  if (residueFailures.length > 0) {
+    const gate = options.gate ?? options.stage;
+    return failStageOutcome(
+      { gate, status: "fail", kind: "incomplete-report", reason: residueFailures[0] },
+      [gate],
+      { status: "fail", scope: integrityScope, reason: residueFailures[0] },
+      preparedMeta,
+    );
+  }
   const readBaseBlob = async (path: string) => {
     const res = await gitOut(options.root, ["show", `${options.baseSha}:${path}`], gitTarget);
     return res.ok ? res.stdout : undefined;
