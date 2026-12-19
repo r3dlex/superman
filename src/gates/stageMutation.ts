@@ -964,26 +964,42 @@ function restoreSingleOriginal(full: string, original: string): void {
   } catch {}
 }
 
-function removeStrykerSetupFiles(snapshotDir: string): void {
-  try {
-    for (const entry of readdirSync(snapshotDir)) {
-      if (entry.startsWith("stryker-setup-") && entry.endsWith(".js")) {
-        try {
-          rmSync(join(snapshotDir, entry));
-        } catch {}
-      }
-    }
-  } catch {}
+function isStrykerSetupFile(entry: string): boolean {
+  return entry.startsWith("stryker-setup-") && entry.endsWith(".js");
 }
 
-function restoreOriginalsAndCleanTemp(snapshotDir: string, originals: Map<string, string>): void {
+function listStrykerSetupFiles(snapshotDir: string): Set<string> {
+  const found = new Set<string>();
+  try {
+    for (const entry of readdirSync(snapshotDir)) {
+      if (isStrykerSetupFile(entry)) found.add(entry);
+    }
+  } catch {}
+  return found;
+}
+
+function removeStrykerSetupFiles(snapshotDir: string, preexisting: ReadonlySet<string>): void {
+  for (const entry of listStrykerSetupFiles(snapshotDir)) {
+    if (!preexisting.has(entry)) {
+      try {
+        rmSync(join(snapshotDir, entry));
+      } catch {}
+    }
+  }
+}
+
+function restoreOriginalsAndCleanTemp(
+  snapshotDir: string,
+  originals: Map<string, string>,
+  preexistingSetupFiles: ReadonlySet<string>,
+): void {
   for (const [file, original] of originals) {
     restoreSingleOriginal(join(snapshotDir, file), original);
   }
   try {
     rmSync(join(snapshotDir, ".stryker-tmp"), { recursive: true });
   } catch {}
-  removeStrykerSetupFiles(snapshotDir);
+  removeStrykerSetupFiles(snapshotDir, preexistingSetupFiles);
 }
 
 function requireRemainingBudget(
@@ -1104,6 +1120,7 @@ async function runSingleStrykerMeasurement(
     ...(params.incremental ? { incremental: true } : {}),
     ...(ctx.declaredStrykerOptions?.length ? { declaredOptions: ctx.declaredStrykerOptions } : {}),
   });
+  const preexistingSetupFiles = listStrykerSetupFiles(params.snapshotDir);
   const began = ctx.now().getTime();
   try {
     const run = await runTool(
@@ -1119,7 +1136,7 @@ async function runSingleStrykerMeasurement(
     }
     return readAndValidateStrykerReport(ctx, { ...params, originals });
   } finally {
-    restoreOriginalsAndCleanTemp(params.snapshotDir, originals);
+    restoreOriginalsAndCleanTemp(params.snapshotDir, originals, preexistingSetupFiles);
   }
 }
 
@@ -1260,6 +1277,7 @@ async function runDryRunCount(
       },
     };
   }
+  const preexistingSetupFiles = listStrykerSetupFiles(ctx.scanRoot);
   const began = ctx.now().getTime();
   const dryArgs = buildStrykerArgs({
     selectors,
@@ -1280,7 +1298,7 @@ async function runDryRunCount(
     if (budget) budget.recordPhase("dryRun", durationMs);
     return validateDryRunOutput(ctx, dryRun, originals, durationMs);
   } finally {
-    restoreOriginalsAndCleanTemp(ctx.scanRoot, originals);
+    restoreOriginalsAndCleanTemp(ctx.scanRoot, originals, preexistingSetupFiles);
   }
 }
 
