@@ -4,7 +4,7 @@
 
 **Blocked by:** none
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 **Kind:** behavior
 - [ ] Ticket 95 (PR #177) added `removeStrykerSetupFiles`, which already removes newly created root `stryker-setup-*.js` files during `restoreOriginalsAndCleanTemp` while preserving pre-existing ones. This ticket restores each non-scope file backed up under `.stryker-tmp/backup-*/**` into the snapshot directory before `.stryker-tmp` is deleted, and runs the same restore-and-sweep at `executeStageG6` entry when `.stryker-tmp` is present so a previously hard-killed gate run cannot poison the next gate run in the same checkout.
