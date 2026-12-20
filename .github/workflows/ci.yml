@@ -1,6 +1,3 @@
-# Deno-hosted `superman gate ci` / `superman gate nightly` G1–G11 enforcement
-# (switched from `.superman/deno-bootstrap/raw-gates.ts` in `spec/superman-v0-gate-ci`).
-# No pull_request_target anywhere; no secrets; read-only token.
 name: ci
 
 on:
@@ -8,27 +5,17 @@ on:
     branches: [main]
   schedule:
     - cron: "17 2 * * *"
-  # The nightly by hand: `gh workflow run ci.yml --ref main`. The job's first
-  # step stops a nightly on any other ref, and the evaluator refuses a nightly
-  # whose HEAD_REF is not main.
   workflow_dispatch:
 
 permissions:
   contents: read
 
-# A pull request's newer run cancels its older one. The scheduled and the
-# dispatched nightly share one group: a running nightly is never cancelled, a
-# newer one waits, and GitHub keeps only the newest waiting run per group.
-# Every non-PR run lands in that group — schedule and dispatch are the only
-# such triggers this workflow has, so no push event can join it.
 concurrency:
   group: ci-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('nightly-{0}', github.ref) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   ARCHGATE_TELEMETRY: "0"
-  # A branch run names its branch and any other run its full ref, so a tag
-  # named main reaches the evaluator as refs/tags/main and is refused there.
   HEAD_REF: ${{ github.head_ref || (github.ref_type == 'branch' && github.ref_name) || github.ref }}
   BASE_REF: ${{ github.base_ref }}
   HEAD_SHA: ${{ github.event.pull_request.head.sha }}
@@ -36,20 +23,8 @@ env:
 
 jobs:
   bootstrap:
-    # Keep the hosted image names in the job title. The main ruleset requires
-    # exactly `bootstrap (macos-15)`, `bootstrap (ubuntu-24.04)` and
-    # `bootstrap (ubuntu-24.04-arm)`. A bare hosted label always selects a
-    # GitHub-hosted runner, so routing is a separate self-hosted label set.
     name: bootstrap (${{ matrix.os }})
     runs-on: ${{ fromJSON(matrix.runner) }}
-    # The nightly runs the full-corpus mutation measurement, which the
-    # measured rate puts at about fifty minutes on a ten-core machine and
-    # hours on a hosted runner. The pull-request leg works incrementally and
-    # routes over-budget selections and baseline refreshes to `g6-slow`, while
-    # keeping a seventy-five-minute PR ceiling (decision 62) for whole-scope
-    # pull-request work or contended runners; the cap is a ceiling, not a gate
-    # budget, and an ordinary PR finishes in about ten. The nightly, scheduled
-    # or dispatched, is the uncached corpus run with a 60-minute deadline (D19).
     timeout-minutes: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 60 || 75 }}
     strategy:
       fail-fast: false
@@ -65,8 +40,6 @@ jobs:
             platform: linux-arm64
             runner: '["self-hosted","Linux","ARM64","r3dlex-linux-arm64"]'
     steps:
-      # Before checkout and coverage: the nightly runs on refs/heads/main, and
-      # a run on any other ref, a tag named main included, stops here.
       - name: The nightly runs on main only
         if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref != 'refs/heads/main'
         env:
@@ -74,11 +47,11 @@ jobs:
         run: |
           echo "::error::the nightly runs on main only, not $REF"
           exit 1
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: '26.14.0'
       - name: Verify platform and install checksum-locked Deno
@@ -112,8 +85,6 @@ jobs:
           const directory = join(process.env.RUNNER_TEMP, `superman-deno-bootstrap-${process.env.GITHUB_RUN_ID}-${process.env.GITHUB_RUN_ATTEMPT}`);
           mkdirSync(directory, { recursive: true });
           writeFileSync(join(directory, 'asset.zip'), bytes);
-          // Read the zip with the repository's own zero-dependency reader before
-          // Deno exists: the self-hosted arm64 runner ships no unzip binary.
           const { zipContent, zipEntry } = await import(
             new URL('.superman/ci/extract-zip.ts', `file://${process.cwd()}/`).href
           );
@@ -173,12 +144,7 @@ jobs:
             DENO_NO_UPDATE_CHECK=1 \
             DENO_NO_PACKAGE_JSON=1 \
             "$SUPERMAN_DENO_BIN" run --no-prompt --no-config --no-lock --no-npm --no-remote --allow-read --allow-write --allow-env --allow-run src/main.ts gate ci --gate G8
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-        # Isolate both `dest` and `npm_config_cache` per job, run and attempt
-        # under `runner.temp` (ADR 0019, 2026-12-08 amendment): avoids ENOTEMPTY
-        # on hosts sharing one `_work` root, EACCES on root-owned `~/.npm`
-        # (`r3dlex-linux-arm64-1`, exit 243), shared-user `~/.npm` contention,
-        # and intra-run `bootstrap` vs `g6-slow` collisions.
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
         env:
           npm_config_cache: ${{ runner.temp }}/npm-cache-bootstrap-${{ github.run_id }}-${{ github.run_attempt }}
         with:
@@ -309,13 +275,10 @@ jobs:
             DENO_NO_UPDATE_CHECK=1 \
             DENO_NO_PACKAGE_JSON=1 \
             "$SUPERMAN_DENO_BIN" run --no-prompt --no-config --no-lock --no-npm --no-remote --allow-read --allow-write --allow-env --allow-run src/main.ts gate ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 'nightly' || 'ci' }} --receipt .superman-ci/bootstrap.json
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
           name: bootstrap-${{ matrix.platform }}
-          # The evidence is the receipt, the merged report and the summary.
-          # The per-process coverage dumps are hundreds of megabytes that no
-          # receipt names and no reviewer reads.
           path: |
             .superman-ci/
             !.superman-ci/**/v8/
@@ -323,33 +286,16 @@ jobs:
           if-no-files-found: warn
 
   g6-slow:
-    # The slow lane of the pull-request G6 (André, 2026-12-01; extended to
-    # over-budget baseline refreshes in decision 62). The fast lane inside
-    # `bootstrap` counts its changed-line selection or baseline refresh before
-    # measuring; over the declared budget (bootstrap.json
-    # quality.mutation.budget) it fails as slow-lane-required. This job runs
-    # the same scope on the same head under the slow cap: it measures it when
-    # the budget routed it here and reports n/a with its reason otherwise.
-    # Whole-scope baseline refreshes measured ~35.5 min locally (~48+ min
-    # projected on Linux X64), but the 94-file refresh did not fit the earlier
-    # 120-minute deadline, ticket 50 (`447e077`) raised it to 135/150m, and
-    # ticket 101 (PR #184, `367d1a16`) raised the refresh deadline to 270 min
-    # (SLOW_REFRESH_STRYKER_MS) under a 300-minute gate backstop. The
-    # 300-minute job cap (decision 68) covers that lane, for setup, the 8
-    # critical cases, and isolated replays, while changed-line
-    # slow runs keep their 50-minute SLOW_LANE_STRYKER_MS deadline. A slow
-    # timeout stays blocked, and a slow pass never rewrites the fast receipt.
-    # The job is a required check (bootstrap.json requiredChecks).
     name: g6-slow
     if: github.event_name == 'pull_request'
     runs-on: ["self-hosted", "Linux", "X64", "r3dlex-org"]
     timeout-minutes: 300
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: '26.14.0'
       - name: Verify platform and install checksum-locked Deno
@@ -441,10 +387,7 @@ jobs:
             DENO_NO_UPDATE_CHECK=1 \
             DENO_NO_PACKAGE_JSON=1 \
             "$SUPERMAN_DENO_BIN" run --no-prompt --no-config --no-lock --no-npm --no-remote --allow-read --allow-write --allow-env --allow-run src/main.ts gate ci --gate G8
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-        # Job-, run- and attempt-unique `dest` and `npm_config_cache` under
-        # `runner.temp` (ADR 0019): avoids shared-`_work` ENOTEMPTY, root-owned
-        # or contended `~/.npm` EACCES (exit 243), and `bootstrap` collisions.
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
         env:
           npm_config_cache: ${{ runner.temp }}/npm-cache-g6-slow-${{ github.run_id }}-${{ github.run_attempt }}
         with:
@@ -535,7 +478,7 @@ jobs:
             DENO_NO_UPDATE_CHECK=1 \
             DENO_NO_PACKAGE_JSON=1 \
             "$SUPERMAN_DENO_BIN" run --no-prompt --no-config --no-lock --no-npm --no-remote --allow-read --allow-write --allow-env --allow-run src/main.ts gate ci --gate G6 --mutation-lane slow --receipt .superman-ci/g6-slow.json
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
           name: g6-slow

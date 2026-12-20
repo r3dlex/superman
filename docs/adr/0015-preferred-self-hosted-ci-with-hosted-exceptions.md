@@ -26,3 +26,33 @@ This governs Superman, not organization settings or another repository. Required
 ## Primary-source limits
 
 Previously read official [routing](https://docs.github.com/en/actions/reference/runners/self-hosted-runners), [labels/groups](https://docs.github.com/en/actions/how-tos/manage-runners/self-hosted-runners/use-in-a-workflow) and [self-hosted security guidance](https://docs.github.com/en/actions/reference/security/secure-use#hardening-for-self-hosted-runners) explain queue and persistent-host risks. They do not certify this fleet, approve an image or establish current access. Research remains evidence about sources, not a native execution result or new provisioning authority.
+
+## Workflow operational policy and pinned GitHub Actions (2026-12-19)
+
+When `.github/workflows/ci.yml` burned down its prose comments under ADR 0021 (`.scratch/comment-policy/harvest/protected-workflows.md`), the workflow's durable operational rationale and its pinned GitHub Action release tags moved here so `.github/workflows/ci.yml` stays executable without prose comments and without altering `.superman/ci/tool-assets.json` or `qualityInputsHash`.
+
+### Pinned GitHub Actions in `.github/workflows/ci.yml`
+
+Every `uses:` step in `.github/workflows/ci.yml` pins a full 40-character commit SHA with no inline tag comment (comment-policy spec, *Version tags in workflows*). A pin bump updates both the SHA in `.github/workflows/ci.yml` and the release tag in this table in the same spec-kind PR:
+
+| Action | Release tag | Pinned commit SHA | Workflow jobs |
+|---|---|---|---|
+| `actions/checkout` | `v7.0.1` | `3d3c42e5aac5ba805825da76410c181273ba90b1` | `bootstrap`, `g6-slow` |
+| `actions/setup-node` | `v7.2.0` | `8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce` | `bootstrap`, `g6-slow` |
+| `pnpm/action-setup` | `v6.1.1` | `73e46992e05b19abd31f2f3c20e0e7370d762115` | `bootstrap`, `g6-slow` |
+| `actions/upload-artifact` | `v7.0.2` | `cf430e030ddbb5b0abf93d22962f4752f3646cd9` | `bootstrap`, `g6-slow` |
+
+### Triggers, concurrency, and nightly main-only guard
+
+- **Manual nightly dispatch:** run `gh workflow run ci.yml --ref main` (`workflow_dispatch`). Both scheduled and dispatched nightly runs fail closed before checkout if `github.ref` is not `refs/heads/main` (`The nightly runs on main only`), and the evaluator independently refuses any nightly whose `HEAD_REF` is not `main` (including a tag named `main`, which arrives as `refs/tags/main`; see `.archgate/adrs/WRK-016-ci-workflow-workarounds.md`).
+- **Concurrency groups:** a pull request's newer run cancels its older one (`ci-pr-<number>`, `cancel-in-progress: true`). Scheduled and dispatched nightly runs share one group (`ci-nightly-<ref>`, `cancel-in-progress: false`): a running nightly is never cancelled, a newer one waits, and GitHub keeps only the newest waiting run per group. Because `.github/workflows/ci.yml` declares only `pull_request`, `schedule`, and `workflow_dispatch`, no `push` event can join the nightly group.
+
+### Required check titles, job ceilings, and slow mutation lane
+
+- **Required check titles:** `bootstrap` keeps the hosted image names (`bootstrap (macos-15)`, `bootstrap (ubuntu-24.04)`, `bootstrap (ubuntu-24.04-arm)`) in its job title because the `main` branch ruleset and `.superman/ci/bootstrap.json` (`requiredChecks`) require those exact names, while `runs-on` routes through self-hosted label sets (a bare hosted label always selects a GitHub-hosted runner).
+- **`bootstrap` job ceilings:** the uncached full-corpus nightly (scheduled or dispatched) carries a 60-minute cap (D19; measured at ~50 minutes on a 10-core machine, hours on hosted runners). The incremental PR leg routes over-budget selections and baseline refreshes to `g6-slow` and keeps a 75-minute PR ceiling (decision 62) for whole-scope PR work or contended runners; the cap is a ceiling rather than a gate budget, and an ordinary PR finishes in about 10 minutes.
+- **`g6-slow` lane and ceiling:** `g6-slow` is the slow lane of pull-request G6 (André, 2026-12-01; extended to over-budget baseline refreshes in decision 62) and is a required check on Linux x64 (`.superman/ci/bootstrap.json` `requiredChecks`). `bootstrap`'s fast lane counts its changed-line selection or baseline refresh before measuring and fails as `slow-lane-required` when over `bootstrap.json` `quality.mutation.budget`. `g6-slow` runs the same scope on the same head under the slow cap, measuring it when routed and reporting `n/a` with its reason otherwise. Whole-scope baseline refreshes measured ~35.5 minutes locally (~48+ minutes projected on Linux x64) and the 94-file refresh did not fit the earlier 120-minute aggregate deadline, so ticket 50 (PR #64, `447e077`) raised the executed `g6-slow` refresh deadline (`SLOW_REFRESH_STRYKER_MS`) to 135 minutes under a 150-minute gate backstop; the 150-minute job cap (decision 68) covers setup, the 8 critical cases, and isolated replays, while changed-line slow runs keep their 50-minute `SLOW_LANE_STRYKER_MS` deadline. A slow timeout stays blocked, and a slow pass never rewrites the fast receipt.
+
+### Uploaded coverage artifacts
+
+- `bootstrap` uploads `.superman-ci/` while excluding `!.superman-ci/**/v8/`: the evidence is the receipt, the merged report, and the summary, whereas per-process raw V8 coverage dumps are hundreds of megabytes that no receipt names and no reviewer reads.
