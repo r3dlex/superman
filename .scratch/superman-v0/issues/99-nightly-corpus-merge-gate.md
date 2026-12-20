@@ -11,7 +11,7 @@
    - Verify the exact disjoint union of all shards' `ownedFiles` equals the declared product scope `S` (`src/**/*.ts` excluding `**/*.test.ts`).
    - Verify zero invalidating outcomes (e.g., `CompileError`, `RuntimeError`, missing/stale report, partial truncation) and zero unresolved critical acceptance failures across all shards.
    - Sum exact integer counts across shards (`Killed`, `Survived`, `NoCoverage`, `Timeout`, `excluded`, `totalMutants`) and compute the conservative aggregate score `mutationScore = 100 * sum(Killed) / sum(totalMutants)`.
-   - Judge the aggregate score against the `superman.ratchet.json` floor (and broad floor) and emit ONE `gate.nightly` aggregate receipt at `--receipt <path>`.
+   - Judge the product-scope aggregate score against the `superman.ratchet.json` floor (the separate broad audit owns its broader floor) and emit ONE `gate.nightly` aggregate receipt at `--receipt <path>`.
    - Fail closed as incomplete evidence on any missing, cancelled, failed, or mismatched shard.
 2. **CLI entrypoint (`src/cli.ts`):**
    - Wire `superman gate nightly-merge --shards <dir> --expected-shards <K> --receipt <path>` with strict argument validation and fail-closed exit codes.
@@ -28,7 +28,7 @@
 
 **Protected-path follow-up:** `spec/superman-v0-nightly-corpus-activation` — adds the `nightly-corpus-merge` job consuming shard artifacts from `nightly-g6-shard` in `.github/workflows/ci.yml`, matching `.superman/ci/execution-profiles.json` entries with recomputed `profileHash`, and `WORKFLOW.md`, landing after tickets 98 and 99 merge.
 
-- [ ] Red-first tests in `test/gate.mutationShardMerge.test.ts` cover: complete `K`-shard pass with exact summed integer counts and conservative `mutationScore`; refusal of missing, duplicate, extra, cancelled, and failed shards; wrong `evaluatedSha`, `executionIdentity.runId`, `headSha`/`baseSha`/`testedMergeSha`, execution/runtime profile or tool-pin, `partitionDigest`, and `inputIntegrity`; `ownedFiles` overlap, omission, or extra file; invalidating `CompileError`/`RuntimeError`/missing-or-stale-report/truncation outcomes and unresolved critical survivor/failure; below-ratchet and below-broad-floor aggregate; strict CLI argument validation and exit codes; and valid `gate.nightly` aggregate receipt schema write.
+- [ ] Red-first tests in `test/gate.mutationShardMerge.test.ts` cover: complete `K`-shard pass with exact summed integer counts and conservative `mutationScore`; refusal of missing, duplicate, extra, cancelled, and failed shards; wrong `evaluatedSha`, `executionIdentity.runId`, `headSha`/`baseSha`/`testedMergeSha`, execution/runtime profile or tool-pin, `partitionDigest`, and `inputIntegrity`; `ownedFiles` overlap, omission, or extra file; invalidating `CompileError`/`RuntimeError`/missing-or-stale-report/truncation outcomes and unresolved critical survivor/failure; below-ratchet aggregate; strict CLI argument validation and exit codes; and valid `gate.nightly` aggregate receipt schema write.
 - [ ] Tests in `test/receipt.ci.test.ts` validate the emitted `gate.nightly` aggregate receipt against the receipt schema contract.
 - [ ] Zero new prose comments are introduced (G13 passes cleanly) and no `.superman/**` or workflow files are modified.
 - [ ] `superman gate pre-commit` passes cleanly.

@@ -135,7 +135,7 @@ One deterministic, disjoint file subset of the declared product `src/` mutation 
 _Avoid_: sample, partial baseline, split run (implies non-exhaustive coverage)
 
 **Partition digest**:
-The SHA-256 hash of the canonical JSON description of a nightly corpus shard partition (`algorithm`, `evaluatedSha`, `scope`, and ordered `shards` with ascending `id` `0..K-1`, fixed assigned `leg`, and lexicographically sorted `files`), recomputed independently from `evaluatedSha`'s Git tree during `superman gate nightly-merge` so mismatched or substituted shard assignments fail closed (decision D25).
+The SHA-256 hash of the canonical JSON description of a nightly corpus shard partition (`algorithm: "lpt-blob-bytes/1"`, `evaluatedSha`, `scope` as the sorted path array `S`, and ordered `shards` with ascending `id` `0..K-1`, fixed assigned `leg`, and lexicographically sorted `files`), recomputed independently from `evaluatedSha`'s Git tree during `superman gate nightly-merge` so mismatched or substituted shard assignments fail closed (decision D25).
 _Avoid_: shard hash (ambiguous with one shard's file list), qualityInputsHash (that binds policy inputs, not the per-commit shard partition)
 
 **Receipt**:
