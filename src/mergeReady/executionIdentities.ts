@@ -1,3 +1,4 @@
+import type { CommentsGateConfig } from "../config.ts";
 import { type ReviewedSelfHostedProfile, validateSelfHostedRouting } from "../gates/ciAccounting.ts";
 import type { TicketKind } from "../gates/pathPolicy.ts";
 import { assertToolAssetAllowed, validateToolAssets } from "../gates/toolAssets.ts";
@@ -32,6 +33,7 @@ type ApprovedExecutionProfile = ReviewedSelfHostedProfile & {
 
 export type ExecutionIdentityInput = {
   bundle: ProtectedPolicyBundle;
+  commentsConfig: CommentsGateConfig | undefined;
   prKind?: "spec" | "ticket" | "chore";
   ticketKind?: TicketKind;
   paired: readonly PairedJobReceipt[];
@@ -466,6 +468,7 @@ export function evaluateExecutionIdentities(input: ExecutionIdentityInput): Exec
       ...evaluateQualityAccounting({
         bootstrap: bootstrapData,
         coveragePolicy: input.bundle.coverage,
+        commentsConfig: input.commentsConfig,
         prKind: input.prKind,
         ticketKind: input.ticketKind,
         paired: input.paired,

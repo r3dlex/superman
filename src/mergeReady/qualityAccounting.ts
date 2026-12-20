@@ -1,3 +1,5 @@
+import type { CommentsGateConfig } from "../config.ts";
+import { isCommentGateEnabled } from "../gates/commentGate.ts";
 import { type CoverageInventoryPolicy, parseCoverageInventoryPolicy } from "../gates/coverage.ts";
 import type { TicketKind } from "../gates/pathPolicy.ts";
 import {
@@ -20,6 +22,7 @@ import { type NativePlatformId, type PairedJobReceipt, stringArray } from "./typ
 export type QualityAccountingContext = {
   bootstrap: Record<string, unknown>;
   coveragePolicy: PolicyLoadResult;
+  commentsConfig?: CommentsGateConfig;
   prKind?: "spec" | "ticket" | "chore";
   ticketKind?: TicketKind;
   paired: readonly PairedJobReceipt[];
@@ -344,7 +347,11 @@ export function evaluateQualityAccounting(input: QualityAccountingContext): stri
   const stageCheck = validateStagePolicy((stagesObj ?? {}) as StageInventoryMap);
   for (const err of stageCheck.errors) reasons.push(`execution identity: bootstrap.json: ${err}`);
   const ciStage = stagesObj ? asObject(stagesObj.ci) : undefined;
-  const expectedGates = ciStage ? (stringArray(ciStage.gates) ?? []) : [];
+  const rawExpectedGates = ciStage ? (stringArray(ciStage.gates) ?? []) : [];
+  const expectedGates =
+    isCommentGateEnabled(input.commentsConfig) && !rawExpectedGates.includes("G13")
+      ? [...rawExpectedGates, "G13"]
+      : rawExpectedGates;
 
   let coveragePolicy: CoverageInventoryPolicy | undefined;
   let requireCoverage = false;
