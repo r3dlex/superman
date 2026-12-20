@@ -130,6 +130,14 @@ _Avoid_: missed mutant (it is measured on another lane), skipped mutant
 The most mutants one mutation engine's pull-request selection may hold in the fast lane; a larger selection that starts a measured run is routed to the slow lane when the stage has one and otherwise fails, while an only-equivalents pull-request selection blocks until dispositioned instead.
 _Avoid_: ratchet (a ratchet only tightens), threshold, a mutant's budget (one mutant's time limit is its timeout)
 
+**Corpus shard**:
+One deterministic, disjoint file subset of the declared product `src/` mutation scope assigned to a single nightly corpus job under `lpt-blob-bytes/1`, running Stryker on its owned files and the eight fresh critical cases natively and emitting a partial receipt (`satisfiesFullBar: false`) that is never judged against `superman.ratchet.json` alone; shard index `i` runs on leg `LEG_ORDER[i mod 3]` in wave `floor(i / 3)` with `LEG_ORDER = ["darwin-arm64","linux-x64","linux-arm64"]`, and every shard `0..K-1` must pass fail-closed verification in `superman gate nightly-merge` to form the nightly corpus verdict (decision D25).
+_Avoid_: sample, partial baseline, split run (implies non-exhaustive coverage)
+
+**Partition digest**:
+The SHA-256 hash of the canonical JSON description of a nightly corpus shard partition (`algorithm`, `evaluatedSha`, `scope`, and ordered `shards` with ascending `id` `0..K-1`, fixed assigned `leg`, and lexicographically sorted `files`), recomputed independently from `evaluatedSha`'s Git tree during `superman gate nightly-merge` so mismatched or substituted shard assignments fail closed (decision D25).
+_Avoid_: shard hash (ambiguous with one shard's file list), qualityInputsHash (that binds policy inputs, not the per-commit shard partition)
+
 **Receipt**:
 The evidence record of one gate run, including its inputs, outcomes and evaluated revisions. A PR integration receipt distinguishes the PR head, tested base and tested merge result.
 _Avoid_: report, log, attestation
