@@ -538,6 +538,7 @@ async function check(config: SupermanConfig, context: Context, number: string): 
     prKind,
     ticketKind,
     paired: context.evidence.paired,
+    commentsConfig: config.gates.comments,
   });
   reasons.push(...execCheck.reasons);
   reasons.push(

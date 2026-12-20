@@ -4,7 +4,7 @@
 
 **Blocked by:** spec/comment-policy-g13-arm
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 **Kind:** behavior
 

@@ -730,7 +730,7 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     writeReceipt(bootstrapReceiptPath, {
       kind: "gate.ci",
       stage: "ci",
-      scope: fullGates,
+      scope: [...fullGates, "G13"],
       satisfiesFullBar: true,
       feedback: "full",
       repo: "r3dlex/demo",
@@ -741,7 +741,7 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       branch: "ticket/demo-01",
       prKind: "ticket",
       tools: { node: "v26.0.0", biome: "2.6.4", archgate: "0.61.0", trivy: "0.76.1" },
-      results: fullGates.map((gate) => ({ gate, status: "pass" as const })),
+      results: [...fullGates, "G13"].map((gate) => ({ gate, status: "pass" as const })),
       behaviorReplay: {
         baseSha: base,
         candidateSha: merge,
