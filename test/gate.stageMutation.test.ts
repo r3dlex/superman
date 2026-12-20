@@ -3051,6 +3051,24 @@ test("ticket 97: entry sweep surfaces setup-file removal failure and retains .st
   expect(existsSync(join(dir, ".stryker-tmp"))).toBe(true);
 });
 
+test("ticket 97: entry sweep fails closed when the root setup listing cannot be read", async () => {
+  const dir = setupRepo();
+  writeFile(dir, ".stryker-tmp/backup-1/test/aux.test.ts", AUX_ORIGINAL);
+  writeFile(dir, "test/aux.test.ts", "tampered\n");
+  writeFile(dir, "stryker-setup-0.js", "export {};\n");
+  chmodSync(dir, 0o311);
+  let outcome: Awaited<ReturnType<typeof executeStageG6>> | undefined;
+  try {
+    outcome = await sweepAtEntry(dir);
+  } finally {
+    chmodSync(dir, 0o755);
+  }
+  expect(outcome?.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
+  expect(outcome?.result.reason).toContain("G6: cannot list Stryker setup files");
+  expect(existsSync(join(dir, "stryker-setup-0.js"))).toBe(true);
+  expect(existsSync(join(dir, ".stryker-tmp"))).toBe(true);
+});
+
 test("ticket 97: entry sweep fails closed when the Stryker temp entry cannot be inspected", async () => {
   const dir = setupRepo();
   mkdirSync(join(dir, ".stryker-tmp"), { recursive: true });

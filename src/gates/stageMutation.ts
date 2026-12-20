@@ -986,16 +986,20 @@ function listStrykerSetupFiles(snapshotDir: string): Set<string> {
   return found;
 }
 
+function readStrykerSetupFiles(snapshotDir: string): { ok: true; entries: string[] } | { ok: false; failure: string } {
+  try {
+    return { ok: true, entries: readdirSync(snapshotDir).filter(isStrykerSetupFile) };
+  } catch (error) {
+    return { ok: false, failure: `G6: cannot list Stryker setup files ${snapshotDir}: ${(error as Error).message}` };
+  }
+}
+
 function removeStrykerSetupFiles(snapshotDir: string, preexisting: ReadonlySet<string>): string[] {
   const failures: string[] = [];
-  let entries: string[];
-  try {
-    entries = readdirSync(snapshotDir);
-  } catch (error) {
-    return [`G6: cannot list Stryker setup files ${snapshotDir}: ${(error as Error).message}`];
-  }
-  for (const entry of entries) {
-    if (!isStrykerSetupFile(entry) || preexisting.has(entry)) continue;
+  const listed = readStrykerSetupFiles(snapshotDir);
+  if (!listed.ok) return [listed.failure];
+  for (const entry of listed.entries) {
+    if (preexisting.has(entry)) continue;
     const full = join(snapshotDir, entry);
     try {
       if (!lstatSync(full).isDirectory()) rmSync(full);
@@ -1112,14 +1116,17 @@ export function sweepStrykerInPlaceResidue(snapshotDir: string): string[] {
   if (!inspected.ok) return [inspected.failure];
   if (!inspected.stat) return [];
   const failures = inspected.stat.isDirectory() ? restoreStrykerBackupDirectory(snapshotDir, tempDir) : [];
-  for (const entry of listStrykerSetupFiles(snapshotDir)) {
-    const full = join(snapshotDir, entry);
-    try {
-      if (lstatSync(full).isFile()) rmSync(full);
-    } catch (error) {
-      failures.push(`G6: cannot remove Stryker setup file ${full}: ${(error as Error).message}`);
+  const listed = readStrykerSetupFiles(snapshotDir);
+  if (!listed.ok) failures.push(listed.failure);
+  else
+    for (const entry of listed.entries) {
+      const full = join(snapshotDir, entry);
+      try {
+        if (lstatSync(full).isFile()) rmSync(full);
+      } catch (error) {
+        failures.push(`G6: cannot remove Stryker setup file ${full}: ${(error as Error).message}`);
+      }
     }
-  }
   if (failures.length === 0) {
     try {
       rmSync(tempDir, { recursive: true });
