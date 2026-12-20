@@ -986,14 +986,24 @@ function listStrykerSetupFiles(snapshotDir: string): Set<string> {
   return found;
 }
 
-function removeStrykerSetupFiles(snapshotDir: string, preexisting: ReadonlySet<string>): void {
-  for (const entry of listStrykerSetupFiles(snapshotDir)) {
-    if (!preexisting.has(entry)) {
-      try {
-        rmSync(join(snapshotDir, entry));
-      } catch {}
+function removeStrykerSetupFiles(snapshotDir: string, preexisting: ReadonlySet<string>): string[] {
+  const failures: string[] = [];
+  let entries: string[];
+  try {
+    entries = readdirSync(snapshotDir);
+  } catch (error) {
+    return [`G6: cannot list Stryker setup files ${snapshotDir}: ${(error as Error).message}`];
+  }
+  for (const entry of entries) {
+    if (!isStrykerSetupFile(entry) || preexisting.has(entry)) continue;
+    const full = join(snapshotDir, entry);
+    try {
+      if (!lstatSync(full).isDirectory()) rmSync(full);
+    } catch (error) {
+      failures.push(`G6: cannot remove Stryker setup file ${full}: ${(error as Error).message}`);
     }
   }
+  return failures;
 }
 
 const STRYKER_TMP_DIR = ".stryker-tmp";
@@ -1023,6 +1033,7 @@ function restoreOriginalsAndCleanTemp(
     const failure = restoreFileContent(join(snapshotDir, file), Buffer.from(original, "utf8"));
     if (failure) failures.push(failure);
   }
+  failures.push(...removeStrykerSetupFiles(snapshotDir, preexistingSetupFiles));
   if (failures.length === 0 && inspected.ok && inspected.stat) {
     try {
       rmSync(tempDir, { recursive: true });
@@ -1030,14 +1041,15 @@ function restoreOriginalsAndCleanTemp(
       failures.push(`G6: cannot remove Stryker temp entry ${tempDir}: ${(error as Error).message}`);
     }
   }
-  removeStrykerSetupFiles(snapshotDir, preexistingSetupFiles);
   return failures[0];
 }
 
-function entryMtimeMs(path: string): number | undefined {
+function entryMtimeMs(path: string): { ok: true; mtimeMs: number } | { ok: false; message: string } {
   try {
-    return lstatSync(path).mtimeMs;
-  } catch {}
+    return { ok: true, mtimeMs: lstatSync(path).mtimeMs };
+  } catch (error) {
+    return { ok: false, message: (error as Error).message };
+  }
 }
 
 function restoreBackedUpFile(target: string, backup: string): string | undefined {
@@ -1080,12 +1092,12 @@ function restoreStrykerBackupDirectory(snapshotDir: string, tempDir: string): st
   for (const entry of entries) {
     if (!entry.isDirectory() || !entry.name.startsWith(STRYKER_BACKUP_PREFIX)) continue;
     const path = join(tempDir, entry.name);
-    const mtimeMs = entryMtimeMs(path);
-    if (mtimeMs === undefined) {
-      failures.push(`G6: cannot read Stryker backup metadata ${path}`);
+    const mtime = entryMtimeMs(path);
+    if (!mtime.ok) {
+      failures.push(`G6: cannot read Stryker backup metadata ${path}: ${mtime.message}`);
       continue;
     }
-    backups.push({ path, mtimeMs });
+    backups.push({ path, mtimeMs: mtime.mtimeMs });
   }
   backups.sort((left, right) => right.mtimeMs - left.mtimeMs);
   for (const backup of backups) {

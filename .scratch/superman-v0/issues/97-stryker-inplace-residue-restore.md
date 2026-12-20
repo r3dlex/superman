@@ -7,6 +7,9 @@
 **Status:** resolved
 
 **Kind:** behavior
+
+**Protected-path follow-up:** `spec/superman-v0-stryker-inplace-workaround-adr` updates `.archgate/adrs/WRK-012-stryker-worker-tmpdir.md` (protected) to record ticket 97's Stryker `--inPlace` backup-residue and root `stryker-setup-*.js` workaround for `src/gates/stageMutation.ts`.
+
 - [ ] Ticket 95 (PR #177) added `removeStrykerSetupFiles`, which already removes newly created root `stryker-setup-*.js` files during `restoreOriginalsAndCleanTemp` while preserving pre-existing ones. This ticket restores each non-scope file backed up under `.stryker-tmp/backup-*/**` into the snapshot directory before `.stryker-tmp` is deleted, and runs the same restore-and-sweep at `executeStageG6` entry when `.stryker-tmp` is present so a previously hard-killed gate run cannot poison the next gate run in the same checkout.
 
 - [ ] The red-first behavior tests `ticket 97: restores non-scope in-place residue from the Stryker backup and removes root setup files after a hard-killed run` and `ticket 97: sweeps in-place residue at gate entry so a previously hard-killed run cannot poison the next gate run` in `test/gate.stageMutation.test.ts` fail with assertion errors against `origin/main` and pass against the candidate (G9 red–green replay).

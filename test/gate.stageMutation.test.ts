@@ -2957,6 +2957,58 @@ test("ticket 97: surfaces dry-run temp-directory removal failure and retains .st
   expect(existsSync(join(dir, ".stryker-tmp"))).toBe(true);
 });
 
+test("ticket 97: surfaces post-run setup-file removal failure and retains .stryker-tmp", async () => {
+  const dir = setupRepo();
+  const host = makeHost(dir, {
+    onRun: () => {
+      writeFile(dir, "stryker-setup-0.js", "export {};\n");
+      mkdirSync(join(dir, ".stryker-tmp"), { recursive: true });
+      chmodSync(dir, 0o555);
+      return { status: 1, stderr: "stryker killed" };
+    },
+  });
+  let outcome: Awaited<ReturnType<typeof executeStageG6>> | undefined;
+  let thrown: unknown;
+  try {
+    outcome = await executeStageG6(makeCtx(dir, host.host));
+  } catch (error) {
+    thrown = error;
+  } finally {
+    chmodSync(dir, 0o755);
+  }
+  expect(thrown).toBeUndefined();
+  expect(outcome?.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
+  expect(outcome?.result.reason).toContain("G6: cannot remove Stryker setup file");
+  expect(existsSync(join(dir, "stryker-setup-0.js"))).toBe(true);
+  expect(existsSync(join(dir, ".stryker-tmp"))).toBe(true);
+});
+
+test("ticket 97: surfaces post-run setup-file removal failure after a dry run and retains .stryker-tmp", async () => {
+  const dir = setupRepo();
+  const host = makeHost(dir, {
+    onDryRun: () => {
+      writeFile(dir, "stryker-setup-0.js", "export {};\n");
+      mkdirSync(join(dir, ".stryker-tmp"), { recursive: true });
+      chmodSync(dir, 0o555);
+      return { status: 1, stderr: "dry run killed" };
+    },
+  });
+  let outcome: Awaited<ReturnType<typeof executeStageG6>> | undefined;
+  let thrown: unknown;
+  try {
+    outcome = await executeStageG6(makeCtx(dir, host.host));
+  } catch (error) {
+    thrown = error;
+  } finally {
+    chmodSync(dir, 0o755);
+  }
+  expect(thrown).toBeUndefined();
+  expect(outcome?.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
+  expect(outcome?.result.reason).toContain("G6: cannot remove Stryker setup file");
+  expect(existsSync(join(dir, "stryker-setup-0.js"))).toBe(true);
+  expect(existsSync(join(dir, ".stryker-tmp"))).toBe(true);
+});
+
 test("ticket 97: returns incomplete-report when cleanup fails on Stryker spawn errors", async () => {
   for (const failDryRun of [true, false]) {
     const dir = setupRepo();
