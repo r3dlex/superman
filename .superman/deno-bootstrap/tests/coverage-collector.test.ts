@@ -19,7 +19,7 @@ import {
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join, relative, resolve } from "node:path";
 import { type TestContext, test } from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { fixtureEnvironment, runOwned } from "../../ci/raw-fixture.ts";
 import { DENO_LAUNCH_FLAGS, DENO_PERMISSIONS } from "../exec.ts";
 import {
@@ -115,11 +115,7 @@ function createCollectorRepo(
     shell: false,
     timeout: 60_000,
   });
-  assert.equal(
-    res.status,
-    0,
-    \`status=\${String(res.status)} signal=\${String(res.signal)} error.code=\${String((res.error as NodeJS.ErrnoException | undefined)?.code ?? null)} \${res.stderr || "<empty>"}\`,
-  );
+  assert.equal(res.status, 0, formatSpawnDiagnostic(res));
 `;
   write(
     "lib/tests/measured.test.ts",
@@ -128,6 +124,7 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { runOwned } from ${JSON.stringify(`file://${rawFixturePath}`)};
+import { formatSpawnDiagnostic } from ${JSON.stringify(pathToFileURL(join(denoRoot, "tests/run-diagnostic.test.ts")).href)};
 test("measures deno fixture member", async () => {
 ${options.testBody ?? defaultRunner}
 });
@@ -510,11 +507,7 @@ test("verified SWC emit binding refuses tampered sourcesContent, missing metadat
     shell: false,
     timeout: 60_000,
   });
-  assert.equal(
-    res.status,
-    0,
-    \`status=\${String(res.status)} signal=\${String(res.signal)} error.code=\${String((res.error as NodeJS.ErrnoException | undefined)?.code ?? null)} \${res.stderr || "<empty>"}\`,
-  );
+  assert.equal(res.status, 0, formatSpawnDiagnostic(res));
   const denoDir = process.env.DENO_DIR;
   assert.ok(denoDir, "collector must provide isolated DENO_DIR");
   const emit = path.join(denoDir, "gen", "file", memberPath.replace(/^\\//u, "") + ".js");
@@ -832,11 +825,7 @@ test("Deno coverage collector validates inventory completeness, runtime reachabi
         shell: false,
         timeout: 60_000,
       });
-      assert.equal(
-        res.status,
-        0,
-        \`status=\${String(res.status)} signal=\${String(res.signal)} error.code=\${String((res.error as NodeJS.ErrnoException | undefined)?.code ?? null)} \${res.stderr || "<empty>"}\`,
-      );
+      assert.equal(res.status, 0, formatSpawnDiagnostic(res));
     `,
   });
   const passRes = passCleanup.run();
