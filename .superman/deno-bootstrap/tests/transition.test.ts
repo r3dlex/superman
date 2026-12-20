@@ -1154,7 +1154,7 @@ test("ci.yml produces exactly the recorded required check producers with exact r
     ci.bootstrap.timeoutMinutes,
     `${expression("(github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 60 || 75")}`,
   );
-  assert.equal(ci.g6Slow.timeoutMinutes, "150");
+  assert.equal(ci.g6Slow.timeoutMinutes, "300");
 
   const regrouped = mutate(
     ci.source,
