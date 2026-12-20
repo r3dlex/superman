@@ -3009,6 +3009,28 @@ test("ticket 97: surfaces post-run setup-file removal failure after a dry run an
   expect(existsSync(join(dir, ".stryker-tmp"))).toBe(true);
 });
 
+test("ticket 97: post-run cleanup fails closed when root setup files cannot be listed", async () => {
+  const dir = setupRepo();
+  const host = makeHost(dir, {
+    onRun: () => {
+      chmodSync(dir, 0o111);
+      return { status: 1, stderr: "stryker killed" };
+    },
+  });
+  let outcome: Awaited<ReturnType<typeof executeStageG6>> | undefined;
+  let thrown: unknown;
+  try {
+    outcome = await executeStageG6(makeCtx(dir, host.host));
+  } catch (error) {
+    thrown = error;
+  } finally {
+    chmodSync(dir, 0o755);
+  }
+  expect(thrown).toBeUndefined();
+  expect(outcome?.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
+  expect(outcome?.result.reason).toContain("G6: cannot list Stryker setup files");
+});
+
 test("ticket 97: returns incomplete-report when cleanup fails on Stryker spawn errors", async () => {
   for (const failDryRun of [true, false]) {
     const dir = setupRepo();
@@ -3067,6 +3089,31 @@ test("ticket 97: entry sweep fails closed when the root setup listing cannot be 
   expect(outcome?.result.reason).toContain("G6: cannot list Stryker setup files");
   expect(existsSync(join(dir, "stryker-setup-0.js"))).toBe(true);
   expect(existsSync(join(dir, ".stryker-tmp"))).toBe(true);
+});
+
+test("ticket 97: dry-run setup listing failure fails closed and preserves pre-existing setup files", async () => {
+  const dir = setupRepo();
+  writeFile(dir, "stryker-setup-existing.js", "preexisting\n");
+  const host = makeHost(dir, {
+    onDryRun: () => {
+      chmodSync(dir, 0o755);
+      return { status: 0, stdout: "Instrumented 1 source file(s) with 1 mutant(s)\n" };
+    },
+  });
+  chmodSync(dir, 0o111);
+  let outcome: Awaited<ReturnType<typeof executeStageG6>> | undefined;
+  let thrown: unknown;
+  try {
+    outcome = await executeStageG6(makeCtx(dir, host.host));
+  } catch (error) {
+    thrown = error;
+  } finally {
+    chmodSync(dir, 0o755);
+  }
+  expect(thrown).toBeUndefined();
+  expect(outcome?.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
+  expect(outcome?.result.reason).toContain("G6: cannot list Stryker setup files");
+  expect(readFileSync(join(dir, "stryker-setup-existing.js"), "utf8")).toBe("preexisting\n");
 });
 
 test("ticket 97: entry sweep fails closed when the Stryker temp entry cannot be inspected", async () => {

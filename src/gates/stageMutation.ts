@@ -976,22 +976,17 @@ function isStrykerSetupFile(entry: string): boolean {
   return entry.startsWith("stryker-setup-") && entry.endsWith(".js");
 }
 
-function listStrykerSetupFiles(snapshotDir: string): Set<string> {
-  const found = new Set<string>();
-  try {
-    for (const entry of readdirSync(snapshotDir)) {
-      if (isStrykerSetupFile(entry)) found.add(entry);
-    }
-  } catch {}
-  return found;
-}
-
 function readStrykerSetupFiles(snapshotDir: string): { ok: true; entries: string[] } | { ok: false; failure: string } {
   try {
     return { ok: true, entries: readdirSync(snapshotDir).filter(isStrykerSetupFile) };
   } catch (error) {
     return { ok: false, failure: `G6: cannot list Stryker setup files ${snapshotDir}: ${(error as Error).message}` };
   }
+}
+
+function capturePreexistingSetupFiles(snapshotDir: string): { files: Set<string>; failure?: string } {
+  const listed = readStrykerSetupFiles(snapshotDir);
+  return listed.ok ? { files: new Set(listed.entries) } : { files: new Set(), failure: listed.failure };
 }
 
 function removeStrykerSetupFiles(snapshotDir: string, preexisting: ReadonlySet<string>): string[] {
@@ -1025,6 +1020,7 @@ function restoreOriginalsAndCleanTemp(
   snapshotDir: string,
   originals: Map<string, string>,
   preexistingSetupFiles: ReadonlySet<string>,
+  setupListingFailure?: string,
 ): string | undefined {
   const tempDir = join(snapshotDir, STRYKER_TMP_DIR);
   const inspected = inspectStrykerTempEntry(tempDir);
@@ -1037,7 +1033,8 @@ function restoreOriginalsAndCleanTemp(
     const failure = restoreFileContent(join(snapshotDir, file), Buffer.from(original, "utf8"));
     if (failure) failures.push(failure);
   }
-  failures.push(...removeStrykerSetupFiles(snapshotDir, preexistingSetupFiles));
+  if (setupListingFailure) failures.push(setupListingFailure);
+  else failures.push(...removeStrykerSetupFiles(snapshotDir, preexistingSetupFiles));
   if (failures.length === 0 && inspected.ok && inspected.stat) {
     try {
       rmSync(tempDir, { recursive: true });
@@ -1259,7 +1256,7 @@ async function runSingleStrykerMeasurement(
     ...(params.incremental ? { incremental: true } : {}),
     ...(ctx.declaredStrykerOptions?.length ? { declaredOptions: ctx.declaredStrykerOptions } : {}),
   });
-  const preexistingSetupFiles = listStrykerSetupFiles(params.snapshotDir);
+  const preexisting = capturePreexistingSetupFiles(params.snapshotDir);
   const began = ctx.now().getTime();
   let outcome: { ok: true; measurement: MutationMeasurement } | { ok: false; result: ReceiptResultInput };
   try {
@@ -1276,11 +1273,21 @@ async function runSingleStrykerMeasurement(
         ? { ok: false, result: buildStrykerFailureResult(ctx, "run", run) }
         : readAndValidateStrykerReport(ctx, { ...params, originals });
   } catch (error) {
-    const cleanupFailure = restoreOriginalsAndCleanTemp(params.snapshotDir, originals, preexistingSetupFiles);
+    const cleanupFailure = restoreOriginalsAndCleanTemp(
+      params.snapshotDir,
+      originals,
+      preexisting.files,
+      preexisting.failure,
+    );
     if (cleanupFailure) return { ok: false, result: cleanupFailureResult(ctx, cleanupFailure) };
     throw error;
   }
-  const cleanupFailure = restoreOriginalsAndCleanTemp(params.snapshotDir, originals, preexistingSetupFiles);
+  const cleanupFailure = restoreOriginalsAndCleanTemp(
+    params.snapshotDir,
+    originals,
+    preexisting.files,
+    preexisting.failure,
+  );
   if (cleanupFailure) return { ok: false, result: cleanupFailureResult(ctx, cleanupFailure) };
   return outcome;
 }
@@ -1422,7 +1429,7 @@ async function runDryRunCount(
       },
     };
   }
-  const preexistingSetupFiles = listStrykerSetupFiles(ctx.scanRoot);
+  const preexisting = capturePreexistingSetupFiles(ctx.scanRoot);
   const began = ctx.now().getTime();
   const dryArgs = buildStrykerArgs({
     selectors,
@@ -1445,11 +1452,16 @@ async function runDryRunCount(
     if (budget) budget.recordPhase("dryRun", durationMs);
     outcome = validateDryRunOutput(ctx, dryRun, originals, durationMs);
   } catch (error) {
-    const cleanupFailure = restoreOriginalsAndCleanTemp(ctx.scanRoot, originals, preexistingSetupFiles);
+    const cleanupFailure = restoreOriginalsAndCleanTemp(
+      ctx.scanRoot,
+      originals,
+      preexisting.files,
+      preexisting.failure,
+    );
     if (cleanupFailure) return { ok: false, durationMs, result: cleanupFailureResult(ctx, cleanupFailure) };
     throw error;
   }
-  const cleanupFailure = restoreOriginalsAndCleanTemp(ctx.scanRoot, originals, preexistingSetupFiles);
+  const cleanupFailure = restoreOriginalsAndCleanTemp(ctx.scanRoot, originals, preexisting.files, preexisting.failure);
   if (cleanupFailure) {
     return { ok: false, durationMs, result: cleanupFailureResult(ctx, cleanupFailure) };
   }
