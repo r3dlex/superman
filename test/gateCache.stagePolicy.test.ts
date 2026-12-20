@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
@@ -7,21 +7,25 @@ import { hashBytes } from "../src/cache/key.ts";
 import { buildDefaultExecutionIdentity } from "../src/cache/stageInputs.ts";
 import { canonicalProfileHash } from "../src/gates/executionProfiles.ts";
 import { runStageGate } from "../src/gates/gateRunner.ts";
-import { cleanAffectedEnv, gitIn } from "./support/affectedEnv.ts";
-import { type Call, nodeHost, responderHost } from "./support/execHost.ts";
+import { type Call, responderHost } from "./support/execHost.ts";
 import { sha } from "./support/gateCacheFixtures.ts";
 import {
+  cleanupStageCacheDirs,
   countJsonFiles,
   createStageCacheRepo,
   FIXED_STAGE_NOW,
   installCheckerBins,
   makeHybridHost,
   makeStandardToolRows,
+  readHeadSha,
   runStageQuality,
+  stageGitIn,
+  stageTestEnv,
   writeRepoFile,
 } from "./support/gateCacheStageHarness.ts";
 
 const dirs: string[] = [];
+let clearNoCacheLedgerTemplate: (() => void) | undefined;
 
 function makeTempDir(prefix: string): string {
   const dir = mkdtempSync(join(tmpdir(), prefix));
@@ -30,12 +34,13 @@ function makeTempDir(prefix: string): string {
 }
 
 afterAll(() => {
-  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  clearNoCacheLedgerTemplate?.();
+  cleanupStageCacheDirs(dirs);
 });
 
 describe("Stage safety ledger, working-tree integrity, critical-case freshness, and runtime verification", () => {
   it("unifies missing and override safety ledger resolution across affected selection and gate cache", async () => {
-    const { cwd } = createStageCacheRepo(
+    const { cwd, baseSha: affBase } = createStageCacheRepo(
       dirs,
       {
         enabled: true,
@@ -46,11 +51,9 @@ describe("Stage safety ledger, working-tree integrity, critical-case freshness, 
       },
       {},
     );
-    const affBase = gitIn(cwd, "rev-parse", "HEAD");
-    gitIn(cwd, "checkout", "-b", "ticket/ledger-unify");
+    stageGitIn(cwd, "checkout", "-b", "ticket/ledger-unify");
     writeRepoFile(cwd, "apps/widget/index.ts", "export const w = 2;\n");
-    gitIn(cwd, "add", "apps/widget/index.ts");
-    gitIn(cwd, "commit", "-m", "edit widget");
+    stageGitIn(cwd, "commit", "-m", "edit widget", "--", "apps/widget/index.ts");
     installCheckerBins(cwd, { tsrs: "#!/bin/sh\n", vitest: "#!/bin/sh\n" });
 
     rmSync(join(cwd, ".superman-ci", "safety-ledger.json"), { force: true });
@@ -63,7 +66,7 @@ describe("Stage safety ledger, working-tree integrity, critical-case freshness, 
       affected: true,
       receipt: ".superman-ci/missing.json",
       host: hMissing.host,
-      env: cleanAffectedEnv(),
+      env: stageTestEnv(cwd),
       now: FIXED_STAGE_NOW,
     });
     expect(rMissing.code, rMissing.stderr).toBe(0);
@@ -84,7 +87,7 @@ describe("Stage safety ledger, working-tree integrity, critical-case freshness, 
       safetyLedger: { state: "on", selectionMissRate: 0, cacheQuarantines: [] },
       receipt: ".superman-ci/override.json",
       host: hOverride.host,
-      env: cleanAffectedEnv(),
+      env: stageTestEnv(cwd),
       now: FIXED_STAGE_NOW,
     });
     expect(rOverride.code, rOverride.stderr).toBe(0);
@@ -94,32 +97,44 @@ describe("Stage safety ledger, working-tree integrity, critical-case freshness, 
     expect(overrideJson.affected?.mode).toBe("affected");
   });
 
+  let noCacheLedgerTemplate: { dir: string; baseSha: string } | undefined;
+  clearNoCacheLedgerTemplate = () => {
+    noCacheLedgerTemplate = undefined;
+  };
+
   const createNoCacheLedgerRepo = () => {
-    const { cwd, cfg } = createStageCacheRepo(
-      dirs,
-      {
-        enabled: true,
-        providers: ["glob"],
-        globs: [
-          { match: "apps/widget/**", target: "widget", test: ["pnpm", "exec", "vitest", "run", "test/widget.test.ts"] },
-        ],
-        cache: {
-          local: false,
-          actions: false,
-          resetAt: null,
-          remote: { url: null, bucketPrefix: "superman", publicKey: null },
+    if (!noCacheLedgerTemplate) {
+      const { cwd, baseSha, cfg } = createStageCacheRepo(
+        dirs,
+        {
+          enabled: true,
+          providers: ["glob"],
+          globs: [
+            {
+              match: "apps/widget/**",
+              target: "widget",
+              test: ["pnpm", "exec", "vitest", "run", "test/widget.test.ts"],
+            },
+          ],
+          cache: {
+            local: false,
+            actions: false,
+            resetAt: null,
+            remote: { url: null, bucketPrefix: "superman", publicKey: null },
+          },
         },
-      },
-      {},
-    );
-    expect(cfg.affected?.cache?.local).toBe(false);
-    const baseSha = gitIn(cwd, "rev-parse", "HEAD");
-    gitIn(cwd, "checkout", "-b", "ticket/ledger-guards");
-    writeRepoFile(cwd, "apps/widget/index.ts", "export const w = 3;\n");
-    gitIn(cwd, "add", "apps/widget/index.ts");
-    gitIn(cwd, "commit", "-m", "edit widget again");
-    installCheckerBins(cwd, { tsrs: "#!/bin/sh\n", vitest: "#!/bin/sh\n" });
-    return { cwd, baseSha };
+        {},
+      );
+      expect(cfg.affected?.cache?.local).toBe(false);
+      stageGitIn(cwd, "checkout", "-b", "ticket/ledger-guards");
+      writeRepoFile(cwd, "apps/widget/index.ts", "export const w = 3;\n");
+      stageGitIn(cwd, "commit", "-m", "edit widget again", "--", "apps/widget/index.ts");
+      installCheckerBins(cwd, { tsrs: "#!/bin/sh\n", vitest: "#!/bin/sh\n" });
+      noCacheLedgerTemplate = { dir: cwd, baseSha };
+    }
+    const cwd = makeTempDir("superman-nocache-ledger-");
+    cpSync(noCacheLedgerTemplate.dir, cwd, { recursive: true });
+    return { cwd, baseSha: noCacheLedgerTemplate.baseSha };
   };
 
   it("classifies an expired SUPERMAN_SAFETY_LEDGER override as untrustworthy when cache is disabled", async () => {
@@ -144,7 +159,7 @@ describe("Stage safety ledger, working-tree integrity, critical-case freshness, 
       affected: true,
       receipt: ".superman-ci/env-ledger.json",
       host: makeHybridHost(cwd, makeStandardToolRows(cwd)).host,
-      env: cleanAffectedEnv({ SUPERMAN_SAFETY_LEDGER: envLedgerPath }),
+      env: stageTestEnv(cwd, { SUPERMAN_SAFETY_LEDGER: envLedgerPath }),
       now: FIXED_STAGE_NOW,
     });
     expect(rEnvLedger.code, rEnvLedger.stderr).toBe(0);
@@ -165,7 +180,7 @@ describe("Stage safety ledger, working-tree integrity, critical-case freshness, 
       gate: "G2",
       affected: true,
       host: makeHybridHost(cwd, makeStandardToolRows(cwd)).host,
-      env: cleanAffectedEnv(),
+      env: stageTestEnv(cwd),
       now: FIXED_STAGE_NOW,
     });
     expect(rEnotdir.code, rEnotdir.stderr).toBe(0);
@@ -191,7 +206,7 @@ describe("Stage safety ledger, working-tree integrity, critical-case freshness, 
       gate: "G2",
       affected: true,
       host: makeHybridHost(cwd, makeStandardToolRows(cwd)).host,
-      env: cleanAffectedEnv(),
+      env: stageTestEnv(cwd),
       now: FIXED_STAGE_NOW,
     });
     expect(rDangling.code, rDangling.stderr).toBe(0);
@@ -213,7 +228,7 @@ describe("Stage safety ledger, working-tree integrity, critical-case freshness, 
       affected: true,
       receipt: ".superman-ci/no-ledger-affected.json",
       host: makeHybridHost(cwd, makeStandardToolRows(cwd)).host,
-      env: cleanAffectedEnv(),
+      env: stageTestEnv(cwd),
       now: FIXED_STAGE_NOW,
     });
     expect(res.code, res.stderr).toBe(0);
@@ -225,7 +240,7 @@ describe("Stage safety ledger, working-tree integrity, critical-case freshness, 
   });
 
   it("preserves untrustworthy state when explicit configured providers include a quarantined undetected provider", async () => {
-    const { cwd } = createStageCacheRepo(
+    const { cwd, baseSha } = createStageCacheRepo(
       dirs,
       {
         enabled: true,
@@ -236,11 +251,9 @@ describe("Stage safety ledger, working-tree integrity, critical-case freshness, 
       },
       {},
     );
-    const baseSha = gitIn(cwd, "rev-parse", "HEAD");
-    gitIn(cwd, "checkout", "-b", "ticket/explicit-provider-q");
+    stageGitIn(cwd, "checkout", "-b", "ticket/explicit-provider-q");
     writeRepoFile(cwd, "apps/widget/index.ts", "export const w = 5;\n");
-    gitIn(cwd, "add", "apps/widget/index.ts");
-    gitIn(cwd, "commit", "-m", "edit widget under rust quarantine");
+    stageGitIn(cwd, "commit", "-m", "edit widget under rust quarantine", "--", "apps/widget/index.ts");
     installCheckerBins(cwd, { tsrs: "#!/bin/sh\n", vitest: "#!/bin/sh\n" });
 
     const ledgerPath = join(cwd, ".superman-ci", "safety-ledger.json");
@@ -256,7 +269,7 @@ describe("Stage safety ledger, working-tree integrity, critical-case freshness, 
       affected: true,
       receipt: ".superman-ci/explicit-provider-q.json",
       host: h.host,
-      env: cleanAffectedEnv(),
+      env: stageTestEnv(cwd),
       now: FIXED_STAGE_NOW,
     });
     expect(res.code, res.stderr).toBe(0);
@@ -271,7 +284,7 @@ describe("Stage safety ledger, working-tree integrity, critical-case freshness, 
   });
 
   it("does not duplicate safety-ledger triggers when an already untrustworthy provider quarantine matches detected providers", async () => {
-    const { cwd } = createStageCacheRepo(
+    const { cwd, baseSha } = createStageCacheRepo(
       dirs,
       {
         enabled: true,
@@ -282,11 +295,9 @@ describe("Stage safety ledger, working-tree integrity, critical-case freshness, 
       },
       {},
     );
-    const baseSha = gitIn(cwd, "rev-parse", "HEAD");
-    gitIn(cwd, "checkout", "-b", "ticket/dup-trigger-q");
+    stageGitIn(cwd, "checkout", "-b", "ticket/dup-trigger-q");
     writeRepoFile(cwd, "apps/widget/index.ts", "export const w = 6;\n");
-    gitIn(cwd, "add", "apps/widget/index.ts");
-    gitIn(cwd, "commit", "-m", "edit widget under glob quarantine");
+    stageGitIn(cwd, "commit", "-m", "edit widget under glob quarantine", "--", "apps/widget/index.ts");
     installCheckerBins(cwd, { tsrs: "#!/bin/sh\n", vitest: "#!/bin/sh\n" });
 
     const ledgerPath = join(cwd, ".superman-ci", "safety-ledger.json");
@@ -301,7 +312,7 @@ describe("Stage safety ledger, working-tree integrity, critical-case freshness, 
       affected: true,
       receipt: ".superman-ci/dup-trigger-q.json",
       host: makeHybridHost(cwd, makeStandardToolRows(cwd)).host,
-      env: cleanAffectedEnv(),
+      env: stageTestEnv(cwd),
       now: FIXED_STAGE_NOW,
     });
     expect(res.code, res.stderr).toBe(0);
@@ -313,7 +324,7 @@ describe("Stage safety ledger, working-tree integrity, critical-case freshness, 
   });
 
   it("uses fallback full-run reason if safety ledger transitions to off without a reason field during provider recheck", async () => {
-    const { cwd } = createStageCacheRepo(
+    const { cwd, baseSha } = createStageCacheRepo(
       dirs,
       {
         enabled: true,
@@ -324,11 +335,9 @@ describe("Stage safety ledger, working-tree integrity, critical-case freshness, 
       },
       {},
     );
-    const baseSha = gitIn(cwd, "rev-parse", "HEAD");
-    gitIn(cwd, "checkout", "-b", "ticket/ledger-off-recheck");
+    stageGitIn(cwd, "checkout", "-b", "ticket/ledger-off-recheck");
     writeRepoFile(cwd, "apps/widget/index.ts", "export const w = 7;\n");
-    gitIn(cwd, "add", "apps/widget/index.ts");
-    gitIn(cwd, "commit", "-m", "edit widget for ledger off recheck");
+    stageGitIn(cwd, "commit", "-m", "edit widget for ledger off recheck", "--", "apps/widget/index.ts");
     installCheckerBins(cwd, { tsrs: "#!/bin/sh\n", vitest: "#!/bin/sh\n" });
 
     const ledgerPath = join(cwd, ".superman-ci", "safety-ledger.json");
@@ -357,7 +366,7 @@ describe("Stage safety ledger, working-tree integrity, critical-case freshness, 
         spawn() {
           return this.inner.spawn();
         }
-      } as unknown as ReturnType<typeof nodeHost>["Command"],
+      } as unknown as ReturnType<typeof makeHybridHost>["host"]["Command"],
     };
     const res = await runStageGate({
       cwd,
@@ -367,7 +376,7 @@ describe("Stage safety ledger, working-tree integrity, critical-case freshness, 
       affected: true,
       receipt: ".superman-ci/ledger-off-recheck.json",
       host: flippingHost,
-      env: cleanAffectedEnv(),
+      env: stageTestEnv(cwd),
       now: FIXED_STAGE_NOW,
     });
     expect(res.code, res.stderr).toBe(0);
@@ -381,7 +390,7 @@ describe("Stage safety ledger, working-tree integrity, critical-case freshness, 
   });
 
   it("enforces providerQuarantines for auto-discovered providers during stage runs", async () => {
-    const { cwd, cfg } = createStageCacheRepo(
+    const { cwd, baseSha, cfg } = createStageCacheRepo(
       dirs,
       {
         enabled: true,
@@ -392,11 +401,9 @@ describe("Stage safety ledger, working-tree integrity, critical-case freshness, 
       },
       {},
     );
-    const baseSha = gitIn(cwd, "rev-parse", "HEAD");
-    gitIn(cwd, "checkout", "-b", "ticket/provider-quarantine");
+    stageGitIn(cwd, "checkout", "-b", "ticket/provider-quarantine");
     writeRepoFile(cwd, "apps/widget/index.ts", "export const w = 4;\n");
-    gitIn(cwd, "add", "apps/widget/index.ts");
-    gitIn(cwd, "commit", "-m", "edit widget for provider quarantine");
+    stageGitIn(cwd, "commit", "-m", "edit widget for provider quarantine", "--", "apps/widget/index.ts");
     installCheckerBins(cwd, { tsrs: "#!/bin/sh\n", vitest: "#!/bin/sh\n" });
 
     const ledgerPath = join(cwd, ".superman-ci", "safety-ledger.json");
@@ -418,7 +425,7 @@ describe("Stage safety ledger, working-tree integrity, critical-case freshness, 
       affected: true,
       receipt: ".superman-ci/provider-quarantine.json",
       host: h.host,
-      env: cleanAffectedEnv(),
+      env: stageTestEnv(cwd),
       now: FIXED_STAGE_NOW,
     });
     expect(res.code, res.stderr).toBe(0);
@@ -518,7 +525,7 @@ describe("Stage safety ledger, working-tree integrity, critical-case freshness, 
       cachedPasses: legacyLookup,
       gateCache: { localCacheDir: makeTempDir("superman-prec-") },
       host: hG3.host,
-      env: cleanAffectedEnv(),
+      env: stageTestEnv(cwd),
       now: FIXED_STAGE_NOW,
     });
     expect(rG3.code, rG3.stderr).toBe(0);
@@ -547,7 +554,7 @@ describe("Stage safety ledger, working-tree integrity, critical-case freshness, 
       config: cfg,
       gateCache: { localCacheDir: g2CacheDir },
       host: h1.host,
-      env: cleanAffectedEnv(),
+      env: stageTestEnv(cwd),
       now: FIXED_STAGE_NOW,
     });
     expect(r1.code, r1.stderr).toBe(0);
@@ -565,7 +572,7 @@ describe("Stage safety ledger, working-tree integrity, critical-case freshness, 
       config: cfg,
       gateCache: { localCacheDir: g2CacheDir },
       host: h2.host,
-      env: cleanAffectedEnv(),
+      env: stageTestEnv(cwd),
       now: FIXED_STAGE_NOW,
     });
     expect(r2.code, r2.stderr).toBe(0);
@@ -597,14 +604,14 @@ describe("Stage safety ledger, working-tree integrity, critical-case freshness, 
       config: cfg,
       gateCache: { localCacheDir: dirtySrcCache },
       host: hDirtySrc.host,
-      env: cleanAffectedEnv(),
+      env: stageTestEnv(cwd),
       now: FIXED_STAGE_NOW,
     });
     expect(rDirtySrc.code).toBe(1);
     expect(countJsonFiles(join(dirtySrcCache, "entries"))).toBe(0);
     expect(hDirtySrc.calls.find((c: Call) => c.args.includes("vitest"))?.args).toContain("--no-cache");
 
-    gitIn(cwd, "checkout", "--", "src/index.ts");
+    stageGitIn(cwd, "checkout", "--", "src/index.ts");
     const seededCache = makeTempDir("superman-dirty-seeded-");
     const rClean = await runStageQuality({
       root: cwd,
@@ -617,7 +624,7 @@ describe("Stage safety ledger, working-tree integrity, critical-case freshness, 
       config: cfg,
       gateCache: { localCacheDir: seededCache },
       host: makeHybridHost(cwd, makeStandardToolRows(cwd)).host,
-      env: cleanAffectedEnv(),
+      env: stageTestEnv(cwd),
       now: FIXED_STAGE_NOW,
     });
     expect(rClean.code, rClean.stderr).toBe(0);
@@ -636,62 +643,39 @@ describe("Stage safety ledger, working-tree integrity, critical-case freshness, 
       config: cfg,
       gateCache: { localCacheDir: seededCache },
       host: hDirtyOutside.host,
-      env: cleanAffectedEnv(),
+      env: stageTestEnv(cwd),
       now: FIXED_STAGE_NOW,
     });
     expect(rDirtyOutside.code, rDirtyOutside.stderr).toBe(0);
     expect(hDirtyOutside.calls.find((c: Call) => c.args.includes("vitest"))?.args).toContain("--no-cache");
-    gitIn(cwd, "checkout", "--", "vitest.config.ts");
+    stageGitIn(cwd, "checkout", "--", "vitest.config.ts");
   });
 
   const makeStatusCountingHost = (cwd: string, failStatus: boolean, onStatus: () => void) => {
-    const realGit = nodeHost();
-    const { host: fakeTools } = responderHost(
-      [
-        [
-          ({ program, args }: { program: string; args: string[] }) =>
-            program.endsWith("deno") && args[0] === "--version",
-          { status: 0, stdout: "deno 2.9.8\n" },
-        ],
-        ...makeStandardToolRows(cwd),
-      ],
-      cwd,
-    );
+    const baseHybrid = makeHybridHost(cwd, makeStandardToolRows(cwd));
+    const errHost = failStatus
+      ? responderHost([[() => true, { status: 128, stderr: "status failed" }]], cwd).host
+      : undefined;
     return {
+      ...baseHybrid.host,
       Command: class CountingCommand {
         private readonly inner: { spawn: () => unknown };
         constructor(
           program: string,
           options: { args: string[]; cwd?: string; env?: Record<string, string>; clearEnv?: boolean },
         ) {
-          if (program === "git" && options.args[0] === "status") {
-            onStatus();
-            if (failStatus) {
-              const { host: errHost } = responderHost([[() => true, { status: 128, stderr: "status failed" }]], cwd);
-              this.inner = new (errHost.Command as unknown as new (p: string, o: unknown) => { spawn: () => unknown })(
-                program,
-                options,
-              );
-              return;
-            }
-          }
-          this.inner =
-            program === "git"
-              ? new (realGit.Command as unknown as new (p: string, o: unknown) => { spawn: () => unknown })(
-                  program,
-                  options,
-                )
-              : new (fakeTools.Command as unknown as new (p: string, o: unknown) => { spawn: () => unknown })(
-                  program,
-                  options,
-                );
+          const isStatus = program === "git" && options.args[0] === "status";
+          if (isStatus) onStatus();
+          const targetHost = isStatus && errHost ? errHost : baseHybrid.host;
+          this.inner = new (targetHost.Command as unknown as new (p: string, o: unknown) => { spawn: () => unknown })(
+            program,
+            options,
+          );
         }
         spawn() {
           return this.inner.spawn();
         }
-      } as unknown as ReturnType<typeof nodeHost>["Command"],
-      kill() {},
-      cwd: () => cwd,
+      } as unknown as ReturnType<typeof makeHybridHost>["host"]["Command"],
     };
   };
 
@@ -710,7 +694,7 @@ describe("Stage safety ledger, working-tree integrity, critical-case freshness, 
       config: cfg,
       gateCache: { localCacheDir: statusErrCache },
       host: makeStatusCountingHost(cwd, true, () => {}),
-      env: cleanAffectedEnv(),
+      env: stageTestEnv(cwd),
       now: FIXED_STAGE_NOW,
     });
     expect(countJsonFiles(join(statusErrCache, "entries"))).toBe(0);
@@ -733,7 +717,7 @@ describe("Stage safety ledger, working-tree integrity, critical-case freshness, 
       host: makeStatusCountingHost(cwd, false, () => {
         ciStatusCalls += 1;
       }),
-      env: cleanAffectedEnv(),
+      env: stageTestEnv(cwd),
       now: FIXED_STAGE_NOW,
     });
     expect(ciStatusCalls).toBe(2);
@@ -753,7 +737,7 @@ describe("Stage safety ledger, working-tree integrity, critical-case freshness, 
       host: makeStatusCountingHost(cwd, false, () => {
         inactiveStatusCalls += 1;
       }),
-      env: cleanAffectedEnv(),
+      env: stageTestEnv(cwd),
       now: FIXED_STAGE_NOW,
     });
     expect(inactiveStatusCalls).toBe(2);
@@ -781,7 +765,7 @@ describe("Stage safety ledger, working-tree integrity, critical-case freshness, 
           ],
           ...makeStandardToolRows(cwd),
         ]);
-      const denoEnv = cleanAffectedEnv({ SUPERMAN_NODE_BIN: fakeNode });
+      const denoEnv = stageTestEnv(cwd, { SUPERMAN_NODE_BIN: fakeNode });
       const h1 = makeProbeHost("undefined");
       await runStageQuality({
         root: cwd,
@@ -1008,7 +992,7 @@ describe("Stage safety ledger, working-tree integrity, critical-case freshness, 
         config: cfg,
         gateCache: { actionsCacheDir: actionsDir, ...extraGateCache },
         host: h.host,
-        env: cleanAffectedEnv({
+        env: stageTestEnv(cwd, {
           GITHUB_ACTIONS: "true",
           GITHUB_RUN_ID: "501",
           SUPERMAN_JOB: job,
@@ -1034,7 +1018,7 @@ describe("Stage safety ledger, working-tree integrity, critical-case freshness, 
     const unmatchedFirst = await runWithProfile("unmatched-job", "runner-a");
     expect(unmatchedFirst.res.code, unmatchedFirst.res.stderr).toBe(0);
     expect(unmatchedFirst.knipRuns).toHaveLength(1);
-    const unmatchedEnv = cleanAffectedEnv({
+    const unmatchedEnv = stageTestEnv(cwd, {
       GITHUB_ACTIONS: "true",
       GITHUB_RUN_ID: "501",
       SUPERMAN_JOB: "unmatched-job",
@@ -1080,7 +1064,7 @@ describe("Stage safety ledger, working-tree integrity, critical-case freshness, 
       gate: "G3",
       config: noCacheCfg,
       host: makeHybridHost(cwd, makeStandardToolRows(cwd)).host,
-      env: cleanAffectedEnv({ SUPERMAN_WORKER_ID: "env-worker" }),
+      env: stageTestEnv(cwd, { SUPERMAN_WORKER_ID: "env-worker" }),
       now: FIXED_STAGE_NOW,
     });
     expect(g3Env.results[0]?.status).toBe("pass");
@@ -1097,7 +1081,7 @@ describe("Stage safety ledger, working-tree integrity, critical-case freshness, 
       config: noCacheCfg,
       gateCache: { attempt: { workerId: "opt-worker" } },
       host: makeHybridHost(cwd, makeStandardToolRows(cwd)).host,
-      env: cleanAffectedEnv(),
+      env: stageTestEnv(cwd),
       now: FIXED_STAGE_NOW,
     });
     expect((g3Opt.executionIdentity as { workerId?: string }).workerId).toBe("opt-worker");
@@ -1118,7 +1102,7 @@ describe("Stage safety ledger, working-tree integrity, critical-case freshness, 
       gate: "G5",
       config: noCacheCfg,
       host: makeHybridHost(cwd, makeStandardToolRows(cwd, true)).host,
-      env: cleanAffectedEnv(),
+      env: stageTestEnv(cwd),
       now: FIXED_STAGE_NOW,
     });
     expect(g5Fail.results[0]?.status).toBe("fail");
@@ -1132,7 +1116,7 @@ describe("Stage safety ledger, working-tree integrity, critical-case freshness, 
       gate: "G10",
       config: noCacheCfg,
       host: makeHybridHost(cwd, makeStandardToolRows(cwd)).host,
-      env: cleanAffectedEnv(),
+      env: stageTestEnv(cwd),
       now: FIXED_STAGE_NOW,
     });
     expect(g10Inact.results[0]?.status).toBe("pass");
@@ -1189,7 +1173,7 @@ describe("Stage safety ledger, working-tree integrity, critical-case freshness, 
         affectedModel: offModel,
         gateCache: { localCacheDir: offCache },
         host: makeHybridHost(cwd, makeStandardToolRows(cwd)).host,
-        env: cleanAffectedEnv(),
+        env: stageTestEnv(cwd),
         now: FIXED_STAGE_NOW,
       });
       expect(rOff.results[0]?.cached).toBeUndefined();
@@ -1213,7 +1197,7 @@ describe("Stage safety ledger, working-tree integrity, critical-case freshness, 
       config: cfg,
       gateCache: { actionsCacheDir: actTrunk },
       host: makeHybridHost(cwd, makeStandardToolRows(cwd)).host,
-      env: cleanAffectedEnv({
+      env: stageTestEnv(cwd, {
         GITHUB_ACTIONS: "true",
         RUNNER_ENVIRONMENT: "self-hosted",
         SUPERMAN_RUNNER_SOFTWARE: "actions-runner@2.320.0",
@@ -1240,7 +1224,7 @@ describe("Stage safety ledger, working-tree integrity, critical-case freshness, 
       config: noCacheCfg,
       testArgv: ["node", "--test"],
       host: hNonVitest.host,
-      env: cleanAffectedEnv(),
+      env: stageTestEnv(cwd),
       now: FIXED_STAGE_NOW,
     });
     expect(hNonVitest.calls.find((c: Call) => c.program === "node")?.args).toEqual(["--test"]);
@@ -1261,7 +1245,7 @@ describe("Stage safety ledger, working-tree integrity, critical-case freshness, 
         config: cfg,
         gateCache: { localCacheDir: noScopeCache },
         host: makeHybridHost(cwd, makeStandardToolRows(cwd)).host,
-        env: cleanAffectedEnv(),
+        env: stageTestEnv(cwd),
         now: FIXED_STAGE_NOW,
       });
       expect(rActive.results[0]?.status).toBe("pass");
@@ -1342,7 +1326,7 @@ describe("Stage safety ledger, working-tree integrity, critical-case freshness, 
         affectedModel: { ...affectedModel, head: headSha, evaluatedSha: headSha },
         gateCache: { localCacheDir: cacheDir },
         host: h.host,
-        env: cleanAffectedEnv(),
+        env: stageTestEnv(cwd),
         now: FIXED_STAGE_NOW,
       });
       return { res, calls: h.calls };
@@ -1350,9 +1334,8 @@ describe("Stage safety ledger, working-tree integrity, critical-case freshness, 
     const first = await runAff(baseSha);
     expect(first.res.code, first.res.stderr).toBe(0);
     writeRepoFile(cwd, "specs/extra.test.ts", "export const extra = 2;\n");
-    gitIn(cwd, "add", "specs/extra.test.ts");
-    gitIn(cwd, "commit", "-m", "edit specs test outside testSupport");
-    const afterSpecSha = gitIn(cwd, "rev-parse", "HEAD");
+    stageGitIn(cwd, "commit", "-m", "edit specs test outside testSupport", "--", "specs/extra.test.ts");
+    const afterSpecSha = readHeadSha(cwd);
     const second = await runAff(afterSpecSha);
     expect(second.res.code, second.res.stderr).toBe(0);
     expect(second.calls.filter((c: Call) => c.args.includes("tsrs"))).toHaveLength(0);
@@ -1406,7 +1389,7 @@ describe("Stage safety ledger, working-tree integrity, critical-case freshness, 
       gate: "G2",
       config: noCacheCfg,
       host: hInactiveNoScope.host,
-      env: cleanAffectedEnv({ SUPERMAN_COVERAGE_REPORT: covSummaryPath }),
+      env: stageTestEnv(cwd, { SUPERMAN_COVERAGE_REPORT: covSummaryPath }),
       now: FIXED_STAGE_NOW,
     });
     expect(rInactiveNoScope.code, rInactiveNoScope.stderr).toBe(0);
@@ -1472,7 +1455,7 @@ describe("Stage safety ledger, working-tree integrity, critical-case freshness, 
       config: noCacheCfg,
       affectedModel,
       host: hInactiveWithScope.host,
-      env: cleanAffectedEnv({ SUPERMAN_COVERAGE_REPORT: covSummaryPath }),
+      env: stageTestEnv(cwd, { SUPERMAN_COVERAGE_REPORT: covSummaryPath }),
       now: FIXED_STAGE_NOW,
     });
     expect(rInactiveWithScope.code, rInactiveWithScope.stderr).toBe(0);

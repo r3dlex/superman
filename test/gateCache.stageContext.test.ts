@@ -1,7 +1,7 @@
-import { chmodSync, mkdtempSync, rmSync } from "node:fs";
+import { chmodSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { computeAffectedPolicyHash } from "../src/affected/safetyLedger.ts";
 import type { AffectedReceiptBlock } from "../src/affected/types.ts";
 import { recordConfirmedStalePass } from "../src/cache/eligibility.ts";
@@ -18,11 +18,12 @@ import {
 } from "../src/cache/stageInputs.ts";
 import type { ExecHost } from "../src/exec.ts";
 import { affectedTestConfig, writeValidSafetyLedger } from "./support/affectedEnv.ts";
-import { nodeHost } from "./support/execHost.ts";
 import { healthyLedger, sha, writeFixtureFile } from "./support/gateCacheFixtures.ts";
-import { initRepo } from "./support/git.ts";
+import { cleanupStageCacheDirs, createEmptyGitRepo, makeFastGitHost } from "./support/gateCacheStageHarness.ts";
 
 const tempDirs: string[] = [];
+const sharedDirs: string[] = [];
+const defaultFastHost = makeFastGitHost();
 
 function makeTempDir(prefix: string): string {
   const dir = mkdtempSync(join(tmpdir(), prefix));
@@ -31,10 +32,11 @@ function makeTempDir(prefix: string): string {
 }
 
 afterEach(() => {
-  while (tempDirs.length > 0) {
-    const dir = tempDirs.pop();
-    if (dir) rmSync(dir, { recursive: true, force: true });
-  }
+  cleanupStageCacheDirs(tempDirs);
+});
+
+afterAll(() => {
+  cleanupStageCacheDirs(sharedDirs);
 });
 
 function makeParams(dir: string, overrides: Partial<PrepareStageCacheParams> = {}): PrepareStageCacheParams {
@@ -49,9 +51,10 @@ function makeParams(dir: string, overrides: Partial<PrepareStageCacheParams> = {
     candidateFiles: ["src/a.ts", "test/a.test.ts"],
     policyTools: { tsrs: "7.1.0-rc.4", deno: "2.9.9", vitest: "5.1.2", biome: "2.6.11", knip: "6.43.0" },
     policyInputs: ["b.json", "a.json"],
+    host: defaultFastHost,
     env: {},
     now: () => new Date("2026-12-15T12:00:00Z"),
-    gitTarget: { host: nodeHost(), env: {} },
+    gitTarget: { host: defaultFastHost, env: {} },
     sysProbe: {
       release: () => "6.8.0",
       cpus: () => [{ model: "Test CPU" }],
@@ -441,8 +444,9 @@ describe("Stage execution and runtime cache identities", () => {
 });
 
 describe("buildUnitKeyInput", () => {
-  const setupUnitDir = () => {
-    const dir = makeTempDir("superman-stage-unit-");
+  const buildUnitDirFixture = (bucket: string[]) => {
+    const dir = mkdtempSync(join(tmpdir(), "superman-stage-unit-"));
+    bucket.push(dir);
     writeFixtureFile(dir, "src/a.ts", "export const a = 1;\n");
     writeFixtureFile(dir, "test/a.test.ts", "export {};\n");
     writeFixtureFile(dir, "test/helper.ts", "export {};\n");
@@ -488,9 +492,18 @@ describe("buildUnitKeyInput", () => {
     };
     return { dir, customBin, config, candidates, params, identities };
   };
+  let sharedUnitFixture: ReturnType<typeof buildUnitDirFixture> | undefined;
+  afterAll(() => {
+    sharedUnitFixture = undefined;
+  });
+  const getReadOnlyUnitFixture = () => {
+    if (!sharedUnitFixture) sharedUnitFixture = buildUnitDirFixture(sharedDirs);
+    return sharedUnitFixture;
+  };
+  const setupUnitDir = () => buildUnitDirFixture(tempDirs);
 
   it("collects G2-test sources, tests, fixtures, lockfiles, configs, and runtime assets", () => {
-    const { candidates, params, identities } = setupUnitDir();
+    const { candidates, params, identities } = getReadOnlyUnitFixture();
     const g2Test = buildUnitKeyInput(
       {
         gate: "G2-test",
@@ -523,7 +536,7 @@ describe("buildUnitKeyInput", () => {
   });
 
   it("computes G5 corpusFilesDigest and binds .gitignore and .ignore into G5 configFiles", () => {
-    const { candidates, params, identities } = setupUnitDir();
+    const { candidates, params, identities } = getReadOnlyUnitFixture();
     const g5Key = buildUnitKeyInput(
       {
         gate: "G5",
@@ -625,7 +638,7 @@ describe("buildUnitKeyInput", () => {
   });
 
   it("marks unit inputs incomplete when checker versions, checker digests, or source files are missing", () => {
-    const { dir, candidates, params, identities } = setupUnitDir();
+    const { dir, candidates, params, identities } = getReadOnlyUnitFixture();
     const missingVersion = buildUnitKeyInput(
       {
         gate: "G3",
@@ -691,7 +704,7 @@ describe("buildUnitKeyInput", () => {
   });
 
   it("extracts primary tool names cleanly across pnpm exec and non-pnpm argv forms", () => {
-    const { dir, candidates, identities } = setupUnitDir();
+    const { dir, candidates, identities } = getReadOnlyUnitFixture();
     const pnpmShort = buildUnitKeyInput(
       {
         gate: "G3",
@@ -736,7 +749,7 @@ describe("buildUnitKeyInput", () => {
   });
 
   it("matches uppercase dependency, config, global, fixture, test-support, and runtime-asset filenames case-insensitively", () => {
-    const { identities } = setupUnitDir();
+    const { identities } = getReadOnlyUnitFixture();
     const dir = makeTempDir("superman-stage-upper-");
     writeFixtureFile(dir, "src/a.ts", "export const a = 1;\n");
     writeFixtureFile(dir, "PACKAGE.JSON", "{}\n");
@@ -781,7 +794,7 @@ describe("buildUnitKeyInput", () => {
   });
 
   it("handles null tool-assets.json and omitted config or affected blocks gracefully", () => {
-    const { identities } = setupUnitDir();
+    const { identities } = getReadOnlyUnitFixture();
     const dir = makeTempDir("superman-stage-omitted-");
     writeFixtureFile(dir, ".superman/ci/tool-assets.json", "null");
     writeFixtureFile(dir, "src/a.ts", "export const a = 1;\n");
@@ -843,7 +856,7 @@ describe("buildUnitKeyInput", () => {
   });
 
   it("changes unit policyHash when configured gate settings change", () => {
-    const { identities } = setupUnitDir();
+    const { identities } = getReadOnlyUnitFixture();
     const dir = makeTempDir("superman-stage-gatepol-");
     writeFixtureFile(dir, "src/a.ts", "export const a = 1;\n");
     const customGatesCfg = affectedTestConfig();
@@ -879,8 +892,7 @@ describe("prepareStageGateCache", () => {
   });
 
   it("activates local cache only on pre-pr, resolves git common metadata dir, and executes cached units", async () => {
-    const repo = initRepo("superman-stage-local-");
-    tempDirs.push(repo);
+    const repo = createEmptyGitRepo("superman-stage-local-", tempDirs);
     writeFixtureFile(repo, "src/a.ts", "export const a = 1;\n");
     const config = affectedTestConfig({ cache: { local: true, actions: false, resetAt: null } });
     let execCount = 0;
@@ -1174,8 +1186,7 @@ describe("prepareStageGateCache", () => {
   });
 
   it("sanitizes fractional and non-positive GITHUB_RUN_ATTEMPT values to 1 and preserves global lockout reasons on empty unit bypass", async () => {
-    const repoForCi = initRepo("superman-stage-ci-act-");
-    tempDirs.push(repoForCi);
+    const repoForCi = createEmptyGitRepo("superman-stage-ci-act-", tempDirs);
     const ciActOnly = await prepareStageGateCache(
       makeParams(repoForCi, {
         stage: "ci",
