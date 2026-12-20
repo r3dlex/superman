@@ -11,7 +11,6 @@
     }
   ],
   "counts": {
-    ".github/workflows/ci.yml": 63,
     ".scratch/superman-v0/critical-campaign.host.test.ts": 45,
     ".scratch/superman-v0/deno-checker.manifest.ts": 2,
     ".scratch/superman-v0/deno-checker.probe.test.ts": 1,
