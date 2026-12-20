@@ -1,10 +1,13 @@
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
   existsSync,
+  linkSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -20,6 +23,7 @@ import { mutantIdentity, sourceShape } from "../src/gates/mutationScope.ts";
 import type { GateStatusDeclaration } from "../src/gates/qualityPolicy.ts";
 import { computeSourceDigest, type QualityProfileRecord, sha256Hex } from "../src/gates/qualityRecord.ts";
 import { executeStageG6, type StageMutationContext } from "../src/gates/stageMutation.ts";
+import { evaluateFullStageQuality } from "../src/gates/stageQuality.ts";
 import { type Call, type Row, responderHost } from "./support/execHost.ts";
 
 const SRC_A = "export function add(a: number, b: number): number {\n  return a + b;\n}\n";
@@ -2268,7 +2272,8 @@ test("ticket 59: replaces symlink or directory safely without following symlink,
     const res = await executeStageG6(
       makeCtx(dir, complexHost.host, { baseFiles: failFiles, candidateFiles: failFiles, changedFiles: failFiles }),
     );
-    expect(res.result).toMatchObject({ gate: "G6", status: "fail", kind: "failed-command" });
+    expect(res.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
+    expect(res.result.reason).toContain("G6: cannot restore");
     expect(readFileSync(outsideSentinel, "utf8")).toBe("do-not-overwrite\n");
     expect(lstatSync(join(dir, "src/a.ts")).isFile()).toBe(true);
     expect(readFileSync(join(dir, "src/a.ts"), "utf8")).toBe(SRC_A);
@@ -2276,7 +2281,7 @@ test("ticket 59: replaces symlink or directory safely without following symlink,
     expect(readFileSync(join(dir, "src/dirTarget.ts"), "utf8")).toBe("export const d = 1;\n");
     expect(statSync(join(dir, "src/exec.ts")).mode & 0o777).toBe(0o755);
     expect(readFileSync(join(dir, "src/exec.ts"), "utf8")).toBe("export const e = 1;\n");
-    expect(existsSync(join(dir, ".stryker-tmp"))).toBe(false);
+    expect(existsSync(join(dir, ".stryker-tmp"))).toBe(true);
   } finally {
     chmodSync(lockedPath, 0o644);
   }
@@ -2373,6 +2378,806 @@ test("ticket 95: removes leftover stryker-setup-<worker>.js files after Stryker 
   expect(dryRes.result).toMatchObject({ gate: "G6", status: "fail", kind: "failed-command" });
   expect(readFileSync(join(dryDir, "stryker-setup-existing.js"), "utf8")).toBe("dry-preexisting\n");
   expect(existsSync(join(dryDir, "stryker-setup-0.js"))).toBe(false);
+});
+
+const AUX_ORIGINAL = "export const aux = (a: number): number => a + 1;\n";
+
+function plantInPlaceResidue(dir: string): void {
+  writeFile(dir, "test/aux.test.ts", `// @ts-nocheck\n${AUX_ORIGINAL}`);
+  writeFile(dir, ".stryker-tmp/backup-97Xk2q/test/aux.test.ts", AUX_ORIGINAL);
+  writeFile(dir, "stryker-setup-0.js", "export {};\n");
+}
+
+function expectResidueSwept(dir: string): void {
+  expect(readFileSync(join(dir, "test/aux.test.ts"), "utf8")).toBe(AUX_ORIGINAL);
+  expect(existsSync(join(dir, "stryker-setup-0.js"))).toBe(false);
+  expect(existsSync(join(dir, ".stryker-tmp"))).toBe(false);
+}
+
+test("ticket 97: restores non-scope in-place residue from the Stryker backup and removes root setup files after a hard-killed run", async () => {
+  const dir = setupRepo();
+  const baseHost = makeHost(dir).host as NonNullable<StageMutationContext["host"]>;
+  const killedHost = interceptCommand(baseHost, (opts, delegate) => {
+    if (!opts.args.includes("stryker") || opts.args.includes("--dryRunOnly")) return delegate();
+    plantInPlaceResidue(dir);
+    const encoder = new TextEncoder();
+    return {
+      pid: 4242,
+      stdout: new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(encoder.encode("Mutation testing 12% (6/50)\n"));
+          controller.close();
+        },
+      }),
+      stderr: new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.close();
+        },
+      }),
+      status: Promise.resolve({ code: 143, signal: "SIGKILL" }),
+      kill() {},
+    };
+  });
+
+  const outcome = await executeStageG6(makeCtx(dir, killedHost));
+  expect(outcome.result).toMatchObject({ gate: "G6", status: "fail", kind: "failed-command" });
+  expectResidueSwept(dir);
+});
+
+test("ticket 97: sweeps in-place residue at gate entry so a previously hard-killed run cannot poison the next gate run", async () => {
+  const dir = setupRepo();
+  plantInPlaceResidue(dir);
+
+  const outcome = await executeStageG6(makeCtx(dir, makeHost(dir).host, { changedFiles: ["README.md"] }));
+  expect(outcome.result).toMatchObject({ gate: "G6", status: "n/a" });
+  expectResidueSwept(dir);
+});
+
+function sweepAtEntry(dir: string) {
+  return executeStageG6(makeCtx(dir, makeHost(dir).host, { changedFiles: ["README.md"] }));
+}
+
+test("ticket 97: restores newest backups first so the oldest original wins", async () => {
+  const dir = setupRepo();
+  const backupDir = join(dir, ".stryker-tmp");
+  const names = ["backup-01", "backup-02", "backup-03"];
+  for (const name of names) writeFile(dir, `.stryker-tmp/${name}/test/aux.test.ts`, `export const aux = "${name}";\n`);
+  writeFile(dir, "test/aux.test.ts", "// @ts-nocheck\n");
+  const observed = readdirSync(backupDir, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => entry.name);
+  expect(observed).toHaveLength(names.length);
+  expect(new Set(observed)).toEqual(new Set(names));
+  const contents = ["middle", "oldest", "newest"];
+  const offsets = [20_000, 10_000, 30_000];
+  const baseMs = Date.parse("2020-01-01T00:00:00.000Z");
+  observed.forEach((name, index) => {
+    writeFile(dir, `.stryker-tmp/${name}/test/aux.test.ts`, `export const aux = "${contents[index]}";\n`);
+    const time = new Date(baseMs + offsets[index]);
+    utimesSync(join(backupDir, name), time, time);
+  });
+  const outcome = await sweepAtEntry(dir);
+  expect(outcome.result).toMatchObject({ gate: "G6", status: "n/a" });
+  expect(readFileSync(join(dir, "test/aux.test.ts"), "utf8")).toBe('export const aux = "oldest";\n');
+  expect(existsSync(backupDir)).toBe(false);
+});
+
+test("ticket 97: leaves content-equal targets untouched and restores regular targets in place", async () => {
+  const dir = setupRepo();
+  writeFile(dir, "test/equal.ts", "export const equal = 1;\n");
+  writeFile(dir, ".stryker-tmp/backup-1/test/equal.ts", "export const equal = 1;\n");
+  const equalPath = join(dir, "test/equal.ts");
+  utimesSync(equalPath, new Date("2020-01-01T00:00:00.000Z"), new Date("2020-01-01T00:00:00.000Z"));
+  const equalMtime = statSync(equalPath).mtimeMs;
+  writeFile(dir, "test/regular.ts", "tampered\n");
+  const aliasPath = join(dir, "test/alias.ts");
+  linkSync(join(dir, "test/regular.ts"), aliasPath);
+  writeFile(dir, ".stryker-tmp/backup-1/test/regular.ts", "export const regular = 1;\n");
+  const outcome = await sweepAtEntry(dir);
+  expect(outcome.result).toMatchObject({ gate: "G6", status: "n/a" });
+  expect(statSync(equalPath).mtimeMs).toBe(equalMtime);
+  expect(readFileSync(equalPath, "utf8")).toBe("export const equal = 1;\n");
+  expect(readFileSync(join(dir, "test/regular.ts"), "utf8")).toBe("export const regular = 1;\n");
+  expect(readFileSync(aliasPath, "utf8")).toBe("export const regular = 1;\n");
+  expect(existsSync(join(dir, ".stryker-tmp"))).toBe(false);
+});
+
+test("ticket 97: restores missing targets and nested backup paths", async () => {
+  const dir = setupRepo();
+  writeFile(dir, ".stryker-tmp/backup-1/test/nested/deep/aux.test.ts", AUX_ORIGINAL);
+  const outcome = await sweepAtEntry(dir);
+  expect(outcome.result).toMatchObject({ gate: "G6", status: "n/a" });
+  expect(existsSync(join(dir, "test/nested/deep/aux.test.ts"))).toBe(true);
+  expect(readFileSync(join(dir, "test/nested/deep/aux.test.ts"), "utf8")).toBe(AUX_ORIGINAL);
+  expect(existsSync(join(dir, ".stryker-tmp"))).toBe(false);
+});
+
+test("ticket 97: replaces symlink and directory targets without following symlinks and skips non-file backup entries", async () => {
+  const dir = setupRepo();
+  const outsideDir = makeDir("superman-g6-residue-outside-");
+  const outsideSentinel = join(outsideDir, "sentinel.txt");
+  writeFileSync(outsideSentinel, "do-not-overwrite\n", "utf8");
+  mkdirSync(join(dir, "test"), { recursive: true });
+  symlinkSync(outsideSentinel, join(dir, "test/link.test.ts"));
+  mkdirSync(join(dir, "test/dir.test.ts/nested"), { recursive: true });
+  writeFile(dir, "test/dir.test.ts/nested/old.txt", "old\n");
+  writeFile(dir, ".stryker-tmp/backup-1/test/link.test.ts", "export const linked = 1;\n");
+  writeFile(dir, ".stryker-tmp/backup-1/test/dir.test.ts", "export const dir = 1;\n");
+  symlinkSync(outsideSentinel, join(dir, ".stryker-tmp/backup-1/test/ignored-link.ts"));
+  const outcome = await sweepAtEntry(dir);
+  expect(outcome.result).toMatchObject({ gate: "G6", status: "n/a" });
+  expect(lstatSync(join(dir, "test/link.test.ts")).isFile()).toBe(true);
+  expect(readFileSync(join(dir, "test/link.test.ts"), "utf8")).toBe("export const linked = 1;\n");
+  expect(readFileSync(outsideSentinel, "utf8")).toBe("do-not-overwrite\n");
+  expect(lstatSync(join(dir, "test/dir.test.ts")).isFile()).toBe(true);
+  expect(readFileSync(join(dir, "test/dir.test.ts"), "utf8")).toBe("export const dir = 1;\n");
+  expect(existsSync(join(dir, "test/ignored-link.ts"))).toBe(false);
+  expect(existsSync(join(dir, ".stryker-tmp"))).toBe(false);
+});
+
+test("ticket 97: ignores non-backup entries inside the Stryker temp directory", async () => {
+  const dir = setupRepo();
+  writeFile(dir, "test/aux.test.ts", `// @ts-nocheck\n${AUX_ORIGINAL}`);
+  writeFile(dir, ".stryker-tmp/backup-1/test/aux.test.ts", AUX_ORIGINAL);
+  writeFile(dir, ".stryker-tmp/other/evil.ts", "export const evil = 1;\n");
+  writeFile(dir, ".stryker-tmp/notes.txt", "notes\n");
+  writeFile(dir, ".stryker-tmp/backup-file", "not a directory\n");
+  const outcome = await sweepAtEntry(dir);
+  expect(outcome.result).toMatchObject({ gate: "G6", status: "n/a" });
+  expect(readFileSync(join(dir, "test/aux.test.ts"), "utf8")).toBe(AUX_ORIGINAL);
+  expect(existsSync(join(dir, "test/evil.ts"))).toBe(false);
+  expect(existsSync(join(dir, "test/aux.test.ts"))).toBe(true);
+  expect(existsSync(join(dir, "backup-file"))).toBe(false);
+  expect(existsSync(join(dir, "notes.txt"))).toBe(false);
+  expect(existsSync(join(dir, ".stryker-tmp"))).toBe(false);
+});
+
+test("ticket 97: isolates a target restore failure while restoring readable files and retaining backups", async () => {
+  const dir = setupRepo();
+  const lockedDir = join(dir, "locked");
+  writeFile(dir, "locked/.keep", "keep\n");
+  chmodSync(lockedDir, 0o555);
+  writeFile(dir, ".stryker-tmp/backup-1/locked/aux.test.ts", AUX_ORIGINAL);
+  writeFile(dir, ".stryker-tmp/backup-1/test/good.test.ts", "export const good = 1;\n");
+  writeFile(dir, "stryker-setup-0.js", "export {};\n");
+  try {
+    const outcome = await sweepAtEntry(dir);
+    expect(outcome.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
+    expect(outcome.result.reason).toContain("G6: cannot restore");
+    expect(readFileSync(join(dir, "test/good.test.ts"), "utf8")).toBe("export const good = 1;\n");
+    expect(existsSync(join(dir, "locked/aux.test.ts"))).toBe(false);
+    expect(existsSync(join(dir, ".stryker-tmp"))).toBe(true);
+    expect(existsSync(join(dir, "stryker-setup-0.js"))).toBe(false);
+  } finally {
+    chmodSync(lockedDir, 0o755);
+  }
+});
+
+test("ticket 97: isolates an unreadable backup file while restoring readable files and retaining backups", async () => {
+  const dir = setupRepo();
+  writeFile(dir, ".stryker-tmp/backup-1/test/unreadable.test.ts", "export const unreadable = 1;\n");
+  writeFile(dir, ".stryker-tmp/backup-1/test/good.test.ts", "export const good = 1;\n");
+  const unreadableBackup = join(dir, ".stryker-tmp/backup-1/test/unreadable.test.ts");
+  chmodSync(unreadableBackup, 0o000);
+  try {
+    const outcome = await sweepAtEntry(dir);
+    expect(outcome.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
+    expect(outcome.result.reason).toContain("G6: cannot read Stryker backup");
+    expect(readFileSync(join(dir, "test/good.test.ts"), "utf8")).toBe("export const good = 1;\n");
+    expect(existsSync(join(dir, "test/unreadable.test.ts"))).toBe(false);
+    expect(existsSync(join(dir, ".stryker-tmp"))).toBe(true);
+  } finally {
+    chmodSync(unreadableBackup, 0o644);
+  }
+});
+
+test("ticket 97: retains backups and fails when backup metadata is unreadable", async () => {
+  const dir = setupRepo();
+  writeFile(dir, ".stryker-tmp/backup-1/test/aux.test.ts", AUX_ORIGINAL);
+  writeFile(dir, "test/aux.test.ts", "tampered\n");
+  const tempDir = join(dir, ".stryker-tmp");
+  chmodSync(tempDir, 0o444);
+  try {
+    const outcome = await sweepAtEntry(dir);
+    expect(outcome.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
+    expect(outcome.result.reason).toContain("G6: cannot read Stryker backup metadata");
+    expect(readFileSync(join(dir, "test/aux.test.ts"), "utf8")).toBe("tampered\n");
+    expect(existsSync(tempDir)).toBe(true);
+  } finally {
+    chmodSync(tempDir, 0o755);
+  }
+});
+
+test("ticket 97: retains backups and fails when the Stryker temp directory is unreadable", async () => {
+  const dir = setupRepo();
+  writeFile(dir, ".stryker-tmp/backup-1/test/aux.test.ts", AUX_ORIGINAL);
+  const tempDir = join(dir, ".stryker-tmp");
+  chmodSync(tempDir, 0o000);
+  try {
+    const outcome = await sweepAtEntry(dir);
+    expect(outcome.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
+    expect(outcome.result.reason).toContain("G6: cannot read Stryker temp directory");
+    expect(existsSync(tempDir)).toBe(true);
+  } finally {
+    chmodSync(tempDir, 0o755);
+  }
+});
+
+test("ticket 97: isolates an unreadable backup subdirectory while restoring readable files", async () => {
+  const dir = setupRepo();
+  writeFile(dir, ".stryker-tmp/backup-1/blocked/aux.test.ts", AUX_ORIGINAL);
+  writeFile(dir, ".stryker-tmp/backup-1/test/good.test.ts", "export const good = 1;\n");
+  const blockedDir = join(dir, ".stryker-tmp/backup-1/blocked");
+  chmodSync(blockedDir, 0o000);
+  try {
+    const outcome = await sweepAtEntry(dir);
+    expect(outcome.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
+    expect(outcome.result.reason).toContain("G6: cannot read Stryker backup directory");
+    expect(readFileSync(join(dir, "test/good.test.ts"), "utf8")).toBe("export const good = 1;\n");
+    expect(existsSync(join(dir, ".stryker-tmp"))).toBe(true);
+  } finally {
+    chmodSync(blockedDir, 0o755);
+  }
+});
+
+test("ticket 97: retains the temp directory and fails when it cannot be removed", async () => {
+  const dir = setupRepo();
+  mkdirSync(join(dir, ".stryker-tmp/backup-empty"), { recursive: true });
+  chmodSync(dir, 0o555);
+  try {
+    const outcome = await sweepAtEntry(dir);
+    expect(outcome.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
+    expect(outcome.result.reason).toContain("G6: cannot remove Stryker temp entry");
+    expect(existsSync(join(dir, ".stryker-tmp"))).toBe(true);
+  } finally {
+    chmodSync(dir, 0o755);
+  }
+});
+
+test("ticket 97: does not follow a symlinked .stryker-tmp during entry sweep", async () => {
+  const dir = setupRepo();
+  const outsideDir = makeDir("superman-g6-residue-outside-");
+  writeFile(outsideDir, "backup-1/test/aux.test.ts", AUX_ORIGINAL);
+  writeFile(dir, "test/aux.test.ts", "tampered\n");
+  symlinkSync(outsideDir, join(dir, ".stryker-tmp"));
+  writeFile(dir, "stryker-setup-0.js", "export {};\n");
+  const outcome = await sweepAtEntry(dir);
+  expect(outcome.result).toMatchObject({ gate: "G6", status: "n/a" });
+  expect(readFileSync(join(dir, "test/aux.test.ts"), "utf8")).toBe("tampered\n");
+  expect(existsSync(join(outsideDir, "backup-1/test/aux.test.ts"))).toBe(true);
+  expect(existsSync(join(dir, ".stryker-tmp"))).toBe(false);
+  expect(existsSync(join(dir, "stryker-setup-0.js"))).toBe(false);
+});
+
+test("ticket 97: removes a symlinked .stryker-tmp after a run without following it", async () => {
+  const dir = setupRepo();
+  const outsideDir = makeDir("superman-g6-residue-outside-");
+  writeFile(outsideDir, "backup-1/test/aux.test.ts", AUX_ORIGINAL);
+  writeFile(dir, "test/aux.test.ts", "tampered\n");
+  const host = makeHost(dir, {
+    onRun: () => {
+      symlinkSync(outsideDir, join(dir, ".stryker-tmp"));
+      return { status: 1, stderr: "stryker killed" };
+    },
+  });
+  const outcome = await executeStageG6(makeCtx(dir, host.host));
+  expect(outcome.result).toMatchObject({ gate: "G6", status: "fail", kind: "failed-command" });
+  expect(readFileSync(join(dir, "test/aux.test.ts"), "utf8")).toBe("tampered\n");
+  expect(existsSync(join(outsideDir, "backup-1/test/aux.test.ts"))).toBe(true);
+  expect(existsSync(join(dir, ".stryker-tmp"))).toBe(false);
+});
+
+test("ticket 97: entry sweep removes only new regular setup files and preserves non-regular ones", async () => {
+  const dir = setupRepo();
+  const outsideDir = makeDir("superman-g6-residue-outside-");
+  const outsideSentinel = join(outsideDir, "sentinel.txt");
+  writeFileSync(outsideSentinel, "untouched\n", "utf8");
+  writeFile(dir, ".stryker-tmp/backup-1/test/aux.test.ts", AUX_ORIGINAL);
+  writeFile(dir, "test/aux.test.ts", "tampered\n");
+  writeFile(dir, "stryker-setup-0.js", "export {};\n");
+  mkdirSync(join(dir, "stryker-setup-empty.js"));
+  writeFile(dir, "stryker-setup-dir.js/nested.txt", "keep\n");
+  symlinkSync(outsideSentinel, join(dir, "stryker-setup-link.js"));
+  writeFile(dir, "stryker-setup-keep.txt", "keep\n");
+  const outcome = await sweepAtEntry(dir);
+  expect(outcome.result).toMatchObject({ gate: "G6", status: "n/a" });
+  expect(readFileSync(join(dir, "test/aux.test.ts"), "utf8")).toBe(AUX_ORIGINAL);
+  expect(existsSync(join(dir, "stryker-setup-0.js"))).toBe(false);
+  expect(lstatSync(join(dir, "stryker-setup-empty.js")).isDirectory()).toBe(true);
+  expect(existsSync(join(dir, "stryker-setup-dir.js/nested.txt"))).toBe(true);
+  expect(lstatSync(join(dir, "stryker-setup-link.js")).isSymbolicLink()).toBe(true);
+  expect(readFileSync(outsideSentinel, "utf8")).toBe("untouched\n");
+  expect(existsSync(join(dir, "stryker-setup-keep.txt"))).toBe(true);
+  expect(existsSync(join(dir, ".stryker-tmp"))).toBe(false);
+});
+
+test("ticket 97: entry sweep leaves a pre-existing setup file untouched when .stryker-tmp is absent", async () => {
+  const dir = setupRepo();
+  writeFile(dir, "stryker-setup-existing.js", "preexisting\n");
+  const outcome = await sweepAtEntry(dir);
+  expect(outcome.result).toMatchObject({ gate: "G6", status: "n/a" });
+  expect(readFileSync(join(dir, "stryker-setup-existing.js"), "utf8")).toBe("preexisting\n");
+});
+
+test("ticket 97: surfaces cleanup failure and retains .stryker-tmp after a Stryker run", async () => {
+  const dir = setupRepo();
+  const lockedDir = join(dir, "locked");
+  writeFile(dir, "locked/.keep", "keep\n");
+  chmodSync(lockedDir, 0o555);
+  const host = makeHost(dir, {
+    onRun: () => {
+      writeFile(dir, ".stryker-tmp/backup-1/locked/aux.test.ts", AUX_ORIGINAL);
+      writeFile(dir, "stryker-setup-0.js", "export {};\n");
+      return { status: 1, stderr: "stryker killed" };
+    },
+  });
+  try {
+    const outcome = await executeStageG6(makeCtx(dir, host.host));
+    expect(outcome.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
+    expect(outcome.result.reason).toContain("G6: cannot restore");
+    expect(existsSync(join(dir, ".stryker-tmp"))).toBe(true);
+    expect(existsSync(join(dir, "stryker-setup-0.js"))).toBe(false);
+  } finally {
+    chmodSync(lockedDir, 0o755);
+  }
+});
+
+test("ticket 97: surfaces cleanup failure and retains .stryker-tmp after a dry run", async () => {
+  const dir = setupRepo();
+  const lockedDir = join(dir, "locked");
+  writeFile(dir, "locked/.keep", "keep\n");
+  chmodSync(lockedDir, 0o555);
+  const host = makeHost(dir, {
+    onDryRun: () => {
+      writeFile(dir, ".stryker-tmp/backup-1/locked/aux.test.ts", AUX_ORIGINAL);
+      return { status: 1, stderr: "dry run killed" };
+    },
+  });
+  try {
+    const outcome = await executeStageG6(makeCtx(dir, host.host));
+    expect(outcome.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
+    expect(outcome.result.reason).toContain("G6: cannot restore");
+    expect(existsSync(join(dir, ".stryker-tmp"))).toBe(true);
+  } finally {
+    chmodSync(lockedDir, 0o755);
+  }
+});
+
+const FULL_STAGE_BIOME = JSON.stringify({
+  linter: {
+    enabled: true,
+    rules: {
+      suspicious: { noExplicitAny: "error", noTsIgnore: "error", noImportCycles: "error" },
+      complexity: {
+        noExcessiveCognitiveComplexity: { level: "info", options: { maxAllowedComplexity: 15 } },
+        noExcessiveLinesPerFunction: {
+          level: "info",
+          options: { maxLines: 50, skipBlankLines: false, skipIifes: false },
+        },
+        useMaxParams: { level: "info", options: { max: 4 } },
+      },
+    },
+  },
+});
+
+function setupFullStageRepo(): { root: string; baseSha: string } {
+  const root = makeDir("superman-g6-full-stage-");
+  writeFile(root, "src/a.ts", SRC_A);
+  writeFile(root, "test/aux.test.ts", AUX_ORIGINAL);
+  writeFile(root, "biome.json", FULL_STAGE_BIOME);
+  writeFile(
+    root,
+    ".superman/ci/tool-assets.json",
+    JSON.stringify({
+      deno: {
+        version: "2.9.8",
+        "linux-x64": {
+          url: "https://github.com/denoland/deno/releases/download/v2.9.8/deno-x86_64-unknown-linux-gnu.zip",
+          sha256: "a".repeat(64),
+          binarySha256: "b".repeat(64),
+          status: "accepted",
+          approval: "gate1-preparation.md#64",
+        },
+      },
+    }),
+  );
+  const git = (...args: string[]) =>
+    execFileSync("git", args, {
+      cwd: root,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+      env: {
+        ...process.env,
+        GIT_AUTHOR_NAME: "tester",
+        GIT_AUTHOR_EMAIL: "tester@example.com",
+        GIT_COMMITTER_NAME: "tester",
+        GIT_COMMITTER_EMAIL: "tester@example.com",
+        GIT_CONFIG_GLOBAL: "/dev/null",
+        GIT_CONFIG_SYSTEM: "/dev/null",
+        GIT_CONFIG_NOSYSTEM: "1",
+      },
+    }).trim();
+  git("init", "-b", "main");
+  git("add", "-A");
+  git("commit", "-m", "base");
+  return { root, baseSha: git("rev-parse", "HEAD") };
+}
+
+function fullStageHost(root: string): NonNullable<StageMutationContext["host"]> {
+  const rows: Row[] = [
+    [
+      ({ program }) => program === "git",
+      ({ args, cwd }) => {
+        try {
+          return {
+            status: 0,
+            stdout: execFileSync("git", args, {
+              cwd: cwd ?? root,
+              encoding: "utf8",
+              stdio: ["ignore", "pipe", "pipe"],
+              env: {
+                ...process.env,
+                GIT_CONFIG_GLOBAL: "/dev/null",
+                GIT_CONFIG_SYSTEM: "/dev/null",
+                GIT_CONFIG_NOSYSTEM: "1",
+              },
+            }),
+            stderr: "",
+          };
+        } catch (error) {
+          const failure = error as { status?: number; stderr?: Buffer | string };
+          return { status: failure.status ?? 1, stdout: "", stderr: String(failure.stderr ?? "") };
+        }
+      },
+    ],
+    [({ args }) => args.includes("biome") && args.includes("--version"), { stdout: "Version: 2.6.11\n" }],
+    [({ args }) => args.includes("biome") && args.includes("ci"), { stdout: JSON.stringify({ diagnostics: [] }) }],
+  ];
+  return responderHost(rows, root).host;
+}
+
+test("ticket 97: full stage run sweeps residue before the pre-run status snapshot", async () => {
+  const { root, baseSha } = setupFullStageRepo();
+  writeFile(root, "test/aux.test.ts", `// @ts-nocheck\n${AUX_ORIGINAL}`);
+  writeFile(root, ".stryker-tmp/backup-1/test/aux.test.ts", AUX_ORIGINAL);
+  writeFile(root, "stryker-setup-0.js", "export {};\n");
+  const outcome = await evaluateFullStageQuality({
+    root,
+    stage: "ci",
+    baseSha,
+    evaluatedSha: baseSha,
+    branch: "main",
+    leg: "linux-x64",
+    gate: "G10",
+    host: fullStageHost(root),
+    env: {},
+    now: () => new Date(FIXED_TIME),
+  });
+  expect(outcome.code, outcome.stderr).toBe(0);
+  expect(outcome.inputIntegrity).toMatchObject({ status: "pass", scope: "whole-tree" });
+  expect(readFileSync(join(root, "test/aux.test.ts"), "utf8")).toBe(AUX_ORIGINAL);
+  expect(existsSync(join(root, ".stryker-tmp"))).toBe(false);
+  expect(existsSync(join(root, "stryker-setup-0.js"))).toBe(false);
+});
+
+test("ticket 97: full stage run fails closed and retains .stryker-tmp when residue recovery is incomplete", async () => {
+  const { root, baseSha } = setupFullStageRepo();
+  const lockedDir = join(root, "locked");
+  writeFile(root, "locked/.keep", "keep\n");
+  chmodSync(lockedDir, 0o555);
+  writeFile(root, ".stryker-tmp/backup-1/locked/aux.test.ts", AUX_ORIGINAL);
+  try {
+    const outcome = await evaluateFullStageQuality({
+      root,
+      stage: "ci",
+      baseSha,
+      evaluatedSha: baseSha,
+      branch: "main",
+      leg: "linux-x64",
+      gate: "G10",
+      host: fullStageHost(root),
+      env: {},
+      now: () => new Date(FIXED_TIME),
+    });
+    expect(outcome.code).toBe(1);
+    expect(outcome.results[0]).toMatchObject({ gate: "G10", status: "fail", kind: "incomplete-report" });
+    expect(outcome.inputIntegrity).toMatchObject({ status: "fail", scope: "whole-tree" });
+    expect(outcome.stderr).toContain("G6: cannot restore");
+    expect(existsSync(join(root, ".stryker-tmp"))).toBe(true);
+  } finally {
+    chmodSync(lockedDir, 0o755);
+  }
+});
+
+test("ticket 97: retains .stryker-tmp and fails closed when a mutation-scope original cannot be restored", async () => {
+  const dir = setupRepo();
+  const aPath = join(dir, "src/a.ts");
+  const host = makeHost(dir, {
+    onRun: () => {
+      writeFile(dir, "src/a.ts", "// tampered original\n");
+      chmodSync(aPath, 0o444);
+      mkdirSync(join(dir, ".stryker-tmp"), { recursive: true });
+      writeFile(dir, "stryker-setup-0.js", "export {};\n");
+      return { status: 1, stderr: "stryker killed" };
+    },
+  });
+  try {
+    const outcome = await executeStageG6(makeCtx(dir, host.host));
+    expect(outcome.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
+    expect(outcome.result.reason).toContain("G6: cannot restore");
+    expect(outcome.result.reason).toContain("src/a.ts");
+    expect(existsSync(join(dir, ".stryker-tmp"))).toBe(true);
+    expect(existsSync(join(dir, "stryker-setup-0.js"))).toBe(false);
+  } finally {
+    chmodSync(aPath, 0o644);
+  }
+});
+
+test("ticket 97: surfaces post-run temp-directory removal failure and retains .stryker-tmp", async () => {
+  const dir = setupRepo();
+  const host = makeHost(dir, {
+    onRun: () => {
+      mkdirSync(join(dir, ".stryker-tmp"), { recursive: true });
+      chmodSync(dir, 0o555);
+      return { status: 1, stderr: "stryker killed" };
+    },
+  });
+  let outcome: Awaited<ReturnType<typeof executeStageG6>> | undefined;
+  try {
+    outcome = await executeStageG6(makeCtx(dir, host.host));
+  } finally {
+    chmodSync(dir, 0o755);
+  }
+  expect(outcome?.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
+  expect(outcome?.result.reason).toContain("G6: cannot remove Stryker temp entry");
+  expect(existsSync(join(dir, ".stryker-tmp"))).toBe(true);
+});
+
+test("ticket 97: surfaces dry-run temp-directory removal failure and retains .stryker-tmp", async () => {
+  const dir = setupRepo();
+  const host = makeHost(dir, {
+    onDryRun: () => {
+      mkdirSync(join(dir, ".stryker-tmp"), { recursive: true });
+      chmodSync(dir, 0o555);
+      return { status: 0, stdout: "Instrumented 1 source file(s) with 1 mutant(s)\n" };
+    },
+  });
+  let outcome: Awaited<ReturnType<typeof executeStageG6>> | undefined;
+  let thrown: unknown;
+  try {
+    outcome = await executeStageG6(makeCtx(dir, host.host));
+  } catch (error) {
+    thrown = error;
+  } finally {
+    chmodSync(dir, 0o755);
+  }
+  expect(thrown).toBeUndefined();
+  expect(outcome?.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
+  expect(outcome?.result.reason).toContain("G6: cannot remove Stryker temp entry");
+  expect(existsSync(join(dir, ".stryker-tmp"))).toBe(true);
+});
+
+test("ticket 97: surfaces post-run setup-file removal failure and retains .stryker-tmp", async () => {
+  const dir = setupRepo();
+  const host = makeHost(dir, {
+    onRun: () => {
+      writeFile(dir, "stryker-setup-0.js", "export {};\n");
+      mkdirSync(join(dir, ".stryker-tmp"), { recursive: true });
+      chmodSync(dir, 0o555);
+      return { status: 1, stderr: "stryker killed" };
+    },
+  });
+  let outcome: Awaited<ReturnType<typeof executeStageG6>> | undefined;
+  let thrown: unknown;
+  try {
+    outcome = await executeStageG6(makeCtx(dir, host.host));
+  } catch (error) {
+    thrown = error;
+  } finally {
+    chmodSync(dir, 0o755);
+  }
+  expect(thrown).toBeUndefined();
+  expect(outcome?.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
+  expect(outcome?.result.reason).toContain("G6: cannot remove Stryker setup file");
+  expect(existsSync(join(dir, "stryker-setup-0.js"))).toBe(true);
+  expect(existsSync(join(dir, ".stryker-tmp"))).toBe(true);
+});
+
+test("ticket 97: surfaces post-run setup-file removal failure after a dry run and retains .stryker-tmp", async () => {
+  const dir = setupRepo();
+  const host = makeHost(dir, {
+    onDryRun: () => {
+      writeFile(dir, "stryker-setup-0.js", "export {};\n");
+      mkdirSync(join(dir, ".stryker-tmp"), { recursive: true });
+      chmodSync(dir, 0o555);
+      return { status: 1, stderr: "dry run killed" };
+    },
+  });
+  let outcome: Awaited<ReturnType<typeof executeStageG6>> | undefined;
+  let thrown: unknown;
+  try {
+    outcome = await executeStageG6(makeCtx(dir, host.host));
+  } catch (error) {
+    thrown = error;
+  } finally {
+    chmodSync(dir, 0o755);
+  }
+  expect(thrown).toBeUndefined();
+  expect(outcome?.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
+  expect(outcome?.result.reason).toContain("G6: cannot remove Stryker setup file");
+  expect(existsSync(join(dir, "stryker-setup-0.js"))).toBe(true);
+  expect(existsSync(join(dir, ".stryker-tmp"))).toBe(true);
+});
+
+test("ticket 97: post-run cleanup fails closed when root setup files cannot be listed", async () => {
+  const dir = setupRepo();
+  const host = makeHost(dir, {
+    onRun: () => {
+      chmodSync(dir, 0o111);
+      return { status: 1, stderr: "stryker killed" };
+    },
+  });
+  let outcome: Awaited<ReturnType<typeof executeStageG6>> | undefined;
+  let thrown: unknown;
+  try {
+    outcome = await executeStageG6(makeCtx(dir, host.host));
+  } catch (error) {
+    thrown = error;
+  } finally {
+    chmodSync(dir, 0o755);
+  }
+  expect(thrown).toBeUndefined();
+  expect(outcome?.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
+  expect(outcome?.result.reason).toContain("G6: cannot list Stryker setup files");
+});
+
+test("ticket 97: returns incomplete-report when cleanup fails on Stryker spawn errors", async () => {
+  for (const failDryRun of [true, false]) {
+    const dir = setupRepo();
+    const host = interceptCommand(makeHost(dir).host as NonNullable<StageMutationContext["host"]>, (opts, delegate) => {
+      if (!opts.args.includes("stryker") || opts.args.includes("--dryRunOnly") !== failDryRun) return delegate();
+      mkdirSync(join(dir, ".stryker-tmp"), { recursive: true });
+      chmodSync(dir, 0o555);
+      throw new Error("spawn-cleanup-boom");
+    });
+    let outcome: Awaited<ReturnType<typeof executeStageG6>> | undefined;
+    let thrown: unknown;
+    try {
+      outcome = await executeStageG6(makeCtx(dir, host));
+    } catch (error) {
+      thrown = error;
+    } finally {
+      chmodSync(dir, 0o755);
+    }
+    expect(thrown).toBeUndefined();
+    expect(outcome?.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
+    expect(outcome?.result.reason).toContain("G6: cannot remove Stryker temp entry");
+    expect(existsSync(join(dir, ".stryker-tmp"))).toBe(true);
+  }
+});
+
+test("ticket 97: entry sweep surfaces setup-file removal failure and retains .stryker-tmp", async () => {
+  const dir = setupRepo();
+  mkdirSync(join(dir, ".stryker-tmp/backup-empty"), { recursive: true });
+  writeFile(dir, "stryker-setup-0.js", "export {};\n");
+  chmodSync(dir, 0o555);
+  let outcome: Awaited<ReturnType<typeof executeStageG6>> | undefined;
+  try {
+    outcome = await sweepAtEntry(dir);
+  } finally {
+    chmodSync(dir, 0o755);
+  }
+  expect(outcome?.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
+  expect(outcome?.result.reason).toContain("G6: cannot remove Stryker setup file");
+  expect(existsSync(join(dir, "stryker-setup-0.js"))).toBe(true);
+  expect(existsSync(join(dir, ".stryker-tmp"))).toBe(true);
+});
+
+test("ticket 97: entry sweep fails closed when the root setup listing cannot be read", async () => {
+  const dir = setupRepo();
+  writeFile(dir, ".stryker-tmp/backup-1/test/aux.test.ts", AUX_ORIGINAL);
+  writeFile(dir, "test/aux.test.ts", "tampered\n");
+  writeFile(dir, "stryker-setup-0.js", "export {};\n");
+  chmodSync(dir, 0o311);
+  let outcome: Awaited<ReturnType<typeof executeStageG6>> | undefined;
+  try {
+    outcome = await sweepAtEntry(dir);
+  } finally {
+    chmodSync(dir, 0o755);
+  }
+  expect(outcome?.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
+  expect(outcome?.result.reason).toContain("G6: cannot list Stryker setup files");
+  expect(existsSync(join(dir, "stryker-setup-0.js"))).toBe(true);
+  expect(existsSync(join(dir, ".stryker-tmp"))).toBe(true);
+});
+
+test("ticket 97: dry-run setup listing failure fails closed and preserves pre-existing setup files", async () => {
+  const dir = setupRepo();
+  writeFile(dir, "stryker-setup-existing.js", "preexisting\n");
+  const host = makeHost(dir, {
+    onDryRun: () => {
+      chmodSync(dir, 0o755);
+      return { status: 0, stdout: "Instrumented 1 source file(s) with 1 mutant(s)\n" };
+    },
+  });
+  chmodSync(dir, 0o111);
+  let outcome: Awaited<ReturnType<typeof executeStageG6>> | undefined;
+  let thrown: unknown;
+  try {
+    outcome = await executeStageG6(makeCtx(dir, host.host));
+  } catch (error) {
+    thrown = error;
+  } finally {
+    chmodSync(dir, 0o755);
+  }
+  expect(thrown).toBeUndefined();
+  expect(outcome?.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
+  expect(outcome?.result.reason).toContain("G6: cannot list Stryker setup files");
+  expect(readFileSync(join(dir, "stryker-setup-existing.js"), "utf8")).toBe("preexisting\n");
+});
+
+test("ticket 97: entry sweep fails closed when the Stryker temp entry cannot be inspected", async () => {
+  const dir = setupRepo();
+  mkdirSync(join(dir, ".stryker-tmp"), { recursive: true });
+  chmodSync(dir, 0o444);
+  let outcome: Awaited<ReturnType<typeof executeStageG6>> | undefined;
+  try {
+    outcome = await sweepAtEntry(dir);
+  } finally {
+    chmodSync(dir, 0o755);
+  }
+  expect(outcome?.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
+  expect(outcome?.result.reason).toContain("G6: cannot inspect Stryker temp entry");
+  expect(existsSync(join(dir, ".stryker-tmp"))).toBe(true);
+});
+
+test("ticket 97: post-run cleanup fails closed when the Stryker temp entry cannot be inspected", async () => {
+  const dir = setupRepo();
+  const host = makeHost(dir, {
+    onRun: () => {
+      mkdirSync(join(dir, ".stryker-tmp"), { recursive: true });
+      chmodSync(dir, 0o444);
+      return { status: 1, stderr: "stryker killed" };
+    },
+  });
+  let outcome: Awaited<ReturnType<typeof executeStageG6>> | undefined;
+  try {
+    outcome = await executeStageG6(makeCtx(dir, host.host));
+  } finally {
+    chmodSync(dir, 0o755);
+  }
+  expect(outcome?.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
+  expect(outcome?.result.reason).toContain("G6: cannot inspect Stryker temp entry");
+  expect(existsSync(join(dir, ".stryker-tmp"))).toBe(true);
+});
+
+test("ticket 97: unscoped full stage failure reports the stage-named incomplete recovery", async () => {
+  const { root, baseSha } = setupFullStageRepo();
+  const lockedDir = join(root, "locked");
+  writeFile(root, "locked/.keep", "keep\n");
+  chmodSync(lockedDir, 0o555);
+  writeFile(root, ".stryker-tmp/backup-1/locked/aux.test.ts", AUX_ORIGINAL);
+  let outcome: Awaited<ReturnType<typeof evaluateFullStageQuality>> | undefined;
+  try {
+    outcome = await evaluateFullStageQuality({
+      root,
+      stage: "ci",
+      baseSha,
+      evaluatedSha: baseSha,
+      branch: "main",
+      leg: "linux-x64",
+      host: fullStageHost(root),
+      env: {},
+      now: () => new Date(FIXED_TIME),
+    });
+  } finally {
+    chmodSync(lockedDir, 0o755);
+  }
+  expect(outcome?.code).toBe(1);
+  expect(outcome?.results[0]).toMatchObject({ gate: "ci", status: "fail", kind: "incomplete-report" });
+  expect(outcome?.inputIntegrity).toMatchObject({ status: "fail", scope: "whole-tree" });
+  expect(outcome?.stderr).toContain("G6: cannot restore");
+  expect(existsSync(join(root, ".stryker-tmp"))).toBe(true);
 });
 
 test("ticket 59: preserves dryRun phases, fallback reason, and numeric zeros on normal-lane and pre-spawn dryRun failures", async () => {

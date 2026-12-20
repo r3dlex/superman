@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import {
+  type Dirent,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -8,10 +9,11 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  type Stats,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, posix } from "node:path";
+import { dirname, join, posix, relative } from "node:path";
 import { pathToFileURL } from "node:url";
 import { selectMutationFromChangeModel } from "../affected/mutationConsumer.ts";
 import type { AffectedReceiptBlock } from "../affected/types.ts";
@@ -955,37 +957,62 @@ function buildStrykerFailureResult(
   };
 }
 
-function restoreSingleOriginal(full: string, original: string): void {
+function restoreFileContent(target: string, original: Buffer): string | undefined {
   try {
-    if (isOriginalIntact(full, original)) return;
-    const stat = lstatSync(full, { throwIfNoEntry: false });
-    if (stat && !stat.isFile()) rmSync(full, { recursive: true });
-    mkdirSync(dirname(full), { recursive: true });
-    writeFileSync(full, original, "utf8");
-  } catch {}
+    const stat = lstatSync(target, { throwIfNoEntry: false });
+    if (stat?.isFile()) {
+      if (readFileSync(target).equals(original)) return undefined;
+    }
+    if (stat && !stat.isFile()) rmSync(target, { recursive: true });
+    mkdirSync(dirname(target), { recursive: true });
+    writeFileSync(target, original);
+    return undefined;
+  } catch (error) {
+    return `G6: cannot restore ${target}: ${(error as Error).message}`;
+  }
 }
 
 function isStrykerSetupFile(entry: string): boolean {
   return entry.startsWith("stryker-setup-") && entry.endsWith(".js");
 }
 
-function listStrykerSetupFiles(snapshotDir: string): Set<string> {
-  const found = new Set<string>();
+function readStrykerSetupFiles(snapshotDir: string): { ok: true; entries: string[] } | { ok: false; failure: string } {
   try {
-    for (const entry of readdirSync(snapshotDir)) {
-      if (isStrykerSetupFile(entry)) found.add(entry);
-    }
-  } catch {}
-  return found;
+    return { ok: true, entries: readdirSync(snapshotDir).filter(isStrykerSetupFile) };
+  } catch (error) {
+    return { ok: false, failure: `G6: cannot list Stryker setup files ${snapshotDir}: ${(error as Error).message}` };
+  }
 }
 
-function removeStrykerSetupFiles(snapshotDir: string, preexisting: ReadonlySet<string>): void {
-  for (const entry of listStrykerSetupFiles(snapshotDir)) {
-    if (!preexisting.has(entry)) {
-      try {
-        rmSync(join(snapshotDir, entry));
-      } catch {}
+function capturePreexistingSetupFiles(snapshotDir: string): { files: Set<string>; failure?: string } {
+  const listed = readStrykerSetupFiles(snapshotDir);
+  return listed.ok ? { files: new Set(listed.entries) } : { files: new Set(), failure: listed.failure };
+}
+
+function removeStrykerSetupFiles(snapshotDir: string, preexisting: ReadonlySet<string>): string[] {
+  const failures: string[] = [];
+  const listed = readStrykerSetupFiles(snapshotDir);
+  if (!listed.ok) return [listed.failure];
+  for (const entry of listed.entries) {
+    if (preexisting.has(entry)) continue;
+    const full = join(snapshotDir, entry);
+    try {
+      if (!lstatSync(full).isDirectory()) rmSync(full);
+    } catch (error) {
+      failures.push(`G6: cannot remove Stryker setup file ${full}: ${(error as Error).message}`);
     }
+  }
+  return failures;
+}
+
+const STRYKER_TMP_DIR = ".stryker-tmp";
+const STRYKER_BACKUP_PREFIX = "backup-";
+
+function inspectStrykerTempEntry(tempDir: string): { ok: true; stat?: Stats } | { ok: false; failure: string } {
+  try {
+    return { ok: true, stat: lstatSync(tempDir, { throwIfNoEntry: false }) };
+  } catch (error) {
+    return { ok: false, failure: `G6: cannot inspect Stryker temp entry ${tempDir}: ${(error as Error).message}` };
   }
 }
 
@@ -993,14 +1020,122 @@ function restoreOriginalsAndCleanTemp(
   snapshotDir: string,
   originals: Map<string, string>,
   preexistingSetupFiles: ReadonlySet<string>,
-): void {
-  for (const [file, original] of originals) {
-    restoreSingleOriginal(join(snapshotDir, file), original);
+  setupListingFailure?: string,
+): string | undefined {
+  const tempDir = join(snapshotDir, STRYKER_TMP_DIR);
+  const inspected = inspectStrykerTempEntry(tempDir);
+  const failures: string[] = [];
+  if (!inspected.ok) failures.push(inspected.failure);
+  if (inspected.ok && inspected.stat?.isDirectory()) {
+    failures.push(...restoreStrykerBackupDirectory(snapshotDir, tempDir));
   }
+  for (const [file, original] of originals) {
+    const failure = restoreFileContent(join(snapshotDir, file), Buffer.from(original, "utf8"));
+    if (failure) failures.push(failure);
+  }
+  if (setupListingFailure) failures.push(setupListingFailure);
+  else failures.push(...removeStrykerSetupFiles(snapshotDir, preexistingSetupFiles));
+  if (failures.length === 0 && inspected.ok && inspected.stat) {
+    try {
+      rmSync(tempDir, { recursive: true });
+    } catch (error) {
+      failures.push(`G6: cannot remove Stryker temp entry ${tempDir}: ${(error as Error).message}`);
+    }
+  }
+  return failures[0];
+}
+
+function entryMtimeMs(path: string): { ok: true; mtimeMs: number } | { ok: false; message: string } {
   try {
-    rmSync(join(snapshotDir, ".stryker-tmp"), { recursive: true });
-  } catch {}
-  removeStrykerSetupFiles(snapshotDir, preexistingSetupFiles);
+    return { ok: true, mtimeMs: lstatSync(path).mtimeMs };
+  } catch (error) {
+    return { ok: false, message: (error as Error).message };
+  }
+}
+
+function restoreBackedUpFile(target: string, backup: string): string | undefined {
+  try {
+    return restoreFileContent(target, readFileSync(backup));
+  } catch (error) {
+    return `G6: cannot read Stryker backup ${backup}: ${(error as Error).message}`;
+  }
+}
+
+function restoreBackupTree(snapshotDir: string, backupRoot: string, current: string, failures: string[]): void {
+  let entries: Dirent[];
+  try {
+    entries = readdirSync(current, { withFileTypes: true });
+  } catch (error) {
+    failures.push(`G6: cannot read Stryker backup directory ${current}: ${(error as Error).message}`);
+    return;
+  }
+  for (const entry of entries) {
+    const full = join(current, entry.name);
+    if (entry.isDirectory()) {
+      restoreBackupTree(snapshotDir, backupRoot, full, failures);
+      continue;
+    }
+    if (!entry.isFile()) continue;
+    const failure = restoreBackedUpFile(join(snapshotDir, relative(backupRoot, full)), full);
+    if (failure) failures.push(failure);
+  }
+}
+
+function restoreStrykerBackupDirectory(snapshotDir: string, tempDir: string): string[] {
+  let entries: Dirent[];
+  try {
+    entries = readdirSync(tempDir, { withFileTypes: true });
+  } catch (error) {
+    return [`G6: cannot read Stryker temp directory ${tempDir}: ${(error as Error).message}`];
+  }
+  const backups: { path: string; mtimeMs: number }[] = [];
+  const failures: string[] = [];
+  for (const entry of entries) {
+    if (!entry.isDirectory() || !entry.name.startsWith(STRYKER_BACKUP_PREFIX)) continue;
+    const path = join(tempDir, entry.name);
+    const mtime = entryMtimeMs(path);
+    if (!mtime.ok) {
+      failures.push(`G6: cannot read Stryker backup metadata ${path}: ${mtime.message}`);
+      continue;
+    }
+    backups.push({ path, mtimeMs: mtime.mtimeMs });
+  }
+  backups.sort((left, right) => right.mtimeMs - left.mtimeMs);
+  for (const backup of backups) {
+    restoreBackupTree(snapshotDir, backup.path, backup.path, failures);
+  }
+  return failures;
+}
+
+export function sweepStrykerInPlaceResidue(snapshotDir: string): string[] {
+  const tempDir = join(snapshotDir, STRYKER_TMP_DIR);
+  const inspected = inspectStrykerTempEntry(tempDir);
+  if (!inspected.ok) return [inspected.failure];
+  if (!inspected.stat) return [];
+  const failures = inspected.stat.isDirectory() ? restoreStrykerBackupDirectory(snapshotDir, tempDir) : [];
+  const listed = readStrykerSetupFiles(snapshotDir);
+  if (!listed.ok) failures.push(listed.failure);
+  else
+    for (const entry of listed.entries) {
+      const full = join(snapshotDir, entry);
+      try {
+        if (lstatSync(full).isFile()) rmSync(full);
+      } catch (error) {
+        failures.push(`G6: cannot remove Stryker setup file ${full}: ${(error as Error).message}`);
+      }
+    }
+  if (failures.length === 0) {
+    try {
+      rmSync(tempDir, { recursive: true });
+    } catch (error) {
+      failures.push(`G6: cannot remove Stryker temp entry ${tempDir}: ${(error as Error).message}`);
+    }
+  }
+  return failures;
+}
+
+function cleanupFailureResult(ctx: StageMutationContext, reason: string): ReceiptResultInput {
+  return { gate: "G6", status: "fail", kind: "incomplete-report", reason, toolVersion: ctx.tools.stryker };
 }
 
 function requireRemainingBudget(
@@ -1121,8 +1256,9 @@ async function runSingleStrykerMeasurement(
     ...(params.incremental ? { incremental: true } : {}),
     ...(ctx.declaredStrykerOptions?.length ? { declaredOptions: ctx.declaredStrykerOptions } : {}),
   });
-  const preexistingSetupFiles = listStrykerSetupFiles(params.snapshotDir);
+  const preexisting = capturePreexistingSetupFiles(params.snapshotDir);
   const began = ctx.now().getTime();
+  let outcome: { ok: true; measurement: MutationMeasurement } | { ok: false; result: ReceiptResultInput };
   try {
     const run = await runTool(
       params.snapshotDir,
@@ -1132,13 +1268,28 @@ async function runSingleStrykerMeasurement(
       STRYKER_MAX_BYTES,
     );
     if (params.phase) params.budget.recordPhase(params.phase, ctx.now().getTime() - began);
-    if (run.error || run.status !== 0) {
-      return { ok: false, result: buildStrykerFailureResult(ctx, "run", run) };
-    }
-    return readAndValidateStrykerReport(ctx, { ...params, originals });
-  } finally {
-    restoreOriginalsAndCleanTemp(params.snapshotDir, originals, preexistingSetupFiles);
+    outcome =
+      run.error || run.status !== 0
+        ? { ok: false, result: buildStrykerFailureResult(ctx, "run", run) }
+        : readAndValidateStrykerReport(ctx, { ...params, originals });
+  } catch (error) {
+    const cleanupFailure = restoreOriginalsAndCleanTemp(
+      params.snapshotDir,
+      originals,
+      preexisting.files,
+      preexisting.failure,
+    );
+    if (cleanupFailure) return { ok: false, result: cleanupFailureResult(ctx, cleanupFailure) };
+    throw error;
   }
+  const cleanupFailure = restoreOriginalsAndCleanTemp(
+    params.snapshotDir,
+    originals,
+    preexisting.files,
+    preexisting.failure,
+  );
+  if (cleanupFailure) return { ok: false, result: cleanupFailureResult(ctx, cleanupFailure) };
+  return outcome;
 }
 
 type TimeoutConfirmParams = {
@@ -1278,7 +1429,7 @@ async function runDryRunCount(
       },
     };
   }
-  const preexistingSetupFiles = listStrykerSetupFiles(ctx.scanRoot);
+  const preexisting = capturePreexistingSetupFiles(ctx.scanRoot);
   const began = ctx.now().getTime();
   const dryArgs = buildStrykerArgs({
     selectors,
@@ -1287,6 +1438,8 @@ async function runDryRunCount(
     concurrency: ctx.mutationPolicy.concurrency,
     ...(ctx.declaredStrykerOptions?.length ? { declaredOptions: ctx.declaredStrykerOptions } : {}),
   });
+  let durationMs = 0;
+  let outcome: DryRunCountResult;
   try {
     const dryRun = await runTool(
       ctx.scanRoot,
@@ -1295,12 +1448,24 @@ async function runDryRunCount(
       fallbackTimeoutMs,
       STRYKER_MAX_BYTES,
     );
-    const durationMs = ctx.now().getTime() - began;
+    durationMs = ctx.now().getTime() - began;
     if (budget) budget.recordPhase("dryRun", durationMs);
-    return validateDryRunOutput(ctx, dryRun, originals, durationMs);
-  } finally {
-    restoreOriginalsAndCleanTemp(ctx.scanRoot, originals, preexistingSetupFiles);
+    outcome = validateDryRunOutput(ctx, dryRun, originals, durationMs);
+  } catch (error) {
+    const cleanupFailure = restoreOriginalsAndCleanTemp(
+      ctx.scanRoot,
+      originals,
+      preexisting.files,
+      preexisting.failure,
+    );
+    if (cleanupFailure) return { ok: false, durationMs, result: cleanupFailureResult(ctx, cleanupFailure) };
+    throw error;
   }
+  const cleanupFailure = restoreOriginalsAndCleanTemp(ctx.scanRoot, originals, preexisting.files, preexisting.failure);
+  if (cleanupFailure) {
+    return { ok: false, durationMs, result: cleanupFailureResult(ctx, cleanupFailure) };
+  }
+  return outcome;
 }
 
 type DryRunCountResult =
@@ -2741,6 +2906,10 @@ function resolveSeamLane(ctx: StageMutationContext): MutationEngineLane {
 }
 
 export async function executeStageG6(ctx: StageMutationContext): Promise<StageMutationOutcome> {
+  const residueFailures = sweepStrykerInPlaceResidue(ctx.scanRoot);
+  if (residueFailures.length > 0) {
+    return { result: cleanupFailureResult(ctx, residueFailures[0]) };
+  }
   if (ctx.incremental && (ctx.stage === "ci" || ctx.stage === "nightly")) {
     return {
       result: {
