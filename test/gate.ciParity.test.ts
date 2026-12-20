@@ -8268,7 +8268,7 @@ describe("ticket 48 — G6 cutover parity (worker TMPDIR, headroom, nightly sing
     expect(existsSync(failTempRoot as string)).toBe(false);
   });
 
-  test("Fix 2: raises slow-refresh headroom to 135m/150m, keeps the broad lane at its 60m corpus cap, and excludes executeFreshCriticalCases from Stryker deadlines", async () => {
+  test("Fix 2: raises slow-refresh headroom to 270m/300m, keeps the broad lane at its 60m corpus cap, and excludes executeFreshCriticalCases from Stryker deadlines", async () => {
     const dir = makeDir("superman-t48-headroom-");
     const srcA = "export function add(a: number, b: number): number {\n  return a + b;\n}\n";
     writeFile(dir, "src/a.ts", srcA);
@@ -8459,27 +8459,38 @@ describe("ticket 48 — G6 cutover parity (worker TMPDIR, headroom, nightly sing
       ...overrides,
     });
 
-    // 1. Slow-refresh 110m (6_600_000 ms > old 75m cap) + 15m critical cases (900_000 ms) PASSES, recording controls=900_000!
+    // 1. Slow-refresh 250m (15_000_000 ms > old 135m/150m caps) + 15m critical cases (900_000 ms) PASSES, recording controls=900_000!
     critStepMs = 900_000;
-    runStepMs = 6_600_000;
-    const slowRefresh110m = await executeStageG6(makeSlowRefreshCtx());
-    expect(slowRefresh110m.result.status, slowRefresh110m.result.reason).toBe("pass");
-    expect(slowRefresh110m.quality?.phases).toMatchObject({ controls: 900_000, candidateRun: 6_600_000 });
-    expect(slowRefresh110m.quality?.wallMs).toBe(6_600_000);
+    runStepMs = 15_000_000;
+    const slowRefresh250mWith15mCriticals = await executeStageG6(makeSlowRefreshCtx());
+    expect(slowRefresh250mWith15mCriticals.result.status, slowRefresh250mWith15mCriticals.result.reason).toBe("pass");
+    expect(slowRefresh250mWith15mCriticals.quality?.phases).toMatchObject({
+      controls: 900_000,
+      candidateRun: 15_000_000,
+    });
+    expect(slowRefresh250mWith15mCriticals.quality?.wallMs).toBe(15_000_000);
 
-    // 2. Slow-refresh 137m (> 135m = 8_100_000) fails aggregate deadline; 151m (> 150m = 9_000_000) fails job cap!
+    // 2. Slow-refresh 272m (> 270m = 16_200_000) fails aggregate deadline; 301m (> 300m = 18_000_000) fails job cap!
     critStepMs = 0;
-    runStepMs = 8_220_000;
-    const slowRefresh137m = await executeStageG6(makeSlowRefreshCtx());
-    expect(slowRefresh137m.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
-    expect(slowRefresh137m.result.reason).toContain("aggregate mutation deadline");
-    expect(slowRefresh137m.result.reason).toContain("8100000 ms");
+    runStepMs = 16_320_000;
+    const slowRefresh272mExceedsAggregateDeadline = await executeStageG6(makeSlowRefreshCtx());
+    expect(slowRefresh272mExceedsAggregateDeadline.result).toMatchObject({
+      gate: "G6",
+      status: "fail",
+      kind: "incomplete-report",
+    });
+    expect(slowRefresh272mExceedsAggregateDeadline.result.reason).toContain("aggregate mutation deadline");
+    expect(slowRefresh272mExceedsAggregateDeadline.result.reason).toContain("16200000 ms");
 
-    runStepMs = 9_060_000;
-    const slowRefresh151m = await executeStageG6(makeSlowRefreshCtx());
-    expect(slowRefresh151m.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
-    expect(slowRefresh151m.result.reason).toContain("exceeded job cap");
-    expect(slowRefresh151m.result.reason).toContain("9000000 ms");
+    runStepMs = 18_060_000;
+    const slowRefresh301mExceedsJobCap = await executeStageG6(makeSlowRefreshCtx());
+    expect(slowRefresh301mExceedsJobCap.result).toMatchObject({
+      gate: "G6",
+      status: "fail",
+      kind: "incomplete-report",
+    });
+    expect(slowRefresh301mExceedsJobCap.result.reason).toContain("exceeded job cap");
+    expect(slowRefresh301mExceedsJobCap.result.reason).toContain("18000000 ms");
 
     // 3. Standard slow lane (60m cap) with 65m spent in executeFreshCriticalCases STILL PASSES with full 60m Stryker headroom!
     critStepMs = 3_900_000; // 65 min > 60 min standard slow cap!
