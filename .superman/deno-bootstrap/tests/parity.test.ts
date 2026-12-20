@@ -21,7 +21,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { deflateRawSync } from "node:zlib";
 import { fixture, fixtureEnvironment, runOwned } from "../../ci/raw-fixture.ts";
 import { DENO_LAUNCH_FLAGS, DENO_PERMISSIONS } from "../exec.ts";
@@ -649,6 +649,7 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { runOwned } from ${JSON.stringify(`file://${join(repository, ".superman/ci/raw-fixture.ts")}`)};
+import { formatSpawnDiagnostic } from ${JSON.stringify(pathToFileURL(join(denoRoot, "tests/run-diagnostic.test.ts")).href)};
 test("measures lib/measured.ts", async () => {
   const deno = process.env.SUPERMAN_DENO_BIN;
   assert.ok(deno);
@@ -660,7 +661,7 @@ test("measures lib/measured.ts", async () => {
     shell: false,
     timeout: 60_000,
   });
-  assert.equal(res.status, 0, res.stderr);
+  assert.equal(res.status, 0, formatSpawnDiagnostic(res));
   ${extraTestBody}
 });
 `,
@@ -721,7 +722,15 @@ test("measures lib/measured.ts", async () => {
       reportDir && existsSync(join(reportDir, "coverage-receipt.json"))
         ? (JSON.parse(readFileSync(join(reportDir, "coverage-receipt.json"), "utf8")) as Record<string, unknown>)
         : undefined;
-    return { status: res.status, output: `${res.stdout}${res.stderr}`, reportDir, receipt };
+    return {
+      status: res.status,
+      signal: res.signal,
+      errorCode: (res.error as NodeJS.ErrnoException | undefined)?.code ?? null,
+      output: `${res.stdout}${res.stderr}`,
+      diagnostic: formatSpawnDiagnostic(res, "coverage collector"),
+      reportDir,
+      receipt,
+    };
   };
   return { root, git, runCollector };
 }
@@ -729,19 +738,19 @@ test("measures lib/measured.ts", async () => {
 test("the Deno coverage collector parses --mode from Deno.args and emits lcovonly + text reports", (t) => {
   const tree = coverageParityTree(t);
   const bad = tree.runCollector(["--mode", "bogus"]);
-  assert.equal(bad.status, 1, bad.output);
-  assert.match(bad.output, /Usage: coverage\.ts \[--mode full\|incremental\|nightly\]/u);
+  assert.equal(bad.status, 1, bad.diagnostic);
+  assert.match(bad.output, /Usage: coverage\.ts \[--mode full\|incremental\|nightly\]/u, bad.diagnostic);
   assert.equal(bad.receipt, undefined);
 
   const inc = tree.runCollector(["--mode", "incremental"]);
-  assert.equal(inc.status, 0, inc.output);
+  assert.equal(inc.status, 0, inc.diagnostic);
   assert.equal(inc.receipt?.requestedMode, "incremental");
   assert.match(String(inc.receipt?.fallbackReason ?? ""), /incremental coverage reuse is not activated/u);
   assert.ok(inc.reportDir, "expected report directory");
   assert.ok(existsSync(join(inc.reportDir, "deno", "coverage-final.json")), "missing coverage-final.json");
   assert.ok(existsSync(join(inc.reportDir, "deno", "coverage-summary.json")), "missing coverage-summary.json");
   assert.ok(existsSync(join(inc.reportDir, "deno", "lcov.info")), "missing lcov.info");
-  assert.match(inc.output, /All files/u, "missing text reporter table output");
+  assert.match(inc.output, /All files/u, `missing text reporter table output\n${inc.diagnostic}`);
 });
 
 test("the Deno coverage collector enforces child-script seed, repo-wide unmodeled files, safeOutput, and V8 script ownership", (t) => {
@@ -756,10 +765,11 @@ test("the Deno coverage collector enforces child-script seed, repo-wide unmodele
   seeded.git("add", "--all");
   seeded.git("commit", "--quiet", "-m", "child script seed");
   const seededRun = seeded.runCollector();
-  assert.equal(seededRun.status, 1, seededRun.output);
+  assert.equal(seededRun.status, 1, seededRun.diagnostic);
   assert.match(
     seededRun.output,
     /Coverage scope does not model runtime-reachable excluded module: test\/hidden\.test\.ts/u,
+    seededRun.diagnostic,
   );
 
   // 2. Repo-wide unmodeled source file outside deno.root
@@ -769,8 +779,12 @@ test("the Deno coverage collector enforces child-script seed, repo-wide unmodele
   unmodeledSrc.git("add", "--all");
   unmodeledSrc.git("commit", "--quiet", "-m", "unmodeled source");
   const unmodeledSrcRun = unmodeledSrc.runCollector();
-  assert.equal(unmodeledSrcRun.status, 1, unmodeledSrcRun.output);
-  assert.match(unmodeledSrcRun.output, /Coverage scope does not model source file: tools\/extra\.ts/u);
+  assert.equal(unmodeledSrcRun.status, 1, unmodeledSrcRun.diagnostic);
+  assert.match(
+    unmodeledSrcRun.output,
+    /Coverage scope does not model source file: tools\/extra\.ts/u,
+    unmodeledSrcRun.diagnostic,
+  );
 
   // 3. Repo-wide unmodeled runtime script (shebang / extensionless / executable)
   const unmodeledBin = coverageParityTree(t);
@@ -779,8 +793,12 @@ test("the Deno coverage collector enforces child-script seed, repo-wide unmodele
   unmodeledBin.git("add", "--all");
   unmodeledBin.git("commit", "--quiet", "-m", "unmodeled runtime");
   const unmodeledBinRun = unmodeledBin.runCollector();
-  assert.equal(unmodeledBinRun.status, 1, unmodeledBinRun.output);
-  assert.match(unmodeledBinRun.output, /Coverage scope does not model repository runtime code: bin\/run/u);
+  assert.equal(unmodeledBinRun.status, 1, unmodeledBinRun.diagnostic);
+  assert.match(
+    unmodeledBinRun.output,
+    /Coverage scope does not model repository runtime code: bin\/run/u,
+    unmodeledBinRun.diagnostic,
+  );
 
   // 4. Forged V8 script inside DENO_COVERAGE_DIR pointing to an unmodeled owned file fails closed
   const forgedV8 = coverageParityTree(
@@ -797,8 +815,12 @@ test("the Deno coverage collector enforces child-script seed, repo-wide unmodele
   }`,
   );
   const forgedRun = forgedV8.runCollector();
-  assert.equal(forgedRun.status, 1, forgedRun.output);
-  assert.match(forgedRun.output, /Coverage scope does not model repository runtime code: tools\/sneaky\.ts/u);
+  assert.equal(forgedRun.status, 1, forgedRun.diagnostic);
+  assert.match(
+    forgedRun.output,
+    /Coverage scope does not model repository runtime code: tools\/sneaky\.ts/u,
+    forgedRun.diagnostic,
+  );
   assert.equal(forgedRun.receipt, undefined);
 
   // 5. Malformed V8 script inside DENO_COVERAGE_DIR fails closed
@@ -812,8 +834,8 @@ test("the Deno coverage collector enforces child-script seed, repo-wide unmodele
   }`,
   );
   const malformedRun = malformedV8.runCollector();
-  assert.equal(malformedRun.status, 1, malformedRun.output);
-  assert.match(malformedRun.output, /Coverage has invalid native V8/u);
+  assert.equal(malformedRun.status, 1, malformedRun.diagnostic);
+  assert.match(malformedRun.output, /Coverage has invalid native V8/u, malformedRun.diagnostic);
   assert.equal(malformedRun.receipt, undefined);
 
   // 6. safeOutput refuses a symlinked deno output directory
@@ -829,7 +851,7 @@ test("the Deno coverage collector enforces child-script seed, repo-wide unmodele
   }`,
   );
   const symlinkRun = symlinked.runCollector();
-  assert.equal(symlinkRun.status, 1, symlinkRun.output);
-  assert.match(symlinkRun.output, /Coverage output cannot be an alias/u);
+  assert.equal(symlinkRun.status, 1, symlinkRun.diagnostic);
+  assert.match(symlinkRun.output, /Coverage output cannot be an alias/u, symlinkRun.diagnostic);
   assert.equal(symlinkRun.receipt, undefined);
 });
