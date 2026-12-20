@@ -1,53 +1,27 @@
 /// <reference path="../rules.d.ts" />
 
-// One exec-seam definition: the runtime's exec module, one per runtime. The
-// product's seam is `src/exec.ts` (ADR 0016); the operational Deno root's seam
-// is `.superman/deno-bootstrap/exec.ts`.
 const EXEC_SEAMS = ["src/exec.ts", ".superman/deno-bootstrap/exec.ts"];
-// Product source files under `src/` (all JS/TS extensions in scope, distinct
-// from Deno config JSON files that may also live under `src/`).
 const PRODUCT_SOURCE = /^(?:src\/).*\.[cm]?[jt]sx?$/u;
 const CHILD_PROCESS =
   /(from\s+["'](node:)?child_process["'])|(require\(\s*["'](node:)?child_process["']\s*\))|(import\(\s*["'](node:)?child_process["']\s*\))/u;
 const SHELL_TRUE = /\bshell\s*:\s*true\b/u;
 
-// The Deno runtime graph plus the product `src/` tree (decision 60): the
-// product `src/` tree, the operational Deno root, and the Deno candidate
-// surface, plus the Deno configuration and import-map inputs. Archgate
-// 0.63.0's rule-file security scan blocks imports between rule files, so this
-// vocabulary is repeated verbatim across SUP-001, SUP-002, SUP-003 and SUP-006.
 const SOURCE = /\.[cm]?[jt]sx?$/u;
 const DENO_SOURCE = /^(?:src\/|\.superman\/deno-bootstrap\/|\.scratch\/superman-v0\/)/u;
 const DENO_CONFIG = /(?:^|\/)(?:deno\.jsonc?|import_map\.json)$/u;
 const DENO_ROOT = /^\.superman\/deno-bootstrap\//u;
-// Decision 56 & 60: `src/templates/runtime.ts` renders the generated hook body
-// as string literals naming `Deno.Command`. That file alone blanks string
-// literals and template quasis (via an AST-validated lexical scanner enforcing
-// exact AST/source regex multiset equality and AST matching of every
-// blanked literal containing a Deno spawn spelling) and inspects the
-// TypeScript AST for Deno spawns and bare runtime references to global,
-// reflection, and eval lookup paths (`Deno`, `globalThis`, `self`, `window`,
-// `Reflect`, `eval`, `Function`), while executable code, `${...}` expressions,
-// comments, `SHELL_EXECUTABLE`, and every other `src/` file stay enforced
-// strictly.
 const GENERATED_HOOK_TEMPLATE = "src/templates/runtime.ts";
 const SPAWN_APIS = ["Command", "run", "spawn"] as const;
 const SPAWN_API_SET = new Set<string>(SPAWN_APIS);
 const SPAWN_API_PATTERN = SPAWN_APIS.join("|");
 const FORBIDDEN_RUNTIME_GLOBALS = new Set(["Deno", "globalThis", "self", "window", "Reflect", "eval", "Function"]);
-// ADR 0016: `Deno.Command` is the sole Deno spawn API and it belongs to the
-// runtime's exec seam. No shell, no `node:child_process` bypass and no blanket
-// permission grant.
 const DENO_SPAWN = new RegExp(
   `\\bDeno\\s*(?:!\\s*)*(?:(?:\\?\\.|\\.)\\s*(${SPAWN_API_PATTERN})\\b|(?:\\?\\.\\s*)?\\[\\s*(["'\`])(${SPAWN_API_PATTERN})\\2\\s*\\])`,
   "u",
 );
-// A shell interpreter as the spawned executable, which covers the `sh -c`,
-// `bash -c` and `cmd /c` command-string forms.
 const SHELL_EXECUTABLE =
   /\bDeno\.(?:Command|run|spawn)\([^)]*["'](?:[^"']*\/)?(?:sh|bash|zsh|dash|ksh|cmd)(?:\.exe)?["']/u;
 const BLANKET_PERMISSION = /(?:--allow-all\b|(?<![\w-])-A(?![\w-]))/u;
-// A literal that holds only the flag names it; it does not grant it.
 const FLAG_DECLARATION = /\[\s*["'](?:--allow-all|-A)["']\s*\]|[:=]\s*["'](?:--allow-all|-A)["']\s*[,;}]/u;
 const LINE_TERMINATOR = /[\r\n\u2028\u2029]/u;
 const ID_START = /[\p{ID_Start}$_]/u;
@@ -118,8 +92,9 @@ const TYPE_CONTINUATION_KEYWORDS = new Set([
 ]);
 const NON_BINDING_FOR_KEYWORDS = new Set(["var", "let", "const", "await", "async", "in"]);
 
-// Tuple fields: [token, expectRegex, isArrow, resetsAngle].
-const MULTI_CHAR_TOKENS = [
+type MultiCharTokenRule = readonly [token: string, expectRegex: boolean, isArrow: boolean, resetsAngle: boolean];
+
+const MULTI_CHAR_TOKENS: readonly MultiCharTokenRule[] = [
   ["...", true, false, false],
   ["=>", true, true, false],
   ["&&", true, false, true],
@@ -132,7 +107,7 @@ const MULTI_CHAR_TOKENS = [
   [">=", true, false, false],
   ["++", false, false, false],
   ["--", false, false, false],
-] as const;
+];
 const MAX_STRING_CANDIDATES = 32;
 
 const SIMPLE_ESCAPES: Record<string, string> = {
@@ -1042,15 +1017,14 @@ function collectPatternSpawnApis(
 }
 
 function collectAstRegexes(ctx: RuleContext, tree: EsTreeProgram): string[] {
-  return ctx
-    .findAstNodes(tree, "Literal")
-    .flatMap((node) => {
-      const regex = node.regex as { pattern?: unknown; flags?: unknown } | undefined;
-      return typeof regex?.pattern === "string" && typeof regex.flags === "string"
-        ? [`/${regex.pattern}/${regex.flags}`]
-        : [];
-    })
-    .sort((a, b) => b.length - a.length);
+  const regexes: string[] = [];
+  for (const literal of ctx.findAstNodes(tree, "Literal")) {
+    const info = literal.regex as { pattern?: unknown; flags?: unknown } | undefined;
+    if (typeof info?.pattern === "string" && typeof info.flags === "string") {
+      regexes.push(`/${info.pattern}/${info.flags}`);
+    }
+  }
+  return regexes.sort((left, right) => right.length - left.length);
 }
 
 function collectAstLiterals(ctx: RuleContext, tree: EsTreeProgram): Map<string, number> {
@@ -1112,7 +1086,6 @@ function reportNestedObjectPatternSpawns(
   tree: EsTreeProgram,
   reportOnce: (line: number, api: string) => void,
 ): void {
-  // Catch nested destructuring such as `{ Deno: { Command } } = globalThis`.
   forEachObjectPatternProperty(ctx, tree, (prop, line) => {
     if (!staticPropertyNames(prop).includes("Deno")) return;
     for (const hit of collectPatternSpawnApis(prop.value as EsTreeNode | undefined, line)) {
@@ -1238,8 +1211,6 @@ async function checkGeneratedHookTemplate(ctx: RuleContext, file: string): Promi
     reportRuntimeReference(ctx, file, line, name);
   };
 
-  // Scan code and comments (including inside `${...}` and after regexes) with
-  // AST-matched string literals and template quasis blanked.
   const lines = blankStringLiterals(text, collectAstRegexes(ctx, tree), collectAstLiterals(ctx, tree)).split(
     /\r\n?|[\n\u2028\u2029]/u,
   );
@@ -1286,11 +1257,7 @@ async function checkDenoSourceFile(ctx: RuleContext, file: string): Promise<void
 }
 
 async function checkBlanketPermissions(ctx: RuleContext, file: string, source: boolean): Promise<void> {
-  // The permission and launch profile is an effective runtime input: a
-  // blanket grant would widen every reviewed boundary at once.
   if (!DENO_ROOT.test(file) && !PRODUCT_SOURCE.test(file) && !DENO_CONFIG.test(file)) return;
-  // The Deno configuration inputs are JSON by definition; in the
-  // operational root and product tree only source and JSON files carry a permission.
   if (!DENO_CONFIG.test(file) && !source && !/\.jsonc?$/u.test(file)) return;
   for (const m of await ctx.grep(file, BLANKET_PERMISSION)) {
     if (FLAG_DECLARATION.test(m.content)) continue;

@@ -11,14 +11,6 @@
     }
   ],
   "counts": {
-    ".archgate/adrs/SUP-001-zero-runtime-deps.rules.ts": 19,
-    ".archgate/adrs/SUP-002-exec-boundary.rules.ts": 34,
-    ".archgate/adrs/SUP-003-no-sh-py.rules.ts": 9,
-    ".archgate/adrs/SUP-005-no-inline-suppression.rules.ts": 12,
-    ".archgate/adrs/SUP-006-tsrs-typecheck.rules.ts": 14,
-    ".archgate/adrs/SUP-008-tests-through-superman.rules.ts": 8,
-    ".archgate/adrs/SUP-009-no-sensitive-knowledge.rules.ts": 3,
-    ".archgate/adrs/SUP-010-per-runner-pnpm-install.rules.ts": 14,
     ".github/workflows/ci.yml": 63,
     ".scratch/superman-v0/critical-campaign.host.test.ts": 45,
     ".scratch/superman-v0/deno-checker.manifest.ts": 2,

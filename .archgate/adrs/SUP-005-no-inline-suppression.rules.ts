@@ -1,6 +1,5 @@
 /// <reference path="../rules.d.ts" />
 
-// Exact v0.61.0 suppression grammar: independent of source-language literals.
 const ARCHGATE = /^[ \t]*(?:\/\/|#)\s*archgate-ignore(-file)?\s+([\w-]+)\/([\w-]+)(?:\s+(.+))?$/u;
 const ARCHGATE_HTML = /^[ \t]*<!--\s*archgate-ignore(-file)?\s+([\w-]+)\/([\w-]+)(?:\s+(.+?))?\s*-->[ \t]*$/u;
 const CATEGORY = "(?:lint|assist|syntax|parse|format)(?:/[A-Za-z0-9_-]+)*(?:\\([^()\\r\\n]*\\))?";
@@ -9,11 +8,9 @@ const BIOME = new RegExp(
   "iu",
 );
 const TRIVY = /(?:^|\s)trivy:ignore:[^\s:]+/u;
-// Include Rust's NEL whitespace before/after a block/JSDoc star prefix.
 const DENO = /^[\s\u0085]*(?:\*+[\s\u0085]*)?deno-coverage-ignore\b/u;
 
-function forbidden(ctx: RuleContext, file: string, line: number | number[]) {
-  // Omit `file`: Archgate applies file suppressions after this rule.
+function reportUnsuppressibleViolation(ctx: RuleContext, file: string, line: number | number[]) {
   const location = Array.isArray(line) ? `one of ${line.map((n) => `${file}:${n}`).join(", ")}` : `${file}:${line}`;
   ctx.report.violation({
     message: `Inline suppression is forbidden at ${location}`,
@@ -48,14 +45,13 @@ function checkYaml(ctx: RuleContext, file: string, text: string) {
         if (!anchor) throw new Error("Cannot inspect YAML anchor; inspection is incomplete");
         code += " ".repeat(anchor[0].length);
         i += anchor[0].length - 1;
-        // An anchor is a node property, not the beginning of its scalar value.
       } else if ((c === '"' || c === "'") && scalarStart) {
         quote = c;
         scalarStart = false;
         code += " ";
       } else if (c === "#" && (i === 0 || /\s/u.test(line[i - 1]))) {
         const comment = line.slice(i + 1);
-        if (TRIVY.test(comment)) forbidden(ctx, file, n + 1);
+        if (TRIVY.test(comment)) reportUnsuppressibleViolation(ctx, file, n + 1);
         break;
       } else {
         code += c;
@@ -83,8 +79,8 @@ function checkArchgate(ctx: RuleContext, file: string, text: string) {
     }
     if (fenced) continue;
     const directive = ARCHGATE.exec(lines[i]) ?? (markdown ? ARCHGATE_HTML.exec(lines[i]) : null);
-    // The engine requires a non-whitespace reason before a directive can act.
-    if (directive?.[4]?.trim()) forbidden(ctx, file, i + 1);
+    const reason = directive?.[4]?.trim();
+    if (reason) reportUnsuppressibleViolation(ctx, file, i + 1);
   }
 }
 
@@ -93,8 +89,6 @@ interface SourceComment extends CommentToken {
   possibleLines?: number[];
 }
 
-// The sandbox disallows tokenizer imports. Validate JS/TS through ctx.ast, then
-// preserve original literal/template/regex boundaries here; no text-only grep.
 function sourceComments(
   text: string,
   javascript = false,
@@ -129,7 +123,7 @@ function sourceComments(
     while (i < text.length && /\s/u.test(text[i])) advance();
   };
   const jsxElement = (): void => {
-    advance(); // <
+    advance();
     const name = text[i] === ">" ? "" : jsxName();
     if (/^(?:const|in|out)$/u.test(name))
       throw new Error("Ambiguous JSX/type-parameter syntax; inspection is incomplete");
@@ -184,7 +178,7 @@ function sourceComments(
       else if (text[i] === "{") {
         advance();
         scan(true);
-      } else advance(); // JSX text is not JS string/comment syntax.
+      } else advance();
     }
     throw new Error("Unclosed or ambiguous JSX element; inspection is incomplete");
   };
@@ -272,8 +266,6 @@ function sourceComments(
     if (places.length < count)
       throw new Error("Cannot reconcile AST regex literals with source; inspection is incomplete");
     if (places.length === count) continue;
-    // Extra identical spellings are division expressions, not AST regexes.
-    // Inspect them as code instead of guessing from preceding JS/TS tokens.
     const first = places[0];
     for (const comment of sourceComments(raw, true)) {
       comments.push({
@@ -296,7 +288,11 @@ function checkComments(ctx: RuleContext, file: string, comments: SourceComment[]
       .split(/\r\n?|[\n\u2028\u2029]/u)
       .findIndex((line) => patterns.some((pattern) => pattern.test(line.trimStart().replace(/^\*+/u, "").trimStart())));
     if (offset >= 0)
-      forbidden(ctx, file, comment.possibleLines?.map((line) => line + offset) ?? comment.loc.start.line + offset);
+      reportUnsuppressibleViolation(
+        ctx,
+        file,
+        comment.possibleLines?.map((line) => line + offset) ?? comment.loc.start.line + offset,
+      );
   }
 }
 
@@ -326,13 +322,12 @@ export default {
             const lines = text.split(/\r?\n/u);
             for (let i = 0; i < lines.length; i++) {
               const comment = /^\s*#(.*)$/u.exec(lines[i]);
-              if (comment && TRIVY.test(comment[1])) forbidden(ctx, file, i + 1);
+              if (comment && TRIVY.test(comment[1])) reportUnsuppressibleViolation(ctx, file, i + 1);
             }
             continue;
           }
           if (!/\.[cm]?[jt]sx?$/u.test(file)) continue;
           const language = /\.[cm]?tsx?$/u.test(file) ? "typescript" : "javascript";
-          // Validate with the engine parser; its comment collector skips `${…}`.
           const tree = await ctx.ast(file, language);
           const regexes = ctx
             .findAstNodes(tree, "Literal")

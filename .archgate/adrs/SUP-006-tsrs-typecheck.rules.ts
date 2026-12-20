@@ -6,23 +6,14 @@ const FAST_FLAG = /--fast\b(?![\s"',=]*false)/u;
 const FAST_ENV = /\bTSRS_FAST\b/u;
 const GATE_FILES = /^(superman\.config\.json|\.github\/workflows\/[^/]+\.ya?ml)$/u;
 
-// The Deno runtime graph plus the product `src/` tree (decision 60): the
-// product `src/` tree, the operational Deno root, and the Deno candidate
-// surface, plus the Deno configuration, import-map and lock inputs. Archgate
-// 0.61.0's rule-file security scan blocks imports between rule files, so this
-// vocabulary is repeated verbatim across SUP-001, SUP-002, SUP-003 and SUP-006.
 const SOURCE = /\.[cm]?[jt]sx?$/u;
 const DENO_SOURCE = /^(?:src\/|\.superman\/deno-bootstrap\/|\.scratch\/superman-v0\/)/u;
 const DENO_CONFIG = /(?:^|\/)(?:deno\.jsonc?|import_map\.json)$/u;
 const DENO_LOCK = /(?:^|\/)deno\.lock$/u;
 
-// ADR 0008 and ADR 0016: the Deno path keeps the same checker policy — an exact
-// tsrs pin, default mode — and its type inputs stay local to the graph.
 const TSRS_PIN = /\btsrs@([^\s"'`,)\]}]+)/u;
 const TSRS_PINS = new RegExp(TSRS_PIN.source, "gu");
 const REMOTE_TYPE = /"(?:types|typeRoots|lib)"\s*:\s*(?:\[\s*)?["'](?:npm|jsr|https?):/u;
-// The Deno lock records the resolved dependency graph. The only third-party
-// package the Deno graph may resolve is the exact-pinned tsrs dev tool.
 const LOCK_PACKAGE = /"(?:npm|jsr|https?):[^"]*"/gu;
 const PINNED_TOOL = /^npm:tsrs@/u;
 
@@ -84,9 +75,6 @@ export default {
           const config = DENO_CONFIG.test(file);
           const lock = DENO_LOCK.test(file);
           if (!source && !config && !lock) continue;
-          // ADR 0008 forbids the fast preset in the gate configuration and
-          // allows it in a local editor or watch loop, so the ban stops at the
-          // Deno configuration inputs.
           if (config) {
             for (const re of [FAST_FLAG, FAST_ENV]) {
               for (const m of await ctx.grep(file, re)) {
@@ -111,8 +99,6 @@ export default {
               });
             }
           }
-          // The lock is the resolved graph: a third-party package in it is a
-          // runtime dependency the import map does not show.
           if (lock) {
             const text = await ctx.readFile(file);
             const packages = new Map<string, number>();
