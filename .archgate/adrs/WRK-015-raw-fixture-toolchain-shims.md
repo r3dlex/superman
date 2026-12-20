@@ -28,7 +28,7 @@ The shared process-fixture harness in `.superman/ci/raw-fixture.ts` and its test
 
 ## `tsrs` checks `.superman/ci/` tests with Node types only and cannot traverse Deno operational modules
 
-- **Tool and version:** `tsrs` 7.1.0-rc.4 (`package.json`) with `tsconfig.json` `"types": ["node"]` and `@types/node` 26.6.12, checking beside `.superman/deno-bootstrap/replay.ts` written for Deno 2.9.9.
+- **Tool and version:** `tsrs` 7.1.0 (`package.json`) with `tsconfig.json` `"types": ["node"]` and `@types/node` 26.6.12, checking beside `.superman/deno-bootstrap/replay.ts` written for Deno 2.9.9.
 - **Behavior:** A static import of `../deno-bootstrap/replay.ts` pulls that module's ambient `Deno` references (via `.superman/deno-bootstrap/exec.ts`) into the `tsrs --noEmit` program, which declares no `Deno` global (the same `tsrs` Node-only boundary recorded in `WRK-008` for `src/main.ts`).
 - **What the code does:** `.superman/ci/raw-fixture.test.ts` ("the fixture's replay child leaves headroom above G9's replay timeout") builds a runtime URL with `pathToFileURL(resolve(import.meta.dirname, "../deno-bootstrap/replay.ts"))` and imports `replayUrl.href` dynamically so `tsrs` does not follow the module edge statically.
 - **What would let it go:** Retiring `.superman/deno-bootstrap/replay.ts` so the test reads the replay timeout from a Node-typed `src/` module, or a primary typecheck whose program includes Deno declarations.

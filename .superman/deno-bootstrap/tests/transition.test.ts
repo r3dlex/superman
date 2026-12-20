@@ -1500,8 +1500,8 @@ function assertCiNodeVersionPin(ci: ReturnType<typeof readCi>): void {
     assert.equal(nodeSteps.length, 1, `expected 1 actions/setup-node step in ${job.id}`);
     assert.equal(
       nodeSteps[0].with["node-version"],
-      "'26.14.0'",
-      `actions/setup-node node-version in ${job.id} must pin exact 26.14.0 for runner fleet parity`,
+      "'26.15.0'",
+      `actions/setup-node node-version in ${job.id} must pin exact 26.15.0 for runner fleet parity`,
     );
   }
 }

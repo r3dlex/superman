@@ -91,7 +91,7 @@ function preCommitModel(root: string, write: (file: string, content: string) => 
   write(
     "knip.json",
     `{
-  "$schema": "https://unpkg.com/knip@6.56.0/schema.json",
+  "$schema": "https://unpkg.com/knip@6.56.2/schema.json",
   "entry": ["src/cli.ts", "test/value.test.ts"],
   "project": ["src/**/*.ts", "test/**/*.ts"],
   "ignore": ["ignored/**/*.ts", "vitest.config.ts"],
@@ -110,11 +110,11 @@ function preCommitModel(root: string, write: (file: string, content: string) => 
         scripts: { lint: "biome ci", knip: "knip" },
         devDependencies: {
           "@biomejs/biome": "2.6.11",
-          knip: "6.56.0",
+          knip: "6.56.2",
           vitest: "5.1.2",
           archgate: "0.63.0",
-          tsrs: "7.1.0-rc.4",
-          typescript: "7.1.1-rc",
+          tsrs: "7.1.0",
+          typescript: "7.1.2",
         },
       },
       null,

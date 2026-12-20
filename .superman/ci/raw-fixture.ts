@@ -119,14 +119,14 @@ export const REPLAY_CHILD_TIMEOUT = 120_000;
 
 const pins = {
   archgate: "0.63.0",
-  tsrs: "7.1.0-rc.4",
-  typescript: "7.1.1-rc",
+  tsrs: "7.1.0",
+  typescript: "7.1.2",
   biome: "2.6.11",
   trivy: "0.77.0",
   pnpm: "12.29.0",
   node: "26",
   vitest: "5.1.2",
-  knip: "6.56.0",
+  knip: "6.56.2",
   jscpd: "5.4.3",
   stryker: "10.1.1",
 };
