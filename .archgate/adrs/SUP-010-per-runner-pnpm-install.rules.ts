@@ -1,20 +1,8 @@
 /// <reference path="../rules.d.ts" />
 
-// pnpm/action-setup defaults to ~/setup-pnpm and ~/.npm (shared-home ENOENT /
-// root-owned EACCES exit 243), and shared `_work` roots collide inside
-// `runner.temp` (ENOTEMPTY exit 243). Every `pnpm/action-setup` step sets both
-// `with.dest` and `env.npm_config_cache` to run-unique subdirs under
-// `${{ runner.temp }}` ending in `-${{ github.run_id }}-${{ github.run_attempt }}`,
-// and every checksum-locked tool-provisioning step isolates installs into a
-// job-, run- and attempt-unique subdir under `RUNNER_TEMP` with fail-closed env
-// guards (ADR 0019).
-// The forge reads an action's owner and name in any case.
 const PNPM_SETUP = /^pnpm\/action-setup(?:@|$)/iu;
 const DEST_KEY = /^dest$/iu;
 const NPM_CACHE_KEY = /^npm_config_cache$/iu;
-// A non-empty static subdirectory path under `${{ runner.temp }}` ending in
-// `-${{ github.run_id }}-${{ github.run_attempt }}`. Only horizontal whitespace
-// (`[ \t]*`) is permitted inside `${{ ... }}` so multiline expressions fail.
 const RUN_UNIQUE_TEMP_SUBDIR =
   /^\$\{\{[ \t]*runner\.temp[ \t]*\}\}\/([A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*)-\$\{\{[ \t]*github\.run_id[ \t]*\}\}-\$\{\{[ \t]*github\.run_attempt[ \t]*\}\}$/u;
 
@@ -73,7 +61,6 @@ const NPM_CACHE_SPEC: PathSpec = {
     "has no `env.npm_config_cache`, so npm uses ~/.npm, which runners of the host user share and can fail with EACCES",
 };
 
-/** The value as a YAML mapping, or nothing when it is a scalar or a sequence. */
 function asMapping(value: YamlValue | undefined): Record<string, YamlValue> | undefined {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? value : undefined;
 }
@@ -94,11 +81,6 @@ function hasJobSuffix(segment: string, job: string): boolean {
   return base.length > 0 && base !== "." && base !== "..";
 }
 
-/**
- * Extract the non-empty, traversal-free relative prefix of a path under
- * `${{ runner.temp }}` ending in `-${{ github.run_id }}-${{ github.run_attempt }}`,
- * or null when invalid.
- */
 function runUniqueTempPrefix(value: YamlValue | undefined): string | null {
   if (typeof value !== "string") return null;
   const match = RUN_UNIQUE_TEMP_SUBDIR.exec(value);

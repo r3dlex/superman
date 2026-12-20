@@ -2,23 +2,13 @@
 
 const RUNTIME_FIELDS = ["dependencies", "optionalDependencies", "peerDependencies"] as const;
 
-// ADR 0016: the Deno runtime uses stable Web/Deno APIs and verified `node:`
-// compatibility built-ins only. npm/JSR/HTTP specifiers and import-map aliases
-// to third-party libraries are runtime dependencies.
 const THIRD_PARTY = /^(?:npm|jsr|https?):/u;
 const THIRD_PARTY_SPECIFIER = /(?:\bfrom|\bimport|\bdeclare\s+module|\brequire)\s*\(?\s*["'](?:npm:|jsr:|https?:\/\/)/u;
 
-// The Deno runtime graph plus the product `src/` tree (decision 60): the
-// product `src/` tree, the operational Deno root, and the Deno candidate
-// surface, plus the Deno configuration and import-map inputs. Archgate
-// 0.61.0's rule-file security scan blocks imports between rule files, so this
-// vocabulary is repeated verbatim across SUP-001, SUP-002, SUP-003 and SUP-006.
 const SOURCE = /\.[cm]?[jt]sx?$/u;
 const DENO_SOURCE = /^(?:src\/|\.superman\/deno-bootstrap\/|\.scratch\/superman-v0\/)/u;
 const DENO_CONFIG = /(?:^|\/)(?:deno\.jsonc?|import_map\.json)$/u;
 
-// Deno's `deno.jsonc` is JSON with comments and optional trailing commas; a
-// comment marker inside a string is not a comment.
 function parseJsonc(text: string): unknown {
   let cleaned = "";
   let quoted = false;
@@ -52,10 +42,10 @@ function asObject(value: unknown): Record<string, unknown> | undefined {
   return value as Record<string, unknown>;
 }
 
-// The import map is the indirect route to a third-party runtime library: a bare
-// specifier in the runtime resolves through `imports` or `scopes`.
-function importMapAliases(config: Record<string, unknown>): [string, string][] {
-  const aliases: [string, string][] = [];
+type ImportMapAlias = [alias: string, target: string];
+
+function importMapAliases(config: Record<string, unknown>): ImportMapAlias[] {
+  const aliases: ImportMapAlias[] = [];
   const collect = (entries: Record<string, unknown> | undefined) => {
     if (!entries) return;
     for (const [name, target] of Object.entries(entries)) {
@@ -68,8 +58,6 @@ function importMapAliases(config: Record<string, unknown>): [string, string][] {
   return aliases;
 }
 
-// A local alias target is resolved against the directory of the configuration
-// file that declares it.
 function resolveLocal(configFile: string, target: string): string | undefined {
   if (!target.startsWith("./") && !target.startsWith("../")) return undefined;
   const parts = configFile.split("/").slice(0, -1);
@@ -85,10 +73,8 @@ function resolveLocal(configFile: string, target: string): string | undefined {
   return parts.join("/");
 }
 
-// A local import specifier, which is how the chain continues.
 const LOCAL_IMPORT = /(?:\bfrom|\bimport|\brequire)\s*\(?\s*["'](\.\.?\/[^"']+)["']/gu;
 
-// The third-party specifiers a file reaches through its local import graph.
 async function thirdPartyReachable(
   ctx: RuleContext,
   file: string,
@@ -167,9 +153,6 @@ export default {
               });
               continue;
             }
-            // The indirect route: the aliased file and the local import graph
-            // it reaches are inspected, so a chain that ends in a third-party
-            // import is reported however many hops it takes.
             const resolved = resolveLocal(file, target);
             if (!resolved) continue;
             for (const reached of await thirdPartyReachable(ctx, resolved, new Set(), 0)) {
