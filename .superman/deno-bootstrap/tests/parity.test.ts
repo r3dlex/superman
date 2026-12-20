@@ -19,38 +19,34 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, dirname, join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { deflateRawSync } from "node:zlib";
 import { fixture, fixtureEnvironment, runOwned } from "../../ci/raw-fixture.ts";
 import { DENO_LAUNCH_FLAGS, DENO_PERMISSIONS } from "../exec.ts";
+import {
+  childEnvWithTools,
+  explicitDeno,
+  formatSpawnDiagnostic,
+  runGit,
+  writeQualityFixtureConfig,
+} from "./run-diagnostic.test.ts";
 
 const repository = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 const denoRoot = join(repository, ".superman/deno-bootstrap");
 const siblingEntry = join(denoRoot, "raw-gates.ts");
 const isolated = fixtureEnvironment();
 
-function explicitDeno(): string {
-  const binary = process.env.SUPERMAN_DENO_BIN;
-  if (!binary) throw new Error("explicit Deno path is required");
-  if (binary === process.execPath) throw new Error("Node is not a Deno launch fallback");
-  return binary;
-}
-
 function denoProfile(): string[] {
   return [...DENO_LAUNCH_FLAGS, ...DENO_PERMISSIONS];
 }
 
 function fixtureEnv(root: string, branch: string, extra: Record<string, string | undefined> = {}) {
-  return {
-    ...isolated,
-    PATH: `${join(root, ".tools")}${delimiter}${isolated.PATH}`,
-    HEAD_REF: branch,
-    NODE_TEST_CONTEXT: undefined,
+  return childEnvWithTools(root, branch, isolated, {
     ...(process.env.DENO_COVERAGE_DIR ? { DENO_COVERAGE_DIR: process.env.DENO_COVERAGE_DIR } : {}),
     ...extra,
-  };
+  });
 }
 
 function runDenoGate(
@@ -73,10 +69,12 @@ function runDenoGate(
       timeout: 600_000,
     },
   );
-  assert.ifError(result.error);
   return {
     status: result.status,
+    signal: result.signal,
+    errorCode: (result.error as NodeJS.ErrnoException | undefined)?.code ?? null,
     output: `${result.stdout}${result.stderr}`,
+    diagnostic: formatSpawnDiagnostic(result, `deno gate ${gate}`),
     receipt: existsSync(receiptPath) ? JSON.parse(readFileSync(receiptPath, "utf8")) : undefined,
   };
 }
@@ -164,7 +162,7 @@ test("the Deno replay confirms a newly added src/ module via TS2307 (decisions 1
   );
   repo.commit();
   const deno = runDenoGate(repo, "G9", "ticket/demo-01");
-  assert.equal(deno.status, 0, deno.output);
+  assert.equal(deno.status, 0, deno.diagnostic);
   const replay = deno.receipt?.behaviorReplay as {
     baseOutcome?: { status?: string; category?: string; testsCompleted?: number };
     candidateOutcome?: { status?: string; testsCompleted?: number };
@@ -319,7 +317,7 @@ test("the Deno G2 reads its Deno pin from tool-assets.json and checks both deno-
   );
   repo.commit();
   const observed = runDenoGate(repo, "G2", "ticket/demo-01");
-  assert.equal(observed.status, 0, observed.output);
+  assert.equal(observed.status, 0, observed.diagnostic);
   const g2 = observed.receipt?.results?.[0] as {
     status?: string;
     denoCheck?: { product?: { status?: string; modules?: string[] }; scope?: string };
@@ -334,7 +332,7 @@ test("the Deno G2 reads its Deno pin from tool-assets.json and checks both deno-
   broken.write("test/value.test.ts", GREEN_VALUE_TEST);
   broken.commit();
   const brokenRun = runDenoGate(broken, "G2", "ticket/demo-01");
-  assert.equal(brokenRun.status, 1, brokenRun.output);
+  assert.equal(brokenRun.status, 1, brokenRun.diagnostic);
   const brokenG2 = brokenRun.receipt?.results?.[0] as { status?: string; kind?: string; reason?: string };
   assert.equal(brokenG2?.status, "fail");
   assert.equal(brokenG2?.kind, "failed-command");
@@ -347,7 +345,7 @@ test("the Deno G2 reads its Deno pin from tool-assets.json and checks both deno-
   emptySrc.write("test/support.ts", "export {};\n");
   emptySrc.commit();
   const emptyRun = runDenoGate(emptySrc, "G2", "ticket/demo-01");
-  assert.equal(emptyRun.status, 0, emptyRun.output);
+  assert.equal(emptyRun.status, 0, emptyRun.diagnostic);
   const emptyG2 = emptyRun.receipt?.results?.[0] as {
     status?: string;
     denoCheck?: { product?: { status?: string; reason?: string } };
@@ -380,9 +378,31 @@ test("the Deno G2 reads its Deno pin from tool-assets.json and checks both deno-
   assert.equal(noTemplate.status, 0, `${noTemplate.stdout}${noTemplate.stderr}`);
 });
 
+function standInTrivy(repo: { root: string }): string {
+  const trivyVersion = (
+    JSON.parse(readFileSync(join(repo.root, ".superman/ci/bootstrap.json"), "utf8")) as { tools: { trivy: string } }
+  ).tools.trivy;
+  const binary = join(repo.root, ".git/trivy-stand-in");
+  writeFileSync(
+    binary,
+    `#!${process.execPath}
+const args = process.argv.slice(2);
+if (args.includes("--version")) {
+  console.log(${JSON.stringify(`Version: ${trivyVersion}`)});
+  process.exit(0);
+}
+console.log(JSON.stringify({ CreatedAt: new Date().toISOString(), Results: [] }));
+process.exit(0);
+`,
+    { mode: 0o755 },
+  );
+  return binary;
+}
+
 test("the Deno G11 delegates on nightly off linux-x64 and raw-gates validates --mutation-lane", (t) => {
   const repo = fixture(t, "ticket/demo-01");
   repo.commit();
+  const trivy = standInTrivy(repo);
   // Calling directGate("G11", { ..., stage: "nightly" }) directly on non-linux/x64 delegates to linux-x64.
   const probeDir = mkdtempSync(join(tmpdir(), "superman-deno-g11-nightly-"));
   t.after(() => rmSync(probeDir, { recursive: true, force: true }));
@@ -405,34 +425,36 @@ console.log(JSON.stringify({ result, kind: failure.kind, evidence: failure.evide
   );
   const probeRun = runOwned(explicitDeno(), ["run", ...denoProfile(), probe], {
     cwd: repo.root,
-    env: fixtureEnv(repo.root, "main"),
+    env: fixtureEnv(repo.root, "main", { TRIVY_BIN: trivy }),
     encoding: "utf8",
     shell: false,
     timeout: 60_000,
   });
-  assert.ifError(probeRun.error);
-  assert.equal(probeRun.status, 0, `${probeRun.stdout}${probeRun.stderr}`);
+  const probeDiag = formatSpawnDiagnostic(probeRun);
+  assert.equal(probeRun.status, 0, probeDiag);
   const parsed = JSON.parse(probeRun.stdout) as {
     result: { gate: string; status: string; reason?: string };
     kind: string;
     evidence?: { slowLane?: { required: boolean; mutants: number; budget: number } };
   };
   if (!(process.platform === "linux" && process.arch === "x64")) {
-    assert.equal(parsed.result.status, "n/a");
-    assert.match(parsed.result.reason ?? "", /delegated to the required linux-x64 CI leg/u);
+    assert.equal(parsed.result.status, "n/a", probeDiag);
+    assert.match(parsed.result.reason ?? "", /delegated to the required linux-x64 CI leg/u, probeDiag);
+  } else {
+    assert.equal(parsed.result.status, "pass", probeDiag);
   }
   assert.equal(parsed.kind, "slow-lane-required");
   assert.deepEqual(parsed.evidence, { slowLane: { required: true, mutants: 50, budget: 40 } });
 
   // raw-gates validates --mutation-lane (valid only with --gate G6, value fast|slow)
   const badGate = runDenoGate(repo, "G5", "ticket/demo-01", ["--mutation-lane", "slow"]);
-  assert.equal(badGate.status, 1, badGate.output);
-  assert.match(badGate.output, /--mutation-lane is fast or slow, with --gate G6/u);
+  assert.equal(badGate.status, 1, badGate.diagnostic);
+  assert.match(badGate.output, /--mutation-lane is fast or slow, with --gate G6/u, badGate.diagnostic);
   const badValue = runDenoGate(repo, "G6", "ticket/demo-01", ["--mutation-lane", "bogus"]);
-  assert.equal(badValue.status, 1, badValue.output);
-  assert.match(badValue.output, /--mutation-lane is fast or slow, with --gate G6/u);
+  assert.equal(badValue.status, 1, badValue.diagnostic);
+  assert.match(badValue.output, /--mutation-lane is fast or slow, with --gate G6/u, badValue.diagnostic);
   const slowOpt = runDenoGate(repo, "G6", "ticket/demo-01", ["--mutation-lane", "slow"]);
-  assert.equal(slowOpt.receipt?.mutationLane, "slow", slowOpt.output);
+  assert.equal(slowOpt.receipt?.mutationLane, "slow", slowOpt.diagnostic);
 });
 
 /** Build a quality-ready fixture repo with jscpd + stryker config and optional mutation policy. */
@@ -442,28 +464,7 @@ function qualityParityFixture(
   mutationPolicy: Record<string, unknown> = {},
 ) {
   const repo = fixture(t, "ticket/demo-01");
-  for (const file of [".jscpd.json", "stryker.config.json", "vitest.config.stryker.ts", "pnpm-lock.yaml", ".npmrc"])
-    repo.write(file, readFileSync(join(repository, file), "utf8"));
-  const config = JSON.parse(readFileSync(join(repo.root, ".superman/ci/bootstrap.json"), "utf8"));
-  config.policyInputs.push(".jscpd.json", "stryker.config.json", "vitest.config.stryker.ts");
-  config.quality = {
-    duplication: { corpus: "src/**/*.ts", minTokens: 50, minLines: 5 },
-    mutation: { scope: ["src/**/*.ts", "!**/*.test.ts"], ...mutationPolicy },
-  };
-  repo.write(".superman/ci/bootstrap.json", JSON.stringify(config));
-  const pkg = JSON.parse(readFileSync(join(repository, "package.json"), "utf8"));
-  repo.write(
-    "package.json",
-    JSON.stringify({
-      name: "quality-parity-fixture",
-      type: "module",
-      packageManager: pkg.packageManager,
-      engines: pkg.engines,
-      devDependencies: pkg.devDependencies,
-    }),
-  );
-  repo.write(".gitignore", "node_modules\n.tools/\n.superman-ci/\n.stryker-tmp/\nstryker-setup-*.js\n");
-  rmSync(join(repo.root, "src/value.ts"));
+  writeQualityFixtureConfig(repo, repository, { mutationPolicy });
   repo.commit();
   repo.git("update-ref", "refs/remotes/origin/main", "HEAD");
   for (const [file, content] of Object.entries(files)) repo.write(file, content);
@@ -477,7 +478,7 @@ test("the Deno G5 handles below-clone-floor files with empty and mixed corpora",
     "src/tiny.ts": "export const tiny = 1;\n",
   });
   const denoTiny = runDenoGate(tinyOnly, "G5", "ticket/demo-01");
-  assert.equal(denoTiny.status, 0, denoTiny.output);
+  assert.equal(denoTiny.status, 0, denoTiny.diagnostic);
   const denoG5 = denoTiny.receipt?.results?.[0] as {
     status?: string;
     metrics?: { sources?: number; jscpdPct?: number; clones?: number };
@@ -501,8 +502,12 @@ test("the Deno G6 implements changed-hunks PR lane, budget routing, ci deferral,
     { pullRequestSelection: "changed-hunks", budget: 0 },
   );
   const denoBadBudget = runDenoGate(badBudget, "G6", "ticket/demo-01");
-  assert.equal(denoBadBudget.status, 1, denoBadBudget.output);
-  assert.match(denoBadBudget.output, /needs a declared positive integer quality\.mutation\.budget/u);
+  assert.equal(denoBadBudget.status, 1, denoBadBudget.diagnostic);
+  assert.match(
+    denoBadBudget.output,
+    /needs a declared positive integer quality\.mutation\.budget/u,
+    denoBadBudget.diagnostic,
+  );
 
   // 2. Establish a reviewed base with a recorded Deno ratchet for changed-hunks tests.
   const repo = qualityParityFixture(
@@ -515,14 +520,14 @@ test("the Deno G6 implements changed-hunks PR lane, budget routing, ci deferral,
     { pullRequestSelection: "changed-hunks", budget: 2 },
   );
   const initRun = runDenoGate(repo, "G6", "ticket/demo-01");
-  assert.equal(initRun.status, 0, initRun.output);
+  assert.equal(initRun.status, 0, initRun.diagnostic);
   const initEvidence = initRun.receipt?.results?.[0] as {
     evidence?: { qualityInputsHash?: string };
     metrics?: { mutationScore?: number };
   };
   const denoHash = initEvidence?.evidence?.qualityInputsHash;
   const initialScore = initEvidence?.metrics?.mutationScore;
-  assert.ok(denoHash && typeof initialScore === "number", initRun.output);
+  assert.ok(denoHash && typeof initialScore === "number", initRun.diagnostic);
 
   repo.write(
     "superman.ratchet.json",
@@ -541,7 +546,7 @@ test("the Deno G6 implements changed-hunks PR lane, budget routing, ci deferral,
   repo.commit();
 
   const ciFast = runDenoGate(repo, "G6", "ticket/demo-01", ["--stage", "ci", "--mutation-lane", "fast"]);
-  assert.equal(ciFast.status, 0, ciFast.output);
+  assert.equal(ciFast.status, 0, ciFast.diagnostic);
   assert.equal(ciFast.receipt?.verdict, "deferred");
   const ciResult = ciFast.receipt?.results?.[0] as {
     status?: string;
@@ -557,12 +562,12 @@ test("the Deno G6 implements changed-hunks PR lane, budget routing, ci deferral,
   assert.ok((ciResult?.slowLane?.mutants ?? 0) > 2);
 
   const localFast = runDenoGate(repo, "G6", "ticket/demo-01", ["--mutation-lane", "fast"]);
-  assert.equal(localFast.status, 1, localFast.output);
+  assert.equal(localFast.status, 1, localFast.diagnostic);
   assert.equal(localFast.receipt?.verdict, "fail");
   assert.equal(localFast.receipt?.results?.[0]?.kind, "slow-lane-required");
 
   const slowPass = runDenoGate(repo, "G6", "ticket/demo-01", ["--mutation-lane", "slow"]);
-  assert.equal(slowPass.status, 0, slowPass.output);
+  assert.equal(slowPass.status, 0, slowPass.diagnostic);
   assert.equal(slowPass.receipt?.results?.[0]?.status, "pass");
 
   // 4. Surviving mutant on an added line -> fails with kind "mutation-survivor".
@@ -573,9 +578,9 @@ test("the Deno G6 implements changed-hunks PR lane, budget routing, ci deferral,
   );
   repo.commit();
   const survivorRun = runDenoGate(repo, "G6", "ticket/demo-01", ["--mutation-lane", "slow"]);
-  assert.equal(survivorRun.status, 1, survivorRun.output);
+  assert.equal(survivorRun.status, 1, survivorRun.diagnostic);
   assert.equal(survivorRun.receipt?.results?.[0]?.kind, "mutation-survivor");
-  assert.match(survivorRun.output, /changed-line mutation survivor\(s\):/u);
+  assert.match(survivorRun.output, /changed-line mutation survivor\(s\):/u, survivorRun.diagnostic);
 
   // 5. Spec-kind baseline refresh requires cited decision and reports evidence.floor.
   repo.git("switch", "--quiet", "-c", "spec/refresh-demo", "origin/main");
@@ -584,9 +589,9 @@ test("the Deno G6 implements changed-hunks PR lane, budget routing, ci deferral,
   repo.commit();
   // Probe actual new hash from mismatch refusal.
   const probeMismatch = runDenoGate(repo, "G6", "spec/refresh-demo");
-  assert.equal(probeMismatch.status, 1, probeMismatch.output);
+  assert.equal(probeMismatch.status, 1, probeMismatch.diagnostic);
   const newHash = /actual ([a-f0-9]{64})/u.exec(probeMismatch.output)?.[1];
-  assert.ok(newHash && newHash !== denoHash, probeMismatch.output);
+  assert.ok(newHash && newHash !== denoHash, probeMismatch.diagnostic);
   // Missing decision key -> refused.
   repo.write(
     "superman.ratchet.json",
@@ -594,8 +599,12 @@ test("the Deno G6 implements changed-hunks PR lane, budget routing, ci deferral,
   );
   repo.commit();
   const missingDecision = runDenoGate(repo, "G6", "spec/refresh-demo");
-  assert.equal(missingDecision.status, 1, missingDecision.output);
-  assert.match(missingDecision.output, /a baseline refresh must cite the decision that approves it/u);
+  assert.equal(missingDecision.status, 1, missingDecision.diagnostic);
+  assert.match(
+    missingDecision.output,
+    /a baseline refresh must cite the decision that approves it/u,
+    missingDecision.diagnostic,
+  );
   // Valid decision key -> slow lane is n/a for an in-budget (2-mutant <= budget 2) refresh,
   // and fast lane verifies the refresh and records evidence.floor.
   repo.write(
@@ -604,11 +613,11 @@ test("the Deno G6 implements changed-hunks PR lane, budget routing, ci deferral,
   );
   repo.commit();
   const slowSkip = runDenoGate(repo, "G6", "spec/refresh-demo", ["--mutation-lane", "slow"]);
-  assert.equal(slowSkip.status, 0, slowSkip.output);
+  assert.equal(slowSkip.status, 0, slowSkip.diagnostic);
   assert.equal(slowSkip.receipt?.results?.[0]?.status, "n/a");
   assert.match(String(slowSkip.receipt?.results?.[0]?.reason ?? ""), /within the fast lane's budget/u);
   const refreshOk = runDenoGate(repo, "G6", "spec/refresh-demo", ["--mutation-lane", "fast"]);
-  assert.equal(refreshOk.status, 0, refreshOk.output);
+  assert.equal(refreshOk.status, 0, refreshOk.diagnostic);
   const refreshResult = refreshOk.receipt?.results?.[0] as {
     status?: string;
     reason?: string;
@@ -640,6 +649,7 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { runOwned } from ${JSON.stringify(`file://${join(repository, ".superman/ci/raw-fixture.ts")}`)};
+import { formatSpawnDiagnostic } from ${JSON.stringify(pathToFileURL(join(denoRoot, "tests/run-diagnostic.test.ts")).href)};
 test("measures lib/measured.ts", async () => {
   const deno = process.env.SUPERMAN_DENO_BIN;
   assert.ok(deno);
@@ -651,7 +661,7 @@ test("measures lib/measured.ts", async () => {
     shell: false,
     timeout: 60_000,
   });
-  assert.equal(res.status, 0, res.stderr);
+  assert.equal(res.status, 0, formatSpawnDiagnostic(res));
   ${extraTestBody}
 });
 `,
@@ -678,16 +688,7 @@ test("measures lib/measured.ts", async () => {
     receipt: ".superman-ci/coverage-deno-*/coverage-receipt.json",
   };
   writeFileSync(join(root, ".superman/ci/coverage.json"), JSON.stringify(policy));
-  const git = (...args: string[]) => {
-    const res = runOwned("git", ["-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", ...args], {
-      cwd: root,
-      env: isolated,
-      encoding: "utf8",
-      shell: false,
-      timeout: 60_000,
-    });
-    assert.equal(res.status, 0, res.stderr);
-  };
+  const git = (...args: string[]) => runGit(root, isolated, ...args);
   git("init", "--quiet", "--initial-branch=main");
   git("config", "user.name", "Coverage Parity Fixture");
   git("config", "user.email", "fixture@example.invalid");
@@ -721,7 +722,15 @@ test("measures lib/measured.ts", async () => {
       reportDir && existsSync(join(reportDir, "coverage-receipt.json"))
         ? (JSON.parse(readFileSync(join(reportDir, "coverage-receipt.json"), "utf8")) as Record<string, unknown>)
         : undefined;
-    return { status: res.status, output: `${res.stdout}${res.stderr}`, reportDir, receipt };
+    return {
+      status: res.status,
+      signal: res.signal,
+      errorCode: (res.error as NodeJS.ErrnoException | undefined)?.code ?? null,
+      output: `${res.stdout}${res.stderr}`,
+      diagnostic: formatSpawnDiagnostic(res, "coverage collector"),
+      reportDir,
+      receipt,
+    };
   };
   return { root, git, runCollector };
 }
@@ -729,19 +738,19 @@ test("measures lib/measured.ts", async () => {
 test("the Deno coverage collector parses --mode from Deno.args and emits lcovonly + text reports", (t) => {
   const tree = coverageParityTree(t);
   const bad = tree.runCollector(["--mode", "bogus"]);
-  assert.equal(bad.status, 1, bad.output);
-  assert.match(bad.output, /Usage: coverage\.ts \[--mode full\|incremental\|nightly\]/u);
+  assert.equal(bad.status, 1, bad.diagnostic);
+  assert.match(bad.output, /Usage: coverage\.ts \[--mode full\|incremental\|nightly\]/u, bad.diagnostic);
   assert.equal(bad.receipt, undefined);
 
   const inc = tree.runCollector(["--mode", "incremental"]);
-  assert.equal(inc.status, 0, inc.output);
+  assert.equal(inc.status, 0, inc.diagnostic);
   assert.equal(inc.receipt?.requestedMode, "incremental");
   assert.match(String(inc.receipt?.fallbackReason ?? ""), /incremental coverage reuse is not activated/u);
   assert.ok(inc.reportDir, "expected report directory");
   assert.ok(existsSync(join(inc.reportDir, "deno", "coverage-final.json")), "missing coverage-final.json");
   assert.ok(existsSync(join(inc.reportDir, "deno", "coverage-summary.json")), "missing coverage-summary.json");
   assert.ok(existsSync(join(inc.reportDir, "deno", "lcov.info")), "missing lcov.info");
-  assert.match(inc.output, /All files/u, "missing text reporter table output");
+  assert.match(inc.output, /All files/u, `missing text reporter table output\n${inc.diagnostic}`);
 });
 
 test("the Deno coverage collector enforces child-script seed, repo-wide unmodeled files, safeOutput, and V8 script ownership", (t) => {
@@ -756,10 +765,11 @@ test("the Deno coverage collector enforces child-script seed, repo-wide unmodele
   seeded.git("add", "--all");
   seeded.git("commit", "--quiet", "-m", "child script seed");
   const seededRun = seeded.runCollector();
-  assert.equal(seededRun.status, 1, seededRun.output);
+  assert.equal(seededRun.status, 1, seededRun.diagnostic);
   assert.match(
     seededRun.output,
     /Coverage scope does not model runtime-reachable excluded module: test\/hidden\.test\.ts/u,
+    seededRun.diagnostic,
   );
 
   // 2. Repo-wide unmodeled source file outside deno.root
@@ -769,8 +779,12 @@ test("the Deno coverage collector enforces child-script seed, repo-wide unmodele
   unmodeledSrc.git("add", "--all");
   unmodeledSrc.git("commit", "--quiet", "-m", "unmodeled source");
   const unmodeledSrcRun = unmodeledSrc.runCollector();
-  assert.equal(unmodeledSrcRun.status, 1, unmodeledSrcRun.output);
-  assert.match(unmodeledSrcRun.output, /Coverage scope does not model source file: tools\/extra\.ts/u);
+  assert.equal(unmodeledSrcRun.status, 1, unmodeledSrcRun.diagnostic);
+  assert.match(
+    unmodeledSrcRun.output,
+    /Coverage scope does not model source file: tools\/extra\.ts/u,
+    unmodeledSrcRun.diagnostic,
+  );
 
   // 3. Repo-wide unmodeled runtime script (shebang / extensionless / executable)
   const unmodeledBin = coverageParityTree(t);
@@ -779,8 +793,12 @@ test("the Deno coverage collector enforces child-script seed, repo-wide unmodele
   unmodeledBin.git("add", "--all");
   unmodeledBin.git("commit", "--quiet", "-m", "unmodeled runtime");
   const unmodeledBinRun = unmodeledBin.runCollector();
-  assert.equal(unmodeledBinRun.status, 1, unmodeledBinRun.output);
-  assert.match(unmodeledBinRun.output, /Coverage scope does not model repository runtime code: bin\/run/u);
+  assert.equal(unmodeledBinRun.status, 1, unmodeledBinRun.diagnostic);
+  assert.match(
+    unmodeledBinRun.output,
+    /Coverage scope does not model repository runtime code: bin\/run/u,
+    unmodeledBinRun.diagnostic,
+  );
 
   // 4. Forged V8 script inside DENO_COVERAGE_DIR pointing to an unmodeled owned file fails closed
   const forgedV8 = coverageParityTree(
@@ -797,8 +815,12 @@ test("the Deno coverage collector enforces child-script seed, repo-wide unmodele
   }`,
   );
   const forgedRun = forgedV8.runCollector();
-  assert.equal(forgedRun.status, 1, forgedRun.output);
-  assert.match(forgedRun.output, /Coverage scope does not model repository runtime code: tools\/sneaky\.ts/u);
+  assert.equal(forgedRun.status, 1, forgedRun.diagnostic);
+  assert.match(
+    forgedRun.output,
+    /Coverage scope does not model repository runtime code: tools\/sneaky\.ts/u,
+    forgedRun.diagnostic,
+  );
   assert.equal(forgedRun.receipt, undefined);
 
   // 5. Malformed V8 script inside DENO_COVERAGE_DIR fails closed
@@ -812,8 +834,8 @@ test("the Deno coverage collector enforces child-script seed, repo-wide unmodele
   }`,
   );
   const malformedRun = malformedV8.runCollector();
-  assert.equal(malformedRun.status, 1, malformedRun.output);
-  assert.match(malformedRun.output, /Coverage has invalid native V8/u);
+  assert.equal(malformedRun.status, 1, malformedRun.diagnostic);
+  assert.match(malformedRun.output, /Coverage has invalid native V8/u, malformedRun.diagnostic);
   assert.equal(malformedRun.receipt, undefined);
 
   // 6. safeOutput refuses a symlinked deno output directory
@@ -829,7 +851,7 @@ test("the Deno coverage collector enforces child-script seed, repo-wide unmodele
   }`,
   );
   const symlinkRun = symlinked.runCollector();
-  assert.equal(symlinkRun.status, 1, symlinkRun.output);
-  assert.match(symlinkRun.output, /Coverage output cannot be an alias/u);
+  assert.equal(symlinkRun.status, 1, symlinkRun.diagnostic);
+  assert.match(symlinkRun.output, /Coverage output cannot be an alias/u, symlinkRun.diagnostic);
   assert.equal(symlinkRun.receipt, undefined);
 });

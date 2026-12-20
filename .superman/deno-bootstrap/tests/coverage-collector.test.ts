@@ -17,11 +17,18 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, relative, resolve } from "node:path";
+import { delimiter, dirname, join, relative, resolve } from "node:path";
 import { type TestContext, test } from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { fixtureEnvironment, runOwned } from "../../ci/raw-fixture.ts";
 import { DENO_LAUNCH_FLAGS, DENO_PERMISSIONS } from "../exec.ts";
+import {
+  assertRunnerFailureFields,
+  explicitDeno,
+  formatRunDiagnostic,
+  runGit,
+  withDenoBinary,
+} from "./run-diagnostic.test.ts";
 
 const repository = realpathSync(resolve(dirname(fileURLToPath(import.meta.url)), "../../.."));
 const denoRoot = join(repository, ".superman/deno-bootstrap");
@@ -29,15 +36,48 @@ const collectorPath = realpathSync(join(denoRoot, "coverage.ts"));
 const rawFixturePath = realpathSync(join(repository, ".superman/ci/raw-fixture.ts"));
 const isolated = fixtureEnvironment();
 
-function explicitDeno(): string {
-  const binary = process.env.SUPERMAN_DENO_BIN;
-  if (!binary) throw new Error("explicit Deno path is required");
-  if (binary === process.execPath) throw new Error("Node is not a Deno launch fallback");
-  return binary;
+type CollectorRun = ReturnType<ReturnType<typeof createCollectorRepo>["run"]>;
+
+function assertCollectorFail(res: CollectorRun, expected: RegExp, label?: string) {
+  assert.equal(res.status, 1, formatRunDiagnostic(res, label));
+  assert.match(res.output, expected, formatRunDiagnostic(res, label));
+  assert.equal(res.receipt, undefined, formatRunDiagnostic(res, label));
+}
+
+function assertFloorFail(res: CollectorRun, scope: string) {
+  assert.equal(res.status, 1, formatRunDiagnostic(res));
+  assert.equal(res.receipt?.verdict, "fail", formatRunDiagnostic(res));
+  assert.deepEqual(res.receipt?.carriedObligations, [], formatRunDiagnostic(res));
+  assert.match(res.output, new RegExp(`Coverage below 90%:.*\\(${scope}\\)`, "u"), formatRunDiagnostic(res));
+}
+
+async function assertPatchedFailCases(
+  t: TestContext,
+  cases: readonly (readonly [string, (p: Record<string, unknown>) => void, Record<string, string>, RegExp])[],
+) {
+  for (const [name, patch, extra, expected] of cases) {
+    await t.test(name, (t) => {
+      const repo = createCollectorRepo(t, { extraFiles: extra, policyPatch: patch });
+      assertCollectorFail(repo.run(), expected, name);
+    });
+  }
 }
 
 function denoProfile(): string[] {
   return [...DENO_LAUNCH_FLAGS, ...DENO_PERMISSIONS];
+}
+
+function coverageShimPath(t: TestContext, nodeScript: string): string {
+  const directory = realpathSync(mkdtempSync(join(tmpdir(), "superman-coverage-shim-path-")));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  writeFileSync(join(directory, "node"), nodeScript, { mode: 0o755 });
+  const git = (process.env.PATH ?? "")
+    .split(delimiter)
+    .map((entry) => join(entry, "git"))
+    .find((candidate) => existsSync(candidate));
+  assert.ok(git, "git executable is required on PATH");
+  symlinkSync(realpathSync(git), join(directory, "git"));
+  return directory;
 }
 
 function createCollectorRepo(
@@ -75,7 +115,7 @@ function createCollectorRepo(
     shell: false,
     timeout: 60_000,
   });
-  assert.equal(res.status, 0, res.stderr);
+  assert.equal(res.status, 0, formatSpawnDiagnostic(res));
 `;
   write(
     "lib/tests/measured.test.ts",
@@ -84,6 +124,7 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { runOwned } from ${JSON.stringify(`file://${rawFixturePath}`)};
+import { formatSpawnDiagnostic } from ${JSON.stringify(pathToFileURL(join(denoRoot, "tests/run-diagnostic.test.ts")).href)};
 test("measures deno fixture member", async () => {
 ${options.testBody ?? defaultRunner}
 });
@@ -120,17 +161,7 @@ ${options.testBody ?? defaultRunner}
   write(".superman/ci/coverage.json", JSON.stringify(policy));
   for (const [file, content] of Object.entries(options.extraFiles ?? {})) write(file, content);
 
-  const git = (...args: string[]) => {
-    const res = runOwned("git", ["-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", ...args], {
-      cwd: root,
-      env: isolated,
-      encoding: "utf8",
-      shell: false,
-      timeout: 60_000,
-    });
-    assert.equal(res.status, 0, res.stderr);
-    return res.stdout;
-  };
+  const git = (...args: string[]) => runGit(root, isolated, ...args);
   git("init", "--quiet", "--initial-branch=main");
   git("config", "user.name", "Deno Coverage Fixture");
   git("config", "user.email", "fixture@example.invalid");
@@ -156,7 +187,6 @@ ${options.testBody ?? defaultRunner}
       shell: false,
       timeout: 120_000,
     });
-    assert.ifError(res.error);
     const afterDirs = existsSync(join(root, ".superman-ci"))
       ? readdirSync(join(root, ".superman-ci")).filter((name) => name.startsWith("coverage-deno-"))
       : [];
@@ -166,7 +196,9 @@ ${options.testBody ?? defaultRunner}
     const summaryPath = reportDir ? join(reportDir, "deno", "coverage-summary.json") : undefined;
     return {
       status: res.status,
-      output: `${res.stdout}${res.stderr}`,
+      signal: res.signal,
+      errorCode: (res.error as NodeJS.ErrnoException | undefined)?.code ?? null,
+      output: `${res.stdout ?? ""}${res.stderr ?? ""}`,
       reportDir,
       receipt:
         receiptPath && existsSync(receiptPath)
@@ -214,8 +246,8 @@ console.log(classify(-1, false), classify(1, true), classify(1, false), summariz
     minimum: 100,
   });
   const result = repo.run();
-  assert.equal(result.status, 0, result.output);
-  assert.equal(result.receipt?.verdict, "pass");
+  assert.equal(result.status, 0, formatRunDiagnostic(result));
+  assert.equal(result.receipt?.verdict, "pass", formatRunDiagnostic(result));
   assert.deepEqual(result.receipt?.carriedObligations, []);
   const total = result.summary?.total;
   assert.ok(total, "missing coverage summary");
@@ -242,10 +274,10 @@ test("unloaded type-heavy Deno module contributes exact uncovered denominators v
     },
   });
   const result = repo.run();
-  assert.equal(result.status, 1, result.output);
-  assert.equal(result.receipt?.verdict, "fail");
+  assert.equal(result.status, 1, formatRunDiagnostic(result));
+  assert.equal(result.receipt?.verdict, "fail", formatRunDiagnostic(result));
   assert.deepEqual(result.receipt?.carriedObligations, []);
-  assert.match(result.output, /Coverage below 90%/u);
+  assert.match(result.output, /Coverage below 90%/u, formatRunDiagnostic(result));
   const unloadedKey = join(repo.root, "lib/unloaded.ts");
   const unloadedSummary = result.summary?.[unloadedKey];
   assert.ok(unloadedSummary, `expected unloaded summary for ${unloadedKey}`);
@@ -475,7 +507,7 @@ test("verified SWC emit binding refuses tampered sourcesContent, missing metadat
     shell: false,
     timeout: 60_000,
   });
-  assert.equal(res.status, 0, res.stderr);
+  assert.equal(res.status, 0, formatSpawnDiagnostic(res));
   const denoDir = process.env.DENO_DIR;
   assert.ok(denoDir, "collector must provide isolated DENO_DIR");
   const emit = path.join(denoDir, "gen", "file", memberPath.replace(/^\\//u, "") + ".js");
@@ -484,8 +516,8 @@ test("verified SWC emit binding refuses tampered sourcesContent, missing metadat
 `,
       });
       const result = repo.run();
-      assert.equal(result.status, 1, result.output);
-      assert.match(result.output, item.expected);
+      assert.equal(result.status, 1, formatRunDiagnostic(result, item.name));
+      assert.match(result.output, item.expected, formatRunDiagnostic(result, item.name));
       assert.equal(result.receipt, undefined, "tampered emit must not publish a receipt");
     });
   }
@@ -495,15 +527,15 @@ test("Deno coverage collector validates CLI modes, policy schema, collector attr
   const modeRepo = createCollectorRepo(t);
   for (const badArgs of [["--mode", "affected"], ["--mode"], ["--branches", "0"]]) {
     const res = modeRepo.run(badArgs);
-    assert.equal(res.status, 1, res.output);
-    assert.match(res.output, /Usage: coverage\.ts/u);
+    assert.equal(res.status, 1, formatRunDiagnostic(res, badArgs.join(" ")));
+    assert.match(res.output, /Usage: coverage\.ts/u, formatRunDiagnostic(res, badArgs.join(" ")));
   }
   const inc = modeRepo.run(["--mode", "incremental"]);
-  assert.equal(inc.status, 0, inc.output);
+  assert.equal(inc.status, 0, formatRunDiagnostic(inc));
   assert.equal(inc.receipt?.requestedMode, "incremental");
   assert.match(String(inc.receipt?.fallbackReason ?? ""), /incremental coverage reuse is not activated/u);
   const nightly = modeRepo.run(["--mode", "nightly"]);
-  assert.equal(nightly.status, 0, nightly.output);
+  assert.equal(nightly.status, 0, formatRunDiagnostic(nightly));
   assert.equal(nightly.receipt?.requestedMode, "nightly");
   assert.equal(nightly.receipt?.fallbackReason, null);
 
@@ -578,9 +610,7 @@ test("Deno coverage collector validates CLI modes, policy schema, collector attr
       repo.git("add", "--all");
       repo.git("commit", "--quiet", "-m", name);
       const res = repo.run();
-      assert.equal(res.status, 1, res.output);
-      assert.match(res.output, expected);
-      assert.equal(res.receipt, undefined);
+      assertCollectorFail(res, expected, name);
     });
   }
 });
@@ -606,7 +636,7 @@ test("Deno coverage collector validates inventory completeness, runtime reachabi
   okRepo.git("add", "--all");
   okRepo.git("commit", "--quiet", "-m", "tracked symlink and type-only import");
   const okRes = okRepo.run();
-  assert.equal(okRes.status, 0, okRes.output);
+  assert.equal(okRes.status, 0, formatRunDiagnostic(okRes));
 
   for (const [name, setup, expected] of [
     [
@@ -712,7 +742,7 @@ test("Deno coverage collector validates inventory completeness, runtime reachabi
       (repo: ReturnType<typeof createCollectorRepo>) => {
         repo.write("lib/measured.ts", 'import "./does-not-exist.ts";\nexport const x = 1;\n');
       },
-      /Coverage Deno emit failed/u,
+      /Coverage Deno emit failed \(status=1, signal=null, error\.code=null\)/u,
     ],
   ] as const) {
     await t.test(name, (t) => {
@@ -721,17 +751,19 @@ test("Deno coverage collector validates inventory completeness, runtime reachabi
       repo.git("add", "--all");
       repo.git("commit", "--quiet", "--allow-empty", "-m", name);
       const res = repo.run();
-      assert.equal(res.status, 1, res.output);
-      assert.match(res.output, expected);
-      assert.equal(res.receipt, undefined);
+      assertCollectorFail(res, expected, name);
     });
   }
 
   // Test-time process test failure, input mutation, and output alias inside test
   const failingTest = createCollectorRepo(t, { testBody: 'assert.fail("boom");' });
   const rFail = failingTest.run();
-  assert.equal(rFail.status, 1, rFail.output);
-  assert.match(rFail.output, /Coverage process tests failed/u);
+  assert.equal(rFail.status, 1, formatRunDiagnostic(rFail));
+  assert.match(
+    rFail.output,
+    /Coverage process tests failed \(status=1, signal=null, error\.code=null\)/u,
+    formatRunDiagnostic(rFail),
+  );
 
   const mutatingTest = createCollectorRepo(t, {
     testBody: `
@@ -740,8 +772,8 @@ test("Deno coverage collector validates inventory completeness, runtime reachabi
     `,
   });
   const rMut = mutatingTest.run();
-  assert.equal(rMut.status, 1, rMut.output);
-  assert.match(rMut.output, /Coverage inputs changed/u);
+  assert.equal(rMut.status, 1, formatRunDiagnostic(rMut));
+  assert.match(rMut.output, /Coverage inputs changed/u, formatRunDiagnostic(rMut));
 
   const aliasDirTest = createCollectorRepo(t, {
     testBody: `
@@ -755,8 +787,8 @@ test("Deno coverage collector validates inventory completeness, runtime reachabi
     `,
   });
   const rAliasDir = aliasDirTest.run();
-  assert.equal(rAliasDir.status, 1, rAliasDir.output);
-  assert.match(rAliasDir.output, /Coverage output cannot be an alias/u);
+  assert.equal(rAliasDir.status, 1, formatRunDiagnostic(rAliasDir));
+  assert.match(rAliasDir.output, /Coverage output cannot be an alias/u, formatRunDiagnostic(rAliasDir));
 
   const aliasFileTest = createCollectorRepo(t, {
     testBody: `
@@ -770,8 +802,8 @@ test("Deno coverage collector validates inventory completeness, runtime reachabi
     `,
   });
   const rAliasFile = aliasFileTest.run();
-  assert.equal(rAliasFile.status, 1, rAliasFile.output);
-  assert.match(rAliasFile.output, /Coverage output cannot be an alias/u);
+  assert.equal(rAliasFile.status, 1, formatRunDiagnostic(rAliasFile));
+  assert.match(rAliasFile.output, /Coverage output cannot be an alias/u, formatRunDiagnostic(rAliasFile));
 
   // Temporary DENO_DIR is always removed in finally on both passing and failing runs
   const markerDir = realpathSync(mkdtempSync(join(tmpdir(), "superman-deno-dir-cleanup-")));
@@ -793,10 +825,11 @@ test("Deno coverage collector validates inventory completeness, runtime reachabi
         shell: false,
         timeout: 60_000,
       });
-      assert.equal(res.status, 0, res.stderr);
+      assert.equal(res.status, 0, formatSpawnDiagnostic(res));
     `,
   });
-  assert.equal(passCleanup.run().status, 0);
+  const passRes = passCleanup.run();
+  assert.equal(passRes.status, 0, formatRunDiagnostic(passRes));
   const recordedPassDir = readFileSync(passMarker, "utf8").trim();
   assert.ok(recordedPassDir.includes("superman-deno-emit-"), recordedPassDir);
   assert.equal(existsSync(recordedPassDir), false, `leaked temp DENO_DIR on pass: ${recordedPassDir}`);
@@ -809,7 +842,8 @@ test("Deno coverage collector validates inventory completeness, runtime reachabi
       assert.fail("boom");
     `,
   });
-  assert.equal(failCleanup.run().status, 1);
+  const failRes = failCleanup.run();
+  assert.equal(failRes.status, 1, formatRunDiagnostic(failRes));
   const recordedFailDir = readFileSync(failMarker, "utf8").trim();
   assert.ok(recordedFailDir.includes("superman-deno-emit-"), recordedFailDir);
   assert.equal(existsSync(recordedFailDir), false, `leaked temp DENO_DIR on failure: ${recordedFailDir}`);
@@ -879,10 +913,10 @@ function createUnifiedRepo(
 test("unified collector measures deno, product, and rules inventories with exact aggregate totals and zero carried obligations", (t) => {
   const repo = createUnifiedRepo(t);
   const res = repo.run();
-  assert.equal(res.status, 0, res.output);
-  assert.ok(res.reportDir, "expected report directory");
-  assert.ok(res.receipt, "expected receipt");
-  assert.equal(res.receipt.verdict, "pass");
+  assert.equal(res.status, 0, formatRunDiagnostic(res));
+  assert.ok(res.reportDir, formatRunDiagnostic(res, "expected report directory"));
+  assert.ok(res.receipt, formatRunDiagnostic(res, "expected receipt"));
+  assert.equal(res.receipt.verdict, "pass", formatRunDiagnostic(res));
   assert.equal(res.receipt.mergeAuthority, "none");
   assert.deepEqual(res.receipt.carriedObligations, []);
   assert.equal(res.receipt.candidateMeasurement, null);
@@ -924,7 +958,7 @@ test("unified collector measures deno, product, and rules inventories with exact
 
   // Incremental mode still executes overall coverage across all inventories (ADR 0014)
   const inc = repo.run(["--mode", "incremental"]);
-  assert.equal(inc.status, 0, inc.output);
+  assert.equal(inc.status, 0, formatRunDiagnostic(inc));
   assert.equal(inc.receipt?.requestedMode, "incremental");
   assert.equal(inc.receipt?.execution, "full");
   assert.equal(inc.receipt?.cachedFiles, 0);
@@ -937,11 +971,7 @@ test("unified collector fails overall verdict with zero carried obligations when
       denoSource:
         "export function measured(v: number): number { return v > 0 ? v : -v; }\nexport function unused(a: boolean, b: boolean): number { return a ? (b ? 1 : 2) : 3; }\nconsole.log(measured(1), measured(-1));\n",
     });
-    const res = repo.run();
-    assert.equal(res.status, 1, res.output);
-    assert.equal(res.receipt?.verdict, "fail");
-    assert.deepEqual(res.receipt?.carriedObligations, []);
-    assert.match(res.output, /Coverage below 90%:.*\(deno\)/u);
+    assertFloorFail(repo.run(), "deno");
   });
 
   await t.test("product below 90% (including unloaded src file) fails unified run", (t) => {
@@ -950,11 +980,7 @@ test("unified collector fails overall verdict with zero carried obligations when
         "src/unloaded.ts": "export function neverRun(flag: boolean): number {\n  return flag ? 1 : 2;\n}\n",
       },
     });
-    const res = repo.run();
-    assert.equal(res.status, 1, res.output);
-    assert.equal(res.receipt?.verdict, "fail");
-    assert.deepEqual(res.receipt?.carriedObligations, []);
-    assert.match(res.output, /Coverage below 90%:.*\(product\)/u);
+    assertFloorFail(repo.run(), "product");
   });
 
   await t.test("rules below 90% (including unloaded rule file) fails unified run", (t) => {
@@ -964,11 +990,7 @@ test("unified collector fails overall verdict with zero carried obligations when
           'export function neverChecked(flag: boolean): string {\n  return flag ? "a" : "b";\n}\n',
       },
     });
-    const res = repo.run();
-    assert.equal(res.status, 1, res.output);
-    assert.equal(res.receipt?.verdict, "fail");
-    assert.deepEqual(res.receipt?.carriedObligations, []);
-    assert.match(res.output, /Coverage below 90%:.*\(rules\)/u);
+    assertFloorFail(repo.run(), "rules");
   });
 });
 
@@ -976,29 +998,29 @@ test("unified collector declares product n/a when no product sources exist and s
   await t.test("product is declared n/a when src/ has no files", (t) => {
     const repo = createCollectorRepo(t);
     const res = repo.run();
-    assert.equal(res.status, 0, res.output);
+    assert.equal(res.status, 0, formatRunDiagnostic(res));
     const inv = res.receipt?.inventories as Record<string, { status?: string; files: number; total: unknown }>;
-    assert.equal(inv.product?.status, "n/a");
+    assert.equal(inv.product?.status, "n/a", formatRunDiagnostic(res));
     assert.equal(inv.product?.files, 0);
     assert.equal(inv.product?.total, null);
 
     const onlyProd = repo.run(["--only", "product"]);
-    assert.equal(onlyProd.status, 0, onlyProd.output);
-    assert.equal(onlyProd.receipt?.verdict, "pass");
+    assert.equal(onlyProd.status, 0, formatRunDiagnostic(onlyProd));
+    assert.equal(onlyProd.receipt?.verdict, "pass", formatRunDiagnostic(onlyProd));
     const onlyInv = onlyProd.receipt?.inventories as Record<string, { status?: string; files: number; total: unknown }>;
-    assert.equal(onlyInv.product?.status, "n/a");
+    assert.equal(onlyInv.product?.status, "n/a", formatRunDiagnostic(onlyProd));
   });
 
   await t.test("rules object declaration and node inventory declaration both measure and enforce >=90%", (t) => {
     const objRepo = createUnifiedRepo(t, { rulesAsObject: true });
     const objRes = objRepo.run();
-    assert.equal(objRes.status, 0, objRes.output);
+    assert.equal(objRes.status, 0, formatRunDiagnostic(objRes));
     const objInv = objRes.receipt?.inventories as Record<string, { files: number }>;
     assert.equal(objInv.rules?.files, 1);
 
     const nodeRepo = createUnifiedRepo(t, { useNodeKey: true });
     const nodeRes = nodeRepo.run();
-    assert.equal(nodeRes.status, 0, nodeRes.output);
+    assert.equal(nodeRes.status, 0, formatRunDiagnostic(nodeRes));
     const nodeInv = nodeRes.receipt?.inventories as Record<string, { files: number }>;
     assert.equal(nodeInv.node?.files, 1);
   });
@@ -1010,26 +1032,30 @@ test("unified collector declares product n/a when no product sources exist and s
       },
     });
     const denoOnly = repo.run(["--only", "deno"]);
-    assert.equal(denoOnly.status, 0, denoOnly.output);
+    assert.equal(denoOnly.status, 0, formatRunDiagnostic(denoOnly));
     assert.equal(denoOnly.receipt?.selectedInventory, "deno");
     assert.deepEqual(Object.keys((denoOnly.receipt?.inventories as Record<string, unknown>) ?? {}), ["deno"]);
 
     const prodOnly = repo.run(["--only", "product"]);
-    assert.equal(prodOnly.status, 1, prodOnly.output);
-    assert.equal(prodOnly.receipt?.verdict, "fail");
-    assert.match(prodOnly.output, /Coverage below 90%:.*\(product\)/u);
+    assert.equal(prodOnly.status, 1, formatRunDiagnostic(prodOnly));
+    assert.equal(prodOnly.receipt?.verdict, "fail", formatRunDiagnostic(prodOnly));
+    assert.match(prodOnly.output, /Coverage below 90%:.*\(product\)/u, formatRunDiagnostic(prodOnly));
 
     const rulesOnly = repo.run(["--only", "rules"]);
-    assert.equal(rulesOnly.status, 0, rulesOnly.output);
+    assert.equal(rulesOnly.status, 0, formatRunDiagnostic(rulesOnly));
     assert.deepEqual(Object.keys((rulesOnly.receipt?.inventories as Record<string, unknown>) ?? {}), ["rules"]);
 
     const badOnly = repo.run(["--only", "bogus"]);
-    assert.equal(badOnly.status, 1, badOnly.output);
-    assert.match(badOnly.output, /Usage: coverage\.ts/u);
+    assert.equal(badOnly.status, 1, formatRunDiagnostic(badOnly));
+    assert.match(badOnly.output, /Usage: coverage\.ts/u, formatRunDiagnostic(badOnly));
 
     const undeclaredOnly = repo.run(["--only", "candidate"]);
-    assert.equal(undeclaredOnly.status, 1, undeclaredOnly.output);
-    assert.match(undeclaredOnly.output, /Coverage policy does not declare inventory: candidate/u);
+    assert.equal(undeclaredOnly.status, 1, formatRunDiagnostic(undeclaredOnly));
+    assert.match(
+      undeclaredOnly.output,
+      /Coverage policy does not declare inventory: candidate/u,
+      formatRunDiagnostic(undeclaredOnly),
+    );
   });
 });
 
@@ -1068,8 +1094,8 @@ test("unified collector handles candidate present vs omitted cleanly and enforce
         },
       });
       const ok = passing.run();
-      assert.equal(ok.status, 0, ok.output);
-      assert.equal(ok.receipt?.verdict, "pass");
+      assert.equal(ok.status, 0, formatRunDiagnostic(ok));
+      assert.equal(ok.receipt?.verdict, "pass", formatRunDiagnostic(ok));
       assert.deepEqual(ok.receipt?.carriedObligations, []);
       const inv = ok.receipt?.inventories as Record<string, { files: number }>;
       assert.equal(inv.candidate?.files, 2);
@@ -1092,10 +1118,10 @@ test("unified collector handles candidate present vs omitted cleanly and enforce
         },
       });
       const bad = failing.run();
-      assert.equal(bad.status, 1, bad.output);
-      assert.equal(bad.receipt?.verdict, "fail");
+      assert.equal(bad.status, 1, formatRunDiagnostic(bad));
+      assert.equal(bad.receipt?.verdict, "fail", formatRunDiagnostic(bad));
       assert.deepEqual(bad.receipt?.carriedObligations, []);
-      assert.match(bad.output, /Coverage below 90%:.*\(candidate\)/u);
+      assert.match(bad.output, /Coverage below 90%:.*\(candidate\)/u, formatRunDiagnostic(bad));
     },
   );
 
@@ -1111,11 +1137,11 @@ test("unified collector handles candidate present vs omitted cleanly and enforce
       },
     });
     const r1 = missingRoot.run();
-    assert.equal(r1.status, 1, r1.output);
-    assert.match(r1.output, /Coverage candidate inventory is missing its declared root/u);
+    assert.equal(r1.status, 1, formatRunDiagnostic(r1));
+    assert.match(r1.output, /Coverage candidate inventory is missing its declared root/u, formatRunDiagnostic(r1));
     assert.equal(r1.receipt, undefined);
 
-    for (const [name, patch, extra, expected] of [
+    await assertPatchedFailCases(t, [
       [
         "invalid candidate schema",
         (p: Record<string, unknown>) => {
@@ -1222,7 +1248,7 @@ test("unified collector handles candidate present vs omitted cleanly and enforce
           ".scratch/cand/a.ts": "export const a = 1;\n",
           ".scratch/cand/a.test.ts": 'import { test } from "node:test";\ntest("other", () => {});\n',
         },
-        /Coverage candidate measurement failed/u,
+        /Coverage candidate measurement failed: \.scratch\/cand\/a\.test\.ts \(status=0, signal=null, error\.code=null\)/u,
       ],
       [
         "candidate program suite fails with exit 3",
@@ -1235,17 +1261,9 @@ test("unified collector handles candidate present vs omitted cleanly and enforce
           };
         },
         { ".scratch/cand/fail.mjs": "process.exit(3);\n" },
-        /Coverage candidate measurement failed/u,
+        /Coverage candidate measurement failed: \.scratch\/cand\/fail\.mjs \(status=3, signal=null, error\.code=null\)/u,
       ],
-    ] as const) {
-      await t.test(name, (t) => {
-        const repo = createCollectorRepo(t, { extraFiles: extra, policyPatch: patch });
-        const res = repo.run();
-        assert.equal(res.status, 1, res.output);
-        assert.match(res.output, expected);
-        assert.equal(res.receipt, undefined);
-      });
-    }
+    ]);
   });
 });
 
@@ -1276,7 +1294,7 @@ test("unified collector validates optional inventory schemas, custom test globs,
       },
     });
     const res = repo.run();
-    assert.equal(res.status, 0, res.output);
+    assert.equal(res.status, 0, formatRunDiagnostic(res));
     const inv = res.receipt?.inventories as Record<string, { files: number }>;
     assert.equal(inv.deno?.files, 1);
     assert.equal(inv.rules?.files, 2);
@@ -1284,7 +1302,7 @@ test("unified collector validates optional inventory schemas, custom test globs,
     assert.equal(inv.product, undefined);
   });
 
-  for (const [name, patch, extra, expected] of [
+  await assertPatchedFailCases(t, [
     [
       "invalid product inventory schema",
       (p: Record<string, unknown>) => {
@@ -1327,15 +1345,7 @@ test("unified collector validates optional inventory schemas, custom test globs,
       },
       /Coverage scope does not model runtime-reachable excluded module: lib\/helper\.test\.ts/u,
     ],
-  ] as const) {
-    await t.test(name, (t) => {
-      const repo = createCollectorRepo(t, { extraFiles: extra, policyPatch: patch });
-      const res = repo.run();
-      assert.equal(res.status, 1, res.output);
-      assert.match(res.output, expected);
-      assert.equal(res.receipt, undefined);
-    });
-  }
+  ]);
 
   await t.test("symlinked product source file fails closed", (t) => {
     const repo = createCollectorRepo(t, {
@@ -1350,8 +1360,8 @@ test("unified collector validates optional inventory schemas, custom test globs,
     repo.git("add", "--all");
     repo.git("commit", "--quiet", "-m", "symlinked product source");
     const res = repo.run();
-    assert.equal(res.status, 1, res.output);
-    assert.match(res.output, /Coverage source must be a regular file: src\/alias\.ts/u);
+    assert.equal(res.status, 1, formatRunDiagnostic(res));
+    assert.match(res.output, /Coverage source must be a regular file: src\/alias\.ts/u, formatRunDiagnostic(res));
     assert.equal(res.receipt, undefined);
   });
 });
@@ -1362,8 +1372,8 @@ test("unified collector refuses unmodeled .mjs/.ts, Vitest/Node host failures, m
       extraFiles: { "tools/stray.mjs": "export const stray = 1;\n" },
     });
     const res = repo.run();
-    assert.equal(res.status, 1, res.output);
-    assert.match(res.output, /Coverage scope does not model source file: tools\/stray\.mjs/u);
+    assert.equal(res.status, 1, formatRunDiagnostic(res));
+    assert.match(res.output, /Coverage scope does not model source file: tools\/stray\.mjs/u, formatRunDiagnostic(res));
     assert.equal(res.receipt, undefined);
   });
 
@@ -1373,8 +1383,8 @@ test("unified collector refuses unmodeled .mjs/.ts, Vitest/Node host failures, m
       extraFiles: { "src/only.ts": "export const only = 1;\n" },
     });
     const res = repo.run();
-    assert.equal(res.status, 1, res.output);
-    assert.match(res.output, /Coverage product source exists without tests/u);
+    assert.equal(res.status, 1, formatRunDiagnostic(res));
+    assert.match(res.output, /Coverage product source exists without tests/u, formatRunDiagnostic(res));
     assert.equal(res.receipt, undefined);
   });
 
@@ -1388,8 +1398,8 @@ test("unified collector refuses unmodeled .mjs/.ts, Vitest/Node host failures, m
       },
     });
     const res = repo.run();
-    assert.equal(res.status, 1, res.output);
-    assert.match(res.output, /Coverage requires process tests for rules/u);
+    assert.equal(res.status, 1, formatRunDiagnostic(res));
+    assert.match(res.output, /Coverage requires process tests for rules/u, formatRunDiagnostic(res));
     assert.equal(res.receipt, undefined);
   });
 
@@ -1397,10 +1407,7 @@ test("unified collector refuses unmodeled .mjs/.ts, Vitest/Node host failures, m
     const repo = createUnifiedRepo(t, {
       productTest: 'import { expect, test } from "vitest";\ntest("boom", () => expect(1).toBe(2));\n',
     });
-    const res = repo.run();
-    assert.equal(res.status, 1, res.output);
-    assert.match(res.output, /Coverage Vitest tests failed/u);
-    assert.equal(res.receipt, undefined);
+    assertCollectorFail(repo.run(), /Coverage Vitest tests failed \(status=1, signal=null, error\.code=null\)/u);
   });
 
   await t.test("Node rules host non-zero exit fails closed without receipt and cleans temp Node V8 dir", (t) => {
@@ -1418,10 +1425,7 @@ test("records NODE_V8_COVERAGE and fails", () => {
 });
 `,
     });
-    const res = repo.run();
-    assert.equal(res.status, 1, res.output);
-    assert.match(res.output, /Coverage Node process tests failed/u);
-    assert.equal(res.receipt, undefined);
+    assertCollectorFail(repo.run(), /Coverage Node process tests failed \(status=1, signal=null, error\.code=null\)/u);
     const recordedNodeV8 = readFileSync(nodeV8Marker, "utf8").trim();
     assert.equal(existsSync(recordedNodeV8), false, `leaked temp NODE_V8_COVERAGE dir: ${recordedNodeV8}`);
   });
@@ -1440,10 +1444,7 @@ test("writes truncated V8 JSON", () => {
 });
 `,
     });
-    const res = repo.run();
-    assert.equal(res.status, 1, res.output);
-    assert.match(res.output, /Coverage conversion host failed/u);
-    assert.equal(res.receipt, undefined);
+    assertCollectorFail(repo.run(), /Coverage conversion host failed \(status=1, signal=null, error\.code=null\)/u);
   });
 
   await t.test("truncated/malformed Deno V8 coverage JSON fails closed without receipt", (t) => {
@@ -1455,10 +1456,7 @@ test("writes truncated V8 JSON", () => {
   fs.writeFileSync(path.join(process.env.DENO_COVERAGE_DIR, "truncated.json"), '{"scriptId":');
 `,
     });
-    const res = repo.run();
-    assert.equal(res.status, 1, res.output);
-    assert.match(res.output, /Coverage conversion host failed/u);
-    assert.equal(res.receipt, undefined);
+    assertCollectorFail(repo.run(), /Coverage conversion host failed \(status=1, signal=null, error\.code=null\)/u);
   });
 
   await t.test("malformed/invalid Vitest config refusing coverage fails closed", (t) => {
@@ -1467,10 +1465,7 @@ test("writes truncated V8 JSON", () => {
         "vitest.config.ts": 'throw new Error("corrupt vitest config");\n',
       },
     });
-    const res = repo.run();
-    assert.equal(res.status, 1, res.output);
-    assert.match(res.output, /Coverage Vitest tests failed/u);
-    assert.equal(res.receipt, undefined);
+    assertCollectorFail(repo.run(), /Coverage Vitest tests failed \(status=1, signal=null, error\.code=null\)/u);
   });
 });
 
@@ -1504,7 +1499,48 @@ test("repository coverage policy retires candidate inventory and models historic
     extraFiles: Object.fromEntries(historicalProbes.map((file) => [file, "export const historical = true;\n"])),
   });
   const res = repo.run();
-  assert.equal(res.status, 0, res.output);
-  assert.equal(res.receipt?.verdict, "pass");
+  assert.equal(res.status, 0, formatRunDiagnostic(res));
+  assert.equal(res.receipt?.verdict, "pass", formatRunDiagnostic(res));
   assert.deepEqual(res.receipt?.carriedObligations, []);
+});
+
+test("collector child failures report signal and spawn error.code diagnostics", (t) => {
+  const repo = createCollectorRepo(t);
+  const node = JSON.stringify(realpathSync(process.execPath));
+  const signalPath = coverageShimPath(
+    t,
+    `#!/bin/sh\nif [ "$1" = "--version" ]; then exec ${node} "$@"; fi\nkill -9 $$\n`,
+  );
+  const signaled = repo.run([], { PATH: signalPath });
+  assert.equal(signaled.status, 1, formatRunDiagnostic(signaled));
+  assert.equal(signaled.receipt, undefined, formatRunDiagnostic(signaled));
+  assert.match(
+    signaled.output,
+    /Coverage process tests failed \(status=null, signal=SIGKILL, error\.code=null\)/u,
+    formatRunDiagnostic(signaled),
+  );
+
+  const missingPath = coverageShimPath(
+    t,
+    `#!/bin/sh\nif [ "$1" = "--version" ]; then\n  /bin/rm -f "$0"\n  exec ${node} "$@"\nfi\nexec ${node} "$@"\n`,
+  );
+  const missing = repo.run([], { PATH: missingPath });
+  assert.equal(missing.status, 1, formatRunDiagnostic(missing));
+  assert.equal(missing.receipt, undefined, formatRunDiagnostic(missing));
+  assert.match(
+    missing.output,
+    /Coverage process tests failed \(status=null, signal=null, error\.code=ENOENT\)/u,
+    formatRunDiagnostic(missing),
+  );
+});
+
+test("collector runner preserves child signal and spawn error.code fields", (t) => {
+  const repo = createCollectorRepo(t);
+  const signalBinary = join(repo.root, ".git/deno-signal");
+  writeFileSync(signalBinary, "#!/bin/sh\nkill -9 $$\n", { mode: 0o755 });
+  assertRunnerFailureFields(
+    (binary) => withDenoBinary(binary, () => repo.run()),
+    signalBinary,
+    join(repo.root, ".git/deno-missing"),
+  );
 });
