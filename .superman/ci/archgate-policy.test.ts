@@ -1,4 +1,3 @@
-// Invoke the real pinned rule engine; fixture content is generated, never vendored.
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -1273,7 +1272,7 @@ const SUP002_RUNTIME_ALLOWED_CASES: readonly Sup002Case[] = [
   },
 ];
 
-test("SUP-002 permits decision 56 hook literals and valid overlapping regexes in runtime.ts", (t) => {
+test("SUP-002 permits hook-template Deno.Command literals and valid overlapping regexes in runtime.ts", (t) => {
   assertSup002Cases(t, SUP002_RUNTIME_ALLOWED_CASES);
 });
 
@@ -1993,21 +1992,23 @@ test("SUP-006 rejects fast mode, a floating tsrs pin and a remote type input on 
   assert.match(productFound.output, /tsrs pin/u);
 });
 
-test("SUP-006 checks product sources and Deno config while allowing editor --fast notes, and SUP-002 ignores plain flags in src/", (t) => {
+test("SUP-002 ignores plain flags, editor notes and non-command deno.json entries under src/", (t) => {
   const exec = fixture(t, "SUP-002", "exec-boundary", "0003-zero-runtime-deps-typescript-only.md");
   exec.write("src/app.ts", 'const flags = ["-A"];\nexport const value = flags.length;\n');
   exec.write("src/editor.ts", "// A local editor may use --fast in a watch loop.\nexport const value = 1;\n");
   exec.write("src/deno.json", '{\n  "note": "shell: true"\n}\n');
   const nodeTree = exec.check();
   assert.equal(nodeTree.status, 0, nodeTree.output);
+});
 
+test("SUP-006 allows an editor --fast comment note under src/", (t) => {
   const typecheck = fixture(t, "SUP-006", "tsrs-typecheck", "0008-tsrs-primary-typechecker.md");
   typecheck.write("src/editor.ts", "// A local editor may use --fast in a watch loop.\nexport const value = 1;\n");
   const editor = typecheck.check();
   assert.equal(editor.status, 0, editor.output);
+});
 
-  // A Deno configuration is a Deno configuration wherever it sits: under src/
-  // the Deno configuration rules apply, which is the behaviour the ADR states.
+test("SUP-006 enforces Deno configuration rules on src/deno.json", (t) => {
   const configured = fixture(t, "SUP-006", "tsrs-typecheck", "0008-tsrs-primary-typechecker.md");
   configured.write("src/deno.json", JSON.stringify({ compilerOptions: { types: ["npm:@types/node"] } }));
   const productConfig = configured.check();
@@ -2015,7 +2016,7 @@ test("SUP-006 checks product sources and Deno config while allowing editor --fas
   assert.match(productConfig.output, /type input/u);
 });
 
-test("SUP-008 rejects a direct Deno test or gate invocation in a workflow", (t) => {
+test("SUP-008 rejects direct Deno test or gate invocations in an adopted workflow", (t) => {
   const adopted = fixture(t, "SUP-008", "tests-through-superman", "0010-affected-analysis-and-change-aware-ci.md");
   adopted.write(
     ".github/workflows/ci.yml",
@@ -2025,20 +2026,22 @@ test("SUP-008 rejects a direct Deno test or gate invocation in a workflow", (t) 
   assert.equal(found.status, 1, found.output);
   assert.match(found.output, /run only through `superman gate`/u);
   assert.equal((found.output.match(/run only through `superman gate`/gu) ?? []).length, 5, found.output);
+});
 
+test("SUP-008 permits direct Deno test invocations before a workflow adopts superman gate", (t) => {
   const before = fixture(t, "SUP-008", "tests-through-superman", "0010-affected-analysis-and-change-aware-ci.md");
   before.write(".github/workflows/ci.yml", "run: deno test --allow-read\n");
   const allowed = before.check();
   assert.equal(allowed.status, 0, allowed.output);
+});
 
-  // A benchmark run is neither a test nor a gate, so it is not listed.
+test("SUP-008 permits deno bench in an adopted workflow because a benchmark is neither a test nor a gate", (t) => {
   const bench = fixture(t, "SUP-008", "tests-through-superman", "0010-affected-analysis-and-change-aware-ci.md");
   bench.write(".github/workflows/ci.yml", "run: superman gate ci\nrun: deno bench src/bench.ts\n");
   const benched = bench.check();
   assert.equal(benched.status, 0, benched.output);
 });
 
-/** A workflow whose one job installs pnpm with the given action-setup step. */
 function pnpmWorkflow(setup: string): string {
   return [
     "name: ci",

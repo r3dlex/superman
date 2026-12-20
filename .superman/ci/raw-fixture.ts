@@ -1,4 +1,3 @@
-// Shared fixtures exercise only the protected raw-gates process seam.
 import assert from "node:assert/strict";
 import { execFileSync, type SpawnSyncOptionsWithStringEncoding, spawnSync } from "node:child_process";
 import {
@@ -18,7 +17,6 @@ import { delimiter, dirname, join, resolve } from "node:path";
 import type { TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 
-/** Fixtures must never inherit a caller's repository, index, config or templates. */
 export function fixtureEnvironment(): Record<string, string | undefined> {
   const env = { ...process.env };
   for (const key of Object.keys(env)) {
@@ -31,11 +29,6 @@ export function fixtureEnvironment(): Record<string, string | undefined> {
   return { ...env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
 }
 
-/**
- * An owned child is always bounded: an unbounded child outlives the run that
- * started it, and the run cannot finish while it is alive. The bound is part
- * of the caller's contract, so every owned child is given one.
- */
 export function runOwned(
   command: string,
   args: string[],
@@ -59,8 +52,7 @@ export function runOwned(
   return result;
 }
 
-/** Link the repository's installed modules and named binaries into an owned snapshot. */
-function linkTools(root: string, path: string, binaries: Record<string, string>): void {
+function linkSnapshotTools(root: string, path: string, binaries: Record<string, string>): void {
   const modulesDir = join(path, "node_modules");
   mkdirSync(modulesDir);
   for (const item of readdirSync(join(root, "node_modules"))) {
@@ -82,7 +74,6 @@ function linkTools(root: string, path: string, binaries: Record<string, string>)
   }
 }
 
-/** Materialise an owned snapshot of one committed revision outside the caller's checkout. */
 export function ownedSnapshot(
   root: string,
   temporary: string,
@@ -104,13 +95,10 @@ export function ownedSnapshot(
   git("-C", path, "read-tree", sha);
   git("-C", path, "checkout-index", "--all");
   git("-C", path, "update-ref", "--no-deref", "HEAD", sha);
-  linkTools(root, path, binaries);
+  linkSnapshotTools(root, path, binaries);
   return path;
 }
 
-// The fixture's own directory, read the way both runtimes read it: the
-// Deno twin loads this module too, and under Deno the dirname is optional.
-// The value is the same one the Node idiom names.
 const here = dirname(fileURLToPath(import.meta.url));
 const entrypoint = resolve(here, "../deno-bootstrap/raw-gates.ts");
 const DENO_FLAGS = [
@@ -126,17 +114,7 @@ const DENO_FLAGS = [
 ];
 const modules = resolve(here, "../../node_modules");
 const isolated = fixtureEnvironment();
-/**
- * The bound a fixture's gate child runs under. It is below the suite's own
- * timeout on purpose: a child that outlives the suite makes the suite time
- * out, and a timeout is an ambiguous mutation outcome that the gate refuses.
- */
 export const GATE_CHILD_TIMEOUT = 45_000;
-/**
- * Child bound for G9 process-seam fixtures run under `node --test` (not Vitest):
- * leaves headroom above G9's 90-second Vitest replay timeout so the hang-cleanup
- * fixture observes G9's own timeout and process-group kill.
- */
 export const REPLAY_CHILD_TIMEOUT = 120_000;
 
 const pins = {
@@ -153,43 +131,19 @@ const pins = {
   stryker: "10.1.1",
 };
 
-/**
- * The approved-base repository a fixture starts from.
- *
- * Every fixture begins from the same repository: the approved base commit, its
- * files and its Git identity. It is built once per ticket kind and copied into
- * each fixture, so a fixture costs a copy and a branch instead of a Git
- * process for every step of its setup. The copy is exact — the same commit,
- * the same tree and the same identity — under a fresh working directory.
- */
-type Template = { root: string; baseSha: string };
-const templates = new Map<string, Template>();
+type ApprovedBaseTemplate = { root: string; baseSha: string };
+const approvedBaseTemplates = new Map<string, ApprovedBaseTemplate>();
 const templateRoots: string[] = [];
 process.on("exit", () => {
   for (const root of templateRoots) rmSync(root, { recursive: true, force: true });
 });
 
-/** Write a file into a repository root, creating the directories it needs. */
 function writeIn(root: string, path: string, content: string): void {
   mkdirSync(dirname(join(root, path)), { recursive: true });
   writeFileSync(join(root, path), content);
 }
 
-/**
- * Run a Git command in a repository root.
- *
- * The fixture's Git identity and its empty template directory are given to
- * every invocation. A commit needs an author, and an empty template keeps
- * `git init` from copying sample hooks the fixture never runs, so neither
- * costs a process of its own.
- *
- * The repository the command belongs to travels in the arguments, not only in
- * the working directory: `--git-dir` and `--work-tree` name the fixture's own
- * repository whichever directory the process happens to be in. A command that
- * lost its working directory would otherwise write into the repository under
- * test, which is the one repository a fixture must never touch.
- */
-function gitIn(root: string, ...args: string[]): string {
+function runIsolatedGitIn(root: string, ...args: string[]): string {
   const repository = join(root, ".git");
   return execFileSync(
     "git",
@@ -220,25 +174,16 @@ function gitIn(root: string, ...args: string[]): string {
   );
 }
 
-/** Build the approved-base repository a fixture of this ticket kind starts from. */
-function buildTemplate(kind: string): Template {
+function buildApprovedBaseTemplate(kind: string): ApprovedBaseTemplate {
   const root = mkdtempSync(join(tmpdir(), "superman-raw-template-"));
   templateRoots.push(root);
   const write = (path: string, content: string) => writeIn(root, path, content);
-  const git = (...args: string[]) => gitIn(root, ...args);
+  const git = (...args: string[]) => runIsolatedGitIn(root, ...args);
   git("init", "--quiet", "--initial-branch=main");
-  // The identity belongs to the repository, not to the commands the fixture
-  // runs: a commit made inside a fixture by any other means needs an author
-  // too, and it finds one here.
   git("config", "user.name", "Raw Gate Fixture");
   git("config", "user.email", "fixture@example.invalid");
   write(".gitignore", "node_modules\n.tools/\n");
-  // The fixture's node_modules is the reviewed tree's, reached by a symlink.
-  // A pnpm command that installed would rewrite that tree through the link,
-  // so the fixture installs nothing: the reviewed tree's own script and
-  // pnpmfile settings, and the dependency check that would start an install.
   write(".npmrc", "ignore-scripts=true\nignore-pnpmfile=true\nverify-deps-before-run=false\n");
-  // Native pnpm 12's offline version probe also needs the provisioning lock.
   write("pnpm-lock.yaml", readFileSync(resolve(here, "../../pnpm-lock.yaml"), "utf8"));
   write(".scratch/demo/spec.md", "# Approved spec\n");
   write(".scratch/demo/issues/01-feature.md", `# Ticket\n\n**Kind:** ${kind}\n`);
@@ -268,42 +213,30 @@ function buildTemplate(kind: string): Template {
     }),
   );
   write("src/value.ts", "export const value = 0;\n");
-  // The Deno quality baseline the cutover records (§17). Every fixture holds
-  // it, so the Deno sibling's quality gates exercise the post-cutover path
-  // where its own baseline exists; tests of the pre-cutover n/a remove it in
-  // a candidate commit. The marker is not a measurement input, so it is not
-  // part of the sibling's measured identity, and the Node gates never read it.
   write(".superman/deno-bootstrap/quality-baseline.json", "{}\n");
   git("add", "--all");
   git("commit", "--quiet", "-m", "approved base");
   git("update-ref", "refs/remotes/origin/main", "HEAD");
-  const built: Template = { root, baseSha: git("rev-parse", "HEAD").trim() };
-  templates.set(kind, built);
+  const built: ApprovedBaseTemplate = { root, baseSha: git("rev-parse", "HEAD").trim() };
+  approvedBaseTemplates.set(kind, built);
   return built;
 }
 
 export function fixture(t: TestContext, branch = "ticket/demo-01", kind = "behavior", modulesDir = modules) {
-  // The template is built once per ticket kind and kept for the rest of the
-  // run. A miss builds it and stores it, so the second fixture of a kind
-  // copies a repository instead of building one.
-  const template = templates.get(kind) ?? buildTemplate(kind);
+  const template = approvedBaseTemplates.get(kind) ?? buildApprovedBaseTemplate(kind);
   const root = mkdtempSync(join(tmpdir(), "superman-raw-fixture-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  // The copy is the approved base: the same commit, the same tree and the
-  // same identity, under this fixture's own working directory.
   cpSync(template.root, root, { recursive: true, verbatimSymlinks: true });
   const write = (path: string, content: string) => writeIn(root, path, content);
-  const git = (...args: string[]) => gitIn(root, ...args);
+  const git = (...args: string[]) => runIsolatedGitIn(root, ...args);
   const baseSha = template.baseSha;
   git("switch", "--quiet", "-c", branch);
   symlinkSync(modulesDir, join(root, "node_modules"), "dir");
-  // A developer store is optional. CI puts the pinned pnpm on PATH; skipping the
-  // shim left .tools absent and G11 died on ENOENT instead of the gate refusal.
-  const preferred =
+  const preferredDeveloperStorePnpm =
     process.env.SUPERMAN_TEST_PNPM ??
     join(homedir(), ".local/share/pnpm/.tools/pnpm/12.29.0/node_modules/pnpm/bin/pnpm.mjs");
-  const pnpmCli = existsSync(preferred)
-    ? preferred
+  const pnpmCli = existsSync(preferredDeveloperStorePnpm)
+    ? preferredDeveloperStorePnpm
     : execFileSync("which", ["pnpm"], { env: isolated, encoding: "utf8", shell: false }).trim();
   mkdirSync(join(root, ".tools"));
   const launch = pnpmCli.endsWith(".mjs")
@@ -370,14 +303,6 @@ export function fixture(t: TestContext, branch = "ticket/demo-01", kind = "behav
   };
 }
 
-/**
- * The environment the forge gives a run that carries no pull request: the
- * event's name, the ref the run names, and the event payload the forge writes
- * for every run, whose ref is the run's and which names no pull request. A
- * branch is named bare, as `github.ref_name` names it; any other ref in full.
- * It also writes the payload beside the fixture's `.git/`, because the
- * evaluator reads the payload from `GITHUB_EVENT_PATH`, not from the air.
- */
 export function forgeRunEnv(root: string, event: string, headRef: string): Record<string, string> {
   const payload = join(root, ".git", "event.json");
   const ref = headRef.startsWith("refs/") ? headRef : `refs/heads/${headRef}`;
@@ -399,7 +324,6 @@ export function interceptPnpm(root: string, afterRun: string) {
   );
 }
 
-/** A candidate change whose base is missing a product symbol the test calls. */
 export function missingSymbol(repo: { write: (file: string, content: string) => void }): void {
   repo.write("src/value.ts", "export const value = 0; export function newValue() { return 1; }\n");
   repo.write(
@@ -408,10 +332,6 @@ export function missingSymbol(repo: { write: (file: string, content: string) => 
   );
 }
 
-/**
- * Verify the child timeouts and pass/fail outcomes recorded during a
- * missing-symbol G9 replay (decision 61).
- */
 export function assertReplayTimeouts(
   observed: readonly { command: string; args: string[]; timeout: number }[],
   evidence: Record<string, unknown>,

@@ -1,4 +1,3 @@
-// These are callback-boundary tests, not a replacement for the pinned-engine process fixtures.
 import assert from "node:assert/strict";
 import { globSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -67,8 +66,7 @@ interface ExternalRuleSet {
 interface CheckOptions {
   scopedFiles?: string[];
   frontmatter?: Record<string, Record<string, unknown> | null>;
-  /** A YAML document's content, as the engine's parser returns it. */
-  yaml?: Record<string, unknown>;
+  yamlContent?: Record<string, unknown>;
   ast?: Record<string, AstFixture>;
 }
 
@@ -97,8 +95,8 @@ function fixture(t: TestContext, initial: Record<string, string> = {}) {
         return JSON.parse(await ctx.readFile(file));
       },
       async readYAML(file) {
-        if (options.yaml && Object.hasOwn(options.yaml, file))
-          return { frontmatter: null, content: options.yaml[file] };
+        if (options.yamlContent && Object.hasOwn(options.yamlContent, file))
+          return { frontmatter: null, content: options.yamlContent[file] };
         assert.ok(options.frontmatter && Object.hasOwn(options.frontmatter, file), `Unplanned YAML read: ${file}`);
         return { frontmatter: options.frontmatter[file] };
       },
@@ -665,7 +663,7 @@ const SUP002_MEMBER_AND_REFLECT_NODES: Record<string, AstNodeFixture[]> = {
   ],
 };
 
-test("SUP-002 splits shell: true ownership between src/ and deno-bootstrap and enforces full src/ Row A1 checks", async (t) => {
+test("SUP-002 splits shell: true ownership between src/ and deno-bootstrap and enforces Deno exec boundary across src/", async (t) => {
   const ownership = fixture(t, {
     "src/app.ts": 'import { spawn } from "node:child_process";\nconst options = { shell: true };\n',
     "src/exec.ts": 'import { spawnSync } from "node:child_process";\nexport const fn = spawnSync;\n',
@@ -1534,9 +1532,8 @@ test("SUP-005 rejects ambiguous JSX angles and type-parameter contexts instead o
     await assert.rejects(check("policy.tsx", source), diagnostic);
 });
 
-test("SUP-005 fails closed when controlled external AST/source responses cannot reconcile JSX markup", async (t) => {
+test("SUP-005 fails closed on deliberately inconsistent external AST/source JSX responses during reconciliation", async (t) => {
   const check = inlineFixture(t);
-  // These deliberately inconsistent source/AST responses exercise reconciliation, not parser acceptance.
   for (const [source, diagnostic] of [
     ['const view = <div title="unclosed', /Unclosed JSX attribute/u],
     ["const view = <div role=button />;", /Cannot inspect JSX attribute value/u],
@@ -1998,7 +1995,7 @@ async function assertSup010Messages(
   const fix = options.fix ?? SUP010_FIX;
   const findings = await fixture(t).check("SUP-010", rule, {
     scopedFiles: [workflow],
-    yaml: { [workflow]: { name: "ci", jobs: { [job]: { steps } } } },
+    yamlContent: { [workflow]: { name: "ci", jobs: { [job]: { steps } } } },
   });
   assert.deepEqual(
     diagnostics(findings),
@@ -2149,7 +2146,7 @@ test("SUP-010 accepts run-unique dest and npm_config_cache under runner.temp and
   };
   const findings = await fixture(t).check("SUP-010", "per-runner-pnpm-install", {
     scopedFiles: Object.keys(documents),
-    yaml: documents,
+    yamlContent: documents,
   });
   assert.deepEqual(findings, []);
 });
@@ -2278,7 +2275,7 @@ test("SUP-010 per-runner-tool-install checks workflow.env, job.env, step.env, an
   const envSuffix = `which is not a job-, run- and attempt-unique subdirectory under \${{ runner.temp }} ending in -bootstrap-\${{ github.run_id }}-\${{ github.run_attempt }}`;
   const findings = await fixture(t).check("SUP-010", "per-runner-tool-install", {
     scopedFiles: [workflow],
-    yaml: {
+    yamlContent: {
       [workflow]: {
         env: {
           WF_TOOL_DIR: `\${{ runner.temp }}/superman-deno`,
@@ -2338,7 +2335,7 @@ test("SUP-010 per-runner-tool-install accepts isolated dirs with fail-closed gua
   const workflow = ".github/workflows/ci.yml";
   const findings = await fixture(t).check("SUP-010", "per-runner-tool-install", {
     scopedFiles: [workflow],
-    yaml: {
+    yamlContent: {
       [workflow]: {
         env: { UNUSED_TEMP: `\${{ runner.temp }}/scratch` },
         jobs: {
