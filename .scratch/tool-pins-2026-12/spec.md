@@ -44,6 +44,20 @@ Upstream v0.63.0 publishes darwin-arm64, linux-x64 and win32-x64 only (no linux-
 
 Archgate 0.63.0 bundles meriyah 7.4.3, whose parser rejects Annex B HTML-open comments (`<!--`) that 0.61.0 accepted. SUP-011 used `ctx.ast` only to harvest regex literals before its text scan, so a file containing `<!--` that no longer parses continues to the text scan without an AST regex inventory; files without `<!--` still fail closed on parse errors. Recorded in `.archgate/adrs/SUP-011-no-prose-comments.md`.
 
+### 4. Round 2, first part: the CI Node pin
+
+| Tool | From | To | Published |
+| --- | --- | --- | --- |
+| node (CI `actions/setup-node`) | 26.14.0 | 26.15.0 | 2026-12-07 |
+
+Node 26.15.0 is a security release. Node 26.15.1 (2026-12-17) is held for a follow-up pin round.
+
+This part leaves `qualityInputsHash` unchanged, so it carries no ratchet refresh. The round's tsrs, typescript and knip moves change `.superman/ci/bootstrap.json`, `knip.json` and `pnpm-lock.yaml`, which are inputs of that hash; they land in their own spec-kind PR with the refresh. André approved the split on 2026-12-22.
+
+### 5. vite 8.3.7 (security remediation for CVE-2026-140097)
+
+Trivy reported a CRITICAL in the transitive vite 8.3.5 (via vitest 5.1.2's declared range): vite RCE through the `__vite-browser-external` virtual module, fixed in 8.3.7 (published 2026-11-09). André chose the minimal fixed version. PR #148 merged the change on 2026-12-17: vite became a reviewed direct devDependency at 8.3.7, its four `protectedFields` pointers joined `superman.config.json`, its lockfile digest joined the pr-policy resolution profile, and `superman.ratchet.json` was refreshed with a citation of this decision, `.scratch/tool-pins-2026-12/spec.md#5`. This section is the record that citation names.
+
 ## Test seams
 
 Existing reviewed-pin oracle suites are the seams; each pin slice goes red at its oracle first, then green:
@@ -61,3 +75,8 @@ Existing reviewed-pin oracle suites are the seams; each pin slice goes red at it
 - The linux-arm64 asset for 0.63.0 exists as a prerelease with digests registered in `tool-assets.json`; the CI linux-arm64 leg installs it checksum-verified.
 - Ratchet baseline refreshed in the spec-kind PR (`qualityInputsHash` recomputed, decision cited here as #1); mutation-disposition assumption hashes refreshed to the final `tool-assets.json`.
 - `gate pre-commit` green per commit; `gate pre-pr` green on the final head(s).
+
+Acceptance for decision 4:
+
+- Both `actions/setup-node` steps in `.github/workflows/ci.yml` pin Node 26.15.0, and `.superman/deno-bootstrap/tests/transition.test.ts` asserts it.
+- `qualityInputsHash` recomputed on the head equals the value `superman.ratchet.json` records on main.
