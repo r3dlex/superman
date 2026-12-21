@@ -62,7 +62,12 @@ import {
   validateEngineDispositions,
 } from "./mutationEngine.ts";
 import { detectRepositoryLanguages, executeMutationEngineSeam } from "./mutationEngineRunner.ts";
-import { buildStrykerArgs, parseAddedLinesFromUnifiedDiff, validateStrykerConfig } from "./mutationScope.ts";
+import {
+  buildStrykerArgs,
+  isUsableStrykerTestFile,
+  parseAddedLinesFromUnifiedDiff,
+  validateStrykerConfig,
+} from "./mutationScope.ts";
 import {
   addedLineRanges,
   CHANGED_LINE_SELECTION_RULE,
@@ -1233,6 +1238,7 @@ async function runSingleStrykerMeasurement(
     concurrency?: number;
     allowOmittedZeroMutantFiles?: boolean;
     timeoutCapMs?: number;
+    testFiles?: readonly string[];
     strykerEnv: Record<string, string>;
     selection?: Record<string, readonly ChangedLineRange[]>;
     incremental?: boolean;
@@ -1253,6 +1259,7 @@ async function runSingleStrykerMeasurement(
     selectors: params.selectors,
     concurrency: params.concurrency ?? ctx.mutationPolicy.concurrency ?? 3,
     allowRangeSelectors: true,
+    ...(params.testFiles?.length ? { testFiles: params.testFiles } : {}),
     ...(params.incremental ? { incremental: true } : {}),
     ...(ctx.declaredStrykerOptions?.length ? { declaredOptions: ctx.declaredStrykerOptions } : {}),
   });
@@ -1318,6 +1325,45 @@ function readPrimaryMutationReport(ctx: StageMutationContext, reportPath: string
   }
 }
 
+type PrimaryReportTestFiles = Map<string, string>;
+
+function parsePrimaryReportTestFiles(savedReport: Buffer): PrimaryReportTestFiles | undefined {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(savedReport.toString("utf8"));
+  } catch {
+    return undefined;
+  }
+  const report = asObject(parsed);
+  const testFiles = report ? asObject(report.testFiles) : undefined;
+  if (!testFiles) return undefined;
+  const fileById = new Map<string, string>();
+  for (const [file, rawEntry] of Object.entries(testFiles)) {
+    const tests = asObject(rawEntry)?.tests;
+    if (!Array.isArray(tests)) continue;
+    for (const rawTest of tests) {
+      const test = asObject(rawTest);
+      const id = test ? nonEmptyText(test.id) : undefined;
+      if (id && !fileById.has(id)) fileById.set(id, file);
+    }
+  }
+  return fileById.size > 0 ? fileById : undefined;
+}
+
+function coveringReplayTestFiles(
+  mutant: StrykerMutantRecord,
+  fileById: PrimaryReportTestFiles | undefined,
+): string[] | undefined {
+  if (!fileById || !mutant.coveredBy?.length) return undefined;
+  const files = new Set<string>();
+  for (const id of mutant.coveredBy) {
+    const file = fileById.get(id);
+    if (file === undefined || !isUsableStrykerTestFile(file)) return undefined;
+    files.add(file);
+  }
+  return files.size > 0 ? [...files].sort() : undefined;
+}
+
 function restorePrimaryMutationReport(
   ctx: StageMutationContext,
   reportPath: string,
@@ -1341,7 +1387,7 @@ function restorePrimaryMutationReport(
 async function runTimeoutReplay(
   ctx: StageMutationContext,
   params: TimeoutConfirmParams,
-  target: { range: string; timeoutMs: number },
+  target: { range: string; timeoutMs: number; testFiles?: readonly string[] },
 ): Promise<MutationMeasurement> {
   const file = target.range.slice(0, target.range.indexOf(":"));
   const replayed = await runSingleStrykerMeasurement(ctx, {
@@ -1355,6 +1401,7 @@ async function runTimeoutReplay(
     budget: params.budget,
     concurrency: 1,
     timeoutCapMs: target.timeoutMs,
+    ...(target.testFiles?.length ? { testFiles: target.testFiles } : {}),
     strykerEnv: params.strykerEnv,
   });
   if (!replayed.ok) {
@@ -1370,6 +1417,7 @@ async function confirmMeasurementTimeouts(
 ): Promise<ReceiptResultInput | undefined> {
   const reportPath = join(params.snapshotDir, ".superman-ci", "mutation.json");
   let savedReport: Buffer | undefined;
+  let testFileById: PrimaryReportTestFiles | undefined;
   let outcome: ReceiptResultInput | undefined;
   try {
     const res = await confirmTimeouts({
@@ -1377,9 +1425,13 @@ async function confirmMeasurementTimeouts(
       budget: params.budget,
       healthyControls: params.healthyControls,
       now: () => ctx.now().getTime(),
-      replayMutant: (range, timeoutMs) => {
-        if (savedReport === undefined) savedReport = readPrimaryMutationReport(ctx, reportPath);
-        return runTimeoutReplay(ctx, params, { range, timeoutMs });
+      replayMutant: (range, timeoutMs, mutant) => {
+        if (savedReport === undefined) {
+          savedReport = readPrimaryMutationReport(ctx, reportPath);
+          testFileById = parsePrimaryReportTestFiles(savedReport);
+        }
+        const testFiles = coveringReplayTestFiles(mutant, testFileById);
+        return runTimeoutReplay(ctx, params, { range, timeoutMs, ...(testFiles ? { testFiles } : {}) });
       },
     });
     outcome = res.ok

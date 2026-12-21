@@ -871,7 +871,7 @@ function isHitLimitReason(reason: unknown): boolean {
 async function replaySingleTimeoutMutant(
   mutant: StrykerMutantRecord,
   budget: MutationBudgetTracker,
-  replayMutant: (range: string, timeoutMs: number) => Promise<MutationMeasurement>,
+  replayMutant: (range: string, timeoutMs: number, mutant: StrykerMutantRecord) => Promise<MutationMeasurement>,
   now: () => number,
 ): Promise<{ confirmed: boolean; attempts: number }> {
   const { start, end } = mutant.location;
@@ -881,7 +881,7 @@ async function replaySingleTimeoutMutant(
     const remaining = budget.remainingMs();
     if (remaining <= 0) break;
     const began = now();
-    const measured = await replayMutant(range, Math.min(SINGLE_REPLAY_CAP_MS, remaining));
+    const measured = await replayMutant(range, Math.min(SINGLE_REPLAY_CAP_MS, remaining), mutant);
     const durationMs = Math.max(0, Math.round(now() - began));
     budget.recordPhase("replays", durationMs);
     const replayed = measured.mutants.find((c) => c.identity === mutant.identity);
@@ -905,7 +905,7 @@ export async function confirmTimeouts(options: {
   mutants: StrykerMutantRecord[];
   budget: MutationBudgetTracker;
   healthyControls: boolean;
-  replayMutant: (range: string, timeoutMs: number) => Promise<MutationMeasurement>;
+  replayMutant: (range: string, timeoutMs: number, mutant: StrykerMutantRecord) => Promise<MutationMeasurement>;
   now?: () => number;
 }): Promise<{ ok: true } | { ok: false; kind: ResultKind; reason: string }> {
   const timeouts = options.mutants.filter((m) => m.status === "Timeout");
