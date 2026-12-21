@@ -5296,3 +5296,22 @@ describe("ticket 99 chunk3 mutation survivors", () => {
     );
   });
 });
+
+describe("ticket 99 success receipt leg prerequisite", () => {
+  test("prefers an explicit canonical SUPERMAN_LEG over the runtime platform fallback", async () => {
+    const fixture = setupFixture({ k: 3, ratchetFloor: 40 });
+    writeDefaultShards(fixture);
+    const runtimeLeg = `${process.platform}-${process.arch}`;
+    const envLeg = runtimeLeg === "linux-arm64" ? "linux-x64" : "linux-arm64";
+    const result = await runNightlyMerge({
+      cwd: fixture.cwd,
+      shards: ".superman-ci/shards",
+      expectedShards: 3,
+      receipt: ".superman-ci/merged.json",
+      host: nodeHost(),
+      env: { ...fixture.targetEnv, SUPERMAN_LEG: envLeg },
+    });
+    expect(result.code, result.stderr).toBe(0);
+    expect(executionIdentityOf(readMergedReceipt(fixture)).leg).toBe(envLeg);
+  });
+});

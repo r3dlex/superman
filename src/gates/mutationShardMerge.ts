@@ -957,9 +957,7 @@ function sourcePathOf(moduleRef: string): string | undefined {
   if (!moduleRef.startsWith("file://")) return undefined;
   try {
     return decodeURIComponent(new URL(moduleRef).pathname);
-  } catch {
-    return undefined;
-  }
+  } catch {}
 }
 
 function validateRuntimeEvidence(
@@ -1128,9 +1126,10 @@ function validateShardProfiles(
   }
   const access = asObject(execId.access);
   if (
-    access?.tokenPermission !== "read-only" ||
-    access?.persistedCredentials !== false ||
-    access?.privilegedSecrets !== false
+    !access ||
+    access.tokenPermission !== "read-only" ||
+    access.persistedCredentials !== false ||
+    access.privilegedSecrets !== false
   ) {
     return {
       ok: false,
