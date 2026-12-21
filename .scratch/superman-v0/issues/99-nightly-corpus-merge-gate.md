@@ -22,7 +22,7 @@
 
 **Blocked by:** 98
 
-**Status:** blocked
+**Status:** resolved
 
 **Kind:** behavior
 

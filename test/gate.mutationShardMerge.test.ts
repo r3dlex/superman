@@ -1,0 +1,1774 @@
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, describe, expect, test } from "vitest";
+import { type RunResult, run } from "../src/cli.ts";
+import { canonicalProfileHash, type ExecutionProfile } from "../src/gates/executionProfiles.ts";
+import { type MutationShardPartition, partitionMutationCorpus } from "../src/gates/mutationShard.ts";
+import {
+  MAX_EXPECTED_SHARDS,
+  MAX_SHARD_RECEIPT_BYTES,
+  type NightlyMergeOutcome,
+  runNightlyMerge,
+} from "../src/gates/mutationShardMerge.ts";
+import { readSchema, validateSchema } from "../src/schema.ts";
+import { configTemplate } from "../src/templates/config.ts";
+import { nodeHost, responderHost } from "./support/execHost.ts";
+
+const tempDirs: string[] = [];
+afterAll(() => {
+  for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+const BASE_SHA = "1".repeat(40);
+const HEAD_SHA = "2".repeat(40);
+const FIXED_NOW_MS = Date.parse("2026-12-21T12:00:00.000Z");
+const GIT_ENV = {
+  PATH: process.env.PATH,
+  GIT_AUTHOR_NAME: "tester",
+  GIT_AUTHOR_EMAIL: "tester@example.com",
+  GIT_COMMITTER_NAME: "tester",
+  GIT_COMMITTER_EMAIL: "tester@example.com",
+  GIT_CONFIG_GLOBAL: "/dev/null",
+  GIT_CONFIG_SYSTEM: "/dev/null",
+  GIT_CONFIG_NOSYSTEM: "1",
+};
+
+const CRITICAL_CASES = [
+  { id: "policy-selection-and-result-completeness", module: "src/a.ts", case: "test/c1.test.ts", runner: "vitest" },
+  { id: "hbm-artifact-identity-and-receipt-safety", module: "src/a.ts", case: "test/c2.test.ts", runner: "vitest" },
+  { id: "policy-preflight-and-tool-routing", module: "src/a.ts", case: "test/c3.test.ts", runner: "vitest" },
+  { id: "coverage-inventory-and-floor-safety", module: "src/a.ts", case: "test/c4.test.ts", runner: "vitest" },
+  { id: "duplication-and-mutation-evidence", module: "src/a.ts", case: "test/c5.test.ts", runner: "vitest" },
+  { id: "protected-path-and-traceability-policy", module: "src/a.ts", case: "test/c6.test.ts", runner: "vitest" },
+  { id: "approval-and-credential-boundaries", module: "src/a.ts", case: "test/c7.test.ts", runner: "vitest" },
+  { id: "path-and-process-safety", module: "src/a.ts", case: "test/c8.test.ts", runner: "vitest" },
+];
+
+const RUNTIME_BIN_SHA: Record<string, string> = {
+  "darwin-arm64": "1".repeat(64),
+  "linux-x64": "2".repeat(64),
+  "linux-arm64": "3".repeat(64),
+};
+const RUNTIME_CONFIG_SHA = "4".repeat(64);
+const DENORT_BINARY_SHA = "5".repeat(64);
+const SUPERMAN_BINARY_SHA = "6".repeat(64);
+const SUPERMAN_RECIPE_SHA = "7".repeat(64);
+const ARCHIVE_SHA = "8".repeat(64);
+
+function toolAssetsDocument(): Record<string, unknown> {
+  const denortEntries = Object.fromEntries(
+    ["darwin-arm64", "linux-x64", "linux-arm64"].map((platform) => [
+      platform,
+      {
+        url: `https://github.com/denoland/deno/releases/download/v2.9.9/denort-${platform}.zip`,
+        sha256: ARCHIVE_SHA,
+        binarySha256: DENORT_BINARY_SHA,
+        status: "accepted",
+        approval: "gate1#1",
+      },
+    ]),
+  );
+  const supermanEntries = Object.fromEntries(
+    ["darwin-arm64", "linux-x64", "linux-arm64"].map((platform) => [
+      platform,
+      {
+        url: `https://github.com/r3dlex/superman/releases/download/v0.0.0/superman-${platform}.zip`,
+        sha256: ARCHIVE_SHA,
+        binarySha256: SUPERMAN_BINARY_SHA,
+        buildRecipeSha256: SUPERMAN_RECIPE_SHA,
+        status: "accepted",
+        approval: "gate1#1",
+      },
+    ]),
+  );
+  return {
+    deno: {
+      version: "2.9.9",
+      status: "accepted",
+      approval: "gate1#1",
+      entrypoint: "src/main.ts",
+      digests: [
+        { name: "runtime-config", path: ".superman/deno-bootstrap/runtime-config.json", sha256: RUNTIME_CONFIG_SHA },
+      ],
+      ...Object.fromEntries(
+        ["darwin-arm64", "linux-x64", "linux-arm64"].map((platform) => [
+          platform,
+          {
+            url: `https://github.com/denoland/deno/releases/download/v2.9.9/deno-${platform}.zip`,
+            sha256: ARCHIVE_SHA,
+            binarySha256: RUNTIME_BIN_SHA[platform],
+            status: "accepted",
+            approval: "gate1#1",
+          },
+        ]),
+      ),
+    },
+    denort: { version: "2.9.9", status: "accepted", approval: "gate1#1", ...denortEntries },
+    superman: { version: "0.0.0", status: "accepted", approval: "gate1#1", ...supermanEntries },
+  };
+}
+
+const DEFAULT_SOURCES: Record<string, string> = {
+  "src/a.ts": "export const a = 1;\nexport const aa = 2;\nexport const aaa = 3;\n",
+  "src/b.ts": "export const b = 2;\nexport const bb = 3;\n",
+  "src/c.ts": "export const c = 3;\nexport const cc = 4;\n",
+  "src/d.ts": "export const d = 4;\nexport const dd = 5;\n",
+  "src/e.ts": "export const e = 5;\n",
+  "src/f.ts": "export const f = 6;\n",
+  "src/x.test.ts": "export const x = 0;\n",
+};
+
+type ShardCounts = {
+  Killed: number;
+  Survived: number;
+  NoCoverage: number;
+  Timeout: number;
+  CompileError: number;
+  RuntimeError: number;
+  Ignored: number;
+  Pending: number;
+  excluded: number;
+  totalMutants: number;
+};
+
+const DEFAULT_COUNTS: ShardCounts[] = [
+  {
+    Killed: 3,
+    Survived: 1,
+    NoCoverage: 0,
+    Timeout: 0,
+    CompileError: 0,
+    RuntimeError: 0,
+    Ignored: 0,
+    Pending: 0,
+    excluded: 1,
+    totalMutants: 4,
+  },
+  {
+    Killed: 4,
+    Survived: 0,
+    NoCoverage: 1,
+    Timeout: 0,
+    CompileError: 0,
+    RuntimeError: 0,
+    Ignored: 0,
+    Pending: 0,
+    excluded: 0,
+    totalMutants: 5,
+  },
+  {
+    Killed: 2,
+    Survived: 1,
+    NoCoverage: 0,
+    Timeout: 1,
+    CompileError: 0,
+    RuntimeError: 0,
+    Ignored: 0,
+    Pending: 0,
+    excluded: 2,
+    totalMutants: 4,
+  },
+  {
+    Killed: 2,
+    Survived: 0,
+    NoCoverage: 0,
+    Timeout: 0,
+    CompileError: 0,
+    RuntimeError: 0,
+    Ignored: 0,
+    Pending: 0,
+    excluded: 0,
+    totalMutants: 2,
+  },
+  {
+    Killed: 3,
+    Survived: 1,
+    NoCoverage: 0,
+    Timeout: 0,
+    CompileError: 0,
+    RuntimeError: 0,
+    Ignored: 0,
+    Pending: 0,
+    excluded: 1,
+    totalMutants: 4,
+  },
+  {
+    Killed: 1,
+    Survived: 0,
+    NoCoverage: 0,
+    Timeout: 0,
+    CompileError: 0,
+    RuntimeError: 0,
+    Ignored: 0,
+    Pending: 0,
+    excluded: 0,
+    totalMutants: 1,
+  },
+];
+
+type ProfileFixture = { profile: ExecutionProfile; runnerId: number; runnerName: string };
+
+function makeProfile(leg: "darwin-arm64" | "linux-x64" | "linux-arm64"): ProfileFixture {
+  const platform = leg === "darwin-arm64" ? "macos-arm64" : leg;
+  const os = leg === "darwin-arm64" ? "macos" : "linux";
+  const arch = leg === "linux-x64" ? "x64" : "arm64";
+  const runsOn =
+    leg === "darwin-arm64"
+      ? ["self-hosted", "macOS", "ARM64"]
+      : leg === "linux-x64"
+        ? ["self-hosted", "Linux", "X64"]
+        : ["self-hosted", "Linux", "ARM64"];
+  const runnerId = leg === "darwin-arm64" ? 201 : leg === "linux-x64" ? 202 : 203;
+  const runnerName = `runner-${leg}`;
+  const base: Omit<ExecutionProfile, "profileHash"> = {
+    id: `${leg}-shard`,
+    platform,
+    runnerGroup: "default",
+    runsOn,
+    trustProfile: "nightly-shard",
+    available: true,
+    environmentKind: "existing-native",
+    jobs: ["nightly-g6-shard"],
+    os,
+    arch,
+    runnerGroupId: 1,
+    approvedRunners: [{ id: runnerId, name: runnerName }],
+    nativeInventory: {
+      recordedAt: "2026-12-20T00:00:00Z",
+      host: `fixture-${leg}`,
+      runnerVersion: "2.334.0",
+    },
+    access: { tokenPermission: "read-only", persistedCredentials: false, privilegedSecrets: false },
+  };
+  return { profile: { ...base, profileHash: canonicalProfileHash(base) }, runnerId, runnerName };
+}
+
+type Fixture = {
+  cwd: string;
+  sha: string;
+  k: number;
+  scopeFiles: string[];
+  sizes: Map<string, number>;
+  partition: MutationShardPartition;
+  profiles: Record<string, ProfileFixture>;
+  targetEnv: Record<string, string | undefined>;
+};
+
+type FixtureOptions = {
+  k?: number;
+  ratchetFloor?: number;
+  omitRatchet?: boolean;
+  malformedRatchet?: boolean;
+  temporalFiles?: string[];
+  sourceFiles?: Record<string, string>;
+};
+
+function writeFile(root: string, rel: string, content: string): void {
+  const full = join(root, rel);
+  mkdirSync(join(full, ".."), { recursive: true });
+  writeFileSync(full, content, "utf8");
+}
+
+function setupFixture(options?: FixtureOptions): Fixture {
+  const cwd = mkdtempSync(join(tmpdir(), "superman-shard-merge-"));
+  tempDirs.push(cwd);
+  const k = options?.k ?? 6;
+  const sources = options?.sourceFiles ?? DEFAULT_SOURCES;
+  const profiles: Record<string, ProfileFixture> = {};
+  for (const leg of ["darwin-arm64", "linux-x64", "linux-arm64"] as const) {
+    profiles[leg] = makeProfile(leg);
+  }
+  writeFile(
+    cwd,
+    "superman.config.json",
+    configTemplate({
+      appId: 42,
+      appSlug: "acme-agent",
+      approver: "octo",
+      repo: "acme/widgets",
+      requiredChecks: [{ workflow: ".github/workflows/ci.yml", job: "nightly-corpus-merge", app: "github-actions" }],
+    }),
+  );
+  writeFile(
+    cwd,
+    ".superman/ci/bootstrap.json",
+    JSON.stringify({
+      version: 1,
+      tools: {
+        stryker: "10.1.1",
+        typescript: "5.9.3",
+        biome: "2.6.11",
+        node: "26",
+        pnpm: "12.29.0",
+        vitest: "5.1.2",
+      },
+      policyInputs: [],
+      quality: {
+        mutation: {
+          scope: ["src/**/*.ts", "!**/*.test.ts"],
+          critical: CRITICAL_CASES,
+        },
+      },
+    }),
+  );
+  writeFile(
+    cwd,
+    ".superman/ci/execution-profiles.json",
+    JSON.stringify({ version: 1, profiles: Object.values(profiles).map((entry) => entry.profile) }),
+  );
+  writeFile(cwd, ".superman/ci/tool-assets.json", JSON.stringify(toolAssetsDocument()));
+  const temporalFiles = options?.temporalFiles ?? [];
+  writeFile(
+    cwd,
+    ".superman/ci/mutation-dispositions.json",
+    JSON.stringify({
+      version: 1,
+      dispositions: temporalFiles.map((file) => ({ kind: "temporal", file })),
+    }),
+  );
+  if (!options?.omitRatchet) {
+    writeFile(
+      cwd,
+      "superman.ratchet.json",
+      options?.malformedRatchet
+        ? "{not-json"
+        : JSON.stringify({
+            jscpdPct: 0,
+            mutationScore: options?.ratchetFloor ?? 40,
+            qualityInputsHash: "f".repeat(64),
+          }),
+    );
+  }
+  for (const [rel, content] of Object.entries(sources)) writeFile(cwd, rel, content);
+  const git = (...args: string[]) =>
+    execFileSync("git", args, { cwd, encoding: "utf8", env: GIT_ENV, stdio: ["ignore", "pipe", "pipe"] }).trim();
+  git("init", "-b", "main");
+  git("add", ".");
+  git("commit", "-m", "init");
+  const sha = git("rev-parse", "HEAD");
+  const scopeFiles = Object.keys(sources)
+    .filter((file) => file.startsWith("src/") && file.endsWith(".ts") && !file.endsWith(".test.ts"))
+    .sort();
+  const sizes = new Map(scopeFiles.map((file) => [file, Buffer.byteLength(sources[file] as string, "utf8")]));
+  const partition = partitionMutationCorpus({
+    evaluatedSha: sha,
+    scope: scopeFiles,
+    blobSizes: sizes,
+    shardCount: k,
+    temporalFiles,
+  });
+  if (!partition.ok) throw new Error(partition.reason);
+  const targetEnv: Record<string, string | undefined> = {
+    ...GIT_ENV,
+    GITHUB_RUN_ID: "42",
+    GITHUB_RUN_ATTEMPT: "1",
+    GITHUB_REPOSITORY: "acme/widgets",
+    GITHUB_WORKFLOW: ".github/workflows/ci.yml",
+    GITHUB_JOB: "nightly-corpus-merge",
+    GITHUB_EVENT_NAME: "schedule",
+    GITHUB_REF: "refs/heads/main",
+    HEAD_REF: "main",
+    SUPERMAN_LEG: "linux-x64",
+    SUPERMAN_WORKFLOW: ".github/workflows/ci.yml",
+    SUPERMAN_JOB: "nightly-corpus-merge",
+    RUNNER_NAME: "runner-merge",
+    RUNNER_ENVIRONMENT: "self-hosted",
+    RUNNER_OS: "Linux",
+    RUNNER_ARCH: "X64",
+  };
+  return { cwd, sha, k, scopeFiles, sizes, partition: partition.partition, profiles, targetEnv };
+}
+
+function gitCommitFiles(cwd: string, paths: readonly string[]): string {
+  const git = (...args: string[]) =>
+    execFileSync("git", args, { cwd, encoding: "utf8", env: GIT_ENV, stdio: ["ignore", "pipe", "pipe"] }).trim();
+  git("add", "-A", "--", ...paths);
+  git("commit", "-m", "policy change");
+  return git("rev-parse", "HEAD");
+}
+
+function cloneCounts(index: number, overrides?: Partial<ShardCounts>): ShardCounts {
+  const base = DEFAULT_COUNTS[index % DEFAULT_COUNTS.length] as ShardCounts;
+  return { ...base, ...overrides };
+}
+
+function expectedShardScore(counts: ShardCounts): number {
+  return counts.totalMutants > 0 ? (100 * counts.Killed) / counts.totalMutants : 100;
+}
+
+function buildExecutionIdentity(fixture: Fixture, index: number): Record<string, unknown> {
+  const shard = fixture.partition.shards[index] as MutationShardPartition["shards"][number];
+  const profile = (fixture.profiles[shard.leg] as ProfileFixture).profile;
+  const runner = profile.approvedRunners[0] as { id: number; name: string };
+  return {
+    stage: "gate.nightly",
+    runId: 42,
+    attempt: 1,
+    leg: shard.leg,
+    platform: profile.platform,
+    os: profile.os,
+    arch: profile.arch,
+    artifactName: `superman-receipt-42-1-${fixture.sha}-${shard.leg}`,
+    workflow: ".github/workflows/ci.yml",
+    job: "nightly-g6-shard",
+    runnerName: runner.name,
+    runnerEnvironment: "self-hosted",
+    runnerOs: profile.os === "macos" ? "macOS" : "Linux",
+    runnerArch: profile.arch === "x64" ? "X64" : "ARM64",
+    eventName: "schedule",
+    ref: "refs/heads/main",
+    access: { tokenPermission: "read-only", persistedCredentials: false, privilegedSecrets: false },
+    profileId: profile.id,
+    profileHash: profile.profileHash,
+    trustProfile: profile.trustProfile,
+    environmentKind: profile.environmentKind,
+    runnerGroup: profile.runnerGroup,
+    runsOn: profile.runsOn,
+    runnerId: runner.id,
+    runnerGroupId: profile.runnerGroupId,
+    nativeInventory: profile.nativeInventory,
+  };
+}
+
+function buildRuntimeIdentity(fixture: Fixture, index: number): Record<string, unknown> {
+  const shard = fixture.partition.shards[index] as MutationShardPartition["shards"][number];
+  return {
+    host: "deno",
+    version: "2.9.9",
+    denoVersion: "2.9.9",
+    channel: "stable",
+    form: "source",
+    standalone: false,
+    v8: "14.2.231.9",
+    typescript: "5.9.2",
+    mainModule: "file:///repo/src/main.ts",
+    execPath: "/opt/superman/bin/deno",
+    executableSha256: RUNTIME_BIN_SHA[shard.leg],
+    nodeHost: { version: "v26.14.0", nodeDenoGlobal: "undefined" },
+    digests: { "runtime-config": RUNTIME_CONFIG_SHA },
+    launchFlags: ["--no-prompt", "--no-config", "--no-lock", "--no-npm", "--no-remote"],
+  };
+}
+
+function buildShardReceipt(
+  fixture: Fixture,
+  index: number,
+  overrides?: { counts?: Partial<ShardCounts>; mutate?: (receipt: Record<string, unknown>) => void },
+): Record<string, unknown> {
+  const counts = cloneCounts(index, overrides?.counts);
+  const shard = fixture.partition.shards[index] as MutationShardPartition["shards"][number];
+  const ownedSet = new Set(shard.files);
+  const notMeasured = fixture.scopeFiles.filter((file) => !ownedSet.has(file));
+  const mutationScore = expectedShardScore(counts);
+  const receipt: Record<string, unknown> = {
+    schema: "superman.receipt/1",
+    kind: "gate.nightly",
+    stage: "nightly",
+    scope: ["G6"],
+    satisfiesFullBar: false,
+    repo: "acme/widgets",
+    baseSha: BASE_SHA,
+    headSha: HEAD_SHA,
+    testedMergeSha: fixture.sha,
+    evaluatedSha: fixture.sha,
+    branch: "main",
+    tools: {
+      superman: "0.0.0",
+      deno: "2.9.9",
+      node: "v26.14.0",
+      stryker: "10.1.1",
+      typescript: "5.9.3",
+      biome: "2.6.11",
+      pnpm: "12.29.0",
+      vitest: "5.1.2",
+    },
+    results: [
+      {
+        gate: "G6",
+        status: "pass",
+        toolVersion: "10.1.1",
+        score: mutationScore,
+        metrics: { mutants: counts.totalMutants, dryRunMutants: 0 },
+        notMeasured,
+        rawCounts: counts,
+      },
+    ],
+    inputIntegrity: { status: "pass", scope: "whole-tree" },
+    executionIdentity: buildExecutionIdentity(fixture, index),
+    runtimeIdentity: buildRuntimeIdentity(fixture, index),
+    quality: {
+      lane: "corpus",
+      shard: {
+        algorithm: "lpt-blob-bytes/1",
+        shardIndex: index,
+        shardCount: fixture.k,
+        leg: shard.leg,
+        wave: shard.wave,
+        partitionDigest: fixture.partition.partitionDigest,
+        ownedFiles: [...shard.files],
+        notMeasured,
+        ownedBytes: shard.totalBytes,
+        criticalCases: CRITICAL_CASES.map((item) => ({
+          id: item.id,
+          case: item.case,
+          runner: item.runner,
+          status: "pass",
+        })),
+        deadlineMs: 50 * 60_000,
+        jobCapMs: 60 * 60_000,
+        dryRunSkipped: true,
+        counts,
+        mutationScore,
+      },
+    },
+    feedback: "partial",
+    exitCode: 0,
+    verdict: "pass",
+    startedAt: "2026-12-21T00:00:00.000Z",
+    durationMs: 1000,
+  };
+  overrides?.mutate?.(receipt);
+  return receipt;
+}
+
+function writeShardDirectory(fixture: Fixture, receipts: ReadonlyMap<string, unknown> | readonly unknown[]): string {
+  const dir = join(fixture.cwd, ".superman-ci", "shards");
+  rmSync(dir, { recursive: true, force: true });
+  mkdirSync(dir, { recursive: true });
+  if (receipts instanceof Map) {
+    for (const [name, content] of receipts) writeFileSync(join(dir, name), String(content), "utf8");
+  } else {
+    receipts.forEach((receipt, index) => {
+      writeFileSync(join(dir, `shard-${index}.json`), JSON.stringify(receipt, null, 2), "utf8");
+    });
+  }
+  return dir;
+}
+
+function writeDefaultShards(
+  fixture: Fixture,
+  mutate?: (index: number, receipt: Record<string, unknown>) => Record<string, unknown> | undefined,
+): Record<string, unknown>[] {
+  const receipts = Array.from({ length: fixture.k }, (_, index) => buildShardReceipt(fixture, index));
+  const next = mutate ? receipts.map((receipt, index) => mutate(index, receipt) ?? receipt) : receipts;
+  writeShardDirectory(fixture, next);
+  return next;
+}
+
+function mergeArgs(
+  fixture: Fixture,
+  overrides?: Partial<Record<"shards" | "expectedShards" | "receipt", string>>,
+): string[] {
+  return [
+    "gate",
+    "nightly-merge",
+    "--shards",
+    overrides?.shards ?? ".superman-ci/shards",
+    "--expected-shards",
+    overrides?.expectedShards ?? String(fixture.k),
+    "--receipt",
+    overrides?.receipt ?? ".superman-ci/merged.json",
+  ];
+}
+
+async function runMerge(
+  fixture: Fixture,
+  overrides?: Partial<Record<"shards" | "expectedShards" | "receipt", string>>,
+) {
+  return run(mergeArgs(fixture, overrides), {
+    cwd: fixture.cwd,
+    host: nodeHost(),
+    env: fixture.targetEnv,
+    now: () => FIXED_NOW_MS,
+  });
+}
+
+function mergedReceiptPath(fixture: Fixture): string {
+  return join(realpathSync(fixture.cwd), ".superman-ci", "merged.json");
+}
+
+function readMergedReceipt(fixture: Fixture): Record<string, unknown> {
+  return JSON.parse(readFileSync(mergedReceiptPath(fixture), "utf8")) as Record<string, unknown>;
+}
+
+function expectSchemaValid(receipt: unknown): void {
+  expect(validateSchema(receipt, readSchema("receipt"))).toEqual([]);
+}
+
+type FailureExpectation = {
+  pattern?: RegExp;
+  kind?: string;
+  receipt?: boolean;
+};
+
+function expectMergeRefusal(result: RunResult | NightlyMergeOutcome, fixture: Fixture, expected?: FailureExpectation) {
+  expect(result.code).toBe(1);
+  expect(result.stdout).toBe("");
+  expect(result.stderr).toMatch(expected?.pattern ?? /G6/);
+  if (expected?.receipt === false) return;
+  expect(result.receipt).toBe(mergedReceiptPath(fixture));
+  const receipt = readMergedReceipt(fixture);
+  expectSchemaValid(receipt);
+  expect(receipt.kind).toBe("gate.nightly");
+  expect(receipt.stage).toBe("nightly");
+  expect(receipt.verdict).toBe("fail");
+  expect(receipt.exitCode).toBe(1);
+  expect(receipt.satisfiesFullBar).toBe(false);
+  const results = receipt.results as Array<Record<string, unknown>>;
+  expect(results[0]).toMatchObject({ gate: "G6", status: "fail", ...(expected?.kind ? { kind: expected.kind } : {}) });
+}
+
+function setNested(record: Record<string, unknown>, key: string, value: unknown): void {
+  record[key] = value;
+}
+
+function qualityShard(receipt: Record<string, unknown>): Record<string, unknown> {
+  return (receipt.quality as { shard: Record<string, unknown> }).shard;
+}
+
+function countsOf(receipt: Record<string, unknown>): Record<string, number> {
+  return qualityShard(receipt).counts as Record<string, number>;
+}
+
+function executionIdentityOf(receipt: Record<string, unknown>): Record<string, unknown> {
+  return receipt.executionIdentity as Record<string, unknown>;
+}
+
+function runtimeIdentityOf(receipt: Record<string, unknown>): Record<string, unknown> {
+  return receipt.runtimeIdentity as Record<string, unknown>;
+}
+
+describe("superman gate nightly-merge complete aggregation", () => {
+  test("verifies all K shard receipts, sums exact counts, computes conservative mutationScore, and writes one valid gate.nightly receipt", async () => {
+    const fixture = setupFixture({ k: 6, ratchetFloor: 40 });
+    writeDefaultShards(fixture);
+    const result = await runMerge(fixture);
+    expect(result.code, result.stderr).toBe(0);
+    expect(result.stderr).toBe("");
+    expect(result.receipt).toBe(mergedReceiptPath(fixture));
+    const receipt = readMergedReceipt(fixture);
+    expectSchemaValid(receipt);
+    expect(receipt).toMatchObject({
+      schema: "superman.receipt/1",
+      kind: "gate.nightly",
+      stage: "nightly",
+      satisfiesFullBar: true,
+      repo: "acme/widgets",
+      baseSha: BASE_SHA,
+      headSha: HEAD_SHA,
+      testedMergeSha: fixture.sha,
+      evaluatedSha: fixture.sha,
+      branch: "main",
+      feedback: "full",
+      exitCode: 0,
+      verdict: "pass",
+      inputIntegrity: { status: "pass", scope: "whole-tree" },
+    });
+    expect(receipt.tools).toMatchObject({ superman: "0.0.0", stryker: "10.1.1" });
+    expect(receipt.executionIdentity).toMatchObject({
+      runId: 42,
+      attempt: 1,
+      leg: "linux-x64",
+      job: "nightly-corpus-merge",
+    });
+    expect(receipt.runtimeIdentity).toMatchObject({ host: "node", version: process.versions.node });
+    const results = receipt.results as Array<Record<string, unknown>>;
+    expect(results).toHaveLength(1);
+    expect(results[0]).toMatchObject({
+      gate: "G6",
+      status: "pass",
+      toolVersion: "10.1.1",
+      score: 75,
+    });
+    expect(results[0].rawCounts).toEqual({
+      Killed: 15,
+      Survived: 3,
+      NoCoverage: 1,
+      Timeout: 1,
+      CompileError: 0,
+      RuntimeError: 0,
+      Ignored: 0,
+      Pending: 0,
+      excluded: 4,
+      totalMutants: 20,
+    });
+    const quality = receipt.quality as Record<string, unknown>;
+    expect(quality).toMatchObject({
+      lane: "corpus",
+      algorithm: "lpt-blob-bytes/1",
+      partitionDigest: fixture.partition.partitionDigest,
+      shardCount: 6,
+      score: 75,
+      mutationScore: 75,
+      totalMutants: 20,
+      ratchet: { floor: 40, ok: true, mutationScore: 75 },
+    });
+    expect(quality.counts).toEqual(results[0].rawCounts);
+    expect(quality.scope).toEqual(fixture.scopeFiles);
+    const shards = quality.shards as Array<Record<string, unknown>>;
+    expect(shards).toHaveLength(6);
+    for (let index = 0; index < 6; index += 1) {
+      const shard = shards[index] as Record<string, unknown>;
+      const expected = fixture.partition.shards[index] as MutationShardPartition["shards"][number];
+      expect(shard).toMatchObject({
+        shardIndex: index,
+        leg: expected.leg,
+        wave: expected.wave,
+        ownedFiles: expected.files,
+      });
+    }
+  });
+
+  test("recomputes lpt-blob-bytes/1 independently from evaluatedSha's tree including temporal dispositions", async () => {
+    const fixture = setupFixture({ k: 3, ratchetFloor: 40, temporalFiles: ["src/a.ts"] });
+    writeDefaultShards(fixture);
+    const result = await runMerge(fixture);
+    expect(result.code, result.stderr).toBe(0);
+    const receipt = readMergedReceipt(fixture);
+    expectSchemaValid(receipt);
+    const quality = receipt.quality as Record<string, unknown>;
+    expect(quality.partitionDigest).toBe(fixture.partition.partitionDigest);
+    expect(fixture.partition.shards.flatMap((shard) => shard.files).sort()).toEqual(fixture.scopeFiles);
+  });
+
+  test("discovers shard receipts by validated quality.shard.shardIndex in arbitrary flat layouts", async () => {
+    const fixture = setupFixture({ k: 3, ratchetFloor: 40 });
+    const receipts = Array.from({ length: 3 }, (_, index) => buildShardReceipt(fixture, index));
+    const names = [`superman-receipt-42-1-${fixture.sha}-darwin-arm64`, "bundle-payload.json", "shard-2.json"];
+    const byName = new Map<string, unknown>();
+    receipts.forEach((receipt, index) => {
+      byName.set(names[index] as string, JSON.stringify(receipt, null, 2));
+    });
+    writeShardDirectory(fixture, new Map([...byName.entries()].reverse()));
+    const result = await runMerge(fixture);
+    expect(result.code, result.stderr).toBe(0);
+    const receipt = readMergedReceipt(fixture);
+    expectSchemaValid(receipt);
+    expect(receipt.quality).toMatchObject({
+      shardCount: 3,
+      partitionDigest: fixture.partition.partitionDigest,
+      score: 900 / 13,
+    });
+  });
+
+  test("accepts full Deno shard runtime evidence bound to accepted tool-assets platform entries", async () => {
+    const fixture = setupFixture({ k: 3, ratchetFloor: 40 });
+    const receipts = writeDefaultShards(fixture);
+    const runtime = runtimeIdentityOf(receipts[0] as Record<string, unknown>);
+    expect(runtime).toMatchObject({
+      host: "deno",
+      version: "2.9.9",
+      denoVersion: "2.9.9",
+      channel: "stable",
+      form: "source",
+      standalone: false,
+      v8: "14.2.231.9",
+      typescript: "5.9.2",
+      mainModule: "file:///repo/src/main.ts",
+      execPath: "/opt/superman/bin/deno",
+      nodeHost: { version: "v26.14.0", nodeDenoGlobal: "undefined" },
+    });
+    const result = await runMerge(fixture);
+    expect(result.code, result.stderr).toBe(0);
+  });
+});
+
+describe("superman gate nightly-merge aggregate runtime identity", () => {
+  test("probes the Node tool host and emits a full Deno-shaped aggregate runtime identity", async () => {
+    const fixture = setupFixture({ k: 3, ratchetFloor: 40 });
+    writeDefaultShards(fixture);
+    const fakeDeno = join(fixture.cwd, "fake-deno");
+    writeFileSync(fakeDeno, "deno-binary", "utf8");
+    writeFile(
+      fixture.cwd,
+      ".superman/deno-bootstrap/runtime-config.json",
+      JSON.stringify({ launchFlags: ["--no-prompt", "--no-config", "--no-lock", "--no-npm", "--no-remote"] }),
+    );
+    const runtimeHolder = globalThis as unknown as Record<string, unknown>;
+    const previousDeno = runtimeHolder.Deno;
+    let result: RunResult;
+    try {
+      runtimeHolder.Deno = {
+        version: { deno: "2.9.9", v8: "14.2.231.9", typescript: "5.9.2" },
+        execPath: () => fakeDeno,
+        mainModule: "file:///repo/src/main.ts",
+        build: { standalone: false },
+        permissions: { querySync: () => ({ state: "prompt" }) },
+      };
+      result = await runMerge(fixture);
+    } finally {
+      if (previousDeno === undefined) delete runtimeHolder.Deno;
+      else runtimeHolder.Deno = previousDeno;
+    }
+    expect(result.code, result.stderr).toBe(0);
+    const receipt = readMergedReceipt(fixture);
+    expectSchemaValid(receipt);
+    const runtime = receipt.runtimeIdentity as Record<string, unknown>;
+    expect(runtime).toMatchObject({
+      host: "deno",
+      version: "2.9.9",
+      denoVersion: "2.9.9",
+      channel: "stable",
+      form: "source",
+      standalone: false,
+      v8: "14.2.231.9",
+      typescript: "5.9.2",
+      mainModule: "file:///repo/src/main.ts",
+      execPath: fakeDeno,
+      nodeHost: { version: process.version, nodeDenoGlobal: "undefined" },
+      launchFlags: ["--no-prompt", "--no-config", "--no-lock", "--no-npm", "--no-remote"],
+    });
+    expect(runtime.executableSha256).toMatch(/^[a-f0-9]{64}$/u);
+    expect(runtime.digests).toMatchObject({ "runtime-config": expect.stringMatching(/^[a-f0-9]{64}$/u) });
+  });
+});
+
+const RUNTIME_NEGATIVE_CASES: Array<{
+  name: string;
+  pattern: RegExp;
+  mutate: (runtime: Record<string, unknown>) => void;
+}> = [
+  { name: "node host", pattern: /deno/i, mutate: (runtime) => setNested(runtime, "host", "node") },
+  {
+    name: "missing version",
+    pattern: /version/i,
+    mutate: (runtime) => {
+      delete runtime.version;
+    },
+  },
+  {
+    name: "missing denoVersion",
+    pattern: /denoVersion/i,
+    mutate: (runtime) => {
+      delete runtime.denoVersion;
+    },
+  },
+  {
+    name: "unpinned deno version",
+    pattern: /pinned/i,
+    mutate: (runtime) => {
+      setNested(runtime, "version", "2.9.8");
+      setNested(runtime, "denoVersion", "2.9.8");
+    },
+  },
+  {
+    name: "prerelease channel",
+    pattern: /channel/i,
+    mutate: (runtime) => setNested(runtime, "channel", "prerelease"),
+  },
+  { name: "invalid form", pattern: /form/i, mutate: (runtime) => setNested(runtime, "form", "executable") },
+  {
+    name: "missing standalone",
+    pattern: /standalone/i,
+    mutate: (runtime) => {
+      delete runtime.standalone;
+    },
+  },
+  {
+    name: "source standalone true",
+    pattern: /standalone/i,
+    mutate: (runtime) => setNested(runtime, "standalone", true),
+  },
+  {
+    name: "missing v8",
+    pattern: /v8/i,
+    mutate: (runtime) => {
+      delete runtime.v8;
+    },
+  },
+  {
+    name: "missing bundled typescript",
+    pattern: /typescript/i,
+    mutate: (runtime) => {
+      delete runtime.typescript;
+    },
+  },
+  {
+    name: "missing mainModule",
+    pattern: /mainModule/i,
+    mutate: (runtime) => {
+      delete runtime.mainModule;
+    },
+  },
+  {
+    name: "missing execPath",
+    pattern: /execPath/i,
+    mutate: (runtime) => {
+      delete runtime.execPath;
+    },
+  },
+  {
+    name: "mainModule equals execPath",
+    pattern: /execPath/i,
+    mutate: (runtime) => setNested(runtime, "mainModule", "file:///opt/superman/bin/deno"),
+  },
+  {
+    name: "wrong entrypoint",
+    pattern: /entrypoint/i,
+    mutate: (runtime) => setNested(runtime, "mainModule", "file:///repo/src/other.ts"),
+  },
+  {
+    name: "missing executableSha256",
+    pattern: /executableSha256/i,
+    mutate: (runtime) => {
+      delete runtime.executableSha256;
+    },
+  },
+  {
+    name: "mismatched executableSha256",
+    pattern: /executableSha256/i,
+    mutate: (runtime) => setNested(runtime, "executableSha256", "9".repeat(64)),
+  },
+  {
+    name: "missing digests",
+    pattern: /digests/i,
+    mutate: (runtime) => {
+      delete runtime.digests;
+    },
+  },
+  {
+    name: "mismatched digest",
+    pattern: /digest/i,
+    mutate: (runtime) => setNested(runtime, "digests", { "runtime-config": "9".repeat(64) }),
+  },
+  {
+    name: "missing launchFlags",
+    pattern: /launchFlags/i,
+    mutate: (runtime) => {
+      delete runtime.launchFlags;
+    },
+  },
+  {
+    name: "launchFlags missing no-prompt",
+    pattern: /no-prompt/i,
+    mutate: (runtime) => setNested(runtime, "launchFlags", ["--no-config", "--no-lock", "--no-npm", "--no-remote"]),
+  },
+  {
+    name: "launchFlags allow-all",
+    pattern: /allow-all/i,
+    mutate: (runtime) => setNested(runtime, "launchFlags", ["--no-prompt", "--allow-all"]),
+  },
+  {
+    name: "launchFlags short allow-all",
+    pattern: /allow-all/i,
+    mutate: (runtime) => setNested(runtime, "launchFlags", ["--no-prompt", "-A"]),
+  },
+  {
+    name: "blanket allowAll",
+    pattern: /allow-all/i,
+    mutate: (runtime) => setNested(runtime, "allowAll", true),
+  },
+  {
+    name: "missing nodeHost",
+    pattern: /nodeHost/i,
+    mutate: (runtime) => {
+      delete runtime.nodeHost;
+    },
+  },
+  {
+    name: "nodeHost wrong major",
+    pattern: /nodeHost/i,
+    mutate: (runtime) => {
+      const nodeHost = runtime.nodeHost as Record<string, unknown>;
+      setNested(nodeHost, "version", "v24.1.0");
+    },
+  },
+  {
+    name: "nodeHost deno shim",
+    pattern: /shim/i,
+    mutate: (runtime) => {
+      const nodeHost = runtime.nodeHost as Record<string, unknown>;
+      setNested(nodeHost, "nodeDenoGlobal", "object");
+    },
+  },
+  {
+    name: "nodeHost shim flag",
+    pattern: /shim/i,
+    mutate: (runtime) => {
+      const nodeHost = runtime.nodeHost as Record<string, unknown>;
+      setNested(nodeHost, "shim", true);
+    },
+  },
+  {
+    name: "compiled form missing provenance",
+    pattern: /compiledProvenance/i,
+    mutate: (runtime) => {
+      setNested(runtime, "form", "compiled");
+      setNested(runtime, "standalone", true);
+      delete runtime.v8;
+      delete runtime.typescript;
+      delete runtime.mainModule;
+      delete runtime.execPath;
+    },
+  },
+];
+
+describe("superman gate nightly-merge fail-closed shard contract", () => {
+  test("refuses missing, extra, duplicate, non-JSON, subdirectory, symlink, malformed, and oversized shard entries", async () => {
+    const missingFixture = setupFixture({ k: 3 });
+    const missingDir = join(missingFixture.cwd, ".superman-ci", "shards");
+    rmSync(missingDir, { recursive: true, force: true });
+    mkdirSync(missingDir, { recursive: true });
+    for (let index = 0; index < 3; index += 1) {
+      if (index === 1) continue;
+      writeFileSync(
+        join(missingDir, `shard-${index}.json`),
+        JSON.stringify(buildShardReceipt(missingFixture, index), null, 2),
+        "utf8",
+      );
+    }
+    expectMergeRefusal(await runMerge(missingFixture), missingFixture, { pattern: /missing shard/i });
+
+    const extraFixture = setupFixture({ k: 3 });
+    writeDefaultShards(extraFixture);
+    const extraReceipt = buildShardReceipt(extraFixture, 0);
+    setNested(qualityShard(extraReceipt), "shardIndex", 3);
+    writeFileSync(
+      join(extraFixture.cwd, ".superman-ci", "shards", "extra.json"),
+      JSON.stringify(extraReceipt, null, 2),
+      "utf8",
+    );
+    expectMergeRefusal(await runMerge(extraFixture), extraFixture, { pattern: /extra shard/i });
+
+    const nonJsonFixture = setupFixture({ k: 3 });
+    writeDefaultShards(nonJsonFixture);
+    writeFileSync(join(nonJsonFixture.cwd, ".superman-ci", "shards", "notes.txt"), "hello", "utf8");
+    expectMergeRefusal(await runMerge(nonJsonFixture), nonJsonFixture, {
+      pattern: /malformed JSON|non-JSON|invalid shard receipt/i,
+    });
+
+    const duplicateFixture = setupFixture({ k: 3 });
+    writeDefaultShards(duplicateFixture, (index, receipt) => {
+      if (index === 1) {
+        const shard = qualityShard(receipt);
+        setNested(shard, "shardIndex", 0);
+      }
+      return receipt;
+    });
+    expectMergeRefusal(await runMerge(duplicateFixture), duplicateFixture, {
+      pattern: /duplicate|index/i,
+    });
+
+    const directoryFixture = setupFixture({ k: 3 });
+    writeDefaultShards(directoryFixture);
+    rmSync(join(directoryFixture.cwd, ".superman-ci", "shards", "shard-1.json"), { force: true });
+    mkdirSync(join(directoryFixture.cwd, ".superman-ci", "shards", "shard-1.json"));
+    expectMergeRefusal(await runMerge(directoryFixture), directoryFixture, { pattern: /directory|subdirectory/i });
+
+    const symlinkFixture = setupFixture({ k: 3 });
+    writeDefaultShards(symlinkFixture);
+    rmSync(join(symlinkFixture.cwd, ".superman-ci", "shards", "shard-1.json"), { force: true });
+    symlinkSync(
+      join(symlinkFixture.cwd, ".superman-ci", "shards", "shard-0.json"),
+      join(symlinkFixture.cwd, ".superman-ci", "shards", "shard-1.json"),
+    );
+    expectMergeRefusal(await runMerge(symlinkFixture), symlinkFixture, { pattern: /symlink/i });
+
+    const malformedFixture = setupFixture({ k: 3 });
+    writeDefaultShards(malformedFixture);
+    writeFileSync(join(malformedFixture.cwd, ".superman-ci", "shards", "shard-1.json"), "{not json", "utf8");
+    expectMergeRefusal(await runMerge(malformedFixture), malformedFixture, { pattern: /malformed JSON/i });
+
+    const oversizedFixture = setupFixture({ k: 3 });
+    writeDefaultShards(oversizedFixture);
+    writeFileSync(
+      join(oversizedFixture.cwd, ".superman-ci", "shards", "shard-1.json"),
+      "x".repeat(MAX_SHARD_RECEIPT_BYTES + 1),
+      "utf8",
+    );
+    expectMergeRefusal(await runMerge(oversizedFixture), oversizedFixture, { pattern: /oversized/i });
+  });
+
+  test("refuses cancelled and failed shard receipts", async () => {
+    const cancelledFixture = setupFixture({ k: 3 });
+    writeDefaultShards(cancelledFixture, (index, receipt) => {
+      if (index === 2) {
+        setNested(receipt, "verdict", "fail");
+        setNested(receipt, "exitCode", 1);
+        setNested(receipt, "results", [
+          { gate: "G6", status: "fail", kind: "incomplete-report", reason: "cancelled by runner" },
+        ]);
+      }
+      return receipt;
+    });
+    expectMergeRefusal(await runMerge(cancelledFixture), cancelledFixture, {
+      pattern: /cancelled|failed/i,
+      kind: "incomplete-report",
+    });
+
+    const failedFixture = setupFixture({ k: 3 });
+    writeDefaultShards(failedFixture, (index, receipt) => {
+      if (index === 1) {
+        setNested(receipt, "verdict", "fail");
+        setNested(receipt, "exitCode", 1);
+        setNested(receipt, "results", [
+          { gate: "G6", status: "fail", kind: "incomplete-report", reason: "shard timed out" },
+        ]);
+      }
+      return receipt;
+    });
+    expectMergeRefusal(await runMerge(failedFixture), failedFixture, {
+      pattern: /failed|timed out/i,
+      kind: "incomplete-report",
+    });
+  });
+
+  test("refuses wrong evaluatedSha, headSha, baseSha, testedMergeSha, executionIdentity.runId, or missing identity fields", async () => {
+    const cases: Array<{ name: string; pattern: RegExp; mutate: (receipt: Record<string, unknown>) => void }> = [
+      {
+        name: "evaluatedSha",
+        pattern: /evaluatedSha/i,
+        mutate: (receipt) => setNested(receipt, "evaluatedSha", "a".repeat(40)),
+      },
+      { name: "headSha", pattern: /headSha/i, mutate: (receipt) => setNested(receipt, "headSha", "a".repeat(40)) },
+      { name: "baseSha", pattern: /baseSha/i, mutate: (receipt) => setNested(receipt, "baseSha", "a".repeat(40)) },
+      {
+        name: "testedMergeSha",
+        pattern: /testedMergeSha/i,
+        mutate: (receipt) => setNested(receipt, "testedMergeSha", "a".repeat(40)),
+      },
+      {
+        name: "runId",
+        pattern: /runId/i,
+        mutate: (receipt) => setNested(executionIdentityOf(receipt), "runId", 43),
+      },
+      {
+        name: "missing evaluatedSha",
+        pattern: /missing.*evaluatedSha/i,
+        mutate: (receipt) => {
+          delete receipt.evaluatedSha;
+        },
+      },
+      {
+        name: "missing runId",
+        pattern: /missing.*runId/i,
+        mutate: (receipt) => {
+          delete executionIdentityOf(receipt).runId;
+        },
+      },
+    ];
+    for (const entry of cases) {
+      const fixture = setupFixture({ k: 3 });
+      writeDefaultShards(fixture, (index, receipt) => {
+        if (index === 1) entry.mutate(receipt);
+        return receipt;
+      });
+      const result = await runMerge(fixture);
+      expectMergeRefusal(result, fixture, { pattern: entry.pattern });
+    }
+  });
+
+  test("refuses mismatched execution profile identity, runtime identity profile, and pinned tool versions", async () => {
+    const profileFixture = setupFixture({ k: 3 });
+    writeDefaultShards(profileFixture, (index, receipt) => {
+      if (index === 1) setNested(executionIdentityOf(receipt), "profileHash", "e".repeat(64));
+      return receipt;
+    });
+    expectMergeRefusal(await runMerge(profileFixture), profileFixture, { pattern: /profileHash|profile/i });
+
+    const unknownProfileFixture = setupFixture({ k: 3 });
+    writeDefaultShards(unknownProfileFixture, (index, receipt) => {
+      if (index === 1) setNested(executionIdentityOf(receipt), "profileId", "unknown-profile");
+      return receipt;
+    });
+    expectMergeRefusal(await runMerge(unknownProfileFixture), unknownProfileFixture, { pattern: /profile/i });
+
+    const runtimeVersionFixture = setupFixture({ k: 3 });
+    writeDefaultShards(runtimeVersionFixture, (index, receipt) => {
+      if (index === 1) {
+        const runtime = runtimeIdentityOf(receipt);
+        setNested(runtime, "version", "2.9.8");
+        setNested(runtime, "denoVersion", "2.9.8");
+      }
+      return receipt;
+    });
+    expectMergeRefusal(await runMerge(runtimeVersionFixture), runtimeVersionFixture, { pattern: /runtime|deno/i });
+
+    const runtimeChannelFixture = setupFixture({ k: 3 });
+    writeDefaultShards(runtimeChannelFixture, (index, receipt) => {
+      if (index === 1) setNested(runtimeIdentityOf(receipt), "channel", "prerelease");
+      return receipt;
+    });
+    expectMergeRefusal(await runMerge(runtimeChannelFixture), runtimeChannelFixture, { pattern: /runtime|channel/i });
+
+    const runtimeNodeFixture = setupFixture({ k: 3 });
+    writeDefaultShards(runtimeNodeFixture, (index, receipt) => {
+      if (index === 1) {
+        const nodeHost = runtimeIdentityOf(receipt).nodeHost as Record<string, unknown>;
+        setNested(nodeHost, "version", "v24.1.0");
+      }
+      return receipt;
+    });
+    expectMergeRefusal(await runMerge(runtimeNodeFixture), runtimeNodeFixture, { pattern: /node|runtime/i });
+
+    const toolPinFixture = setupFixture({ k: 3 });
+    writeDefaultShards(toolPinFixture, (index, receipt) => {
+      if (index === 1) {
+        const tools = receipt.tools as Record<string, unknown>;
+        setNested(tools, "stryker", "10.0.0");
+      }
+      return receipt;
+    });
+    expectMergeRefusal(await runMerge(toolPinFixture), toolPinFixture, { pattern: /stryker|tool|pinned/i });
+
+    const missingToolFixture = setupFixture({ k: 3 });
+    writeDefaultShards(missingToolFixture, (index, receipt) => {
+      if (index === 1) {
+        const tools = receipt.tools as Record<string, unknown>;
+        delete tools.typescript;
+      }
+      return receipt;
+    });
+    expectMergeRefusal(await runMerge(missingToolFixture), missingToolFixture, { pattern: /typescript|tool|missing/i });
+
+    const nodeMajorFixture = setupFixture({ k: 3 });
+    writeDefaultShards(nodeMajorFixture, (index, receipt) => {
+      if (index === 1) {
+        const tools = receipt.tools as Record<string, unknown>;
+        setNested(tools, "node", "v24.0.0");
+      }
+      return receipt;
+    });
+    expectMergeRefusal(await runMerge(nodeMajorFixture), nodeMajorFixture, { pattern: /node|pinned/i });
+  });
+
+  for (const [groupIndex, group] of [RUNTIME_NEGATIVE_CASES.slice(0, 14), RUNTIME_NEGATIVE_CASES.slice(14)].entries()) {
+    test(`refuses incomplete or mismatched §5.10 shard runtime identity evidence (${String(groupIndex + 1)})`, async () => {
+      const fixture = setupFixture({ k: 3 });
+      for (const entry of group) {
+        writeDefaultShards(fixture, (index, receipt) => {
+          if (index === 1) entry.mutate(runtimeIdentityOf(receipt));
+          return receipt;
+        });
+        expectMergeRefusal(await runMerge(fixture), fixture, { pattern: entry.pattern });
+      }
+    });
+  }
+
+  test("refuses inputIntegrity failures or missing inputIntegrity", async () => {
+    const failedFixture = setupFixture({ k: 3 });
+    writeDefaultShards(failedFixture, (index, receipt) => {
+      if (index === 1) {
+        setNested(receipt, "inputIntegrity", { status: "fail", scope: "whole-tree", reason: "dirty tree" });
+      }
+      return receipt;
+    });
+    expectMergeRefusal(await runMerge(failedFixture), failedFixture, { pattern: /inputIntegrity/i });
+
+    const missingFixture = setupFixture({ k: 3 });
+    writeDefaultShards(missingFixture, (index, receipt) => {
+      if (index === 1) {
+        delete receipt.inputIntegrity;
+      }
+      return receipt;
+    });
+    expectMergeRefusal(await runMerge(missingFixture), missingFixture, { pattern: /inputIntegrity/i });
+
+    for (const scope of ["index", "gate-inputs"] as const) {
+      const weakerFixture = setupFixture({ k: 3 });
+      writeDefaultShards(weakerFixture, (index, receipt) => {
+        if (index === 1) setNested(receipt, "inputIntegrity", { status: "pass", scope });
+        return receipt;
+      });
+      expectMergeRefusal(await runMerge(weakerFixture), weakerFixture, {
+        pattern: /inputIntegrity|whole-tree/i,
+      });
+    }
+  });
+
+  test("refuses partitionDigest mismatch and ownedFiles substitution, overlap, omission, or extra files", async () => {
+    const digestFixture = setupFixture({ k: 3 });
+    writeDefaultShards(digestFixture, (index, receipt) => {
+      if (index === 1) setNested(qualityShard(receipt), "partitionDigest", "e".repeat(64));
+      return receipt;
+    });
+    expectMergeRefusal(await runMerge(digestFixture), digestFixture, { pattern: /partitionDigest/i });
+
+    const substitutedFixture = setupFixture({ k: 3 });
+    const shard0 = substitutedFixture.partition.shards[0] as MutationShardPartition["shards"][number];
+    const shard1 = substitutedFixture.partition.shards[1] as MutationShardPartition["shards"][number];
+    const moved = shard1.files[0] as string;
+    writeDefaultShards(substitutedFixture, (index, receipt) => {
+      const shard = qualityShard(receipt);
+      if (index === 0) setNested(shard, "ownedFiles", [...shard0.files, moved].sort());
+      if (index === 1)
+        setNested(
+          shard,
+          "ownedFiles",
+          shard1.files.filter((file) => file !== moved),
+        );
+      return receipt;
+    });
+    expectMergeRefusal(await runMerge(substitutedFixture), substitutedFixture, {
+      pattern: /ownedFiles|partition|recomputed/i,
+    });
+
+    const overlapFixture = setupFixture({ k: 3 });
+    const overlapShard0 = overlapFixture.partition.shards[0] as MutationShardPartition["shards"][number];
+    const overlapFile = overlapShard0.files[0] as string;
+    writeDefaultShards(overlapFixture, (index, receipt) => {
+      if (index === 1) {
+        const shard = qualityShard(receipt);
+        setNested(shard, "ownedFiles", [...(shard.ownedFiles as string[]), overlapFile].sort());
+      }
+      return receipt;
+    });
+    expectMergeRefusal(await runMerge(overlapFixture), overlapFixture, { pattern: /overlap|ownedFiles|partition/i });
+
+    const omissionFixture = setupFixture({ k: 3 });
+    const omissionShard = omissionFixture.partition.shards[2] as MutationShardPartition["shards"][number];
+    const omittedFile = omissionShard.files[0] as string;
+    writeDefaultShards(omissionFixture, (index, receipt) => {
+      if (index === 2) {
+        const shard = qualityShard(receipt);
+        setNested(
+          shard,
+          "ownedFiles",
+          (shard.ownedFiles as string[]).filter((file) => file !== omittedFile),
+        );
+      }
+      return receipt;
+    });
+    expectMergeRefusal(await runMerge(omissionFixture), omissionFixture, {
+      pattern: /omits|ownedFiles|partition|union/i,
+    });
+
+    const extraFixture = setupFixture({ k: 3 });
+    writeDefaultShards(extraFixture, (index, receipt) => {
+      if (index === 0) {
+        const shard = qualityShard(receipt);
+        setNested(shard, "ownedFiles", [...(shard.ownedFiles as string[]), "src/extra.ts"]);
+      }
+      return receipt;
+    });
+    expectMergeRefusal(await runMerge(extraFixture), extraFixture, { pattern: /extra|ownedFiles|partition/i });
+  });
+
+  test("refuses invalidating outcomes, stale or missing reports, truncated counts, and inconsistent counts", async () => {
+    for (const outcome of ["CompileError", "RuntimeError", "Ignored", "Pending"] as const) {
+      const fixture = setupFixture({ k: 3 });
+      writeDefaultShards(fixture, (index, receipt) => {
+        if (index === 1) {
+          const counts = countsOf(receipt);
+          setNested(counts, outcome, 1);
+        }
+        return receipt;
+      });
+      expectMergeRefusal(await runMerge(fixture), fixture, { pattern: new RegExp(outcome) });
+    }
+
+    const staleFixture = setupFixture({ k: 3 });
+    writeDefaultShards(staleFixture, (index, receipt) => {
+      if (index === 1) {
+        setNested(receipt, "verdict", "fail");
+        setNested(receipt, "exitCode", 1);
+        setNested(receipt, "results", [{ gate: "G6", status: "fail", kind: "stale-report", reason: "stale report" }]);
+      }
+      return receipt;
+    });
+    expectMergeRefusal(await runMerge(staleFixture), staleFixture, { pattern: /stale|failed/i });
+
+    const missingReportFixture = setupFixture({ k: 3 });
+    writeDefaultShards(missingReportFixture, (index, receipt) => {
+      if (index === 1) {
+        const quality = receipt.quality as Record<string, unknown>;
+        delete quality.shard;
+      }
+      return receipt;
+    });
+    expectMergeRefusal(await runMerge(missingReportFixture), missingReportFixture, {
+      pattern: /quality\.shard|shard report/i,
+    });
+
+    const truncatedFixture = setupFixture({ k: 3 });
+    writeDefaultShards(truncatedFixture, (index, receipt) => {
+      if (index === 1) {
+        const counts = countsOf(receipt);
+        setNested(counts, "Killed", (counts.Killed as number) - 1);
+      }
+      return receipt;
+    });
+    expectMergeRefusal(await runMerge(truncatedFixture), truncatedFixture, { pattern: /counts|totalMutants|truncat/i });
+
+    const negativeFixture = setupFixture({ k: 3 });
+    writeDefaultShards(negativeFixture, (index, receipt) => {
+      if (index === 1) {
+        const counts = countsOf(receipt);
+        setNested(counts, "Killed", -1);
+      }
+      return receipt;
+    });
+    expectMergeRefusal(await runMerge(negativeFixture), negativeFixture, { pattern: /count|Killed/i });
+
+    const missingG6Fixture = setupFixture({ k: 3 });
+    writeDefaultShards(missingG6Fixture, (index, receipt) => {
+      if (index === 1) setNested(receipt, "results", [{ gate: "G5", status: "pass" }]);
+      return receipt;
+    });
+    expectMergeRefusal(await runMerge(missingG6Fixture), missingG6Fixture, { pattern: /G6/i });
+
+    const zeroMutantsFixture = setupFixture({ k: 3 });
+    writeDefaultShards(zeroMutantsFixture, (index, receipt) => {
+      if (index === 1) {
+        const counts = countsOf(receipt);
+        for (const key of ["Killed", "Survived", "NoCoverage", "Timeout", "excluded", "totalMutants"]) {
+          setNested(counts, key, 0);
+        }
+        setNested(qualityShard(receipt), "mutationScore", 100);
+      }
+      return receipt;
+    });
+    expectMergeRefusal(await runMerge(zeroMutantsFixture), zeroMutantsFixture, { pattern: /mutants|counts/i });
+  });
+
+  test("refuses unresolved critical acceptance failures or missing critical cases", async () => {
+    const missingCriticalFixture = setupFixture({ k: 3 });
+    writeDefaultShards(missingCriticalFixture, (index, receipt) => {
+      if (index === 1) {
+        const shard = qualityShard(receipt);
+        const critical = shard.criticalCases as Array<Record<string, unknown>>;
+        setNested(shard, "criticalCases", critical.slice(0, -1));
+      }
+      return receipt;
+    });
+    expectMergeRefusal(await runMerge(missingCriticalFixture), missingCriticalFixture, {
+      pattern: /critical/i,
+      kind: "critical-survivor",
+    });
+
+    const failedCriticalFixture = setupFixture({ k: 3 });
+    writeDefaultShards(failedCriticalFixture, (index, receipt) => {
+      if (index === 1) {
+        const shard = qualityShard(receipt);
+        const critical = shard.criticalCases as Array<Record<string, unknown>>;
+        setNested(critical[0] as Record<string, unknown>, "status", "fail");
+      }
+      return receipt;
+    });
+    expectMergeRefusal(await runMerge(failedCriticalFixture), failedCriticalFixture, {
+      pattern: /critical/i,
+      kind: "critical-survivor",
+    });
+
+    const survivorFixture = setupFixture({ k: 3 });
+    writeDefaultShards(survivorFixture, (index, receipt) => {
+      if (index === 1) {
+        setNested(receipt, "verdict", "fail");
+        setNested(receipt, "exitCode", 1);
+        setNested(receipt, "results", [
+          { gate: "G6", status: "fail", kind: "critical-survivor", reason: "unresolved critical survivor" },
+        ]);
+      }
+      return receipt;
+    });
+    expectMergeRefusal(await runMerge(survivorFixture), survivorFixture, {
+      pattern: /critical/i,
+      kind: "critical-survivor",
+    });
+  });
+
+  test("reads every policy input exclusively from evaluatedSha Git tree even when working tree is modified or missing", async () => {
+    const dirty = setupFixture({ k: 3, ratchetFloor: 40 });
+    writeFileSync(
+      join(dirty.cwd, "superman.ratchet.json"),
+      JSON.stringify({ jscpdPct: 0, mutationScore: 99, qualityInputsHash: "f".repeat(64) }),
+      "utf8",
+    );
+    rmSync(join(dirty.cwd, ".superman/ci/bootstrap.json"), { force: true });
+    rmSync(join(dirty.cwd, ".superman/ci/execution-profiles.json"), { force: true });
+    rmSync(join(dirty.cwd, ".superman/ci/tool-assets.json"), { force: true });
+    rmSync(join(dirty.cwd, ".superman/ci/mutation-dispositions.json"), { force: true });
+    writeDefaultShards(dirty);
+    const result = await runMerge(dirty);
+    expect(result.code, result.stderr).toBe(0);
+    const receipt = readMergedReceipt(dirty);
+    expectSchemaValid(receipt);
+    expect(receipt.evaluatedSha).toBe(dirty.sha);
+    expect(receipt.quality).toMatchObject({ ratchet: { floor: 40, ok: true } });
+
+    const newer = setupFixture({ k: 3, ratchetFloor: 40 });
+    writeFileSync(
+      join(newer.cwd, "superman.ratchet.json"),
+      JSON.stringify({ jscpdPct: 0, mutationScore: 99, qualityInputsHash: "f".repeat(64) }),
+      "utf8",
+    );
+    const newerCommit = gitCommitFiles(newer.cwd, ["superman.ratchet.json"]);
+    expect(newerCommit).not.toBe(newer.sha);
+    writeDefaultShards(newer);
+    const newerResult = await runMerge(newer);
+    expect(newerResult.code, newerResult.stderr).toBe(0);
+    const newerReceipt = readMergedReceipt(newer);
+    expect(newerReceipt.evaluatedSha).toBe(newer.sha);
+    expect(newerReceipt.quality).toMatchObject({ ratchet: { floor: 40, ok: true } });
+  });
+
+  test("refuses aggregate below superman.ratchet.json floor and uninitialized or malformed ratchets", async () => {
+    const belowFixture = setupFixture({ k: 3, ratchetFloor: 90 });
+    writeDefaultShards(belowFixture);
+    const belowResult = await runMerge(belowFixture);
+    expectMergeRefusal(belowResult, belowFixture, { pattern: /ratchet.*below|below.*floor/i, kind: "policy-refusal" });
+    const belowReceipt = readMergedReceipt(belowFixture);
+    expect(belowReceipt.quality).toMatchObject({
+      score: 900 / 13,
+      mutationScore: 900 / 13,
+      counts: { Killed: 9, Survived: 2, NoCoverage: 1, Timeout: 1, excluded: 3, totalMutants: 13 },
+      ratchet: { floor: 90, ok: false },
+    });
+
+    const missingFixture = setupFixture({ k: 3, omitRatchet: true });
+    writeFileSync(
+      join(missingFixture.cwd, "superman.ratchet.json"),
+      JSON.stringify({ jscpdPct: 0, mutationScore: 0, qualityInputsHash: "f".repeat(64) }),
+      "utf8",
+    );
+    writeDefaultShards(missingFixture);
+    expectMergeRefusal(await runMerge(missingFixture), missingFixture, {
+      pattern: /ratchet/i,
+      kind: "policy-refusal",
+    });
+
+    const malformedFixture = setupFixture({ k: 3, malformedRatchet: true });
+    writeDefaultShards(malformedFixture);
+    expectMergeRefusal(await runMerge(malformedFixture), malformedFixture, {
+      pattern: /ratchet/i,
+      kind: "policy-refusal",
+    });
+  });
+});
+
+describe("superman gate nightly-merge CLI validation and exit codes", () => {
+  const USAGE =
+    "usage: superman --version | doctor | pr open <ticket> [--draft] [--body-file <path>] | init [--force] | gate pre-commit | gate pre-pr|ci|nightly [--base <ref>] [--gate <gate>] [--receipt <path>] [--mutation-lane <fast|slow>] [--incremental] [--affected] [--broad-audit] [--release-revision <sha>] | affected [--base <ref>] [--staged] [--json] | comments record | next | claim <ticket> [--release|--reclaim] | skills sync [--harness claude|codex|opencode] [--copy] | skills lock --pocock <sha> | skills verify [--ci] | merge-ready <pr> | audit [--since <date>] | wiki check [--base <ref>] [--staged] [--full] [--pr <number>] [--receipt <path>]\n";
+
+  test("strictly rejects missing, duplicate, unknown, malformed, and unsafe arguments with exit 2 and usage", async () => {
+    const valid = [
+      "gate",
+      "nightly-merge",
+      "--shards",
+      ".superman-ci/shards",
+      "--expected-shards",
+      "6",
+      "--receipt",
+      ".superman-ci/merged.json",
+    ];
+    const badCases: string[][] = [
+      ["gate", "nightly-merge"],
+      ["gate", "nightly-merge", "--shards", ".superman-ci/shards"],
+      valid.filter((_, index) => index !== 2 && index !== 3),
+      valid.filter((_, index) => index !== 4 && index !== 5),
+      valid.filter((_, index) => index !== 6 && index !== 7),
+      [...valid, "--unknown"],
+      [...valid, "--shards", "other"],
+      [...valid, "--expected-shards", "6"],
+      [...valid, "--receipt", "other.json"],
+      [
+        "gate",
+        "nightly-merge",
+        "--shards",
+        ".superman-ci/shards",
+        "--expected-shards",
+        "0",
+        "--receipt",
+        ".superman-ci/merged.json",
+      ],
+      [
+        "gate",
+        "nightly-merge",
+        "--shards",
+        ".superman-ci/shards",
+        "--expected-shards",
+        "-1",
+        "--receipt",
+        ".superman-ci/merged.json",
+      ],
+      [
+        "gate",
+        "nightly-merge",
+        "--shards",
+        ".superman-ci/shards",
+        "--expected-shards",
+        "1.5",
+        "--receipt",
+        ".superman-ci/merged.json",
+      ],
+      [
+        "gate",
+        "nightly-merge",
+        "--shards",
+        ".superman-ci/shards",
+        "--expected-shards",
+        "abc",
+        "--receipt",
+        ".superman-ci/merged.json",
+      ],
+      [
+        "gate",
+        "nightly-merge",
+        "--shards",
+        ".superman-ci/shards",
+        "--expected-shards",
+        "06",
+        "--receipt",
+        ".superman-ci/merged.json",
+      ],
+      [
+        "gate",
+        "nightly-merge",
+        "--shards",
+        ".superman-ci/shards",
+        "--expected-shards",
+        " 6",
+        "--receipt",
+        ".superman-ci/merged.json",
+      ],
+      [
+        "gate",
+        "nightly-merge",
+        "--shards",
+        ".superman-ci/shards",
+        "--expected-shards",
+        "99999999999999999999",
+        "--receipt",
+        ".superman-ci/merged.json",
+      ],
+      [
+        "gate",
+        "nightly-merge",
+        "--shards",
+        ".superman-ci/shards",
+        "--expected-shards",
+        "9007199254740991",
+        "--receipt",
+        ".superman-ci/merged.json",
+      ],
+      [
+        "gate",
+        "nightly-merge",
+        "--shards",
+        ".superman-ci/shards",
+        "--expected-shards",
+        String(MAX_EXPECTED_SHARDS + 1),
+        "--receipt",
+        ".superman-ci/merged.json",
+      ],
+      ["gate", "nightly-merge", "--shards", ".superman-ci/shards", "--expected-shards", "6", "--receipt"],
+      ["gate", "nightly-merge", "--shards", "", "--expected-shards", "6", "--receipt", ".superman-ci/merged.json"],
+      ["gate", "nightly-merge", "--shards", "--expected-shards", "6", "--receipt", ".superman-ci/merged.json"],
+      [
+        "gate",
+        "nightly-merge",
+        "--shards",
+        "../shards",
+        "--expected-shards",
+        "6",
+        "--receipt",
+        ".superman-ci/merged.json",
+      ],
+      [
+        "gate",
+        "nightly-merge",
+        "--shards",
+        ".superman-ci/shards",
+        "--expected-shards",
+        "6",
+        "--receipt",
+        "../merged.json",
+      ],
+      [
+        "gate",
+        "nightly-merge",
+        "--shards",
+        ".superman-ci/shards",
+        "--expected-shards",
+        "6",
+        "--receipt",
+        ".superman-ci/../merged.json",
+      ],
+      ["gate", "nightly-merge", "positional"],
+    ];
+    for (const args of badCases) {
+      expect(await run(args, { cwd: "/nonexistent" }), args.join(" ")).toEqual({
+        code: 2,
+        stdout: "",
+        stderr: USAGE,
+      });
+    }
+  });
+
+  test("valid arguments on a non-repository dispatch to the gate and exit 2", async () => {
+    const { host } = responderHost(
+      [
+        [
+          ({ program, args }) => program === "git" && args[0] === "rev-parse",
+          { status: 128, stderr: "fatal: not a git repository\n" },
+        ],
+      ],
+      "/nonexistent",
+    );
+    const res = await run(
+      [
+        "gate",
+        "nightly-merge",
+        "--shards",
+        ".superman-ci/shards",
+        "--expected-shards",
+        "6",
+        "--receipt",
+        ".superman-ci/merged.json",
+      ],
+      { cwd: "/nonexistent", host },
+    );
+    expect(res).toEqual({ code: 2, stdout: "", stderr: "gate nightly-merge: not a Git repository\n" });
+  });
+
+  test("refuses unsafe receipt paths and Git tree errors with exit 2", async () => {
+    const fixture = setupFixture({ k: 3 });
+    writeDefaultShards(fixture);
+    const trackedResult = await runMerge(fixture, { receipt: "superman.config.json" });
+    expect(trackedResult.code).toBe(2);
+    expect(trackedResult.stderr).toContain("receipt cannot overwrite");
+    expect(trackedResult.stderr).not.toBe(USAGE);
+
+    const badSha = "a".repeat(40);
+    const gitErrorFixture = setupFixture({ k: 3 });
+    writeDefaultShards(gitErrorFixture, (_index, receipt) => {
+      setNested(receipt, "evaluatedSha", badSha);
+      setNested(receipt, "testedMergeSha", badSha);
+      return receipt;
+    });
+    const gitError = await runMerge(gitErrorFixture);
+    expect(gitError.code).toBe(2);
+    expect(gitError.stderr).toContain("gate nightly-merge:");
+  });
+
+  test("exports runNightlyMerge for direct invocation with exit codes and receipt path", async () => {
+    const fixture = setupFixture({ k: 3 });
+    writeDefaultShards(fixture);
+    const result = await runNightlyMerge({
+      cwd: fixture.cwd,
+      shards: ".superman-ci/shards",
+      expectedShards: 3,
+      receipt: ".superman-ci/merged.json",
+      host: nodeHost(),
+      env: fixture.targetEnv,
+      now: () => new Date(FIXED_NOW_MS),
+    });
+    expect(result.code, result.stderr).toBe(0);
+    expect(result.receipt).toBe(mergedReceiptPath(fixture));
+    expectSchemaValid(readMergedReceipt(fixture));
+
+    const huge = await runNightlyMerge({
+      cwd: fixture.cwd,
+      shards: ".superman-ci/shards",
+      expectedShards: 9_007_199_254_740_991,
+      receipt: ".superman-ci/merged.json",
+      host: nodeHost(),
+      env: fixture.targetEnv,
+    });
+    expect(huge.code).toBe(2);
+    expect(huge.stdout).toBe("");
+    expect(huge.stderr).toContain("--expected-shards");
+  });
+});

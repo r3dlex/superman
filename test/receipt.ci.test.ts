@@ -1,8 +1,15 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, test } from "vitest";
+import { canonicalProfileHash, type ExecutionProfile } from "../src/gates/executionProfiles.ts";
+import { partitionMutationCorpus } from "../src/gates/mutationShard.ts";
+import { runNightlyMerge } from "../src/gates/mutationShardMerge.ts";
 import { createReceipt, formatCiAnnotations, formatCiArtifactName, writeReceipt } from "../src/receipt.ts";
+import { readSchema, validateSchema } from "../src/schema.ts";
+import { configTemplate } from "../src/templates/config.ts";
+import { nodeHost } from "./support/execHost.ts";
 
 const BASE = "1".repeat(40);
 const HEAD = "2".repeat(40);
@@ -320,5 +327,283 @@ describe("CI receipt artifacts, annotations, nightly kind, deferred verdict, and
         durationMs: 10,
       }),
     ).toThrow("deferred needs a reason");
+  });
+});
+
+describe("nightly corpus merge aggregate receipt schema", () => {
+  test("emits a gate.nightly aggregate receipt that validates against the receipt schema", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "superman-receipt-nightly-merge-"));
+    dirs.push(cwd);
+    const gitEnv = {
+      PATH: process.env.PATH,
+      GIT_AUTHOR_NAME: "tester",
+      GIT_AUTHOR_EMAIL: "tester@example.com",
+      GIT_COMMITTER_NAME: "tester",
+      GIT_COMMITTER_EMAIL: "tester@example.com",
+      GIT_CONFIG_GLOBAL: "/dev/null",
+      GIT_CONFIG_SYSTEM: "/dev/null",
+      GIT_CONFIG_NOSYSTEM: "1",
+    };
+    const write = (rel: string, content: string) => {
+      const full = join(cwd, rel);
+      mkdirSync(join(full, ".."), { recursive: true });
+      writeFileSync(full, content, "utf8");
+    };
+    const profileBase: Omit<ExecutionProfile, "profileHash"> = {
+      id: "darwin-arm64-shard",
+      platform: "macos-arm64",
+      runnerGroup: "default",
+      runsOn: ["self-hosted", "macOS", "ARM64"],
+      trustProfile: "nightly-shard",
+      available: true,
+      environmentKind: "existing-native",
+      jobs: ["nightly-g6-shard"],
+      os: "macos",
+      arch: "arm64",
+      runnerGroupId: 1,
+      approvedRunners: [{ id: 201, name: "runner-darwin-arm64" }],
+      nativeInventory: { recordedAt: "2026-12-20T00:00:00Z", host: "fixture-host", runnerVersion: "2.334.0" },
+      access: { tokenPermission: "read-only", persistedCredentials: false, privilegedSecrets: false },
+    };
+    const profile: ExecutionProfile = { ...profileBase, profileHash: canonicalProfileHash(profileBase) };
+    const sources: Record<string, string> = {
+      "src/a.ts": "export const a = 1;\n",
+      "src/b.ts": "export const b = 2;\n",
+    };
+    write(
+      "superman.config.json",
+      configTemplate({
+        appId: 42,
+        appSlug: "acme-agent",
+        approver: "octo",
+        repo: "acme/widgets",
+        requiredChecks: [{ workflow: ".github/workflows/ci.yml", job: "nightly-corpus-merge", app: "github-actions" }],
+      }),
+    );
+    write(
+      ".superman/ci/bootstrap.json",
+      JSON.stringify({
+        version: 1,
+        tools: { stryker: "10.1.1", typescript: "5.9.3", node: "26" },
+        policyInputs: [],
+        quality: { mutation: { scope: ["src/**/*.ts", "!**/*.test.ts"], critical: [] } },
+      }),
+    );
+    write(".superman/ci/execution-profiles.json", JSON.stringify({ version: 1, profiles: [profile] }));
+    const archiveSha = "8".repeat(64);
+    const runtimeConfigSha = "4".repeat(64);
+    const binarySha = "1".repeat(64);
+    write(
+      ".superman/ci/tool-assets.json",
+      JSON.stringify({
+        deno: {
+          version: "2.9.9",
+          status: "accepted",
+          approval: "gate1#1",
+          entrypoint: "src/main.ts",
+          digests: [
+            {
+              name: "runtime-config",
+              path: ".superman/deno-bootstrap/runtime-config.json",
+              sha256: runtimeConfigSha,
+            },
+          ],
+          "darwin-arm64": {
+            url: "https://github.com/denoland/deno/releases/download/v2.9.9/deno-aarch64-apple-darwin.zip",
+            sha256: archiveSha,
+            binarySha256: binarySha,
+            status: "accepted",
+            approval: "gate1#1",
+          },
+        },
+        denort: {
+          version: "2.9.9",
+          status: "accepted",
+          approval: "gate1#1",
+          "darwin-arm64": {
+            url: "https://github.com/denoland/deno/releases/download/v2.9.9/denort-aarch64-apple-darwin.zip",
+            sha256: archiveSha,
+            binarySha256: "5".repeat(64),
+            status: "accepted",
+            approval: "gate1#1",
+          },
+        },
+        superman: {
+          version: "0.0.0",
+          status: "accepted",
+          approval: "gate1#1",
+          "darwin-arm64": {
+            url: "https://github.com/r3dlex/superman/releases/download/v0.0.0/superman-darwin-arm64.zip",
+            sha256: archiveSha,
+            binarySha256: "6".repeat(64),
+            buildRecipeSha256: "7".repeat(64),
+            status: "accepted",
+            approval: "gate1#1",
+          },
+        },
+      }),
+    );
+    write(".superman/ci/mutation-dispositions.json", JSON.stringify({ version: 1, dispositions: [] }));
+    write(
+      "superman.ratchet.json",
+      JSON.stringify({ jscpdPct: 0, mutationScore: 0, qualityInputsHash: "f".repeat(64) }),
+    );
+    for (const [rel, content] of Object.entries(sources)) write(rel, content);
+    const git = (...args: string[]) =>
+      execFileSync("git", args, { cwd, encoding: "utf8", env: gitEnv, stdio: ["ignore", "pipe", "pipe"] }).trim();
+    git("init", "-b", "main");
+    git("add", ".");
+    git("commit", "-m", "init");
+    const sha = git("rev-parse", "HEAD");
+    const scope = Object.keys(sources).sort();
+    const sizes = new Map(scope.map((file) => [file, Buffer.byteLength(sources[file] as string, "utf8")]));
+    const partition = partitionMutationCorpus({ evaluatedSha: sha, scope, blobSizes: sizes, shardCount: 1 });
+    if (!partition.ok) throw new Error(partition.reason);
+    const counts = {
+      Killed: 2,
+      Survived: 0,
+      NoCoverage: 0,
+      Timeout: 0,
+      CompileError: 0,
+      RuntimeError: 0,
+      Ignored: 0,
+      Pending: 0,
+      excluded: 0,
+      totalMutants: 2,
+    };
+    const shard = partition.partition.shards[0] as (typeof partition.partition.shards)[number];
+    write(
+      ".superman-ci/shards/shard-0.json",
+      JSON.stringify({
+        schema: "superman.receipt/1",
+        kind: "gate.nightly",
+        stage: "nightly",
+        scope: ["G6"],
+        satisfiesFullBar: false,
+        repo: "acme/widgets",
+        baseSha: BASE,
+        headSha: HEAD,
+        testedMergeSha: sha,
+        evaluatedSha: sha,
+        branch: "main",
+        tools: { superman: "0.0.0", deno: "2.9.9", node: "v26.14.0", stryker: "10.1.1", typescript: "5.9.3" },
+        results: [
+          {
+            gate: "G6",
+            status: "pass",
+            toolVersion: "10.1.1",
+            score: 100,
+            rawCounts: counts,
+            notMeasured: [],
+          },
+        ],
+        inputIntegrity: { status: "pass", scope: "whole-tree" },
+        executionIdentity: {
+          stage: "gate.nightly",
+          runId: 42,
+          attempt: 1,
+          leg: shard.leg,
+          platform: profile.platform,
+          os: profile.os,
+          arch: profile.arch,
+          artifactName: `superman-receipt-42-1-${sha}-${shard.leg}`,
+          workflow: ".github/workflows/ci.yml",
+          job: "nightly-g6-shard",
+          runnerName: "runner-darwin-arm64",
+          runnerEnvironment: "self-hosted",
+          access: { tokenPermission: "read-only", persistedCredentials: false, privilegedSecrets: false },
+          profileId: profile.id,
+          profileHash: profile.profileHash,
+          trustProfile: profile.trustProfile,
+          environmentKind: profile.environmentKind,
+          runnerGroup: profile.runnerGroup,
+          runsOn: profile.runsOn,
+          runnerId: 201,
+          runnerGroupId: profile.runnerGroupId,
+          nativeInventory: profile.nativeInventory,
+        },
+        runtimeIdentity: {
+          host: "deno",
+          version: "2.9.9",
+          denoVersion: "2.9.9",
+          channel: "stable",
+          form: "source",
+          standalone: false,
+          v8: "14.2.231.9",
+          typescript: "5.9.2",
+          mainModule: "file:///repo/src/main.ts",
+          execPath: "/opt/superman/bin/deno",
+          executableSha256: binarySha,
+          nodeHost: { version: "v26.14.0", nodeDenoGlobal: "undefined" },
+          digests: { "runtime-config": runtimeConfigSha },
+          launchFlags: ["--no-prompt", "--no-config", "--no-lock", "--no-npm", "--no-remote"],
+        },
+        quality: {
+          lane: "corpus",
+          shard: {
+            algorithm: "lpt-blob-bytes/1",
+            shardIndex: 0,
+            shardCount: 1,
+            leg: shard.leg,
+            wave: shard.wave,
+            partitionDigest: partition.partition.partitionDigest,
+            ownedFiles: shard.files,
+            notMeasured: [],
+            ownedBytes: shard.totalBytes,
+            criticalCases: [],
+            dryRunSkipped: true,
+            counts,
+            mutationScore: 100,
+          },
+        },
+        feedback: "partial",
+        exitCode: 0,
+        verdict: "pass",
+        startedAt: "2026-12-21T00:00:00.000Z",
+        durationMs: 1000,
+      }),
+    );
+    const result = await runNightlyMerge({
+      cwd,
+      shards: ".superman-ci/shards",
+      expectedShards: 1,
+      receipt: ".superman-ci/merged.json",
+      host: nodeHost(),
+      env: {
+        ...gitEnv,
+        GITHUB_RUN_ID: "42",
+        GITHUB_RUN_ATTEMPT: "1",
+        SUPERMAN_JOB: "nightly-corpus-merge",
+        RUNNER_NAME: "runner-merge",
+      },
+      now: () => new Date("2026-12-21T12:00:00.000Z"),
+    });
+    expect(result.code, result.stderr).toBe(0);
+    const merged = JSON.parse(readFileSync(join(cwd, ".superman-ci", "merged.json"), "utf8")) as Record<
+      string,
+      unknown
+    >;
+    expect(validateSchema(merged, readSchema("receipt"))).toEqual([]);
+    expect(merged).toMatchObject({
+      schema: "superman.receipt/1",
+      kind: "gate.nightly",
+      stage: "nightly",
+      verdict: "pass",
+      satisfiesFullBar: true,
+      exitCode: 0,
+      evaluatedSha: sha,
+      testedMergeSha: sha,
+      inputIntegrity: { status: "pass", scope: "whole-tree" },
+    });
+    expect(merged.results).toEqual([expect.objectContaining({ gate: "G6", status: "pass", score: 100 })]);
+    expect(merged.quality).toMatchObject({
+      lane: "corpus",
+      partitionDigest: partition.partition.partitionDigest,
+      shardCount: 1,
+      score: 100,
+      mutationScore: 100,
+      totalMutants: 2,
+      ratchet: { floor: 0, ok: true },
+    });
   });
 });
