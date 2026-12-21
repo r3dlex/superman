@@ -1,17 +1,7 @@
-import { execFileSync } from "node:child_process";
-import {
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  realpathSync,
-  renameSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from "node:fs";
-import { createServer } from "node:net";
+import { execFileSync, spawn } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { afterAll, describe, expect, test } from "vitest";
 import { type RunResult, run } from "../src/cli.ts";
 import { canonicalProfileHash, type ExecutionProfile } from "../src/gates/executionProfiles.ts";
@@ -2828,23 +2818,24 @@ describe("ticket 99 chunk1 mutation survivors", () => {
     );
 
     rmSync(join(shardsDir, "shard-1.json"), { recursive: true, force: true });
-    const socketDir = mkdtempSync(join(dirname(fixture.cwd), "superman-sock-"));
-    const socketPath = join(socketDir, "pipe");
-    const server = createServer();
-    await new Promise<void>((resolveListen, rejectListen) => {
-      server.once("error", rejectListen);
-      server.listen(socketPath, resolveListen);
-    });
-    renameSync(socketPath, join(shardsDir, "pipe.json"));
+    const pipePath = join(shardsDir, "pipe.json");
+    execFileSync("mkfifo", [pipePath]);
+    const writer = spawn("sh", ["-c", 'printf %s "$1" > "$2"', "sh", "{}", pipePath], { stdio: "ignore" });
     try {
-      const socket = await runMerge(fixture);
-      expect(socket.code).toBe(1);
-      expect(socket.stderr).toBe(
+      const fifo = await runMerge(fixture);
+      expect(fifo.code).toBe(1);
+      expect(fifo.stderr).toBe(
         "G6: nightly corpus merge incomplete: unexpected non-regular entry pipe.json in shard directory\n",
       );
     } finally {
-      await new Promise<void>((resolveClose) => server.close(() => resolveClose()));
-      rmSync(socketDir, { recursive: true, force: true });
+      await new Promise<void>((resolveExit) => {
+        if (writer.exitCode !== null || writer.signalCode !== null) {
+          resolveExit();
+          return;
+        }
+        writer.once("exit", () => resolveExit());
+        writer.kill("SIGKILL");
+      });
     }
   });
 
