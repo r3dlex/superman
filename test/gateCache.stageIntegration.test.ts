@@ -15,17 +15,22 @@ import { afterAll, describe, expect, it } from "vitest";
 import { CACHE_ENTRY_SCHEMA, formatActionsRestorePrefix, resolveLocalCacheDirectory } from "../src/cache/store.ts";
 import { loadConfig, type SupermanConfig } from "../src/config.ts";
 import { runStageGate } from "../src/gates/gateRunner.ts";
-import { cleanAffectedEnv, gitIn, writeValidSafetyLedger } from "./support/affectedEnv.ts";
-import { type Call, nodeHost } from "./support/execHost.ts";
+import { writeValidSafetyLedger } from "./support/affectedEnv.ts";
+import type { Call } from "./support/execHost.ts";
 import { sha } from "./support/gateCacheFixtures.ts";
 import {
+  cleanupStageCacheDirs,
   countJsonFiles,
   createStageCacheRepo,
   FIXED_STAGE_NOW,
   installCheckerBins,
+  makeFastGitHost,
   makeHybridHost,
   makeStandardToolRows,
+  readHeadSha,
   runStageQuality,
+  stageGitIn,
+  stageTestEnv,
   VITEST_PASS_JSON,
   writeRepoFile,
 } from "./support/gateCacheStageHarness.ts";
@@ -39,16 +44,15 @@ function makeTempDir(prefix: string): string {
 }
 
 afterAll(() => {
-  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  cleanupStageCacheDirs(dirs);
 });
 
 describe("Stage gate cache per-target execution and invalidation", () => {
   it("reuses eligible test pass per target with distinct attempt provenance and invalidates on checker or runtime asset change", async () => {
     const { cwd, baseSha } = createStageCacheRepo(dirs, {}, {});
-    gitIn(cwd, "checkout", "-b", "ticket/cache-target");
+    stageGitIn(cwd, "checkout", "-b", "ticket/cache-target");
     writeRepoFile(cwd, "apps/widget/index.ts", "export const w = 2;\n");
-    gitIn(cwd, "add", "apps/widget/index.ts");
-    gitIn(cwd, "commit", "-m", "edit widget");
+    stageGitIn(cwd, "commit", "-m", "edit widget", "--", "apps/widget/index.ts");
     installCheckerBins(cwd, {
       tsrs: "#!/usr/bin/env node\nconsole.log('tsrs1');\n",
       vitest: "#!/usr/bin/env node\nconsole.log('vitest1');\n",
@@ -63,7 +67,7 @@ describe("Stage gate cache per-target execution and invalidation", () => {
       affected: true,
       receipt: ".superman-ci/run1.json",
       host: h1.host,
-      env: cleanAffectedEnv({ SUPERMAN_WORKER_ID: "worker-1", GITHUB_RUN_ID: "101" }),
+      env: stageTestEnv(cwd, { SUPERMAN_WORKER_ID: "worker-1", GITHUB_RUN_ID: "101" }),
       now: FIXED_STAGE_NOW,
     });
     expect(r1.code, r1.stderr).toBe(0);
@@ -84,7 +88,7 @@ describe("Stage gate cache per-target execution and invalidation", () => {
       affected: true,
       receipt: ".superman-ci/run2.json",
       host: h2.host,
-      env: cleanAffectedEnv({ SUPERMAN_WORKER_ID: "worker-2", GITHUB_RUN_ID: "202" }),
+      env: stageTestEnv(cwd, { SUPERMAN_WORKER_ID: "worker-2", GITHUB_RUN_ID: "202" }),
       now: FIXED_STAGE_NOW,
     });
     expect(r2.code, r2.stderr).toBe(0);
@@ -116,8 +120,7 @@ describe("Stage gate cache per-target execution and invalidation", () => {
     });
 
     writeRepoFile(cwd, "skills/ship/SKILL.md", "# ship v2\n");
-    gitIn(cwd, "add", "skills/ship/SKILL.md");
-    gitIn(cwd, "commit", "-m", "edit runtime skill");
+    stageGitIn(cwd, "commit", "-m", "edit runtime skill", "--", "skills/ship/SKILL.md");
     const h3 = makeHybridHost(cwd, makeStandardToolRows(cwd));
     const r3 = await runStageGate({
       cwd,
@@ -127,7 +130,7 @@ describe("Stage gate cache per-target execution and invalidation", () => {
       affected: true,
       receipt: ".superman-ci/run3.json",
       host: h3.host,
-      env: cleanAffectedEnv({ SUPERMAN_WORKER_ID: "worker-2", GITHUB_RUN_ID: "203" }),
+      env: stageTestEnv(cwd, { SUPERMAN_WORKER_ID: "worker-2", GITHUB_RUN_ID: "203" }),
       now: FIXED_STAGE_NOW,
     });
     expect(r3.code, r3.stderr).toBe(0);
@@ -136,13 +139,12 @@ describe("Stage gate cache per-target execution and invalidation", () => {
 
   it("writes no local cache entry when a gate fails and re-runs fresh on the next attempt", async () => {
     const { cwd, baseSha } = createStageCacheRepo(dirs, {}, {});
-    gitIn(cwd, "checkout", "-b", "ticket/cache-fail");
+    stageGitIn(cwd, "checkout", "-b", "ticket/cache-fail");
     writeRepoFile(cwd, "apps/widget/index.ts", "export const w = 2;\n");
-    gitIn(cwd, "add", "apps/widget/index.ts");
-    gitIn(cwd, "commit", "-m", "edit");
+    stageGitIn(cwd, "commit", "-m", "edit", "--", "apps/widget/index.ts");
     installCheckerBins(cwd, { tsrs: "#!/bin/sh\n", vitest: "#!/bin/sh\n" });
 
-    const env = cleanAffectedEnv();
+    const env = stageTestEnv(cwd);
     const hFail = makeHybridHost(cwd, [
       [({ args }: { args: string[] }) => args.includes("vitest"), { status: 1, stderr: "boom" }],
       [() => true, { status: 0, stdout: "" }],
@@ -159,7 +161,7 @@ describe("Stage gate cache per-target execution and invalidation", () => {
       now: FIXED_STAGE_NOW,
     });
     expect(rFail.code).toBe(1);
-    const localLoc = await resolveLocalCacheDirectory(cwd, { host: nodeHost(), env });
+    const localLoc = await resolveLocalCacheDirectory(cwd, { host: makeFastGitHost(cwd), env });
     expect(localLoc.ok).toBe(true);
     if (localLoc.ok) expect(existsSync(join(localLoc.dir, "entries", "G2-test"))).toBe(false);
 
@@ -187,7 +189,7 @@ describe("Stage gate cache per-target execution and invalidation", () => {
     it(`caches eligible ${gate} passes locally and bypasses cache on nightly`, async () => {
       const { cwd, baseSha } = createStageCacheRepo(dirs, {}, {});
       installCheckerBins(cwd, { knip: "#!/bin/sh\n", jscpd: "#!/bin/sh\n", biome: "#!/bin/sh\n" });
-      const env = cleanAffectedEnv();
+      const env = stageTestEnv(cwd);
 
       const h1 = makeHybridHost(cwd, makeStandardToolRows(cwd));
       const r1 = await runStageGate({
@@ -253,7 +255,7 @@ describe("Stage gate cache per-target execution and invalidation", () => {
         gate: "G3",
         receipt: `.superman-ci/${label}.json`,
         host: h.host,
-        env: cleanAffectedEnv(extraEnv),
+        env: stageTestEnv(cwd, extraEnv),
         now: FIXED_STAGE_NOW,
       });
       return { res, calls: h.calls };
@@ -421,20 +423,19 @@ describe("Non-eligible gates, worktree sharing, and Actions namespace isolation"
         decision: ".scratch/demo/spec.md#1",
       }),
     );
-    gitIn(cwd, "add", "superman.ratchet.json");
-    gitIn(cwd, "commit", "-m", "record base ratchet");
-    const baseSha = gitIn(cwd, "rev-parse", "HEAD");
+    stageGitIn(cwd, "add", "superman.ratchet.json");
+    stageGitIn(cwd, "commit", "-m", "record base ratchet");
+    const baseSha = readHeadSha(cwd);
     writeRepoFile(cwd, "src/index.ts", "export const root = 2;\n");
-    gitIn(cwd, "add", "src/index.ts");
-    gitIn(cwd, "commit", "-m", "main edit");
-    const mainHead = gitIn(cwd, "rev-parse", "HEAD");
+    stageGitIn(cwd, "commit", "-m", "main edit", "--", "src/index.ts");
+    const mainHead = readHeadSha(cwd);
     installCheckerBins(cwd, {
       tsrs: "#!/bin/sh\n",
       vitest: "#!/bin/sh\n",
       stryker: "#!/bin/sh\n",
     });
 
-    const localLoc = await resolveLocalCacheDirectory(cwd, { host: nodeHost(), env: cleanAffectedEnv() });
+    const localLoc = await resolveLocalCacheDirectory(cwd, { host: makeFastGitHost(cwd), env: stageTestEnv(cwd) });
     expect(localLoc.ok).toBe(true);
     if (!localLoc.ok) return;
     plantPassEntries(localLoc.dir, actionsDir, ["G6"], mainHead);
@@ -502,7 +503,7 @@ describe("Non-eligible gates, worktree sharing, and Actions namespace isolation"
       affected: true,
       receipt: ".superman-ci/g6-main.json",
       host: hG6.host,
-      env: cleanAffectedEnv({
+      env: stageTestEnv(cwd, {
         GITHUB_ACTIONS: "true",
         GITHUB_EVENT_NAME: "push",
         GITHUB_REF: "refs/heads/main",
@@ -573,14 +574,13 @@ describe("Non-eligible gates, worktree sharing, and Actions namespace isolation"
         ".scratch/demo/issues/01-demo.md": "# Demo\n\n**Status:** blocked\n\n**Kind:** knowledge\n",
       },
     );
-    gitIn(cwd, "checkout", "-b", "ticket/demo-01");
+    stageGitIn(cwd, "checkout", "-b", "ticket/demo-01");
     writeRepoFile(cwd, ".scratch/demo/issues/01-demo.md", "# Demo\n\n**Status:** resolved\n\n**Kind:** knowledge\n");
-    gitIn(cwd, "add", ".scratch/demo/issues/01-demo.md");
-    gitIn(cwd, "commit", "-m", "resolve knowledge ticket");
-    const headSha = gitIn(cwd, "rev-parse", "HEAD");
+    stageGitIn(cwd, "commit", "-m", "resolve knowledge ticket", "--", ".scratch/demo/issues/01-demo.md");
+    const headSha = readHeadSha(cwd);
     installCheckerBins(cwd, { archgate: "#!/bin/sh\n" });
 
-    const localLoc = await resolveLocalCacheDirectory(cwd, { host: nodeHost(), env: cleanAffectedEnv() });
+    const localLoc = await resolveLocalCacheDirectory(cwd, { host: makeFastGitHost(cwd), env: stageTestEnv(cwd) });
     expect(localLoc.ok).toBe(true);
     if (!localLoc.ok) return;
     plantPassEntries(localLoc.dir, actionsDir, ["G1", "G4", "G7", "G8", "G9", "G11", "G12"], headSha);
@@ -603,7 +603,7 @@ describe("Non-eligible gates, worktree sharing, and Actions namespace isolation"
       gate: "G1",
       receipt: ".superman-ci/g1-fresh.json",
       host: hG1.host,
-      env: cleanAffectedEnv({ SUPERMAN_ACTIONS_CACHE_DIR: actionsDir }),
+      env: stageTestEnv(cwd, { SUPERMAN_ACTIONS_CACHE_DIR: actionsDir }),
       now: FIXED_STAGE_NOW,
     });
     expect(g1Run.code, g1Run.stderr).toBe(0);
@@ -621,7 +621,7 @@ describe("Non-eligible gates, worktree sharing, and Actions namespace isolation"
         gate: policyGate,
         receipt: `.superman-ci/${policyGate.toLowerCase()}-fresh.json`,
         host: makeHybridHost(cwd, makeStandardToolRows(cwd)).host,
-        env: cleanAffectedEnv({ SUPERMAN_ACTIONS_CACHE_DIR: actionsDir }),
+        env: stageTestEnv(cwd, { SUPERMAN_ACTIONS_CACHE_DIR: actionsDir }),
         now: FIXED_STAGE_NOW,
       });
       expect(policyRun.code, `${policyGate}: ${policyRun.stderr}`).toBe(0);
@@ -661,7 +661,7 @@ describe("Non-eligible gates, worktree sharing, and Actions namespace isolation"
       config: cfg,
       gateCache: { localCacheDir: localLoc.dir, actionsCacheDir: actionsDir },
       host: hG11.host,
-      env: cleanAffectedEnv({ SUPERMAN_ACTIONS_CACHE_DIR: actionsDir }),
+      env: stageTestEnv(cwd, { SUPERMAN_ACTIONS_CACHE_DIR: actionsDir }),
       now: FIXED_STAGE_NOW,
     });
     expect(g11Out.code, g11Out.stderr).toBe(0);
@@ -679,7 +679,7 @@ describe("Non-eligible gates, worktree sharing, and Actions namespace isolation"
         config: cfg,
         gateCache: { localCacheDir: localLoc.dir, actionsCacheDir: actionsDir },
         host: makeHybridHost(cwd, makeStandardToolRows(cwd)).host,
-        env: cleanAffectedEnv({ SUPERMAN_ACTIONS_CACHE_DIR: actionsDir }),
+        env: stageTestEnv(cwd, { SUPERMAN_ACTIONS_CACHE_DIR: actionsDir }),
         now: FIXED_STAGE_NOW,
       });
       expect(out.code).toBe(1);
@@ -726,15 +726,14 @@ describe("Non-eligible gates, worktree sharing, and Actions namespace isolation"
       },
     );
     installCheckerBins(cwd, { tsrs: "#!/bin/sh\n", vitest: "#!/bin/sh\n" });
-    const localLoc = await resolveLocalCacheDirectory(cwd, { host: nodeHost(), env: cleanAffectedEnv() });
+    const localLoc = await resolveLocalCacheDirectory(cwd, { host: makeFastGitHost(cwd), env: stageTestEnv(cwd) });
     expect(localLoc.ok).toBe(true);
     if (!localLoc.ok) return;
     plantPassEntries(localLoc.dir, actionsDir, ["G2-critical", "critical-acceptance"], baseSha);
 
-    gitIn(cwd, "checkout", "-b", "ticket/docs-only");
+    stageGitIn(cwd, "checkout", "-b", "ticket/docs-only");
     writeRepoFile(cwd, "docs/notes.md", "# notes v2\n");
-    gitIn(cwd, "add", "docs/notes.md");
-    gitIn(cwd, "commit", "-m", "docs only");
+    stageGitIn(cwd, "commit", "-m", "docs only", "--", "docs/notes.md");
     const hDocs = makeHybridHost(cwd, makeStandardToolRows(cwd));
     const docsG2 = await runStageGate({
       cwd,
@@ -744,7 +743,7 @@ describe("Non-eligible gates, worktree sharing, and Actions namespace isolation"
       affected: true,
       receipt: ".superman-ci/docs-g2.json",
       host: hDocs.host,
-      env: cleanAffectedEnv({ SUPERMAN_ACTIONS_CACHE_DIR: actionsDir }),
+      env: stageTestEnv(cwd, { SUPERMAN_ACTIONS_CACHE_DIR: actionsDir }),
       now: FIXED_STAGE_NOW,
     });
     expect(docsG2.code, docsG2.stderr).toBe(0);
@@ -770,7 +769,7 @@ describe("Non-eligible gates, worktree sharing, and Actions namespace isolation"
     );
     const wtRoot = makeTempDir("superman-wt-parent-");
     const wtDir = join(wtRoot, "lane");
-    gitIn(cwd, "worktree", "add", wtDir, "-b", "ticket/wt-share");
+    stageGitIn(cwd, "worktree", "add", wtDir, "-b", "ticket/wt-share");
     expect(statSync(join(wtDir, ".git")).isFile()).toBe(true);
     installCheckerBins(cwd, { knip: "#!/bin/sh\n" });
     installCheckerBins(wtDir, { knip: "#!/bin/sh\n" });
@@ -784,7 +783,7 @@ describe("Non-eligible gates, worktree sharing, and Actions namespace isolation"
       gate: "G3",
       receipt: ".superman-ci/wt-g3.json",
       host: hWt.host,
-      env: cleanAffectedEnv(),
+      env: stageTestEnv(wtDir),
       now: FIXED_STAGE_NOW,
     });
     expect(wtRun.code, wtRun.stderr).toBe(0);
@@ -799,7 +798,7 @@ describe("Non-eligible gates, worktree sharing, and Actions namespace isolation"
       gate: "G3",
       receipt: ".superman-ci/sibling-g3.json",
       host: hSibling.host,
-      env: cleanAffectedEnv(),
+      env: stageTestEnv(cwd),
       now: FIXED_STAGE_NOW,
     });
     expect(siblingRun.code, siblingRun.stderr).toBe(0);
@@ -820,7 +819,7 @@ describe("Non-eligible gates, worktree sharing, and Actions namespace isolation"
       },
       {},
     );
-    gitIn(cwd, "checkout", "-b", "ticket/pr-iso");
+    stageGitIn(cwd, "checkout", "-b", "ticket/pr-iso");
     installCheckerBins(cwd, { knip: "#!/bin/sh\n" });
 
     const hPr = makeHybridHost(cwd, makeStandardToolRows(cwd));
@@ -831,13 +830,13 @@ describe("Non-eligible gates, worktree sharing, and Actions namespace isolation"
       gate: "G3",
       receipt: ".superman-ci/pr-g3.json",
       host: hPr.host,
-      env: cleanAffectedEnv({ SUPERMAN_ACTIONS_CACHE_DIR: actionsDir, SUPERMAN_PR_NUMBER: "55" }),
+      env: stageTestEnv(cwd, { SUPERMAN_ACTIONS_CACHE_DIR: actionsDir, SUPERMAN_PR_NUMBER: "55" }),
       now: FIXED_STAGE_NOW,
     });
     expect(prRun.code, prRun.stderr).toBe(0);
     expect(hPr.calls.some((c: Call) => c.args.includes("knip"))).toBe(true);
 
-    const headSha = gitIn(cwd, "rev-parse", "HEAD");
+    const headSha = baseSha;
     const hCiMain = makeHybridHost(cwd, makeStandardToolRows(cwd));
     const ciMain = await runStageQuality({
       root: cwd,
@@ -852,7 +851,7 @@ describe("Non-eligible gates, worktree sharing, and Actions namespace isolation"
       config: cfg,
       gateCache: { actionsCacheDir: actionsDir },
       host: hCiMain.host,
-      env: cleanAffectedEnv({
+      env: stageTestEnv(cwd, {
         GITHUB_ACTIONS: "true",
         GITHUB_EVENT_NAME: "push",
         GITHUB_REF: "refs/heads/main",
@@ -887,14 +886,14 @@ describe("Non-eligible gates, worktree sharing, and Actions namespace isolation"
       },
     );
     expect(cfg.gates.comments?.enabled).toBe(true);
-    gitIn(cwd, "checkout", "-b", "ticket/demo-13");
+    stageGitIn(cwd, "checkout", "-b", "ticket/demo-13");
     writeRepoFile(cwd, "src/commented.ts", "// disallowed prose comment\nexport const flagged = 1;\n");
-    gitIn(cwd, "add", "src/commented.ts");
-    gitIn(cwd, "commit", "-m", "add commented file");
-    const headSha = gitIn(cwd, "rev-parse", "HEAD");
+    stageGitIn(cwd, "add", "src/commented.ts");
+    stageGitIn(cwd, "commit", "-m", "add commented file");
+    const headSha = readHeadSha(cwd);
     expect(headSha).not.toBe(baseSha);
 
-    const localLoc = await resolveLocalCacheDirectory(cwd, { host: nodeHost(), env: cleanAffectedEnv() });
+    const localLoc = await resolveLocalCacheDirectory(cwd, { host: makeFastGitHost(cwd), env: stageTestEnv(cwd) });
     expect(localLoc.ok).toBe(true);
     if (!localLoc.ok) return;
     plantPassEntries(localLoc.dir, actionsDir, ["G13"], headSha);
@@ -906,7 +905,7 @@ describe("Non-eligible gates, worktree sharing, and Actions namespace isolation"
       gate: "G13",
       receipt: ".superman-ci/g13-fresh.json",
       host: makeHybridHost(cwd, makeStandardToolRows(cwd)).host,
-      env: cleanAffectedEnv({ SUPERMAN_ACTIONS_CACHE_DIR: actionsDir }),
+      env: stageTestEnv(cwd, { SUPERMAN_ACTIONS_CACHE_DIR: actionsDir }),
       now: FIXED_STAGE_NOW,
     });
     expect(g13Run.code).toBe(1);

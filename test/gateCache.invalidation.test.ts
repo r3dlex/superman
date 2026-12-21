@@ -9,21 +9,26 @@ import { clearStalePassLockout, recordConfirmedStalePass } from "../src/cache/el
 import { evictLocalCacheEntries, resolveLocalCacheDirectory } from "../src/cache/store.ts";
 import { loadConfig, type SupermanConfig } from "../src/config.ts";
 import { runStageGate } from "../src/gates/gateRunner.ts";
-import { cleanAffectedEnv, gitIn } from "./support/affectedEnv.ts";
-import { type Call, nodeHost, responderHost } from "./support/execHost.ts";
+import { type Call, responderHost } from "./support/execHost.ts";
 import { sha } from "./support/gateCacheFixtures.ts";
 import {
+  cleanupStageCacheDirs,
   countJsonFiles,
   createStageCacheRepo,
   FIXED_STAGE_NOW,
   installCheckerBins,
+  makeFastGitHost,
   makeHybridHost,
   makeStandardToolRows,
+  readHeadSha,
   runStageQuality,
+  stageGitIn,
+  stageTestEnv,
   writeRepoFile,
 } from "./support/gateCacheStageHarness.ts";
 
 const dirs: string[] = [];
+let clearUnifiedFixture: (() => void) | undefined;
 
 function makeTempDir(prefix: string): string {
   const dir = mkdtempSync(join(tmpdir(), prefix));
@@ -32,7 +37,8 @@ function makeTempDir(prefix: string): string {
 }
 
 afterAll(() => {
-  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  clearUnifiedFixture?.();
+  cleanupStageCacheDirs(dirs);
 });
 
 describe("Policy refusal runtime identity, lockouts, coverage, and full-corpus invalidation", () => {
@@ -62,7 +68,7 @@ describe("Policy refusal runtime identity, lockouts, coverage, and full-corpus i
         }),
       },
     );
-    const headSha = gitIn(cwd, "rev-parse", "HEAD");
+    const headSha = baseSha;
     const fakeNode = join(makeTempDir("superman-policy-ref-node-"), "node");
     writeFileSync(fakeNode, "#!/bin/sh\necho v26\n", { mode: 0o755 });
     const globalAny = globalThis as Record<string, unknown>;
@@ -81,7 +87,7 @@ describe("Policy refusal runtime identity, lockouts, coverage, and full-corpus i
           ],
           [() => true, { status: 0, stdout: "" }],
         ]);
-      const env = cleanAffectedEnv({ SUPERMAN_NODE_BIN: fakeNode });
+      const env = stageTestEnv(cwd, { SUPERMAN_NODE_BIN: fakeNode });
       const scoped = await runStageQuality({
         root: cwd,
         stage: "pre-pr",
@@ -181,7 +187,7 @@ describe("Policy refusal runtime identity, lockouts, coverage, and full-corpus i
       config: cfg,
       gateCache: { localCacheDir: cacheDir },
       host: mutatingHost.host,
-      env: cleanAffectedEnv(),
+      env: stageTestEnv(cwd),
       now: FIXED_STAGE_NOW,
     });
     expect(poisoned.inputIntegrity.status).toBe("fail");
@@ -201,7 +207,7 @@ describe("Policy refusal runtime identity, lockouts, coverage, and full-corpus i
       config: cfg,
       gateCache: { localCacheDir: cacheDir },
       host: cleanHost.host,
-      env: cleanAffectedEnv(),
+      env: stageTestEnv(cwd),
       now: FIXED_STAGE_NOW,
     });
     expect(cleanRun.code, cleanRun.stderr).toBe(0);
@@ -235,7 +241,7 @@ describe("Policy refusal runtime identity, lockouts, coverage, and full-corpus i
         spawn() {
           return this.inner.spawn();
         }
-      } as unknown as ReturnType<typeof nodeHost>["Command"],
+      } as unknown as ReturnType<typeof makeFastGitHost>["Command"],
     };
     const transientRun = await runStageQuality({
       root: cwd,
@@ -249,7 +255,7 @@ describe("Policy refusal runtime identity, lockouts, coverage, and full-corpus i
       config: cfg,
       gateCache: { localCacheDir: transientCacheDir },
       host: transientHost,
-      env: cleanAffectedEnv(),
+      env: stageTestEnv(cwd),
       now: FIXED_STAGE_NOW,
     });
     expect(transientRun.inputIntegrity.status).toBe("fail");
@@ -287,7 +293,7 @@ describe("Policy refusal runtime identity, lockouts, coverage, and full-corpus i
         config: cfg,
         gateCache: { localCacheDir: cacheDir },
         host: mutatingSrcHost.host,
-        env: cleanAffectedEnv(),
+        env: stageTestEnv(cwd),
         now: FIXED_STAGE_NOW,
       });
       expect(out.inputIntegrity.status).toBe("pass");
@@ -306,11 +312,10 @@ describe("Policy refusal runtime identity, lockouts, coverage, and full-corpus i
       exclude: ["**/*.test.ts", "test/**", "vitest.config.ts"],
     });
     const { cwd, baseSha, cfg } = createStageCacheRepo(dirs, {}, { ".superman/ci/coverage.json": covPolicy });
-    gitIn(cwd, "checkout", "-b", "ticket/unknown-id-cov");
+    stageGitIn(cwd, "checkout", "-b", "ticket/unknown-id-cov");
     writeRepoFile(cwd, "apps/widget/index.ts", "export const w = 2;\n");
-    gitIn(cwd, "add", "apps/widget/index.ts");
-    gitIn(cwd, "commit", "-m", "edit widget");
-    const headSha = gitIn(cwd, "rev-parse", "HEAD");
+    stageGitIn(cwd, "commit", "-m", "edit widget", "--", "apps/widget/index.ts");
+    const headSha = readHeadSha(cwd);
     installCheckerBins(cwd, { tsrs: "#!/bin/sh\n", vitest: "#!/bin/sh\n" });
 
     const covSummaryPath = join(cwd, ".superman-ci", "coverage-summary.json");
@@ -340,8 +345,8 @@ describe("Policy refusal runtime identity, lockouts, coverage, and full-corpus i
       root: cwd,
       config: cfg,
       baseSha,
-      host: nodeHost(),
-      env: cleanAffectedEnv(),
+      host: makeFastGitHost(cwd),
+      env: stageTestEnv(cwd),
     });
     expect(computed.ok).toBe(true);
     const model = (computed as { ok: true; model: AffectedReceiptBlock }).model;
@@ -360,7 +365,7 @@ describe("Policy refusal runtime identity, lockouts, coverage, and full-corpus i
       affectedModel: model,
       gateCache: { runtimeIdentity: { launchForm: "compiled" } },
       host: hUnknown.host,
-      env: cleanAffectedEnv({ SUPERMAN_COVERAGE_REPORT: covSummaryPath }),
+      env: stageTestEnv(cwd, { SUPERMAN_COVERAGE_REPORT: covSummaryPath }),
       now: FIXED_STAGE_NOW,
     });
     expect(unknownOut.code, unknownOut.stderr).toBe(0);
@@ -377,11 +382,10 @@ describe("Policy refusal runtime identity, lockouts, coverage, and full-corpus i
       exclude: ["**/*.test.ts", "test/**", "vitest.config.ts"],
     });
     const { cwd, baseSha, cfg } = createStageCacheRepo(dirs, {}, { ".superman/ci/coverage.json": covPolicy });
-    gitIn(cwd, "checkout", "-b", "ticket/lockout-cov");
+    stageGitIn(cwd, "checkout", "-b", "ticket/lockout-cov");
     writeRepoFile(cwd, "apps/widget/index.ts", "export const w = 2;\n");
-    gitIn(cwd, "add", "apps/widget/index.ts");
-    gitIn(cwd, "commit", "-m", "edit widget");
-    const headSha = gitIn(cwd, "rev-parse", "HEAD");
+    stageGitIn(cwd, "commit", "-m", "edit widget", "--", "apps/widget/index.ts");
+    const headSha = readHeadSha(cwd);
     installCheckerBins(cwd, { tsrs: "#!/bin/sh\n", vitest: "#!/bin/sh\n" });
 
     const covSummaryPath = join(cwd, ".superman-ci", "coverage-summary.json");
@@ -411,13 +415,13 @@ describe("Policy refusal runtime identity, lockouts, coverage, and full-corpus i
       root: cwd,
       config: cfg,
       baseSha,
-      host: nodeHost(),
-      env: cleanAffectedEnv(),
+      host: makeFastGitHost(cwd),
+      env: stageTestEnv(cwd),
     });
     expect(computed.ok).toBe(true);
     const model = (computed as { ok: true; model: AffectedReceiptBlock }).model;
 
-    const localLoc = await resolveLocalCacheDirectory(cwd, { host: nodeHost(), env: cleanAffectedEnv() });
+    const localLoc = await resolveLocalCacheDirectory(cwd, { host: makeFastGitHost(cwd), env: stageTestEnv(cwd) });
     expect(localLoc.ok).toBe(true);
     if (!localLoc.ok) return;
     recordConfirmedStalePass(localLoc.lockoutsPath, {
@@ -441,7 +445,7 @@ describe("Policy refusal runtime identity, lockouts, coverage, and full-corpus i
       config: cfg,
       affectedModel: model,
       host: hLocked.host,
-      env: cleanAffectedEnv({ SUPERMAN_COVERAGE_REPORT: covSummaryPath }),
+      env: stageTestEnv(cwd, { SUPERMAN_COVERAGE_REPORT: covSummaryPath }),
       now: FIXED_STAGE_NOW,
     });
     expect(lockedOut.code, lockedOut.stderr).toBe(0);
@@ -465,58 +469,75 @@ describe("Policy refusal runtime identity, lockouts, coverage, and full-corpus i
     expect(cleared.ok).toBe(true);
   });
 
+  let unifiedCoverageFixture:
+    | {
+        cwd: string;
+        cfg: SupermanConfig;
+        noCacheCfg: SupermanConfig;
+        writeUnified: (execution: "incremental" | "full", cachedFiles: number) => void;
+        runCovG2: (opts?: Record<string, unknown>) => ReturnType<typeof runStageQuality>;
+      }
+    | undefined;
+  clearUnifiedFixture = () => {
+    unifiedCoverageFixture = undefined;
+  };
+
   const setupUnifiedCoverageFixture = () => {
-    const covPolicy = JSON.stringify({
-      version: 1,
-      target: 100,
-      minimum: { lines: 90, statements: 90, branches: 90, functions: 90 },
-      inventories: { product: ["src/**/*.ts", "apps/**/*.ts"] },
-      exclude: ["**/*.test.ts", "test/**", "vitest.config.ts"],
-    });
-    const { cwd, baseSha, cfg } = createStageCacheRepo(dirs, {}, { ".superman/ci/coverage.json": covPolicy });
-    installCheckerBins(cwd, { tsrs: "#!/bin/sh\n", vitest: "#!/bin/sh\n" });
-    const fullTotals = {
-      lines: { total: 10, covered: 10, skipped: 0, pct: 100 },
-      statements: { total: 10, covered: 10, skipped: 0, pct: 100 },
-      branches: { total: 10, covered: 10, skipped: 0, pct: 100 },
-      functions: { total: 10, covered: 10, skipped: 0, pct: 100 },
-    };
-    const covDir = join(cwd, ".superman-ci", "coverage-deno-run1");
-    mkdirSync(join(covDir, "product"), { recursive: true });
-    writeFileSync(
-      join(covDir, "product", "coverage-final.json"),
-      JSON.stringify({ "apps/widget/index.ts": {}, "src/index.ts": {} }),
-    );
-    const noCacheCfg = structuredClone(cfg);
-    if (noCacheCfg.affected?.cache) noCacheCfg.affected.cache.local = false;
-    const writeUnified = (execution: "incremental" | "full", cachedFiles: number) => {
-      writeFileSync(
-        join(covDir, "coverage-receipt.json"),
-        JSON.stringify({
-          schema: "superman.coverage/1",
-          evaluatedSha: baseSha,
-          execution,
-          cachedFiles,
-          verdict: "pass",
-          inventories: { product: { files: 2, total: fullTotals } },
-          total: fullTotals,
-        }),
-      );
-    };
-    const runCovG2 = (opts: Record<string, unknown> = {}) =>
-      runStageQuality({
-        root: cwd,
-        stage: "pre-pr",
-        baseSha,
-        evaluatedSha: baseSha,
-        branch: "main",
-        gate: "G2",
-        host: makeHybridHost(cwd, makeStandardToolRows(cwd)).host,
-        env: cleanAffectedEnv({ SUPERMAN_DENO_BIN: join(cwd, "node_modules", ".bin", "deno") }),
-        now: FIXED_STAGE_NOW,
-        ...opts,
+    if (!unifiedCoverageFixture) {
+      const covPolicy = JSON.stringify({
+        version: 1,
+        target: 100,
+        minimum: { lines: 90, statements: 90, branches: 90, functions: 90 },
+        inventories: { product: ["src/**/*.ts", "apps/**/*.ts"] },
+        exclude: ["**/*.test.ts", "test/**", "vitest.config.ts"],
       });
-    return { cfg, noCacheCfg, writeUnified, runCovG2 };
+      const { cwd, baseSha, cfg } = createStageCacheRepo(dirs, {}, { ".superman/ci/coverage.json": covPolicy });
+      installCheckerBins(cwd, { tsrs: "#!/bin/sh\n", vitest: "#!/bin/sh\n" });
+      const fullTotals = {
+        lines: { total: 10, covered: 10, skipped: 0, pct: 100 },
+        statements: { total: 10, covered: 10, skipped: 0, pct: 100 },
+        branches: { total: 10, covered: 10, skipped: 0, pct: 100 },
+        functions: { total: 10, covered: 10, skipped: 0, pct: 100 },
+      };
+      const covDir = join(cwd, ".superman-ci", "coverage-deno-run1");
+      mkdirSync(join(covDir, "product"), { recursive: true });
+      writeFileSync(
+        join(covDir, "product", "coverage-final.json"),
+        JSON.stringify({ "apps/widget/index.ts": {}, "src/index.ts": {} }),
+      );
+      const noCacheCfg = structuredClone(cfg);
+      if (noCacheCfg.affected?.cache) noCacheCfg.affected.cache.local = false;
+      const writeUnified = (execution: "incremental" | "full", cachedFiles: number) => {
+        writeFileSync(
+          join(covDir, "coverage-receipt.json"),
+          JSON.stringify({
+            schema: "superman.coverage/1",
+            evaluatedSha: baseSha,
+            execution,
+            cachedFiles,
+            verdict: "pass",
+            inventories: { product: { files: 2, total: fullTotals } },
+            total: fullTotals,
+          }),
+        );
+      };
+      const runCovG2 = (opts: Record<string, unknown> = {}) =>
+        runStageQuality({
+          root: cwd,
+          stage: "pre-pr",
+          baseSha,
+          evaluatedSha: baseSha,
+          branch: "main",
+          gate: "G2",
+          host: makeHybridHost(cwd, makeStandardToolRows(cwd)).host,
+          env: stageTestEnv(cwd),
+          now: FIXED_STAGE_NOW,
+          ...opts,
+        });
+      unifiedCoverageFixture = { cwd, cfg, noCacheCfg, writeUnified, runCovG2 };
+    }
+    rmSync(join(unifiedCoverageFixture.cwd, ".git", "superman"), { recursive: true, force: true });
+    return unifiedCoverageFixture;
   };
 
   it("refuses incremental superman.coverage/1 receipt with cachedFiles > 0 when gate cache is active", async () => {
@@ -636,10 +657,9 @@ describe("Policy refusal runtime identity, lockouts, coverage, and full-corpus i
       exclude: ["**/*.test.ts", "test/**", "vitest.config.ts"],
     });
     const { cwd, baseSha } = createStageCacheRepo(dirs, {}, { ".superman/ci/coverage.json": covPolicy });
-    gitIn(cwd, "checkout", "-b", "ticket/cov-fresh");
+    stageGitIn(cwd, "checkout", "-b", "ticket/cov-fresh");
     writeRepoFile(cwd, "apps/widget/index.ts", "export const w = 2;\n");
-    gitIn(cwd, "add", "apps/widget/index.ts");
-    gitIn(cwd, "commit", "-m", "edit widget");
+    stageGitIn(cwd, "commit", "-m", "edit widget", "--", "apps/widget/index.ts");
     installCheckerBins(cwd, { tsrs: "#!/bin/sh\n", vitest: "#!/bin/sh\n" });
     const covSummaryPath = join(cwd, ".superman-ci", "coverage-summary.json");
     writeRepoFile(
@@ -673,9 +693,8 @@ describe("Policy refusal runtime identity, lockouts, coverage, and full-corpus i
         affected,
         receipt: `.superman-ci/${label}.json`,
         host: h.host,
-        env: cleanAffectedEnv({
+        env: stageTestEnv(cwd, {
           SUPERMAN_COVERAGE_REPORT: covSummaryPath,
-          SUPERMAN_DENO_BIN: join(cwd, "node_modules", ".bin", "deno"),
         }),
         now: FIXED_STAGE_NOW,
       });
@@ -693,16 +712,15 @@ describe("Policy refusal runtime identity, lockouts, coverage, and full-corpus i
 
   it("broadens G6 mutation selection fresh when fixture files change", async () => {
     const { cwd, baseSha, cfg } = createStageCacheRepo(dirs, {}, {});
-    gitIn(cwd, "checkout", "-b", "ticket/fix-broaden");
+    stageGitIn(cwd, "checkout", "-b", "ticket/fix-broaden");
     writeRepoFile(cwd, "test/fixtures/data.json", '{"v":2}\n');
-    gitIn(cwd, "add", "test/fixtures/data.json");
-    gitIn(cwd, "commit", "-m", "fixture change");
+    stageGitIn(cwd, "commit", "-m", "fixture change", "--", "test/fixtures/data.json");
     const fixModelRes = await computeAffectedForRepo({
       root: cwd,
       config: cfg,
       baseSha,
-      host: nodeHost(),
-      env: cleanAffectedEnv(),
+      host: makeFastGitHost(cwd),
+      env: stageTestEnv(cwd),
     });
     expect(fixModelRes.ok).toBe(true);
     const fixModel = (fixModelRes as { ok: true; model: AffectedReceiptBlock }).model;
@@ -736,7 +754,7 @@ describe("Policy refusal runtime identity, lockouts, coverage, and full-corpus i
       },
     );
     installCheckerBins(cwd, { tsrs: "#!/bin/sh\n", vitest: "#!/bin/sh\n" });
-    gitIn(cwd, "checkout", "-b", "ticket/full-invalidation");
+    stageGitIn(cwd, "checkout", "-b", "ticket/full-invalidation");
     const runFullG2 = async (label: string) => {
       const h = makeHybridHost(cwd, makeStandardToolRows(cwd));
       const res = await runStageGate({
@@ -746,7 +764,7 @@ describe("Policy refusal runtime identity, lockouts, coverage, and full-corpus i
         gate: "G2",
         receipt: `.superman-ci/${label}.json`,
         host: h.host,
-        env: cleanAffectedEnv({ SUPERMAN_DENO_BIN: join(cwd, "node_modules", ".bin", "deno") }),
+        env: stageTestEnv(cwd),
         now: FIXED_STAGE_NOW,
       });
       return { res, calls: h.calls };
@@ -769,8 +787,7 @@ describe("Policy refusal runtime identity, lockouts, coverage, and full-corpus i
       ["schema/config.v1.json", '{"type":"object","title":"v2"}\n', false],
     ] as const) {
       writeRepoFile(cwd, rel, body);
-      gitIn(cwd, "add", rel);
-      gitIn(cwd, "commit", "-m", `edit ${rel}`);
+      stageGitIn(cwd, "commit", "-m", `edit ${rel}`, "--", rel);
       const r = await runFullG2(rel.replace(/[^a-z0-9]/giu, "_"));
       expect(r.res.code, `${rel}: ${r.res.stderr}`).toBe(0);
       expect(r.calls.filter((c: Call) => c.args.includes("vitest")).length, `vitest miss on ${rel}`).toBeGreaterThan(0);
@@ -800,7 +817,7 @@ describe("Policy refusal runtime identity, lockouts, coverage, and full-corpus i
       },
     );
     installCheckerBins(cwd, { tsrs: "#!/bin/sh\n", vitest: "#!/bin/sh\n" });
-    gitIn(cwd, "checkout", "-b", "ticket/global-invalidation");
+    stageGitIn(cwd, "checkout", "-b", "ticket/global-invalidation");
     const runFullG2 = async (label: string) => {
       const h = makeHybridHost(cwd, makeStandardToolRows(cwd));
       const res = await runStageGate({
@@ -810,7 +827,7 @@ describe("Policy refusal runtime identity, lockouts, coverage, and full-corpus i
         gate: "G2",
         receipt: `.superman-ci/${label}.json`,
         host: h.host,
-        env: cleanAffectedEnv({ SUPERMAN_DENO_BIN: join(cwd, "node_modules", ".bin", "deno") }),
+        env: stageTestEnv(cwd),
         now: FIXED_STAGE_NOW,
       });
       return { res, calls: h.calls };
@@ -823,8 +840,7 @@ describe("Policy refusal runtime identity, lockouts, coverage, and full-corpus i
       [".superman/capabilities.json", '{"read":[".","/etc"]}\n'],
     ] as const) {
       writeRepoFile(cwd, rel, body);
-      gitIn(cwd, "add", rel);
-      gitIn(cwd, "commit", "-m", `edit ${rel}`);
+      stageGitIn(cwd, "commit", "-m", `edit ${rel}`, "--", rel);
       const r = await runFullG2(rel.replace(/[^a-z0-9]/giu, "_"));
       expect(r.res.code, `${rel}: ${r.res.stderr}`).toBe(0);
       expect(r.calls.filter((c: Call) => c.args.includes("tsrs")).length, `tsrs miss on ${rel}`).toBeGreaterThan(0);
@@ -876,14 +892,13 @@ describe("Policy refusal runtime identity, lockouts, coverage, and full-corpus i
       },
     );
     installCheckerBins(cwd, { tsrs: "#!/bin/sh\n", vitest: "#!/bin/sh\n" });
-    gitIn(cwd, "checkout", "-b", "ticket/proj-ref");
+    stageGitIn(cwd, "checkout", "-b", "ticket/proj-ref");
     writeRepoFile(
       cwd,
       "packages/app/src/index.ts",
       'import type { Num } from "../../lib/src/types.ts"; export const n: Num = 2;\n',
     );
-    gitIn(cwd, "add", "packages/app/src/index.ts");
-    gitIn(cwd, "commit", "-m", "edit app");
+    stageGitIn(cwd, "commit", "-m", "edit app", "--", "packages/app/src/index.ts");
     const projCfg = loadConfig(cwd).config as SupermanConfig;
     const makeProjectModel = (headSha: string): AffectedReceiptBlock => ({
       mode: "affected",
@@ -946,12 +961,12 @@ describe("Policy refusal runtime identity, lockouts, coverage, and full-corpus i
         config: projCfg,
         affectedModel: makeProjectModel(headSha),
         host: h.host,
-        env: cleanAffectedEnv({ SUPERMAN_DENO_BIN: join(cwd, "node_modules", ".bin", "deno") }),
+        env: stageTestEnv(cwd),
         now: FIXED_STAGE_NOW,
       });
       return { res, calls: h.calls };
     };
-    const head1 = gitIn(cwd, "rev-parse", "HEAD");
+    const head1 = readHeadSha(cwd);
     expect(
       (await runDirectProj(head1)).calls.filter((c: Call) => c.args.includes("packages/app/tsconfig.json")),
     ).toHaveLength(1);
@@ -960,9 +975,8 @@ describe("Policy refusal runtime identity, lockouts, coverage, and full-corpus i
     ).toHaveLength(0);
     writeRepoFile(cwd, "packages/lib/src/types.ts", "export type Num = string;\n");
     writeRepoFile(cwd, "packages/lib/src/types.d.ts", "export type Num = string;\n");
-    gitIn(cwd, "add", "packages/lib/src/types.ts", "packages/lib/src/types.d.ts");
-    gitIn(cwd, "commit", "-m", "edit lib");
-    const head2 = gitIn(cwd, "rev-parse", "HEAD");
+    stageGitIn(cwd, "commit", "-m", "edit lib", "--", "packages/lib/src/types.ts", "packages/lib/src/types.d.ts");
+    const head2 = readHeadSha(cwd);
     expect(
       (await runDirectProj(head2)).calls.filter((c: Call) => c.args.includes("packages/app/tsconfig.json")).length,
     ).toBeGreaterThan(0);
@@ -982,7 +996,7 @@ describe("Policy refusal runtime identity, lockouts, coverage, and full-corpus i
       },
     );
     installCheckerBins(cwd, { tsrs: "#!/bin/sh\n", vitest: "#!/bin/sh\n" });
-    gitIn(cwd, "checkout", "-b", "ticket/ts-project-ref");
+    stageGitIn(cwd, "checkout", "-b", "ticket/ts-project-ref");
     const cacheDir = makeTempDir("superman-ts-proj-cache-");
     const makeTsProjectModel = (headSha: string): AffectedReceiptBlock => ({
       mode: "affected",
@@ -1046,13 +1060,13 @@ describe("Policy refusal runtime identity, lockouts, coverage, and full-corpus i
         affectedModel: makeTsProjectModel(headSha),
         gateCache: { localCacheDir: cacheDir },
         host: h.host,
-        env: cleanAffectedEnv({ SUPERMAN_DENO_BIN: join(cwd, "node_modules", ".bin", "deno") }),
+        env: stageTestEnv(cwd),
         now: FIXED_STAGE_NOW,
       });
       return { res, tsrsRuns: h.calls.filter((c: Call) => c.args.includes("packages/app/tsconfig.json")) };
     };
 
-    const head1 = gitIn(cwd, "rev-parse", "HEAD");
+    const head1 = baseSha;
     expect((await runTsProj(head1)).tsrsRuns).toHaveLength(1);
     expect((await runTsProj(head1)).tsrsRuns).toHaveLength(0);
 
@@ -1062,9 +1076,8 @@ describe("Policy refusal runtime identity, lockouts, coverage, and full-corpus i
       ["packages/lib/src/cjs.d.cts", "export type Cjs = string;\n"],
     ] as const) {
       writeRepoFile(cwd, rel, content);
-      gitIn(cwd, "add", rel);
-      gitIn(cwd, "commit", "-m", `edit ${rel}`);
-      const nextHead = gitIn(cwd, "rev-parse", "HEAD");
+      stageGitIn(cwd, "commit", "-m", `edit ${rel}`, "--", rel);
+      const nextHead = readHeadSha(cwd);
       const out = await runTsProj(nextHead);
       expect(out.res.code, out.res.stderr).toBe(0);
       expect(out.tsrsRuns, `expected miss on ${rel}`).toHaveLength(1);
@@ -1095,14 +1108,14 @@ describe("Policy refusal runtime identity, lockouts, coverage, and full-corpus i
         gate: "G3",
         receipt: `.superman-ci/${label}.json`,
         host: h.host,
-        env: cleanAffectedEnv({ SUPERMAN_ACTIONS_CACHE_DIR: actDir }),
+        env: stageTestEnv(actRepo, { SUPERMAN_ACTIONS_CACHE_DIR: actDir }),
         now: FIXED_STAGE_NOW,
       });
       return { res, calls: h.calls };
     };
     expect((await runActG3("a1")).res.code).toBe(0);
     expect((await runActG3("a2")).calls.filter((c: Call) => c.args.includes("knip"))).toHaveLength(0);
-    const commonGit = gitIn(actRepo, "rev-parse", "--path-format=absolute", "--git-common-dir");
+    const commonGit = stageGitIn(actRepo, "rev-parse", "--path-format=absolute", "--git-common-dir");
     recordConfirmedStalePass(join(commonGit, "superman", "cache", "lockouts.json"), {
       gate: "G3",
       inputModelHash: sha("1"),
@@ -1138,7 +1151,7 @@ describe("Policy refusal runtime identity, lockouts, coverage, and full-corpus i
         config: cfg,
         gateCache: { localCacheDir: cacheDir },
         host: h.host,
-        env: cleanAffectedEnv({ SUPERMAN_DENO_BIN: join(cwd, "node_modules", ".bin", "deno") }),
+        env: stageTestEnv(cwd),
         now: FIXED_STAGE_NOW,
       });
       return { res, tsrsRuns: h.calls.filter((c: Call) => c.args.includes("tsrs")) };
@@ -1146,9 +1159,8 @@ describe("Policy refusal runtime identity, lockouts, coverage, and full-corpus i
     expect((await runFullG2(baseSha)).tsrsRuns).toHaveLength(1);
     expect((await runFullG2(baseSha)).tsrsRuns).toHaveLength(0);
     writeRepoFile(cwd, "crates/app/src/lib.rs", "pub fn answer() -> u32 { 2 }\n");
-    gitIn(cwd, "add", "crates/app/src/lib.rs");
-    gitIn(cwd, "commit", "-m", "edit rust source");
-    const nextSha = gitIn(cwd, "rev-parse", "HEAD");
+    stageGitIn(cwd, "commit", "-m", "edit rust source", "--", "crates/app/src/lib.rs");
+    const nextSha = readHeadSha(cwd);
     const afterEdit = await runFullG2(nextSha);
     expect(afterEdit.res.code, afterEdit.res.stderr).toBe(0);
     expect(afterEdit.tsrsRuns).toHaveLength(1);
@@ -1179,7 +1191,7 @@ describe("Policy refusal runtime identity, lockouts, coverage, and full-corpus i
         config: cfg,
         gateCache: { localCacheDir: cacheDir },
         host: h.host,
-        env: cleanAffectedEnv({ SUPERMAN_DENO_BIN: join(cwd, "node_modules", ".bin", "deno") }),
+        env: stageTestEnv(cwd),
         now: FIXED_STAGE_NOW,
       });
       return { res, tsrsRuns: h.calls.filter((c: Call) => c.args.includes("tsrs")) };
@@ -1246,7 +1258,7 @@ describe("Policy refusal runtime identity, lockouts, coverage, and full-corpus i
         affectedModel: makeProjModel(headSha),
         gateCache: { localCacheDir: cacheDir },
         host: h.host,
-        env: cleanAffectedEnv({ SUPERMAN_DENO_BIN: join(cwd, "node_modules", ".bin", "deno") }),
+        env: stageTestEnv(cwd),
         now: FIXED_STAGE_NOW,
       });
       return { res, tsrsRuns: h.calls.filter((c: Call) => c.args.includes("apps/widget/tsconfig.json")) };
@@ -1258,9 +1270,8 @@ describe("Policy refusal runtime identity, lockouts, coverage, and full-corpus i
     expect((await runProjG2(baseSha)).tsrsRuns).toHaveLength(0);
 
     writeRepoFile(cwd, "src/data/values.json", '{"count":2}\n');
-    gitIn(cwd, "add", "src/data/values.json");
-    gitIn(cwd, "commit", "-m", "edit imported json module");
-    const nextSha = gitIn(cwd, "rev-parse", "HEAD");
+    stageGitIn(cwd, "commit", "-m", "edit imported json module", "--", "src/data/values.json");
+    const nextSha = readHeadSha(cwd);
     expect((await runFullG2(nextSha)).tsrsRuns).toHaveLength(1);
     expect((await runProjG2(nextSha)).tsrsRuns).toHaveLength(1);
   });
@@ -1338,7 +1349,7 @@ describe("Policy refusal runtime identity, lockouts, coverage, and full-corpus i
         affectedModel: makeRustModel(headSha),
         gateCache: { localCacheDir: cacheDir },
         host: h.host,
-        env: cleanAffectedEnv({ SUPERMAN_DENO_BIN: join(cwd, "node_modules", ".bin", "deno") }),
+        env: stageTestEnv(cwd),
         now: FIXED_STAGE_NOW,
       });
       return { res, testRuns: h.calls.filter((c: Call) => c.args.includes("vitest")) };
@@ -1346,9 +1357,8 @@ describe("Policy refusal runtime identity, lockouts, coverage, and full-corpus i
     expect((await runRust(baseSha)).testRuns).toHaveLength(1);
     expect((await runRust(baseSha)).testRuns).toHaveLength(0);
     writeRepoFile(cwd, "crates/core/src/lib.rs", "pub fn val() -> u32 { 2 }\n");
-    gitIn(cwd, "add", "crates/core/src/lib.rs");
-    gitIn(cwd, "commit", "-m", "edit rust workspace dependency crate");
-    const nextSha = gitIn(cwd, "rev-parse", "HEAD");
+    stageGitIn(cwd, "commit", "-m", "edit rust workspace dependency crate", "--", "crates/core/src/lib.rs");
+    const nextSha = readHeadSha(cwd);
     const afterEdit = await runRust(nextSha);
     expect(afterEdit.res.code, afterEdit.res.stderr).toBe(0);
     expect(afterEdit.testRuns).toHaveLength(1);
@@ -1427,7 +1437,7 @@ describe("Policy refusal runtime identity, lockouts, coverage, and full-corpus i
         affectedModel: makeElixirModel(headSha),
         gateCache: { localCacheDir: cacheDir },
         host: h.host,
-        env: cleanAffectedEnv({ SUPERMAN_DENO_BIN: join(cwd, "node_modules", ".bin", "deno") }),
+        env: stageTestEnv(cwd),
         now: FIXED_STAGE_NOW,
       });
       return { res, testRuns: h.calls.filter((c: Call) => c.args.includes("vitest")) };
@@ -1435,9 +1445,8 @@ describe("Policy refusal runtime identity, lockouts, coverage, and full-corpus i
     expect((await runElixir(baseSha)).testRuns).toHaveLength(1);
     expect((await runElixir(baseSha)).testRuns).toHaveLength(0);
     writeRepoFile(cwd, "apps/core/lib/core.ex", "defmodule Core, do: def val, do: 2\n");
-    gitIn(cwd, "add", "apps/core/lib/core.ex");
-    gitIn(cwd, "commit", "-m", "edit elixir umbrella dependency app");
-    const nextSha = gitIn(cwd, "rev-parse", "HEAD");
+    stageGitIn(cwd, "commit", "-m", "edit elixir umbrella dependency app", "--", "apps/core/lib/core.ex");
+    const nextSha = readHeadSha(cwd);
     const afterEdit = await runElixir(nextSha);
     expect(afterEdit.res.code, afterEdit.res.stderr).toBe(0);
     expect(afterEdit.testRuns).toHaveLength(1);
