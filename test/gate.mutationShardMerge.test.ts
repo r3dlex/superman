@@ -1759,16 +1759,34 @@ describe("superman gate nightly-merge CLI validation and exit codes", () => {
     expect(result.receipt).toBe(mergedReceiptPath(fixture));
     expectSchemaValid(readMergedReceipt(fixture));
 
-    const huge = await runNightlyMerge({
-      cwd: fixture.cwd,
-      shards: ".superman-ci/shards",
-      expectedShards: 9_007_199_254_740_991,
-      receipt: ".superman-ci/merged.json",
-      host: nodeHost(),
-      env: fixture.targetEnv,
-    });
-    expect(huge.code).toBe(2);
-    expect(huge.stdout).toBe("");
-    expect(huge.stderr).toContain("--expected-shards");
+    for (const expectedShards of [0, -1, 1.5, Number.NaN, MAX_EXPECTED_SHARDS + 1, 9_007_199_254_740_991]) {
+      const { host, calls } = responderHost([], "/nonexistent");
+      const rejected = await runNightlyMerge({
+        cwd: "/nonexistent",
+        shards: ".superman-ci/shards",
+        expectedShards,
+        receipt: ".superman-ci/merged.json",
+        host,
+        env: fixture.targetEnv,
+      });
+      expect(rejected.code).toBe(2);
+      expect(rejected.stdout).toBe("");
+      expect(rejected.stderr).toContain("--expected-shards");
+      expect(calls).toHaveLength(0);
+    }
+    for (const expectedShards of [1, MAX_EXPECTED_SHARDS]) {
+      const { host, calls } = responderHost([], "/nonexistent");
+      const proceeded = await runNightlyMerge({
+        cwd: "/nonexistent",
+        shards: ".superman-ci/shards",
+        expectedShards,
+        receipt: ".superman-ci/merged.json",
+        host,
+        env: fixture.targetEnv,
+      });
+      expect(proceeded.code).toBe(2);
+      expect(proceeded.stderr).not.toContain("--expected-shards");
+      expect(calls.length).toBeGreaterThan(0);
+    }
   });
 });
