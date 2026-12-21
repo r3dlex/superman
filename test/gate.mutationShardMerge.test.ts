@@ -1,5 +1,14 @@
 import { execFileSync, spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, test } from "vitest";
@@ -818,9 +827,10 @@ describe("superman gate nightly-merge aggregate runtime identity", () => {
       typescript: "5.9.2",
       mainModule: "file:///repo/src/main.ts",
       execPath: fakeDeno,
-      nodeHost: { version: process.version, nodeDenoGlobal: "undefined" },
+      nodeHost: { nodeDenoGlobal: "undefined" },
       launchFlags: ["--no-prompt", "--no-config", "--no-lock", "--no-npm", "--no-remote"],
     });
+    expect(runtime.nodeHost).toMatchObject({ version: expect.stringMatching(/^v\d+\./u) });
     expect(runtime.executableSha256).toMatch(/^[a-f0-9]{64}$/u);
     expect(runtime.digests).toMatchObject({ "runtime-config": expect.stringMatching(/^[a-f0-9]{64}$/u) });
   });
@@ -2781,7 +2791,7 @@ describe("ticket 99 chunk1 mutation survivors", () => {
     const fixture = setupFixture({ k: 2 });
     writeDefaultShards(fixture);
     const shardsDir = join(fixture.cwd, ".superman-ci", "shards");
-    execFileSync("chmod", ["000", shardsDir]);
+    chmodSync(shardsDir, 0o000);
     try {
       const unreadableDir = await runMerge(fixture);
       expect(unreadableDir.code).toBe(2);
@@ -2790,18 +2800,18 @@ describe("ticket 99 chunk1 mutation survivors", () => {
       );
       expect(unreadableDir.receipt).toBeUndefined();
     } finally {
-      execFileSync("chmod", ["755", shardsDir]);
+      chmodSync(shardsDir, 0o755);
     }
 
     const shardFile = join(shardsDir, "shard-1.json");
-    execFileSync("chmod", ["000", shardFile]);
+    chmodSync(shardFile, 0o000);
     try {
       const unreadableFile = await runMerge(fixture);
       expect(unreadableFile.code).toBe(2);
       expect(unreadableFile.stderr).toMatch(/^gate nightly-merge: cannot read shard receipt shard-1\.json: /u);
       expect(unreadableFile.receipt).toBeUndefined();
     } finally {
-      execFileSync("chmod", ["644", shardFile]);
+      chmodSync(shardFile, 0o644);
     }
   });
 
@@ -3394,6 +3404,12 @@ describe("ticket 99 chunk2 mutation survivors", () => {
       await runPolicy(fixture, { blobs: { [BOOTSTRAP]: JSON.stringify(noNodePin) } }),
       `G6: ${BOOTSTRAP}: tools.node pin is required for runtime identity`,
     );
+    const badNodePin = structuredClone(bootstrap);
+    setNested(recordAt(badNodePin, "tools"), "node", "x26");
+    expectExactFailure(
+      await runPolicy(fixture, { blobs: { [BOOTSTRAP]: JSON.stringify(badNodePin) } }),
+      `G6: ${BOOTSTRAP}: tools.node pin is invalid for runtime identity`,
+    );
     for (const digests of [undefined, "bad", []]) {
       const doc = structuredClone(assets);
       const deno = toolAssetsDeno(doc);
@@ -3437,6 +3453,26 @@ describe("ticket 99 chunk2 mutation survivors", () => {
     expectExactFailure(
       await runPolicy(fixture, { blobs: { [TOOL_ASSETS]: JSON.stringify(candidateTool) } }),
       `G6: nightly corpus merge incomplete: shard 0 runtimeIdentity has no accepted pinned deno binary digest for ${firstLeg}`,
+    );
+    const rejectedAsset = structuredClone(assets);
+    setNested(recordAt(toolAssetsDeno(rejectedAsset), "linux-x64"), "status", "rejected");
+    expectExactFailure(
+      await runPolicy(fixture, { blobs: { [TOOL_ASSETS]: JSON.stringify(rejectedAsset) } }),
+      `G6: nightly corpus merge incomplete: shard ${String(linuxShard)} runtimeIdentity has no accepted pinned deno binary digest for linux-x64`,
+    );
+    const rejectedTool = structuredClone(assets);
+    delete recordAt(toolAssetsDeno(rejectedTool), "linux-x64").status;
+    setNested(toolAssetsDeno(rejectedTool), "status", "rejected");
+    expectExactFailure(
+      await runPolicy(fixture, { blobs: { [TOOL_ASSETS]: JSON.stringify(rejectedTool) } }),
+      `G6: nightly corpus merge incomplete: shard ${String(linuxShard)} runtimeIdentity has no accepted pinned deno binary digest for linux-x64`,
+    );
+    const missingStatus = structuredClone(assets);
+    delete recordAt(toolAssetsDeno(missingStatus), "linux-x64").status;
+    delete toolAssetsDeno(missingStatus).status;
+    expectExactFailure(
+      await runPolicy(fixture, { blobs: { [TOOL_ASSETS]: JSON.stringify(missingStatus) } }),
+      `G6: nightly corpus merge incomplete: shard ${String(linuxShard)} runtimeIdentity has no accepted pinned deno binary digest for linux-x64`,
     );
     const assetApprovalFallback = structuredClone(assets);
     delete recordAt(toolAssetsDeno(assetApprovalFallback), "linux-x64").approval;
@@ -3871,5 +3907,1392 @@ describe("ticket 99 chunk2 mutation survivors", () => {
       setNested(g6, "score", 100);
     });
     expectExactSuccess(await runPolicy(fixture));
+  });
+});
+
+describe("ticket 99 chunk3 mutation survivors", () => {
+  function g6ResultOf(receipt: Record<string, unknown>): Record<string, unknown> {
+    return (receipt.results as Array<Record<string, unknown>>)[0] as Record<string, unknown>;
+  }
+
+  function writeMutatedShards(fixture: Fixture, mutate: (receipt: Record<string, unknown>) => void): void {
+    writeDefaultShards(fixture, (index, receipt) => {
+      if (index === 1) mutate(receipt);
+      return receipt;
+    });
+  }
+
+  function expectExactSuccess(result: RunResult | NightlyMergeOutcome, fixture: Fixture): void {
+    expect(result.code, result.stderr).toBe(0);
+    expect(result.stdout).toBe("G6: pass\n");
+    expect(result.stderr).toBe("");
+    expect(result.receipt).toBe(mergedReceiptPath(fixture));
+    expectSchemaValid(readMergedReceipt(fixture));
+  }
+
+  function expectExactRefusal(
+    result: RunResult | NightlyMergeOutcome,
+    fixture: Fixture,
+    stderr: string,
+    kind: "incomplete-report" | "critical-survivor" = "incomplete-report",
+  ): void {
+    expectMergeRefusal(result, fixture, { pattern: /^G6: /, kind });
+    expect(result.stderr).toBe(`${stderr}\n`);
+  }
+
+  function commitPolicy(fixture: Fixture, files: Record<string, string>): void {
+    for (const [rel, content] of Object.entries(files)) writeFile(fixture.cwd, rel, content);
+    fixture.sha = gitCommitFiles(fixture.cwd, Object.keys(files));
+    const partition = partitionMutationCorpus({
+      evaluatedSha: fixture.sha,
+      scope: fixture.scopeFiles,
+      blobSizes: fixture.sizes,
+      shardCount: fixture.k,
+      temporalFiles: [],
+    });
+    if (!partition.ok) throw new Error(partition.reason);
+    fixture.partition = partition.partition;
+  }
+
+  function profileBase(profile: ExecutionProfile): Omit<ExecutionProfile, "profileHash"> {
+    return {
+      id: profile.id,
+      platform: profile.platform,
+      runnerGroup: profile.runnerGroup,
+      runsOn: profile.runsOn,
+      trustProfile: profile.trustProfile,
+      available: profile.available,
+      environmentKind: profile.environmentKind,
+      ...(profile.imageDigest !== undefined ? { imageDigest: profile.imageDigest } : {}),
+      ...(profile.imageProvenance !== undefined ? { imageProvenance: profile.imageProvenance } : {}),
+      ...(profile.nativeInventory !== undefined ? { nativeInventory: profile.nativeInventory } : {}),
+      jobs: profile.jobs,
+      os: profile.os,
+      arch: profile.arch,
+      runnerGroupId: profile.runnerGroupId,
+      approvedRunners: profile.approvedRunners,
+      access: profile.access,
+    };
+  }
+
+  function rewriteProfile(
+    fixture: Fixture,
+    leg: "darwin-arm64" | "linux-x64" | "linux-arm64",
+    patch: Partial<ExecutionProfile>,
+  ): void {
+    const current = (fixture.profiles[leg] as ProfileFixture).profile;
+    const base = profileBase({ ...current, ...patch });
+    const profile: ExecutionProfile = { ...base, profileHash: canonicalProfileHash(base) };
+    (fixture.profiles[leg] as ProfileFixture).profile = profile;
+    const profiles = (["darwin-arm64", "linux-x64", "linux-arm64"] as const).map(
+      (key) => (fixture.profiles[key] as ProfileFixture).profile,
+    );
+    commitPolicy(fixture, {
+      ".superman/ci/execution-profiles.json": JSON.stringify({ version: 1, profiles }, null, 2),
+    });
+  }
+
+  function mutableToolAssets(): Record<string, Record<string, unknown>> {
+    return JSON.parse(JSON.stringify(toolAssetsDocument())) as Record<string, Record<string, unknown>>;
+  }
+
+  function editBootstrap(fixture: Fixture, mutate: (doc: Record<string, unknown>) => void): void {
+    const rel = ".superman/ci/bootstrap.json";
+    const doc = JSON.parse(readFileSync(join(fixture.cwd, rel), "utf8")) as Record<string, unknown>;
+    mutate(doc);
+    commitPolicy(fixture, { [rel]: JSON.stringify(doc, null, 2) });
+  }
+
+  function makeCompiledRuntime(fixture: Fixture, runtime: Record<string, unknown>): void {
+    setNested(runtime, "form", "compiled");
+    setNested(runtime, "standalone", true);
+    delete runtime.v8;
+    delete runtime.typescript;
+    delete runtime.mainModule;
+    delete runtime.execPath;
+    setNested(runtime, "executableSha256", SUPERMAN_BINARY_SHA);
+    setNested(runtime, "compiledProvenance", {
+      compilerVersion: "2.9.9",
+      denortSha256: DENORT_BINARY_SHA,
+      artifactSha256: SUPERMAN_BINARY_SHA,
+      buildRecipeSha256: SUPERMAN_RECIPE_SHA,
+      measuredSourceSha: fixture.sha,
+      nativeConformance: "pass",
+    });
+  }
+
+  async function expectRuntimeRefusal(
+    fixture: Fixture,
+    detail: string,
+    mutate: (runtime: Record<string, unknown>) => void,
+  ): Promise<void> {
+    writeDefaultShards(fixture, (index, receipt) => {
+      if (index === 1) mutate(runtimeIdentityOf(receipt));
+      return receipt;
+    });
+    expectExactRefusal(
+      await runMerge(fixture),
+      fixture,
+      `G6: nightly corpus merge incomplete: shard 1 runtimeIdentity ${detail}`,
+    );
+  }
+
+  async function expectProfileRefusal(
+    fixture: Fixture,
+    detail: string,
+    mutate: (receipt: Record<string, unknown>) => void,
+  ): Promise<void> {
+    writeMutatedShards(fixture, mutate);
+    expectExactRefusal(await runMerge(fixture), fixture, `G6: nightly corpus merge incomplete: shard 1 ${detail}`);
+  }
+
+  async function expectCriticalRefusal(
+    fixture: Fixture,
+    detail: string,
+    mutate: (receipt: Record<string, unknown>) => void,
+  ): Promise<void> {
+    writeMutatedShards(fixture, mutate);
+    expectExactRefusal(
+      await runMerge(fixture),
+      fixture,
+      `G6: nightly corpus critical failure: shard 1 ${detail}`,
+      "critical-survivor",
+    );
+  }
+
+  test("refuses invalid quality.shard algorithm, counts, scores, bounds, and G6 agreement", async () => {
+    const fixture = setupFixture({ k: 3 });
+
+    const cases: Array<{ stderr: string; mutate: (receipt: Record<string, unknown>) => void }> = [
+      {
+        stderr: "shard 1 quality.shard.algorithm must be lpt-blob-bytes/1",
+        mutate: (receipt) => setNested(qualityShard(receipt), "algorithm", "lpt-blob-bytes/2"),
+      },
+      {
+        stderr: "shard 1 shardCount 2 disagrees with expected 3",
+        mutate: (receipt) => setNested(qualityShard(receipt), "shardCount", 2),
+      },
+      {
+        stderr: "shard 1 quality.shard.ownedFiles must be a string array",
+        mutate: (receipt) => setNested(qualityShard(receipt), "ownedFiles", "src/a.ts"),
+      },
+      {
+        stderr: "shard 1 quality.shard.ownedFiles must be sorted and unique",
+        mutate: (receipt) => setNested(qualityShard(receipt), "ownedFiles", ["src/b.ts", "src/a.ts"]),
+      },
+      {
+        stderr: "shard 1 quality.shard.ownedFiles must be sorted and unique",
+        mutate: (receipt) => setNested(qualityShard(receipt), "ownedFiles", ["src/a.ts", "src/a.ts"]),
+      },
+      {
+        stderr: "shard 1 invalid shard counts: empty ownedFiles with mutants",
+        mutate: (receipt) => setNested(qualityShard(receipt), "ownedFiles", []),
+      },
+      {
+        stderr: "shard 1 quality.shard.notMeasured must be a string array",
+        mutate: (receipt) => setNested(qualityShard(receipt), "notMeasured", ["src/a.ts", ""]),
+      },
+      {
+        stderr: "shard 1 quality.shard.notMeasured must be a string array",
+        mutate: (receipt) => setNested(qualityShard(receipt), "notMeasured", "src/a.ts"),
+      },
+      {
+        stderr: "shard 1 quality.shard.notMeasured must be sorted and unique",
+        mutate: (receipt) => setNested(qualityShard(receipt), "notMeasured", ["src/e.ts", "src/a.ts"]),
+      },
+      {
+        stderr: "shard 1 quality.shard.notMeasured must be sorted and unique",
+        mutate: (receipt) => setNested(qualityShard(receipt), "notMeasured", ["src/a.ts", "src/a.ts"]),
+      },
+      {
+        stderr: "shard 1 shard mutationScore disagrees with shard counts",
+        mutate: (receipt) => setNested(qualityShard(receipt), "mutationScore", "80"),
+      },
+      {
+        stderr: "shard 1 shard mutationScore disagrees with shard counts",
+        mutate: (receipt) => setNested(qualityShard(receipt), "mutationScore", 80.01),
+      },
+      {
+        stderr: "shard 1 shard mutationScore disagrees with shard counts",
+        mutate: (receipt) => {
+          const counts = countsOf(receipt);
+          for (const key of ["Killed", "Survived", "NoCoverage", "Timeout", "excluded", "totalMutants"]) {
+            setNested(counts, key, 0);
+          }
+          setNested(counts, "excluded", 1);
+          setNested(qualityShard(receipt), "mutationScore", 50);
+        },
+      },
+      {
+        stderr: "shard 1 G6 rawCounts disagree with quality.shard counts",
+        mutate: (receipt) => {
+          const rawCounts = { ...(g6ResultOf(receipt).rawCounts as Record<string, unknown>) };
+          setNested(g6ResultOf(receipt), "rawCounts", rawCounts);
+          delete rawCounts.Killed;
+        },
+      },
+      {
+        stderr: "shard 1 G6 rawCounts disagree with quality.shard counts",
+        mutate: (receipt) => {
+          const rawCounts = { ...(g6ResultOf(receipt).rawCounts as Record<string, unknown>) };
+          setNested(g6ResultOf(receipt), "rawCounts", rawCounts);
+          setNested(rawCounts, "Killed", (rawCounts.Killed as number) + 1);
+        },
+      },
+      {
+        stderr: "shard 1 G6 rawCounts disagree with quality.shard counts",
+        mutate: (receipt) => {
+          const rawCounts = { ...(g6ResultOf(receipt).rawCounts as Record<string, unknown>) };
+          setNested(g6ResultOf(receipt), "rawCounts", rawCounts);
+          setNested(rawCounts, "totalMutants", (rawCounts.totalMutants as number) + 1);
+        },
+      },
+      {
+        stderr: "shard 1 G6 score disagrees with shard mutationScore",
+        mutate: (receipt) => setNested(g6ResultOf(receipt), "score", 81),
+      },
+      {
+        stderr: "shard 1 G6 notMeasured disagrees with quality.shard.notMeasured",
+        mutate: (receipt) => {
+          const list = [...(qualityShard(receipt).notMeasured as string[])].reverse();
+          setNested(g6ResultOf(receipt), "notMeasured", list);
+        },
+      },
+      {
+        stderr: "shard 1 G6 notMeasured disagrees with quality.shard.notMeasured",
+        mutate: (receipt) => setNested(g6ResultOf(receipt), "notMeasured", []),
+      },
+      {
+        stderr: "shard 1 G6 notMeasured disagrees with quality.shard.notMeasured",
+        mutate: (receipt) => {
+          const list = [...(qualityShard(receipt).notMeasured as string[]), "src/z.ts"];
+          setNested(g6ResultOf(receipt), "notMeasured", list);
+        },
+      },
+    ];
+    for (const value of [null, "1000", 1.5, 0, -1, 3_600_000]) {
+      cases.push({
+        stderr: "shard 1 deadlineMs must be strictly below 3600000",
+        mutate: (receipt) => setNested(qualityShard(receipt), "deadlineMs", value),
+      });
+    }
+    for (const value of [null, "3600000", 3_599_999, 3_600_001]) {
+      cases.push({
+        stderr: "shard 1 jobCapMs must equal 3600000",
+        mutate: (receipt) => setNested(qualityShard(receipt), "jobCapMs", value),
+      });
+    }
+    for (const value of [false, "true", null, 1]) {
+      cases.push({
+        stderr: "shard 1 must skip the redundant dry run",
+        mutate: (receipt) => setNested(qualityShard(receipt), "dryRunSkipped", value),
+      });
+    }
+    for (const value of [null, "10", 1.5, -1, 9_007_199_254_740_992]) {
+      cases.push({
+        stderr: "shard 1 invalid ownedBytes",
+        mutate: (receipt) => setNested(qualityShard(receipt), "ownedBytes", value),
+      });
+    }
+    cases.push({
+      stderr: "shard 1 ownedBytes disagrees with recomputed partition",
+      mutate: (receipt) => setNested(qualityShard(receipt), "ownedBytes", 0),
+    });
+
+    for (const entry of cases) {
+      writeMutatedShards(fixture, entry.mutate);
+      expectExactRefusal(await runMerge(fixture), fixture, `G6: nightly corpus merge incomplete: ${entry.stderr}`);
+    }
+  });
+
+  test("accepts omitted optional quality, G6 result, and execution identity fields and boundary values", async () => {
+    const fixture = setupFixture({ k: 3 });
+    writeMutatedShards(fixture, (receipt) => {
+      const shard = qualityShard(receipt);
+      delete shard.deadlineMs;
+      delete shard.jobCapMs;
+      delete shard.dryRunSkipped;
+      delete shard.ownedBytes;
+      const g6 = g6ResultOf(receipt);
+      delete g6.rawCounts;
+      delete g6.score;
+      delete g6.notMeasured;
+      delete executionIdentityOf(receipt).runnerEnvironment;
+    });
+    expectExactSuccess(await runMerge(fixture), fixture);
+
+    writeMutatedShards(fixture, (receipt) => {
+      setNested(qualityShard(receipt), "deadlineMs", 3_599_999);
+      setNested(qualityShard(receipt), "jobCapMs", 3_600_000);
+      setNested(qualityShard(receipt), "dryRunSkipped", true);
+    });
+    expectExactSuccess(await runMerge(fixture), fixture);
+  });
+
+  test("accepts score differences within 1e-9 and refuses differences beyond tolerance", async () => {
+    const fixture = setupFixture({ k: 3 });
+    const withinCounts: ShardCounts = {
+      Killed: 0,
+      Survived: 1,
+      NoCoverage: 0,
+      Timeout: 0,
+      CompileError: 0,
+      RuntimeError: 0,
+      Ignored: 0,
+      Pending: 0,
+      excluded: 0,
+      totalMutants: 1,
+    };
+    writeMutatedShards(fixture, (receipt) => {
+      const counts = countsOf(receipt);
+      for (const [key, value] of Object.entries(withinCounts)) setNested(counts, key, value);
+      setNested(qualityShard(receipt), "mutationScore", 1e-9);
+      setNested(g6ResultOf(receipt), "rawCounts", { ...withinCounts });
+      setNested(g6ResultOf(receipt), "score", 1e-9);
+    });
+    expectExactSuccess(await runMerge(fixture), fixture);
+
+    writeMutatedShards(fixture, (receipt) => {
+      const counts = countsOf(receipt);
+      for (const [key, value] of Object.entries(withinCounts)) setNested(counts, key, value);
+      setNested(qualityShard(receipt), "mutationScore", 1e-8);
+      setNested(g6ResultOf(receipt), "rawCounts", { ...withinCounts });
+      setNested(g6ResultOf(receipt), "score", 0);
+    });
+    expectExactRefusal(
+      await runMerge(fixture),
+      fixture,
+      "G6: nightly corpus merge incomplete: shard 1 shard mutationScore disagrees with shard counts",
+    );
+
+    writeMutatedShards(fixture, (receipt) => {
+      const counts = countsOf(receipt);
+      for (const [key, value] of Object.entries(withinCounts)) setNested(counts, key, value);
+      setNested(qualityShard(receipt), "mutationScore", 0);
+      setNested(g6ResultOf(receipt), "rawCounts", { ...withinCounts });
+      setNested(g6ResultOf(receipt), "score", 1e-8);
+    });
+    expectExactRefusal(
+      await runMerge(fixture),
+      fixture,
+      "G6: nightly corpus merge incomplete: shard 1 G6 score disagrees with shard mutationScore",
+    );
+  });
+
+  test("handles relative, file URL, non-file, and malformed source entrypoints", async () => {
+    const fixture = setupFixture({ k: 3 });
+    const accepted: Array<Record<string, unknown>> = [
+      { mainModule: "src/main.ts" },
+      { mainModule: "file:///repo/src/main%2Ets" },
+    ];
+    for (const patch of accepted) {
+      writeMutatedShards(fixture, (receipt) => {
+        for (const [key, value] of Object.entries(patch)) setNested(runtimeIdentityOf(receipt), key, value);
+      });
+      expectExactSuccess(await runMerge(fixture), fixture);
+    }
+
+    const refused: Array<{ mainModule: string; detail: string }> = [
+      {
+        mainModule: "https://repo/src/main.ts",
+        detail: "source entrypoint https://repo/src/main.ts is not a source file",
+      },
+      { mainModule: "file://[", detail: "source entrypoint file://[ is not a source file" },
+      {
+        mainModule: "file:///repo/src/%E0%A4%A.ts",
+        detail: "source entrypoint file:///repo/src/%E0%A4%A.ts is not a source file",
+      },
+      {
+        mainModule: "file:///repo/src/main.py",
+        detail: "source entrypoint file:///repo/src/main.py is not a source file",
+      },
+      {
+        mainModule: "file:///repo/src/other.ts",
+        detail: "source entrypoint file:///repo/src/other.ts does not match src/main.ts",
+      },
+      {
+        mainModule: "/opt/superman/bin/deno",
+        detail: "source entrypoint cannot equal execPath",
+      },
+      {
+        mainModule: "file:///opt/superman/bin/deno",
+        detail: "source entrypoint cannot equal execPath",
+      },
+    ];
+    for (const entry of refused) {
+      await expectRuntimeRefusal(fixture, entry.detail, (runtime) =>
+        setNested(runtime, "mainModule", entry.mainModule),
+      );
+    }
+  });
+
+  test("refuses runtime identity host, version, channel, form, standalone, assertion, historical, and verifier fields", async () => {
+    const fixture = setupFixture({ k: 3 });
+    const cases: Array<{ detail: string; mutate: (runtime: Record<string, unknown>) => void }> = [
+      { detail: "host node must be deno", mutate: (runtime) => setNested(runtime, "host", "node") },
+      {
+        detail: "host undefined must be deno",
+        mutate: (runtime) => {
+          delete runtime.host;
+        },
+      },
+      {
+        detail: "version and denoVersion are required",
+        mutate: (runtime) => {
+          delete runtime.version;
+        },
+      },
+      {
+        detail: "version and denoVersion are required",
+        mutate: (runtime) => {
+          delete runtime.denoVersion;
+        },
+      },
+      {
+        detail: "version and denoVersion are required",
+        mutate: (runtime) => {
+          setNested(runtime, "version", "   ");
+          setNested(runtime, "denoVersion", "   ");
+        },
+      },
+      {
+        detail: "denoVersion 2.9.8 disagrees with version 2.9.9",
+        mutate: (runtime) => setNested(runtime, "denoVersion", "2.9.8"),
+      },
+      {
+        detail: "deno version 2.9.8 disagrees with pinned 2.9.9",
+        mutate: (runtime) => {
+          setNested(runtime, "version", "2.9.8");
+          setNested(runtime, "denoVersion", "2.9.8");
+        },
+      },
+      {
+        detail: "channel beta must be stable",
+        mutate: (runtime) => setNested(runtime, "channel", "beta"),
+      },
+      {
+        detail: "form executable is invalid",
+        mutate: (runtime) => setNested(runtime, "form", "executable"),
+      },
+      {
+        detail: "form undefined is invalid",
+        mutate: (runtime) => {
+          delete runtime.form;
+        },
+      },
+      {
+        detail: "standalone is required",
+        mutate: (runtime) => {
+          delete runtime.standalone;
+        },
+      },
+      {
+        detail: "standalone is required",
+        mutate: (runtime) => setNested(runtime, "standalone", "false"),
+      },
+      {
+        detail: "source form requires standalone false",
+        mutate: (runtime) => setNested(runtime, "standalone", true),
+      },
+      {
+        detail: "compiled form requires standalone true",
+        mutate: (runtime) => {
+          setNested(runtime, "form", "compiled");
+          setNested(runtime, "standalone", false);
+        },
+      },
+      {
+        detail: "candidate-only or label-only runtime assertion is refused",
+        mutate: (runtime) => setNested(runtime, "source", "candidate-assertion"),
+      },
+      {
+        detail: "candidate-only or label-only runtime assertion is refused",
+        mutate: (runtime) => setNested(runtime, "candidateOnly", true),
+      },
+      {
+        detail: "candidate-only or label-only runtime assertion is refused",
+        mutate: (runtime) => setNested(runtime, "labelOnly", true),
+      },
+      {
+        detail: "historical Node or bounded fixture evidence is refused",
+        mutate: (runtime) => setNested(runtime, "historicalNodeEvidence", true),
+      },
+      {
+        detail: "historical Node or bounded fixture evidence is refused",
+        mutate: (runtime) => setNested(runtime, "boundedFixture", "SUP-005"),
+      },
+      {
+        detail: "historical Node or bounded fixture evidence is refused",
+        mutate: (runtime) => setNested(runtime, "evidenceKind", "historical-node"),
+      },
+      {
+        detail: "historical Node or bounded fixture evidence is refused",
+        mutate: (runtime) => setNested(runtime, "evidenceKind", "sup-005-bounded-fixture"),
+      },
+      {
+        detail: "Node-compatible labels cannot establish deno runtime identity",
+        mutate: (runtime) => setNested(runtime, "verifiedBy", "process.versions.node"),
+      },
+      {
+        detail: "Node-compatible labels cannot establish deno runtime identity",
+        mutate: (runtime) => setNested(runtime, "verifiedBy", "node-compat-label"),
+      },
+    ];
+    for (const entry of cases) await expectRuntimeRefusal(fixture, entry.detail, entry.mutate);
+  });
+
+  test("refuses runtime grant claims, claims flags, prompt flags, digests, executable hashes, and missing source fields", async () => {
+    const fixture = setupFixture({ k: 3 });
+    const cases: Array<{ detail: string; mutate: (runtime: Record<string, unknown>) => void }> = [
+      {
+        detail: "grantClaims must be a string array",
+        mutate: (runtime) => setNested(runtime, "grantClaims", "sandbox"),
+      },
+      {
+        detail: "grantClaims must be a string array",
+        mutate: (runtime) => setNested(runtime, "grantClaims", ["ok", 1]),
+      },
+      {
+        detail: "grantClaims cannot assert sandbox, credential separation, or exact-head approval",
+        mutate: (runtime) => setNested(runtime, "grantClaims", ["sandbox"]),
+      },
+      {
+        detail: "grantClaims cannot assert sandbox, credential separation, or exact-head approval",
+        mutate: (runtime) => setNested(runtime, "grantClaims", ["ok", "credential-separation"]),
+      },
+      {
+        detail: "grantClaims cannot assert sandbox, credential separation, or exact-head approval",
+        mutate: (runtime) => setNested(runtime, "grantClaims", ["exact-head-approval"]),
+      },
+      {
+        detail: "grantClaims cannot assert sandbox, credential separation, or exact-head approval",
+        mutate: (runtime) => setNested(runtime, "grantClaims", ["ok", "sandbox"]),
+      },
+      {
+        detail: "runtime claims cannot assert sandbox, credential separation, or exact-head approval",
+        mutate: (runtime) => setNested(runtime, "claimsSandbox", true),
+      },
+      {
+        detail: "runtime claims cannot assert sandbox, credential separation, or exact-head approval",
+        mutate: (runtime) => setNested(runtime, "claimsCredentialSeparation", true),
+      },
+      {
+        detail: "runtime claims cannot assert sandbox, credential separation, or exact-head approval",
+        mutate: (runtime) => setNested(runtime, "claimsExactHeadApproval", true),
+      },
+      {
+        detail: "blanket allow-all or interactive permission prompts are refused",
+        mutate: (runtime) => setNested(runtime, "allowAll", true),
+      },
+      {
+        detail: "blanket allow-all or interactive permission prompts are refused",
+        mutate: (runtime) => setNested(runtime, "promptEnabled", true),
+      },
+      {
+        detail: "launchFlags must be a non-empty string array",
+        mutate: (runtime) => {
+          delete runtime.launchFlags;
+        },
+      },
+      {
+        detail: "launchFlags must be a non-empty string array",
+        mutate: (runtime) => setNested(runtime, "launchFlags", "--no-prompt"),
+      },
+      {
+        detail: "launchFlags must be a non-empty string array",
+        mutate: (runtime) => setNested(runtime, "launchFlags", [1]),
+      },
+      {
+        detail: "launchFlags must be a non-empty string array",
+        mutate: (runtime) => setNested(runtime, "launchFlags", ["--no-prompt", ""]),
+      },
+      {
+        detail: "launchFlags must be a non-empty string array",
+        mutate: (runtime) => setNested(runtime, "launchFlags", ["--no-prompt", "   "]),
+      },
+      {
+        detail: "launchFlags requires --no-prompt",
+        mutate: (runtime) => setNested(runtime, "launchFlags", []),
+      },
+      {
+        detail: "launchFlags requires --no-prompt",
+        mutate: (runtime) => setNested(runtime, "launchFlags", ["--no-config"]),
+      },
+      {
+        detail: "launchFlags grants allow-all",
+        mutate: (runtime) => setNested(runtime, "launchFlags", ["--no-prompt", "--allow-all"]),
+      },
+      {
+        detail: "launchFlags grants allow-all",
+        mutate: (runtime) => setNested(runtime, "launchFlags", ["--no-prompt", "-A"]),
+      },
+      {
+        detail: "digests are required",
+        mutate: (runtime) => {
+          delete runtime.digests;
+        },
+      },
+      {
+        detail: "digests are required",
+        mutate: (runtime) => setNested(runtime, "digests", []),
+      },
+      {
+        detail: "digests are required",
+        mutate: (runtime) => setNested(runtime, "digests", "runtime-config"),
+      },
+      {
+        detail: "digest runtime-config is missing or mismatched",
+        mutate: (runtime) => setNested(runtime, "digests", {}),
+      },
+      {
+        detail: "digest runtime-config is missing or mismatched",
+        mutate: (runtime) => setNested(runtime, "digests", { "runtime-config": "9".repeat(64) }),
+      },
+      {
+        detail: "executableSha256 is required",
+        mutate: (runtime) => {
+          delete runtime.executableSha256;
+        },
+      },
+      {
+        detail: "executableSha256 is required",
+        mutate: (runtime) => setNested(runtime, "executableSha256", "not-a-sha"),
+      },
+      {
+        detail: "executableSha256 is required",
+        mutate: (runtime) => setNested(runtime, "executableSha256", "a".repeat(63)),
+      },
+      {
+        detail: "executableSha256 is required",
+        mutate: (runtime) => setNested(runtime, "executableSha256", "a".repeat(65)),
+      },
+      {
+        detail: "executableSha256 is required",
+        mutate: (runtime) => setNested(runtime, "executableSha256", "A".repeat(64)),
+      },
+      {
+        detail: "executableSha256 does not match pinned linux-x64 deno binary",
+        mutate: (runtime) => setNested(runtime, "executableSha256", "9".repeat(64)),
+      },
+      {
+        detail: "source form requires v8 and bundled typescript versions",
+        mutate: (runtime) => {
+          delete runtime.v8;
+        },
+      },
+      {
+        detail: "source form requires v8 and bundled typescript versions",
+        mutate: (runtime) => {
+          delete runtime.typescript;
+        },
+      },
+      {
+        detail: "source form requires v8 and bundled typescript versions",
+        mutate: (runtime) => setNested(runtime, "v8", "   "),
+      },
+      {
+        detail: "source form requires mainModule and execPath",
+        mutate: (runtime) => {
+          delete runtime.mainModule;
+        },
+      },
+      {
+        detail: "source form requires mainModule and execPath",
+        mutate: (runtime) => {
+          delete runtime.execPath;
+        },
+      },
+    ];
+    for (const entry of cases) await expectRuntimeRefusal(fixture, entry.detail, entry.mutate);
+  });
+
+  test("refuses runtime nodeHost missing, wrong major, and shim indicators", async () => {
+    const fixture = setupFixture({ k: 3 });
+    const cases: Array<{ detail: string; mutate: (runtime: Record<string, unknown>) => void }> = [
+      {
+        detail: "nodeHost evidence is required",
+        mutate: (runtime) => {
+          delete runtime.nodeHost;
+        },
+      },
+      {
+        detail: "nodeHost evidence is required",
+        mutate: (runtime) => setNested(runtime, "nodeHost", "v26.14.0"),
+      },
+      {
+        detail: "nodeHost.version is required",
+        mutate: (runtime) => setNested(runtime, "nodeHost", {}),
+      },
+      {
+        detail: "nodeHost.version is required",
+        mutate: (runtime) => setNested(runtime, "nodeHost", { version: "   ", nodeDenoGlobal: "undefined" }),
+      },
+      {
+        detail: "nodeHost version v24.1.0 does not match pinned major 26",
+        mutate: (runtime) => setNested(runtime, "nodeHost", { version: "v24.1.0", nodeDenoGlobal: "undefined" }),
+      },
+      {
+        detail: "nodeHost appears to be a deno shim, not real Node",
+        mutate: (runtime) => setNested(runtime, "nodeHost", { version: "v26.14.0" }),
+      },
+      {
+        detail: "nodeHost appears to be a deno shim, not real Node",
+        mutate: (runtime) => setNested(runtime, "nodeHost", { version: "v26.14.0", nodeDenoGlobal: "object" }),
+      },
+      {
+        detail: "nodeHost appears to be a deno shim, not real Node",
+        mutate: (runtime) =>
+          setNested(runtime, "nodeHost", { version: "v26.14.0", nodeDenoGlobal: "undefined", shim: true }),
+      },
+      {
+        detail: "nodeHost appears to be a deno shim, not real Node",
+        mutate: (runtime) =>
+          setNested(runtime, "nodeHost", {
+            version: "v26.14.0",
+            nodeDenoGlobal: "undefined",
+            isDenoCompat: true,
+          }),
+      },
+    ];
+    for (const entry of cases) await expectRuntimeRefusal(fixture, entry.detail, entry.mutate);
+  });
+
+  test("accepts benign optional runtime fields and minimal launch flags", async () => {
+    const fixture = setupFixture({ k: 3 });
+    writeMutatedShards(fixture, (receipt) => {
+      const runtime = runtimeIdentityOf(receipt);
+      setNested(runtime, "source", "runner");
+      setNested(runtime, "candidateOnly", false);
+      setNested(runtime, "labelOnly", false);
+      setNested(runtime, "historicalNodeEvidence", false);
+      setNested(runtime, "boundedFixture", "other");
+      setNested(runtime, "evidenceKind", "normal");
+      setNested(runtime, "verifiedBy", "probe");
+      setNested(runtime, "grantClaims", ["declared"]);
+      setNested(runtime, "claimsSandbox", false);
+      setNested(runtime, "claimsCredentialSeparation", false);
+      setNested(runtime, "claimsExactHeadApproval", false);
+      setNested(runtime, "allowAll", false);
+      setNested(runtime, "promptEnabled", false);
+      setNested(runtime, "launchFlags", ["--no-prompt"]);
+      setNested(runtime, "digests", { "runtime-config": RUNTIME_CONFIG_SHA, extra: "x" });
+      setNested(runtime, "nodeHost", {
+        version: "26",
+        nodeDenoGlobal: "undefined",
+        shim: false,
+        isDenoCompat: false,
+      });
+    });
+    expectExactSuccess(await runMerge(fixture), fixture);
+  });
+
+  test("accepts compiled runtime evidence and refuses each missing or mismatched provenance field", async () => {
+    const fixture = setupFixture({ k: 3 });
+    writeDefaultShards(fixture, (_index, receipt) => {
+      makeCompiledRuntime(fixture, runtimeIdentityOf(receipt));
+      return receipt;
+    });
+    expectExactSuccess(await runMerge(fixture), fixture);
+
+    const cases: Array<{ detail: string; mutate: (runtime: Record<string, unknown>) => void }> = [
+      {
+        detail: "compiled form is missing compiledProvenance",
+        mutate: (runtime) => {
+          delete runtime.compiledProvenance;
+        },
+      },
+      {
+        detail: "compiled form is missing compiledProvenance",
+        mutate: (runtime) => setNested(runtime, "compiledProvenance", "provenance"),
+      },
+      {
+        detail: "compiled compilerVersion disagrees with deno version",
+        mutate: (runtime) =>
+          setNested(runtime.compiledProvenance as Record<string, unknown>, "compilerVersion", "2.9.8"),
+      },
+      {
+        detail: "compiled provenance digests disagree with tool-assets",
+        mutate: (runtime) =>
+          setNested(runtime.compiledProvenance as Record<string, unknown>, "denortSha256", "9".repeat(64)),
+      },
+      {
+        detail: "compiled provenance digests disagree with tool-assets",
+        mutate: (runtime) =>
+          setNested(runtime.compiledProvenance as Record<string, unknown>, "artifactSha256", "9".repeat(64)),
+      },
+      {
+        detail: "compiled provenance digests disagree with tool-assets",
+        mutate: (runtime) =>
+          setNested(runtime.compiledProvenance as Record<string, unknown>, "buildRecipeSha256", "9".repeat(64)),
+      },
+      {
+        detail: "compiled measuredSourceSha disagrees with evaluatedSha",
+        mutate: (runtime) =>
+          setNested(runtime.compiledProvenance as Record<string, unknown>, "measuredSourceSha", "a".repeat(40)),
+      },
+      {
+        detail: "compiled nativeConformance did not pass",
+        mutate: (runtime) =>
+          setNested(runtime.compiledProvenance as Record<string, unknown>, "nativeConformance", "fail"),
+      },
+      {
+        detail: "compiled nativeConformance did not pass",
+        mutate: (runtime) => {
+          delete (runtime.compiledProvenance as Record<string, unknown>).nativeConformance;
+        },
+      },
+      {
+        detail: "executableSha256 does not match pinned linux-x64 compiled binary",
+        mutate: (runtime) => setNested(runtime, "executableSha256", "9".repeat(64)),
+      },
+    ];
+    for (const entry of cases) {
+      writeMutatedShards(fixture, (receipt) => {
+        makeCompiledRuntime(fixture, runtimeIdentityOf(receipt));
+        entry.mutate(runtimeIdentityOf(receipt));
+      });
+      expectExactRefusal(
+        await runMerge(fixture),
+        fixture,
+        `G6: nightly corpus merge incomplete: shard 1 runtimeIdentity ${entry.detail}`,
+      );
+    }
+  });
+
+  test("refuses compiled runtime evidence when tool-assets does not admit the compiled pin", async () => {
+    const fixture = setupFixture({ k: 3 });
+    const assets = mutableToolAssets();
+    setNested(assets.superman as Record<string, unknown>, "status", "candidate");
+    commitPolicy(fixture, { ".superman/ci/tool-assets.json": JSON.stringify(assets, null, 2) });
+    writeMutatedShards(fixture, (receipt) => makeCompiledRuntime(fixture, runtimeIdentityOf(receipt)));
+    expectExactRefusal(
+      await runMerge(fixture),
+      fixture,
+      "G6: nightly corpus merge incomplete: shard 1 runtimeIdentity compiled form is not admitted by tool-assets for linux-x64",
+    );
+  });
+
+  test("refuses runtime evidence when tool-assets has no accepted pinned platform entry", async () => {
+    const fixture = setupFixture({ k: 3 });
+    const assets = mutableToolAssets();
+    setNested((assets.deno as Record<string, unknown>)["linux-x64"] as Record<string, unknown>, "status", "candidate");
+    commitPolicy(fixture, { ".superman/ci/tool-assets.json": JSON.stringify(assets, null, 2) });
+    writeDefaultShards(fixture);
+    expectExactRefusal(
+      await runMerge(fixture),
+      fixture,
+      "G6: nightly corpus merge incomplete: shard 1 runtimeIdentity has no accepted pinned deno binary digest for linux-x64",
+    );
+  });
+
+  test("refuses executionIdentity stage, attempt, identity keys, runnerEnvironment, access, profileId, and profileHash", async () => {
+    const fixture = setupFixture({ k: 3 });
+    for (const stage of [undefined, "ci", "gate.nightly "]) {
+      await expectProfileRefusal(fixture, "executionIdentity.stage must be gate.nightly", (receipt) => {
+        if (stage === undefined) delete executionIdentityOf(receipt).stage;
+        else setNested(executionIdentityOf(receipt), "stage", stage);
+      });
+    }
+    for (const attempt of [undefined, 0, -1, 1.5, "1"]) {
+      await expectProfileRefusal(fixture, "missing or invalid executionIdentity.attempt", (receipt) => {
+        if (attempt === undefined) delete executionIdentityOf(receipt).attempt;
+        else setNested(executionIdentityOf(receipt), "attempt", attempt);
+      });
+    }
+    for (const key of ["leg", "platform", "os", "arch", "artifactName", "workflow", "job", "runnerName"]) {
+      await expectProfileRefusal(fixture, `missing executionIdentity.${key}`, (receipt) => {
+        delete executionIdentityOf(receipt)[key];
+      });
+    }
+    await expectProfileRefusal(fixture, "missing executionIdentity.workflow", (receipt) =>
+      setNested(executionIdentityOf(receipt), "workflow", "   "),
+    );
+    await expectProfileRefusal(fixture, "executionIdentity.runnerEnvironment must be self-hosted", (receipt) =>
+      setNested(executionIdentityOf(receipt), "runnerEnvironment", "github-hosted"),
+    );
+    const accessMutations: Array<(receipt: Record<string, unknown>) => void> = [
+      (receipt) => {
+        delete executionIdentityOf(receipt).access;
+      },
+      (receipt) => setNested(executionIdentityOf(receipt), "access", "read-only"),
+      (receipt) =>
+        setNested(executionIdentityOf(receipt).access as Record<string, unknown>, "tokenPermission", "write"),
+      (receipt) => {
+        delete (executionIdentityOf(receipt).access as Record<string, unknown>).tokenPermission;
+      },
+      (receipt) =>
+        setNested(executionIdentityOf(receipt).access as Record<string, unknown>, "persistedCredentials", true),
+      (receipt) => {
+        delete (executionIdentityOf(receipt).access as Record<string, unknown>).persistedCredentials;
+      },
+      (receipt) => setNested(executionIdentityOf(receipt).access as Record<string, unknown>, "privilegedSecrets", true),
+      (receipt) => {
+        delete (executionIdentityOf(receipt).access as Record<string, unknown>).privilegedSecrets;
+      },
+    ];
+    for (const mutate of accessMutations) {
+      await expectProfileRefusal(fixture, "executionIdentity.access violates the read-only boundary", mutate);
+    }
+    for (const profileId of [undefined, "", "   "]) {
+      await expectProfileRefusal(fixture, "missing executionIdentity.profileId", (receipt) => {
+        if (profileId === undefined) delete executionIdentityOf(receipt).profileId;
+        else setNested(executionIdentityOf(receipt), "profileId", profileId);
+      });
+    }
+    for (const profileHash of [
+      undefined,
+      "",
+      "   ",
+      "abc",
+      "a".repeat(63),
+      "a".repeat(65),
+      "A".repeat(64),
+      "g".repeat(64),
+    ]) {
+      await expectProfileRefusal(fixture, "missing or invalid executionIdentity.profileHash", (receipt) => {
+        if (profileHash === undefined) delete executionIdentityOf(receipt).profileHash;
+        else setNested(executionIdentityOf(receipt), "profileHash", profileHash);
+      });
+    }
+  });
+
+  test("refuses unavailable profiles, job mismatches, platform/os/arch/leg mismatches, routing mismatches, and runner mismatches", async () => {
+    const fixture = setupFixture({ k: 3 });
+    await expectProfileRefusal(fixture, "unknown execution profile unknown-profile", (receipt) =>
+      setNested(executionIdentityOf(receipt), "profileId", "unknown-profile"),
+    );
+    await expectProfileRefusal(
+      fixture,
+      "executionIdentity.profileHash disagrees with approved profile linux-x64-shard",
+      (receipt) => setNested(executionIdentityOf(receipt), "profileHash", "e".repeat(64)),
+    );
+    await expectProfileRefusal(fixture, "execution profile linux-x64-shard does not serve job other-job", (receipt) =>
+      setNested(executionIdentityOf(receipt), "job", "other-job"),
+    );
+    for (const [key, value] of [
+      ["platform", "macos-arm64"],
+      ["os", "macos"],
+      ["arch", "arm64"],
+    ] as const) {
+      await expectProfileRefusal(
+        fixture,
+        "executionIdentity platform/os/arch disagrees with profile linux-x64-shard",
+        (receipt) => setNested(executionIdentityOf(receipt), key, value),
+      );
+    }
+    await expectProfileRefusal(
+      fixture,
+      "executionIdentity.leg darwin-arm64 disagrees with shard leg linux-x64",
+      (receipt) => setNested(executionIdentityOf(receipt), "leg", "darwin-arm64"),
+    );
+
+    const routingMutations: Array<(receipt: Record<string, unknown>) => void> = [
+      (receipt) => setNested(executionIdentityOf(receipt), "trustProfile", "other-profile"),
+      (receipt) => setNested(executionIdentityOf(receipt), "environmentKind", "existing-image"),
+      (receipt) => setNested(executionIdentityOf(receipt), "runnerGroup", "other-group"),
+      (receipt) => setNested(executionIdentityOf(receipt), "runnerGroupId", 2),
+      (receipt) => setNested(executionIdentityOf(receipt), "runnerGroupId", "1"),
+      (receipt) => {
+        const runsOn = executionIdentityOf(receipt).runsOn as string[];
+        setNested(executionIdentityOf(receipt), "runsOn", [...runsOn, "extra"]);
+      },
+      (receipt) => {
+        const runsOn = executionIdentityOf(receipt).runsOn as string[];
+        setNested(executionIdentityOf(receipt), "runsOn", [...runsOn].reverse());
+      },
+      (receipt) => setNested(executionIdentityOf(receipt), "runsOn", "self-hosted"),
+    ];
+    for (const mutate of routingMutations) {
+      await expectProfileRefusal(
+        fixture,
+        "executionIdentity routing fields disagree with profile linux-x64-shard",
+        mutate,
+      );
+    }
+
+    const runnerMutations: Array<(receipt: Record<string, unknown>) => void> = [
+      (receipt) => setNested(executionIdentityOf(receipt), "runnerName", "other-runner"),
+      (receipt) => setNested(executionIdentityOf(receipt), "runnerId", 203),
+      (receipt) => setNested(executionIdentityOf(receipt), "runnerId", "202"),
+      (receipt) => {
+        delete executionIdentityOf(receipt).runnerId;
+      },
+    ];
+    for (const mutate of runnerMutations) {
+      await expectProfileRefusal(
+        fixture,
+        "executionIdentity runner is not approved by profile linux-x64-shard",
+        mutate,
+      );
+    }
+
+    const unavailableFixture = setupFixture({ k: 3 });
+    rewriteProfile(unavailableFixture, "linux-x64", { available: false });
+    writeDefaultShards(unavailableFixture);
+    expectExactRefusal(
+      await runMerge(unavailableFixture),
+      unavailableFixture,
+      "G6: nightly corpus merge incomplete: shard 1 execution profile linux-x64-shard is unavailable",
+    );
+
+    const legFixture = setupFixture({ k: 3 });
+    rewriteProfile(legFixture, "linux-x64", { platform: "macos-arm64", os: "macos", arch: "arm64" });
+    writeDefaultShards(legFixture);
+    expectExactRefusal(
+      await runMerge(legFixture),
+      legFixture,
+      "G6: nightly corpus merge incomplete: shard 1 executionIdentity.leg disagrees with profile linux-x64-shard platform",
+    );
+  });
+
+  test("enforces existing-native nativeInventory and imageDigest rules", async () => {
+    const fixture = setupFixture({ k: 3 });
+    const cases: Array<{ detail: string; mutate: (receipt: Record<string, unknown>) => void }> = [
+      {
+        detail: "nativeInventory disagrees with profile linux-x64-shard",
+        mutate: (receipt) => {
+          delete executionIdentityOf(receipt).nativeInventory;
+        },
+      },
+      {
+        detail: "nativeInventory disagrees with profile linux-x64-shard",
+        mutate: (receipt) => setNested(executionIdentityOf(receipt), "nativeInventory", "fixture-linux-x64"),
+      },
+      {
+        detail: "nativeInventory disagrees with profile linux-x64-shard",
+        mutate: (receipt) => {
+          const execId = executionIdentityOf(receipt);
+          const inventory = { ...(execId.nativeInventory as Record<string, unknown>) };
+          setNested(execId, "nativeInventory", inventory);
+          setNested(inventory, "recordedAt", "2020-01-01T00:00:00Z");
+        },
+      },
+      {
+        detail: "nativeInventory disagrees with profile linux-x64-shard",
+        mutate: (receipt) => {
+          const execId = executionIdentityOf(receipt);
+          const inventory = { ...(execId.nativeInventory as Record<string, unknown>) };
+          setNested(execId, "nativeInventory", inventory);
+          setNested(inventory, "host", "other-host");
+        },
+      },
+      {
+        detail: "nativeInventory disagrees with profile linux-x64-shard",
+        mutate: (receipt) => {
+          const execId = executionIdentityOf(receipt);
+          const inventory = { ...(execId.nativeInventory as Record<string, unknown>) };
+          setNested(execId, "nativeInventory", inventory);
+          setNested(inventory, "runnerVersion", "0.0.0");
+        },
+      },
+      {
+        detail: "nativeInventory disagrees with profile linux-x64-shard",
+        mutate: (receipt) => {
+          const execId = executionIdentityOf(receipt);
+          const inventory = { ...(execId.nativeInventory as Record<string, unknown>) };
+          setNested(execId, "nativeInventory", inventory);
+          delete inventory.host;
+        },
+      },
+      {
+        detail: "existing-native profile cannot claim imageDigest",
+        mutate: (receipt) => setNested(executionIdentityOf(receipt), "imageDigest", `sha256:${"9".repeat(64)}`),
+      },
+      {
+        detail: "existing-native profile cannot claim imageDigest",
+        mutate: (receipt) => setNested(executionIdentityOf(receipt), "imageDigest", null),
+      },
+    ];
+    for (const entry of cases) {
+      await expectProfileRefusal(fixture, entry.detail, entry.mutate);
+    }
+  });
+
+  test("accepts existing-image profile identity and refuses mismatched image digest or provenance", async () => {
+    const fixture = setupFixture({ k: 3 });
+    const imageDigest = `sha256:${"9".repeat(64)}`;
+    const imageProvenance = "fixture-image#2";
+    rewriteProfile(fixture, "linux-x64", {
+      environmentKind: "existing-image",
+      imageDigest,
+      imageProvenance,
+      nativeInventory: undefined,
+    });
+    const writeImageShards = (mutate?: (execId: Record<string, unknown>) => void): void => {
+      writeDefaultShards(fixture, (index, receipt) => {
+        if (index === 1) {
+          const execId = executionIdentityOf(receipt);
+          setNested(execId, "imageDigest", imageDigest);
+          setNested(execId, "imageProvenance", imageProvenance);
+          mutate?.(execId);
+        }
+        return receipt;
+      });
+    };
+    writeImageShards();
+    expectExactSuccess(await runMerge(fixture), fixture);
+    const cases: Array<(execId: Record<string, unknown>) => void> = [
+      (execId) => setNested(execId, "imageDigest", `sha256:${"8".repeat(64)}`),
+      (execId) => setNested(execId, "imageProvenance", "other#3"),
+      (execId) => {
+        delete execId.imageDigest;
+      },
+      (execId) => {
+        delete execId.imageProvenance;
+      },
+      (execId) => setNested(execId, "imageDigest", null),
+    ];
+    for (const mutate of cases) {
+      writeImageShards(mutate);
+      expectExactRefusal(
+        await runMerge(fixture),
+        fixture,
+        "G6: nightly corpus merge incomplete: shard 1 image identity disagrees with profile linux-x64-shard",
+      );
+    }
+  });
+
+  test("accepts absent critical cases when policy declares none and refuses undeclared cases", async () => {
+    const fixture = setupFixture({ k: 3 });
+    editBootstrap(fixture, (doc) => {
+      const quality = doc.quality as Record<string, unknown>;
+      const mutation = quality.mutation as Record<string, unknown>;
+      setNested(mutation, "critical", []);
+    });
+    writeDefaultShards(fixture, (_index, receipt) => {
+      delete qualityShard(receipt).criticalCases;
+      return receipt;
+    });
+    expectExactSuccess(await runMerge(fixture), fixture);
+
+    writeDefaultShards(fixture, (index, receipt) => {
+      if (index === 1) {
+        setNested(qualityShard(receipt), "criticalCases", [
+          { id: "extra", case: "test/extra.test.ts", runner: "vitest", status: "pass" },
+        ]);
+      } else {
+        delete qualityShard(receipt).criticalCases;
+      }
+      return receipt;
+    });
+    expectExactRefusal(
+      await runMerge(fixture),
+      fixture,
+      "G6: nightly corpus critical failure: shard 1 has undeclared critical acceptance case extra",
+      "critical-survivor",
+    );
+  });
+
+  test("refuses missing, malformed, duplicate, unresolved, mismatched, and undeclared critical cases", async () => {
+    const fixture = setupFixture({ k: 3 });
+    const first = CRITICAL_CASES[0] as { id: string; case: string; runner: string };
+    const missingCases: Array<{ detail: string; mutate: (receipt: Record<string, unknown>) => void }> = [
+      {
+        detail: "missing critical acceptance case results",
+        mutate: (receipt) => {
+          delete qualityShard(receipt).criticalCases;
+        },
+      },
+      {
+        detail: "missing critical acceptance case results",
+        mutate: (receipt) => setNested(qualityShard(receipt), "criticalCases", {}),
+      },
+      {
+        detail: "missing critical acceptance case results",
+        mutate: (receipt) => setNested(qualityShard(receipt), "criticalCases", null),
+      },
+      {
+        detail: "has an invalid critical acceptance case record",
+        mutate: (receipt) => setNested(qualityShard(receipt), "criticalCases", [null]),
+      },
+      {
+        detail: "has an invalid critical acceptance case record",
+        mutate: (receipt) => setNested(qualityShard(receipt), "criticalCases", ["bad"]),
+      },
+      {
+        detail: "has an invalid critical acceptance case record",
+        mutate: (receipt) => setNested(qualityShard(receipt), "criticalCases", [{}]),
+      },
+      {
+        detail: "has an invalid critical acceptance case record",
+        mutate: (receipt) =>
+          setNested(qualityShard(receipt), "criticalCases", [
+            { case: "test/c1.test.ts", runner: "vitest", status: "pass" },
+          ]),
+      },
+      {
+        detail: "has an invalid critical acceptance case record",
+        mutate: (receipt) =>
+          setNested(qualityShard(receipt), "criticalCases", [
+            { id: "   ", case: "test/c1.test.ts", runner: "vitest", status: "pass" },
+          ]),
+      },
+      {
+        detail: "has an invalid critical acceptance case record",
+        mutate: (receipt) =>
+          setNested(qualityShard(receipt), "criticalCases", [{ id: "case-id", runner: "vitest", status: "pass" }]),
+      },
+      {
+        detail: "has an invalid critical acceptance case record",
+        mutate: (receipt) =>
+          setNested(qualityShard(receipt), "criticalCases", [
+            { id: "case-id", case: "test/c1.test.ts", status: "pass" },
+          ]),
+      },
+      {
+        detail: "has an invalid critical acceptance case record",
+        mutate: (receipt) =>
+          setNested(qualityShard(receipt), "criticalCases", [
+            { id: "case-id", case: "test/c1.test.ts", runner: "vitest" },
+          ]),
+      },
+      {
+        detail: "has an invalid critical acceptance case record",
+        mutate: (receipt) =>
+          setNested(qualityShard(receipt), "criticalCases", [
+            { id: 1, case: "test/c1.test.ts", runner: "vitest", status: "pass" },
+          ]),
+      },
+    ];
+    for (const entry of missingCases) await expectCriticalRefusal(fixture, entry.detail, entry.mutate);
+
+    const caseMutations: Array<{ detail: string; mutate: (receipt: Record<string, unknown>) => void }> = [
+      {
+        detail: `has duplicate critical acceptance case ${first.id}`,
+        mutate: (receipt) => {
+          const list = (qualityShard(receipt).criticalCases as Array<Record<string, unknown>>).map((entry) => ({
+            ...entry,
+          }));
+          list.push({ ...(list[0] as Record<string, unknown>) });
+          setNested(qualityShard(receipt), "criticalCases", list);
+        },
+      },
+      {
+        detail: `missing critical acceptance case ${first.id}`,
+        mutate: (receipt) => {
+          const list = qualityShard(receipt).criticalCases as Array<Record<string, unknown>>;
+          setNested(qualityShard(receipt), "criticalCases", list.slice(1));
+        },
+      },
+      {
+        detail: `missing critical acceptance case ${first.id}`,
+        mutate: (receipt) => setNested(qualityShard(receipt), "criticalCases", []),
+      },
+      {
+        detail: `critical acceptance case ${first.id} is unresolved (fail)`,
+        mutate: (receipt) =>
+          setNested(qualityShard(receipt), "criticalCases", [
+            { ...(qualityShard(receipt).criticalCases as Array<Record<string, unknown>>)[0], status: "fail" },
+            ...(qualityShard(receipt).criticalCases as Array<Record<string, unknown>>).slice(1),
+          ]),
+      },
+      {
+        detail: `critical acceptance case ${first.id} is mismatched`,
+        mutate: (receipt) =>
+          setNested(qualityShard(receipt), "criticalCases", [
+            {
+              ...(qualityShard(receipt).criticalCases as Array<Record<string, unknown>>)[0],
+              case: "test/other.test.ts",
+            },
+            ...(qualityShard(receipt).criticalCases as Array<Record<string, unknown>>).slice(1),
+          ]),
+      },
+      {
+        detail: `critical acceptance case ${first.id} is mismatched`,
+        mutate: (receipt) =>
+          setNested(qualityShard(receipt), "criticalCases", [
+            { ...(qualityShard(receipt).criticalCases as Array<Record<string, unknown>>)[0], runner: "node-test" },
+            ...(qualityShard(receipt).criticalCases as Array<Record<string, unknown>>).slice(1),
+          ]),
+      },
+      {
+        detail: "has undeclared critical acceptance case extra-case",
+        mutate: (receipt) => {
+          const list = (qualityShard(receipt).criticalCases as Array<Record<string, unknown>>).map((entry) => ({
+            ...entry,
+          }));
+          list.push({ id: "extra-case", case: "test/extra.test.ts", runner: "vitest", status: "pass" });
+          setNested(qualityShard(receipt), "criticalCases", list);
+        },
+      },
+    ];
+    for (const entry of caseMutations) await expectCriticalRefusal(fixture, entry.detail, entry.mutate);
+  });
+
+  test("refuses aggregate count overflow and non-positive totalMutants", async () => {
+    const zeroFixture = setupFixture({ k: 3 });
+    const zeroCounts: ShardCounts = {
+      Killed: 0,
+      Survived: 0,
+      NoCoverage: 0,
+      Timeout: 0,
+      CompileError: 0,
+      RuntimeError: 0,
+      Ignored: 0,
+      Pending: 0,
+      excluded: 1,
+      totalMutants: 0,
+    };
+    writeShardDirectory(
+      zeroFixture,
+      Array.from({ length: zeroFixture.k }, (_, index) =>
+        buildShardReceipt(zeroFixture, index, { counts: zeroCounts }),
+      ),
+    );
+    expectExactRefusal(
+      await runMerge(zeroFixture),
+      zeroFixture,
+      "G6: nightly corpus merge incomplete: aggregate totalMutants must be positive",
+    );
+
+    const overflowFixture = setupFixture({ k: 3 });
+    const overflowCounts: ShardCounts = {
+      Killed: 4_600_000_000_000_000,
+      Survived: 0,
+      NoCoverage: 0,
+      Timeout: 0,
+      CompileError: 0,
+      RuntimeError: 0,
+      Ignored: 0,
+      Pending: 0,
+      excluded: 0,
+      totalMutants: 4_600_000_000_000_000,
+    };
+    writeShardDirectory(
+      overflowFixture,
+      Array.from({ length: overflowFixture.k }, (_, index) =>
+        buildShardReceipt(overflowFixture, index, { counts: overflowCounts }),
+      ),
+    );
+    expectExactRefusal(
+      await runMerge(overflowFixture),
+      overflowFixture,
+      "G6: nightly corpus merge incomplete: aggregate shard counts overflow safe integer range",
+    );
+
+    const totalOverflowFixture = setupFixture({ k: 2 });
+    const totalOverflowCounts: ShardCounts = {
+      Killed: 1_500_000_000_000_000,
+      Survived: 1_500_000_000_000_000,
+      NoCoverage: 1_500_000_000_000_000,
+      Timeout: 1_500_000_000_000_000,
+      CompileError: 0,
+      RuntimeError: 0,
+      Ignored: 0,
+      Pending: 0,
+      excluded: 0,
+      totalMutants: 6_000_000_000_000_000,
+    };
+    writeShardDirectory(
+      totalOverflowFixture,
+      Array.from({ length: totalOverflowFixture.k }, (_, index) =>
+        buildShardReceipt(totalOverflowFixture, index, { counts: totalOverflowCounts }),
+      ),
+    );
+    expectExactRefusal(
+      await runMerge(totalOverflowFixture),
+      totalOverflowFixture,
+      "G6: nightly corpus merge incomplete: aggregate shard counts overflow safe integer range",
+    );
   });
 });

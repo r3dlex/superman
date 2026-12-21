@@ -483,9 +483,9 @@ function acceptedPlatformAsset(
   const asset = asObject(tool?.[platform]);
   if (!tool || !asset) return undefined;
   if (version !== undefined && nonEmptyText(tool.version) !== version) return undefined;
-  if (tool.status === "candidate" || asset.status === "candidate") return undefined;
+  const status = tool.status === "candidate" ? "candidate" : (asset.status ?? tool.status);
   const approval = nonEmptyText(asset.approval) ?? nonEmptyText(tool.approval);
-  return approval === undefined ? undefined : asset;
+  return status === "accepted" && approval !== undefined ? asset : undefined;
 }
 
 function compiledPolicyFor(
@@ -514,6 +514,9 @@ function parseRuntimePolicy(
   const denoVersion = nonEmptyText(denoObj?.version);
   if (!denoObj || !denoVersion) return { ok: false, reason: `invalid ${TOOL_ASSETS_PATH} deno version` };
   if (!nodePin) return { ok: false, reason: `${DECLARED_SCOPE_PATH}: tools.node pin is required for runtime identity` };
+  const nodeMajor = versionMajor(nodePin);
+  if (!nodeMajor)
+    return { ok: false, reason: `${DECLARED_SCOPE_PATH}: tools.node pin is invalid for runtime identity` };
   const rawDigests = denoObj.digests;
   if (!Array.isArray(rawDigests) || rawDigests.length === 0) {
     return { ok: false, reason: `invalid ${TOOL_ASSETS_PATH} deno.digests` };
@@ -544,7 +547,7 @@ function parseRuntimePolicy(
     policy: {
       denoVersion,
       entrypoint: nonEmptyText(denoObj.entrypoint) ?? "src/main.ts",
-      nodeMajor: versionMajor(nodePin) as string,
+      nodeMajor,
       digests,
       platforms,
     },
@@ -875,9 +878,8 @@ function validateShardBasic(
   }
   const expectedScore = counts.totalMutants > 0 ? (100 * counts.Killed) / counts.totalMutants : 100;
   if (
-    typeof qualityShard.mutationScore !== "number" ||
     !Number.isFinite(qualityShard.mutationScore) ||
-    Math.abs(qualityShard.mutationScore - expectedScore) > 1e-9
+    Math.abs((qualityShard.mutationScore as number) - expectedScore) > 1e-9
   ) {
     return {
       ok: false,
@@ -886,10 +888,9 @@ function validateShardBasic(
   }
   if (qualityShard.deadlineMs !== undefined) {
     if (
-      typeof qualityShard.deadlineMs !== "number" ||
       !Number.isSafeInteger(qualityShard.deadlineMs) ||
-      qualityShard.deadlineMs <= 0 ||
-      qualityShard.deadlineMs >= SHARD_JOB_CAP_MS
+      (qualityShard.deadlineMs as number) <= 0 ||
+      (qualityShard.deadlineMs as number) >= SHARD_JOB_CAP_MS
     ) {
       return {
         ok: false,
@@ -907,17 +908,13 @@ function validateShardBasic(
     return { ok: false, failure: incomplete(`shard ${String(index)} must skip the redundant dry run`) };
   }
   if (qualityShard.ownedBytes !== undefined) {
-    if (
-      typeof qualityShard.ownedBytes !== "number" ||
-      !Number.isSafeInteger(qualityShard.ownedBytes) ||
-      qualityShard.ownedBytes < 0
-    ) {
+    if (!Number.isSafeInteger(qualityShard.ownedBytes) || (qualityShard.ownedBytes as number) < 0) {
       return { ok: false, failure: incomplete(`shard ${String(index)} invalid ownedBytes`) };
     }
   }
   if (g6Result.rawCounts !== undefined) {
-    const rawCounts = asObject(g6Result.rawCounts);
-    if (!rawCounts || COUNT_KEYS.some((key) => rawCounts[key] !== counts[key])) {
+    const rawCounts = asObject(g6Result.rawCounts) as Record<string, unknown>;
+    if (COUNT_KEYS.some((key) => rawCounts[key] !== counts[key])) {
       return {
         ok: false,
         failure: incomplete(`shard ${String(index)} G6 rawCounts disagree with quality.shard counts`),
@@ -925,7 +922,7 @@ function validateShardBasic(
     }
   }
   if (g6Result.score !== undefined) {
-    if (typeof g6Result.score !== "number" || Math.abs(g6Result.score - expectedScore) > 1e-9) {
+    if (!Number.isFinite(g6Result.score) || Math.abs((g6Result.score as number) - expectedScore) > 1e-9) {
       return { ok: false, failure: incomplete(`shard ${String(index)} G6 score disagrees with shard mutationScore`) };
     }
   }
@@ -1046,8 +1043,8 @@ function validateRuntimeEvidence(
 
   const platformPin = runtimePolicy.platforms[expectedLeg];
   if (!platformPin) return deny(`has no accepted pinned deno binary digest for ${expectedLeg}`);
-  const executableSha256 = nonEmptyText(runtime.executableSha256);
-  if (!executableSha256 || !SHA256_RE.test(executableSha256)) {
+  const executableSha256 = nonEmptyText(runtime.executableSha256) ?? "";
+  if (!SHA256_RE.test(executableSha256)) {
     return deny("executableSha256 is required");
   }
   if (form === "source") {
@@ -1141,11 +1138,11 @@ function validateShardProfiles(
     };
   }
   const profileId = nonEmptyText(execId.profileId);
-  const profileHash = nonEmptyText(execId.profileHash);
+  const profileHash = nonEmptyText(execId.profileHash) ?? "";
   if (!profileId) {
     return { ok: false, failure: incomplete(`shard ${String(index)} missing executionIdentity.profileId`) };
   }
-  if (!profileHash || !SHA256_RE.test(profileHash)) {
+  if (!SHA256_RE.test(profileHash)) {
     return {
       ok: false,
       failure: incomplete(`shard ${String(index)} missing or invalid executionIdentity.profileHash`),
@@ -1166,11 +1163,11 @@ function validateShardProfiles(
   if (profile.available === false) {
     return { ok: false, failure: incomplete(`shard ${String(index)} execution profile ${profileId} is unavailable`) };
   }
-  if (!profile.jobs.includes(String(execId.job))) {
+  if (!profile.jobs.includes(execId.job as string)) {
     return {
       ok: false,
       failure: incomplete(
-        `shard ${String(index)} execution profile ${profileId} does not serve job ${String(execId.job)}`,
+        `shard ${String(index)} execution profile ${profileId} does not serve job ${execId.job as string}`,
       ),
     };
   }
@@ -1182,15 +1179,15 @@ function validateShardProfiles(
       ),
     };
   }
-  if (normalizeLegPlatform(String(execId.leg)) !== normalizeLegPlatform(expectedLeg)) {
+  if (normalizeLegPlatform(execId.leg as string) !== normalizeLegPlatform(expectedLeg)) {
     return {
       ok: false,
       failure: incomplete(
-        `shard ${String(index)} executionIdentity.leg ${String(execId.leg)} disagrees with shard leg ${expectedLeg}`,
+        `shard ${String(index)} executionIdentity.leg ${execId.leg as string} disagrees with shard leg ${expectedLeg}`,
       ),
     };
   }
-  if (normalizeLegPlatform(String(execId.leg)) !== profile.platform) {
+  if (normalizeLegPlatform(execId.leg as string) !== profile.platform) {
     return {
       ok: false,
       failure: incomplete(`shard ${String(index)} executionIdentity.leg disagrees with profile ${profileId} platform`),
@@ -1208,7 +1205,7 @@ function validateShardProfiles(
       failure: incomplete(`shard ${String(index)} executionIdentity routing fields disagree with profile ${profileId}`),
     };
   }
-  const runnerName = String(execId.runnerName);
+  const runnerName = execId.runnerName as string;
   const approvedRunner = profile.approvedRunners.find((runner) => runner.name === runnerName);
   if (!approvedRunner || execId.runnerId !== approvedRunner.id) {
     return {
@@ -1218,10 +1215,9 @@ function validateShardProfiles(
   }
   if (profile.environmentKind === "existing-native") {
     const observed = asObject(execId.nativeInventory);
-    const expected = profile.nativeInventory;
+    const expected = profile.nativeInventory as Record<string, unknown>;
     if (
       !observed ||
-      !expected ||
       observed.recordedAt !== expected.recordedAt ||
       observed.host !== expected.host ||
       observed.runnerVersion !== expected.runnerVersion
