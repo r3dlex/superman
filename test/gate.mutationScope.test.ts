@@ -317,6 +317,76 @@ describe("buildStrykerArgs and validateStrykerConfig", () => {
     ).toThrow(/unsupported/i);
   });
 
+  it("appends sorted unique --testFiles only for usable test file paths", () => {
+    const scopedOptions = {
+      selectors: ["src/a.ts"],
+      testFiles: ["test/z.test.ts", "test/a.test.ts", "test/a.test.ts"],
+    };
+    const scoped = buildStrykerArgs(scopedOptions);
+    expect(scoped[scoped.indexOf("--testFiles") + 1]).toBe("test/a.test.ts,test/z.test.ts");
+    expect(scoped).toContain("--testFiles");
+
+    const omitted = buildStrykerArgs({ selectors: ["src/a.ts"] });
+    expect(omitted).not.toContain("--testFiles");
+    const emptyOptions = { selectors: ["src/a.ts"], testFiles: [] };
+    const empty = buildStrykerArgs(emptyOptions);
+    expect(empty).not.toContain("--testFiles");
+
+    for (const bad of [
+      "",
+      "-flag.ts",
+      "test/a,b.test.ts",
+      "/abs.test.ts",
+      "\\abs.test.ts",
+      "\\\\server\\share\\a.test.ts",
+      "\\root.test.ts",
+      "C:\\abs.test.ts",
+      "C:/abs.test.ts",
+      "test/glob*.test.ts",
+      "test/[a].test.ts",
+      "test/{a,b}.test.ts",
+      "test/(a).test.ts",
+      "test/!a.test.ts",
+      "../out.test.ts",
+      "test/../x.test.ts",
+      "test/a\nb.test.ts",
+    ]) {
+      const badOptions = { selectors: ["src/a.ts"], testFiles: [bad] };
+      const args = buildStrykerArgs(badOptions);
+      expect(args).not.toContain("--testFiles");
+    }
+    const mixedOptions = {
+      selectors: ["src/a.ts"],
+      testFiles: ["test/ok.test.ts", "-bad.ts", "bad,path.test.ts", "test/ok.test.ts"],
+    };
+    const mixed = buildStrykerArgs(mixedOptions);
+    expect(mixed[mixed.indexOf("--testFiles") + 1]).toBe("test/ok.test.ts");
+  });
+
+  it("accepts relative test file paths containing a non-leading drive-like colon", () => {
+    const colonOptions = {
+      selectors: ["src/a.ts"],
+      testFiles: ["test/a:b.test.ts"],
+    };
+    const colon = buildStrykerArgs(colonOptions);
+    expect(colon[colon.indexOf("--testFiles") + 1]).toBe("test/a:b.test.ts");
+  });
+
+  it("ignores non-string test file entries", () => {
+    const fakeFile = {
+      length: 1,
+      startsWith: () => false,
+      split: () => ["test/a.test.ts"],
+      toString: () => "test/a.test.ts",
+    };
+    const fakeOptions = {
+      selectors: ["src/a.ts"],
+      testFiles: [fakeFile] as unknown as readonly string[],
+    };
+    const args = buildStrykerArgs(fakeOptions);
+    expect(args).not.toContain("--testFiles");
+  });
+
   it("rejects incremental: true or non-null thresholds.break in stryker.config.json while ignoring dead mutate key", () => {
     expect(
       validateStrykerConfig({

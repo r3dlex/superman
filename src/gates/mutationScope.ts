@@ -470,7 +470,21 @@ export type StrykerArgOptions = {
   allowRangeSelectors?: boolean;
   incremental?: boolean;
   declaredOptions?: readonly string[];
+  testFiles?: readonly string[];
 };
+
+export function isUsableStrykerTestFile(file: unknown): file is string {
+  return (
+    typeof file === "string" &&
+    file.length > 0 &&
+    !file.startsWith("/") &&
+    !file.startsWith("\\") &&
+    !/^[A-Za-z]:/u.test(file) &&
+    !file.startsWith("-") &&
+    !/[\0\r\n,*?[\]{}()!]/u.test(file) &&
+    !file.split(/[\\/]/u).includes("..")
+  );
+}
 
 function isValidSelector(selector: string, allowRangeSelectors: boolean): boolean {
   if (!selector || selector.startsWith("/") || selector.startsWith("-")) return false;
@@ -492,6 +506,7 @@ export function buildStrykerArgs(options: StrykerArgOptions): string[] {
   if (!Number.isSafeInteger(concurrency) || concurrency < 1) {
     throw new Error(`G6: invalid Stryker concurrency: ${String(concurrency)}`);
   }
+  const testFiles = [...new Set((options.testFiles ?? []).filter(isUsableStrykerTestFile))].sort();
   const args = [
     "stryker",
     "run",
@@ -517,6 +532,7 @@ export function buildStrykerArgs(options: StrykerArgOptions): string[] {
     }
     args.push("--since", options.since);
   }
+  if (testFiles.length > 0) args.push("--testFiles", testFiles.join(","));
   return args;
 }
 

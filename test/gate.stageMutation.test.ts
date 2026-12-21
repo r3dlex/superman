@@ -67,6 +67,7 @@ type MutantOverride = {
   status?: "Killed" | "Survived" | "NoCoverage" | "Timeout";
   statusReason?: string;
   killedBy?: string[];
+  coveredBy?: string[];
   testsCompleted?: number;
   location?: { start: { line: number; column: number }; end: { line: number; column: number } };
 };
@@ -87,6 +88,7 @@ function makeMutant(index: number, ov?: MutantOverride): Record<string, unknown>
   } else if (status === "Survived") {
     base.testsCompleted = ov?.testsCompleted ?? 1;
   }
+  if (ov?.coveredBy !== undefined) base.coveredBy = ov.coveredBy;
   return base;
 }
 
@@ -94,6 +96,7 @@ type ReportOptions = {
   selectors: string[];
   files: string[];
   mutantsByFile?: Record<string, Record<string, unknown>[]>;
+  testFiles?: Record<string, unknown>;
   strykerVersion?: string;
   tsVersion?: string;
   excludedMutations?: string[];
@@ -132,7 +135,9 @@ function writeStrykerReport(cwd: string, opts: ReportOptions): void {
         mutate: opts.selectors,
         mutator: { excludedMutations: opts.excludedMutations ?? ["StringLiteral"] },
       },
-      testFiles: { "test/a.test.ts": { tests: [{ id: "t1", name: "adds numbers" }] } },
+      testFiles: opts.testFiles ?? {
+        "test/a.test.ts": { tests: [{ id: "t1", name: "adds numbers" }] },
+      },
       files: filesMap,
     }),
   );
@@ -152,6 +157,7 @@ type RunHookResult = {
   throwNotFound?: boolean;
   skipReport?: boolean;
   mutantsByFile?: Record<string, Record<string, unknown>[]>;
+  testFiles?: Record<string, unknown>;
   strykerVersion?: string;
   tsVersion?: string;
 };
@@ -214,6 +220,7 @@ function makeHost(root: string, opts: HostOptions = {}): { host: StageMutationCo
             selectors: parsed.selectors,
             files: parsed.files,
             mutantsByFile: cfg.mutantsByFile,
+            testFiles: cfg.testFiles,
             strykerVersion: cfg.strykerVersion,
             tsVersion: cfg.tsVersion,
           });
@@ -3737,6 +3744,495 @@ test("ticket 59: reports restore I/O errors on passing replays without masking f
     reason: "G6: Stryker run failed: replay-oom",
   });
 });
+
+test("ticket 106: scopes timeout replay to covering test files from the primary report", async () => {
+  const dir = setupRepo();
+  const primaryTestFiles = {
+    "test/a.test.ts": { tests: [{ id: "t1", name: "kills add" }] },
+    "test/m.test.ts": { tests: [{ id: "t2", name: "shared case" }] },
+    "test/z.test.ts": {
+      tests: [
+        { id: "t3", name: "timeout case" },
+        { id: "t4", name: "timeout sibling" },
+      ],
+    },
+  };
+  const host = makeHost(dir, {
+    onRun: (call) => {
+      if (call.args[call.args.indexOf("--concurrency") + 1] === "1") {
+        return {
+          mutantsByFile: {
+            "src/a.ts": [makeMutant(1, { status: "Timeout", statusReason: "Hit limit reached (500/500)" })],
+          },
+        };
+      }
+      return {
+        testFiles: primaryTestFiles,
+        mutantsByFile: {
+          "src/a.ts": [
+            makeMutant(1, {
+              status: "Timeout",
+              statusReason: "Timed out",
+              coveredBy: ["t3", "t1", "t4"],
+            }),
+          ],
+        },
+      };
+    },
+  });
+  const outcome = await executeStageG6(makeCtx(dir, host.host));
+  expect(outcome.result.status, outcome.result.reason).toBe("pass");
+  const replays = host.calls.filter(
+    (call) => call.args.includes("stryker") && call.args[call.args.indexOf("--concurrency") + 1] === "1",
+  );
+  expect(replays).toHaveLength(1);
+  const replay = replays[0];
+  expect(replay.args[replay.args.indexOf("--testFiles") + 1]).toBe("test/a.test.ts,test/z.test.ts");
+  expect(replay.args[replay.args.indexOf("--mutate") + 1]).toBe("src/a.ts:2:9-2:14");
+  expect(replay.args[replay.args.indexOf("--concurrency") + 1]).toBe("1");
+});
+
+test("ticket 106: leaves timeout replay unscoped when covering test files are unavailable", async () => {
+  const dir = setupRepo();
+  const multiTestFiles = {
+    "test/a.test.ts": { tests: [{ id: "t1", name: "kills add" }] },
+    "test/b.test.ts": { tests: [{ id: "t2", name: "other" }] },
+  };
+  const noCoverageHost = makeHost(dir, {
+    onRun: (call) => {
+      if (call.args[call.args.indexOf("--concurrency") + 1] === "1") {
+        return {
+          mutantsByFile: {
+            "src/a.ts": [makeMutant(1, { status: "Timeout", statusReason: "Hit limit reached (500/500)" })],
+          },
+        };
+      }
+      return {
+        testFiles: multiTestFiles,
+        mutantsByFile: { "src/a.ts": [makeMutant(1, { status: "Timeout", statusReason: "Timed out" })] },
+      };
+    },
+  });
+  const noCoverage = await executeStageG6(makeCtx(dir, noCoverageHost.host));
+  expect(noCoverage.result.status, noCoverage.result.reason).toBe("pass");
+  const noCoverageReplay = noCoverageHost.calls.find(
+    (call) => call.args.includes("stryker") && call.args[call.args.indexOf("--concurrency") + 1] === "1",
+  );
+  expect(noCoverageReplay?.args).not.toContain("--testFiles");
+
+  const unusablePathHost = makeHost(dir, {
+    onRun: (call) => {
+      if (call.args[call.args.indexOf("--concurrency") + 1] === "1") {
+        return {
+          mutantsByFile: {
+            "src/a.ts": [makeMutant(1, { status: "Timeout", statusReason: "Hit limit reached (500/500)" })],
+          },
+        };
+      }
+      return {
+        testFiles: { "test/bad,case.test.ts": { tests: [{ id: "t1", name: "unusable" }] } },
+        mutantsByFile: {
+          "src/a.ts": [makeMutant(1, { status: "Timeout", statusReason: "Timed out", coveredBy: ["t1"] })],
+        },
+      };
+    },
+  });
+  const unusablePath = await executeStageG6(makeCtx(dir, unusablePathHost.host));
+  expect(unusablePath.result.status, unusablePath.result.reason).toBe("pass");
+  const unusablePathReplay = unusablePathHost.calls.find(
+    (call) => call.args.includes("stryker") && call.args[call.args.indexOf("--concurrency") + 1] === "1",
+  );
+  expect(unusablePathReplay?.args).not.toContain("--testFiles");
+
+  const reportPath = join(dir, ".superman-ci", "mutation.json");
+  let primaryStarted = false;
+  let primaryTicks = 0;
+  const corruptReportHost = makeHost(dir, {
+    onRun: (call) => {
+      if (call.args[call.args.indexOf("--concurrency") + 1] === "1") {
+        return {
+          mutantsByFile: {
+            "src/a.ts": [makeMutant(1, { status: "Timeout", statusReason: "Hit limit reached (500/500)" })],
+          },
+        };
+      }
+      primaryStarted = true;
+      return {
+        testFiles: multiTestFiles,
+        mutantsByFile: {
+          "src/a.ts": [makeMutant(1, { status: "Timeout", statusReason: "Timed out", coveredBy: ["t1"] })],
+        },
+      };
+    },
+  });
+  const corruptReport = await executeStageG6(
+    makeCtx(dir, corruptReportHost.host, {
+      now: () => {
+        if (primaryStarted) {
+          primaryTicks += 1;
+          if (primaryTicks === 2) writeFileSync(reportPath, "{not-json", "utf8");
+        }
+        return new Date(FIXED_TIME);
+      },
+    }),
+  );
+  expect(corruptReport.result.status, corruptReport.result.reason).toBe("pass");
+  const corruptReportReplay = corruptReportHost.calls.find(
+    (call) => call.args.includes("stryker") && call.args[call.args.indexOf("--concurrency") + 1] === "1",
+  );
+  expect(corruptReportReplay?.args).not.toContain("--testFiles");
+  expect(readFileSync(reportPath, "utf8")).toBe("{not-json");
+});
+
+test("ticket 106: scoped timeout replay preserves the primary report and keeps the 120s replay cap", async () => {
+  const { dir, twoFileCtx, expectPrimaryReportPreserved } = makeReplayFixture();
+  const origSetTimeout = globalThis.setTimeout;
+  const delays: number[] = [];
+  const spy = vi.spyOn(globalThis, "setTimeout").mockImplementation(((
+    fn: Parameters<typeof setTimeout>[0],
+    ms?: number,
+    ...rest: unknown[]
+  ) => {
+    if (typeof ms === "number") delays.push(ms);
+    return origSetTimeout(fn, ms, ...rest);
+  }) as typeof globalThis.setTimeout);
+  try {
+    const host = makeHost(dir, {
+      dryRun: { stdout: "Instrumented 2 source file(s) with 2 mutant(s)\n" },
+      onRun: (call): RunHookResult => {
+        if (isTimeoutReplay(call)) {
+          return {
+            mutantsByFile: {
+              "src/a.ts": [makeMutant(1, { status: "Timeout", statusReason: "Hit limit reached (500/500)" })],
+            },
+          };
+        }
+        return {
+          testFiles: {
+            "test/a.test.ts": {
+              tests: [
+                { id: "t1", name: "kills b" },
+                { id: "t-a", name: "times out a" },
+              ],
+            },
+            "test/b.test.ts": { tests: [{ id: "t-b", name: "covers b" }] },
+          },
+          mutantsByFile: {
+            "src/a.ts": [makeMutant(1, { status: "Timeout", statusReason: "Timed out", coveredBy: ["t-a"] })],
+            "src/b.ts": [makeMutant(2, { id: "m2", status: "Killed" })],
+          },
+        };
+      },
+    });
+    const outcome = await executeStageG6(twoFileCtx(host.host));
+    expect(outcome.result).toMatchObject({ gate: "G6", status: "fail", kind: "mutation-survivor" });
+    expectPrimaryReportPreserved();
+    const replay = host.calls.find(
+      (call) => call.args.includes("stryker") && call.args[call.args.indexOf("--concurrency") + 1] === "1",
+    );
+    expect(replay?.args[replay.args.indexOf("--testFiles") + 1]).toBe("test/a.test.ts");
+    expect(delays).toContain(120_000);
+  } finally {
+    spy.mockRestore();
+  }
+});
+
+test("ticket 106: falls back unscoped for an empty coveredBy test ID list", async () => {
+  const dir = setupRepo();
+  const testFiles = {
+    "test/a.test.ts": { tests: [{ id: "t1", name: "kills add" }] },
+    "test/z.test.ts": { tests: [{ id: "t2", name: "other" }] },
+  };
+  const host = makeHost(dir, {
+    onRun: (call) => {
+      if (call.args[call.args.indexOf("--concurrency") + 1] === "1") {
+        return {
+          mutantsByFile: {
+            "src/a.ts": [makeMutant(1, { status: "Timeout", statusReason: "Hit limit reached (500/500)" })],
+          },
+        };
+      }
+      return {
+        testFiles,
+        mutantsByFile: {
+          "src/a.ts": [makeMutant(1, { status: "Timeout", statusReason: "Timed out", coveredBy: [] })],
+        },
+      };
+    },
+  });
+  const outcome = await executeStageG6(makeCtx(dir, host.host));
+  expect(outcome.result.status, outcome.result.reason).toBe("pass");
+  const replay = host.calls.find(
+    (call) => call.args.includes("stryker") && call.args[call.args.indexOf("--concurrency") + 1] === "1",
+  );
+  expect(replay?.args).not.toContain("--testFiles");
+});
+
+test("ticket 106: scopes each of two timeout mutants to its own covering test files", async () => {
+  const dir = setupRepo();
+  const firstLocation = { start: { line: 2, column: 3 }, end: { line: 2, column: 6 } };
+  const secondLocation = { start: { line: 2, column: 10 }, end: { line: 2, column: 15 } };
+  const testFiles = {
+    "test/a.test.ts": { tests: [{ id: "t1", name: "first" }] },
+    "test/z.test.ts": { tests: [{ id: "t2", name: "second" }] },
+  };
+  const firstMutant = (statusReason: string) =>
+    makeMutant(1, {
+      id: "m1",
+      replacement: "a - b",
+      location: firstLocation,
+      status: "Timeout",
+      statusReason,
+    });
+  const secondMutant = (statusReason: string) =>
+    makeMutant(2, {
+      id: "m2",
+      replacement: "a * b",
+      location: secondLocation,
+      status: "Timeout",
+      statusReason,
+    });
+  const host = makeHost(dir, {
+    dryRun: { stdout: "Instrumented 1 source file(s) with 2 mutant(s)\n" },
+    onRun: (call, parsed): RunHookResult => {
+      if (call.args[call.args.indexOf("--concurrency") + 1] === "1") {
+        const selector = parsed.selectors[0];
+        return {
+          mutantsByFile: {
+            "src/a.ts": [
+              selector === "src/a.ts:2:2-2:5"
+                ? firstMutant("Hit limit reached (500/500)")
+                : secondMutant("Hit limit reached (500/500)"),
+            ],
+          },
+        };
+      }
+      return {
+        testFiles,
+        mutantsByFile: {
+          "src/a.ts": [
+            { ...firstMutant("Timed out"), coveredBy: ["t1"] },
+            { ...secondMutant("Timed out"), coveredBy: ["t2"] },
+          ],
+        },
+      };
+    },
+  });
+  const outcome = await executeStageG6(makeCtx(dir, host.host));
+  expect(outcome.result.status, outcome.result.reason).toBe("pass");
+  const replays = host.calls.filter(
+    (call) => call.args.includes("stryker") && call.args[call.args.indexOf("--concurrency") + 1] === "1",
+  );
+  expect(replays).toHaveLength(2);
+  const scoped = replays.map((call) => call.args[call.args.indexOf("--testFiles") + 1]);
+  expect(scoped.sort()).toEqual(["test/a.test.ts", "test/z.test.ts"]);
+});
+
+test("ticket 106: parses primary report entries defensively and keeps the first duplicate test id", async () => {
+  const dir = setupRepo();
+  const reportPath = join(dir, ".superman-ci", "mutation.json");
+  let primaryStarted = false;
+  let primaryTicks = 0;
+  const customReport = JSON.stringify({
+    testFiles: {
+      "test/null-entry.test.ts": null,
+      "test/missing-tests.test.ts": {},
+      "test/a.test.ts": { tests: [{ id: "t1", name: "first" }] },
+      "test/z.test.ts": { tests: [{ id: "t1", name: "duplicate" }] },
+    },
+  });
+  const host = makeHost(dir, {
+    onRun: (call) => {
+      if (call.args[call.args.indexOf("--concurrency") + 1] === "1") {
+        return {
+          mutantsByFile: {
+            "src/a.ts": [makeMutant(1, { status: "Timeout", statusReason: "Hit limit reached (500/500)" })],
+          },
+        };
+      }
+      primaryStarted = true;
+      return {
+        mutantsByFile: {
+          "src/a.ts": [makeMutant(1, { status: "Timeout", statusReason: "Timed out", coveredBy: ["t1"] })],
+        },
+      };
+    },
+  });
+  const outcome = await executeStageG6(
+    makeCtx(dir, host.host, {
+      now: () => {
+        if (primaryStarted) {
+          primaryTicks += 1;
+          if (primaryTicks === 2) writeFileSync(reportPath, customReport, "utf8");
+        }
+        return new Date(FIXED_TIME);
+      },
+    }),
+  );
+  expect(outcome.result.status, outcome.result.reason).toBe("pass");
+  const replays = host.calls.filter(
+    (call) => call.args.includes("stryker") && call.args[call.args.indexOf("--concurrency") + 1] === "1",
+  );
+  expect(replays).toHaveLength(1);
+  const replay = replays[0];
+  expect(replay.args[replay.args.indexOf("--testFiles") + 1]).toBe("test/a.test.ts");
+  expect(readFileSync(reportPath, "utf8")).toBe(customReport);
+});
+
+test("ticket 106: falls back unscoped when the primary report testFiles is not an object", async () => {
+  const dir = setupRepo();
+  const reportPath = join(dir, ".superman-ci", "mutation.json");
+  let primaryStarted = false;
+  let primaryTicks = 0;
+  const customReport = JSON.stringify({ testFiles: [] });
+  const host = makeHost(dir, {
+    onRun: (call) => {
+      if (call.args[call.args.indexOf("--concurrency") + 1] === "1") {
+        return {
+          mutantsByFile: {
+            "src/a.ts": [makeMutant(1, { status: "Timeout", statusReason: "Hit limit reached (500/500)" })],
+          },
+        };
+      }
+      primaryStarted = true;
+      return {
+        mutantsByFile: {
+          "src/a.ts": [makeMutant(1, { status: "Timeout", statusReason: "Timed out", coveredBy: ["t1"] })],
+        },
+      };
+    },
+  });
+  const outcome = await executeStageG6(
+    makeCtx(dir, host.host, {
+      now: () => {
+        if (primaryStarted) {
+          primaryTicks += 1;
+          if (primaryTicks === 2) writeFileSync(reportPath, customReport, "utf8");
+        }
+        return new Date(FIXED_TIME);
+      },
+    }),
+  );
+  expect(outcome.result.status, outcome.result.reason).toBe("pass");
+  const replay = host.calls.find(
+    (call) => call.args.includes("stryker") && call.args[call.args.indexOf("--concurrency") + 1] === "1",
+  );
+  expect(replay?.args).not.toContain("--testFiles");
+  expect(readFileSync(reportPath, "utf8")).toBe(customReport);
+});
+
+test("ticket 106: sorts covering test files regardless of coveredBy order", async () => {
+  const dir = setupRepo();
+  const primaryTestFiles = {
+    "test/z.test.ts": { tests: [{ id: "t-z", name: "last" }] },
+    "test/a.test.ts": { tests: [{ id: "t-a", name: "first" }] },
+  };
+  const host = makeHost(dir, {
+    onRun: (call) => {
+      if (call.args[call.args.indexOf("--concurrency") + 1] === "1") {
+        return {
+          mutantsByFile: {
+            "src/a.ts": [makeMutant(1, { status: "Timeout", statusReason: "Hit limit reached (500/500)" })],
+          },
+        };
+      }
+      return {
+        testFiles: primaryTestFiles,
+        mutantsByFile: {
+          "src/a.ts": [makeMutant(1, { status: "Timeout", statusReason: "Timed out", coveredBy: ["t-z", "t-a"] })],
+        },
+      };
+    },
+  });
+  const outcome = await executeStageG6(makeCtx(dir, host.host));
+  expect(outcome.result.status, outcome.result.reason).toBe("pass");
+  const replays = host.calls.filter(
+    (call) => call.args.includes("stryker") && call.args[call.args.indexOf("--concurrency") + 1] === "1",
+  );
+  expect(replays).toHaveLength(1);
+  const replay = replays[0];
+  expect(replay.args[replay.args.indexOf("--testFiles") + 1]).toBe("test/a.test.ts,test/z.test.ts");
+});
+
+test("ticket 106: falls back unscoped for mixed usable and unusable coveredBy ids", async () => {
+  const dir = setupRepo();
+  const primaryTestFiles = {
+    "test/a.test.ts": { tests: [{ id: "t-ok", name: "usable" }] },
+    "test/bad,case.test.ts": { tests: [{ id: "t-bad", name: "unusable" }] },
+  };
+  for (const coveredBy of [
+    ["t-ok", "t-bad"],
+    ["t-bad", "t-ok"],
+  ]) {
+    const host = makeHost(dir, {
+      onRun: (call) => {
+        if (call.args[call.args.indexOf("--concurrency") + 1] === "1") {
+          return {
+            mutantsByFile: {
+              "src/a.ts": [makeMutant(1, { status: "Timeout", statusReason: "Hit limit reached (500/500)" })],
+            },
+          };
+        }
+        return {
+          testFiles: primaryTestFiles,
+          mutantsByFile: {
+            "src/a.ts": [makeMutant(1, { status: "Timeout", statusReason: "Timed out", coveredBy })],
+          },
+        };
+      },
+    });
+    const outcome = await executeStageG6(makeCtx(dir, host.host));
+    expect(outcome.result.status, outcome.result.reason).toBe("pass");
+    const replay = host.calls.find(
+      (call) => call.args.includes("stryker") && call.args[call.args.indexOf("--concurrency") + 1] === "1",
+    );
+    expect(replay?.args).not.toContain("--testFiles");
+  }
+});
+
+test("ticket 106: falls back unscoped when a coveredBy id maps to no test file", async () => {
+  const dir = setupRepo();
+  const reportPath = join(dir, ".superman-ci", "mutation.json");
+  let primaryStarted = false;
+  let primaryTicks = 0;
+  const customReport = JSON.stringify({
+    testFiles: { "test/b.test.ts": { tests: [{ id: "t2", name: "other" }] } },
+  });
+  const host = makeHost(dir, {
+    onRun: (call) => {
+      if (call.args[call.args.indexOf("--concurrency") + 1] === "1") {
+        return {
+          mutantsByFile: {
+            "src/a.ts": [makeMutant(1, { status: "Timeout", statusReason: "Hit limit reached (500/500)" })],
+          },
+        };
+      }
+      primaryStarted = true;
+      return {
+        mutantsByFile: {
+          "src/a.ts": [makeMutant(1, { status: "Timeout", statusReason: "Timed out", coveredBy: ["t1"] })],
+        },
+      };
+    },
+  });
+  const outcome = await executeStageG6(
+    makeCtx(dir, host.host, {
+      now: () => {
+        if (primaryStarted) {
+          primaryTicks += 1;
+          if (primaryTicks === 2) writeFileSync(reportPath, customReport, "utf8");
+        }
+        return new Date(FIXED_TIME);
+      },
+    }),
+  );
+  expect(outcome.result.status, outcome.result.reason).toBe("pass");
+  const replay = host.calls.find(
+    (call) => call.args.includes("stryker") && call.args[call.args.indexOf("--concurrency") + 1] === "1",
+  );
+  expect(replay?.args).not.toContain("--testFiles");
+});
+
 const CHANGED_LINE_POLICY: StageMutationContext["mutationPolicy"] = {
   scope: ["src/**/*.ts", "!**/*.test.ts"],
   pullRequestScope: ["src/**/*.ts", "!**/*.test.ts"],
