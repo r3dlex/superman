@@ -473,8 +473,6 @@ export type StrykerArgOptions = {
   testFiles?: readonly string[];
 };
 
-const UNSAFE_TEST_FILE_CHARS = /[\0\r\n,*?\[\]{}()!]/u;
-
 export function isUsableStrykerTestFile(file: unknown): file is string {
   return (
     typeof file === "string" &&
@@ -483,7 +481,7 @@ export function isUsableStrykerTestFile(file: unknown): file is string {
     !file.startsWith("\\") &&
     !/^[A-Za-z]:/u.test(file) &&
     !file.startsWith("-") &&
-    !UNSAFE_TEST_FILE_CHARS.test(file) &&
+    !/[\0\r\n,*?[\]{}()!]/u.test(file) &&
     !file.split(/[\\/]/u).includes("..")
   );
 }

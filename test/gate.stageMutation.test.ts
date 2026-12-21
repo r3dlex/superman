@@ -4028,6 +4028,211 @@ test("ticket 106: scopes each of two timeout mutants to its own covering test fi
   expect(scoped.sort()).toEqual(["test/a.test.ts", "test/z.test.ts"]);
 });
 
+test("ticket 106: parses primary report entries defensively and keeps the first duplicate test id", async () => {
+  const dir = setupRepo();
+  const reportPath = join(dir, ".superman-ci", "mutation.json");
+  let primaryStarted = false;
+  let primaryTicks = 0;
+  const customReport = JSON.stringify({
+    testFiles: {
+      "test/null-entry.test.ts": null,
+      "test/missing-tests.test.ts": {},
+      "test/a.test.ts": { tests: [{ id: "t1", name: "first" }] },
+      "test/z.test.ts": { tests: [{ id: "t1", name: "duplicate" }] },
+    },
+  });
+  const host = makeHost(dir, {
+    onRun: (call) => {
+      if (call.args[call.args.indexOf("--concurrency") + 1] === "1") {
+        return {
+          mutantsByFile: {
+            "src/a.ts": [makeMutant(1, { status: "Timeout", statusReason: "Hit limit reached (500/500)" })],
+          },
+        };
+      }
+      primaryStarted = true;
+      return {
+        mutantsByFile: {
+          "src/a.ts": [makeMutant(1, { status: "Timeout", statusReason: "Timed out", coveredBy: ["t1"] })],
+        },
+      };
+    },
+  });
+  const outcome = await executeStageG6(
+    makeCtx(dir, host.host, {
+      now: () => {
+        if (primaryStarted) {
+          primaryTicks += 1;
+          if (primaryTicks === 2) writeFileSync(reportPath, customReport, "utf8");
+        }
+        return new Date(FIXED_TIME);
+      },
+    }),
+  );
+  expect(outcome.result.status, outcome.result.reason).toBe("pass");
+  const replays = host.calls.filter(
+    (call) => call.args.includes("stryker") && call.args[call.args.indexOf("--concurrency") + 1] === "1",
+  );
+  expect(replays).toHaveLength(1);
+  const replay = replays[0];
+  expect(replay.args[replay.args.indexOf("--testFiles") + 1]).toBe("test/a.test.ts");
+  expect(readFileSync(reportPath, "utf8")).toBe(customReport);
+});
+
+test("ticket 106: falls back unscoped when the primary report testFiles is not an object", async () => {
+  const dir = setupRepo();
+  const reportPath = join(dir, ".superman-ci", "mutation.json");
+  let primaryStarted = false;
+  let primaryTicks = 0;
+  const customReport = JSON.stringify({ testFiles: [] });
+  const host = makeHost(dir, {
+    onRun: (call) => {
+      if (call.args[call.args.indexOf("--concurrency") + 1] === "1") {
+        return {
+          mutantsByFile: {
+            "src/a.ts": [makeMutant(1, { status: "Timeout", statusReason: "Hit limit reached (500/500)" })],
+          },
+        };
+      }
+      primaryStarted = true;
+      return {
+        mutantsByFile: {
+          "src/a.ts": [makeMutant(1, { status: "Timeout", statusReason: "Timed out", coveredBy: ["t1"] })],
+        },
+      };
+    },
+  });
+  const outcome = await executeStageG6(
+    makeCtx(dir, host.host, {
+      now: () => {
+        if (primaryStarted) {
+          primaryTicks += 1;
+          if (primaryTicks === 2) writeFileSync(reportPath, customReport, "utf8");
+        }
+        return new Date(FIXED_TIME);
+      },
+    }),
+  );
+  expect(outcome.result.status, outcome.result.reason).toBe("pass");
+  const replay = host.calls.find(
+    (call) => call.args.includes("stryker") && call.args[call.args.indexOf("--concurrency") + 1] === "1",
+  );
+  expect(replay?.args).not.toContain("--testFiles");
+  expect(readFileSync(reportPath, "utf8")).toBe(customReport);
+});
+
+test("ticket 106: sorts covering test files regardless of coveredBy order", async () => {
+  const dir = setupRepo();
+  const primaryTestFiles = {
+    "test/z.test.ts": { tests: [{ id: "t-z", name: "last" }] },
+    "test/a.test.ts": { tests: [{ id: "t-a", name: "first" }] },
+  };
+  const host = makeHost(dir, {
+    onRun: (call) => {
+      if (call.args[call.args.indexOf("--concurrency") + 1] === "1") {
+        return {
+          mutantsByFile: {
+            "src/a.ts": [makeMutant(1, { status: "Timeout", statusReason: "Hit limit reached (500/500)" })],
+          },
+        };
+      }
+      return {
+        testFiles: primaryTestFiles,
+        mutantsByFile: {
+          "src/a.ts": [makeMutant(1, { status: "Timeout", statusReason: "Timed out", coveredBy: ["t-z", "t-a"] })],
+        },
+      };
+    },
+  });
+  const outcome = await executeStageG6(makeCtx(dir, host.host));
+  expect(outcome.result.status, outcome.result.reason).toBe("pass");
+  const replays = host.calls.filter(
+    (call) => call.args.includes("stryker") && call.args[call.args.indexOf("--concurrency") + 1] === "1",
+  );
+  expect(replays).toHaveLength(1);
+  const replay = replays[0];
+  expect(replay.args[replay.args.indexOf("--testFiles") + 1]).toBe("test/a.test.ts,test/z.test.ts");
+});
+
+test("ticket 106: falls back unscoped for mixed usable and unusable coveredBy ids", async () => {
+  const dir = setupRepo();
+  const primaryTestFiles = {
+    "test/a.test.ts": { tests: [{ id: "t-ok", name: "usable" }] },
+    "test/bad,case.test.ts": { tests: [{ id: "t-bad", name: "unusable" }] },
+  };
+  for (const coveredBy of [
+    ["t-ok", "t-bad"],
+    ["t-bad", "t-ok"],
+  ]) {
+    const host = makeHost(dir, {
+      onRun: (call) => {
+        if (call.args[call.args.indexOf("--concurrency") + 1] === "1") {
+          return {
+            mutantsByFile: {
+              "src/a.ts": [makeMutant(1, { status: "Timeout", statusReason: "Hit limit reached (500/500)" })],
+            },
+          };
+        }
+        return {
+          testFiles: primaryTestFiles,
+          mutantsByFile: {
+            "src/a.ts": [makeMutant(1, { status: "Timeout", statusReason: "Timed out", coveredBy })],
+          },
+        };
+      },
+    });
+    const outcome = await executeStageG6(makeCtx(dir, host.host));
+    expect(outcome.result.status, outcome.result.reason).toBe("pass");
+    const replay = host.calls.find(
+      (call) => call.args.includes("stryker") && call.args[call.args.indexOf("--concurrency") + 1] === "1",
+    );
+    expect(replay?.args).not.toContain("--testFiles");
+  }
+});
+
+test("ticket 106: falls back unscoped when a coveredBy id maps to no test file", async () => {
+  const dir = setupRepo();
+  const reportPath = join(dir, ".superman-ci", "mutation.json");
+  let primaryStarted = false;
+  let primaryTicks = 0;
+  const customReport = JSON.stringify({
+    testFiles: { "test/b.test.ts": { tests: [{ id: "t2", name: "other" }] } },
+  });
+  const host = makeHost(dir, {
+    onRun: (call) => {
+      if (call.args[call.args.indexOf("--concurrency") + 1] === "1") {
+        return {
+          mutantsByFile: {
+            "src/a.ts": [makeMutant(1, { status: "Timeout", statusReason: "Hit limit reached (500/500)" })],
+          },
+        };
+      }
+      primaryStarted = true;
+      return {
+        mutantsByFile: {
+          "src/a.ts": [makeMutant(1, { status: "Timeout", statusReason: "Timed out", coveredBy: ["t1"] })],
+        },
+      };
+    },
+  });
+  const outcome = await executeStageG6(
+    makeCtx(dir, host.host, {
+      now: () => {
+        if (primaryStarted) {
+          primaryTicks += 1;
+          if (primaryTicks === 2) writeFileSync(reportPath, customReport, "utf8");
+        }
+        return new Date(FIXED_TIME);
+      },
+    }),
+  );
+  expect(outcome.result.status, outcome.result.reason).toBe("pass");
+  const replay = host.calls.find(
+    (call) => call.args.includes("stryker") && call.args[call.args.indexOf("--concurrency") + 1] === "1",
+  );
+  expect(replay?.args).not.toContain("--testFiles");
+});
+
 const CHANGED_LINE_POLICY: StageMutationContext["mutationPolicy"] = {
   scope: ["src/**/*.ts", "!**/*.test.ts"],
   pullRequestScope: ["src/**/*.ts", "!**/*.test.ts"],

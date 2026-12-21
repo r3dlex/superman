@@ -21,5 +21,5 @@
 - [x] Red-first regression tests fail on unmodified `src/**` for scoped timeout replay (`--testFiles` with sorted unique covering test files, `--mutate <range>`, `--concurrency 1`) and `buildStrykerArgs` `testFiles` handling.
 - [x] Timeout replay falls back to no `--testFiles` when the primary report is unparseable, the timeout mutant has no `coveredBy`, or a covering test file path is unusable, while timeout confirmation still passes.
 - [x] Scoped replay preserves the primary `.superman-ci/mutation.json` and retains the 120s `SINGLE_REPLAY_CAP_MS` cap with unchanged replay evidence semantics.
-- [x] `pnpm exec vitest run test/gate.stageMutation.test.ts test/gate.mutationScope.test.ts test/gate.mutation.test.ts` passes (157 tests), `pnpm exec tsrs --noEmit` passes, `biome check` on changed files passes, and `.superman/comment-baselines.json` is unchanged with zero new prose comments.
+- [x] `pnpm exec vitest run test/gate.stageMutation.test.ts test/gate.mutationScope.test.ts test/gate.mutation.test.ts` passes (164 tests), `pnpm exec tsrs --noEmit` passes, `biome check` on changed files passes, and `.superman/comment-baselines.json` is unchanged with zero new prose comments.
 - [x] Zero protected paths changed; pre-commit/pre-pr gate receipts remain for the parent commit flow.

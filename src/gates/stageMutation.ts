@@ -1331,9 +1331,7 @@ function parsePrimaryReportTestFiles(savedReport: Buffer): PrimaryReportTestFile
   let parsed: unknown;
   try {
     parsed = JSON.parse(savedReport.toString("utf8"));
-  } catch {
-    return undefined;
-  }
+  } catch {}
   const report = asObject(parsed);
   const testFiles = report ? asObject(report.testFiles) : undefined;
   if (!testFiles) return undefined;
@@ -1347,7 +1345,7 @@ function parsePrimaryReportTestFiles(savedReport: Buffer): PrimaryReportTestFile
       if (id && !fileById.has(id)) fileById.set(id, file);
     }
   }
-  return fileById.size > 0 ? fileById : undefined;
+  return fileById;
 }
 
 function coveringReplayTestFiles(
@@ -1358,10 +1356,10 @@ function coveringReplayTestFiles(
   const files = new Set<string>();
   for (const id of mutant.coveredBy) {
     const file = fileById.get(id);
-    if (file === undefined || !isUsableStrykerTestFile(file)) return undefined;
+    if (!isUsableStrykerTestFile(file)) return undefined;
     files.add(file);
   }
-  return files.size > 0 ? [...files].sort() : undefined;
+  return [...files];
 }
 
 function restorePrimaryMutationReport(
