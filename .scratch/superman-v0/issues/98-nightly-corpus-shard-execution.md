@@ -27,7 +27,7 @@
 
 **Blocked by:** spec/superman-v0-nightly-corpus-sharding
 
-**Status:** blocked
+**Status:** resolved
 
 **Kind:** behavior
 

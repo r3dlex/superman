@@ -6,6 +6,7 @@ import { runCommentsRecord } from "./comments.ts";
 import { runDoctor } from "./doctor.ts";
 import type { ExecHost } from "./exec.ts";
 import { type GateRunnerOptions, type GateStage, runStageGate } from "./gates/gateRunner.ts";
+import { parseMutationShardSpec } from "./gates/mutationShard.ts";
 import { preCommit } from "./gates/preCommit.ts";
 import { type Harness, parseHarness } from "./harness.ts";
 import { hookPreCommit } from "./hooks/preCommit.ts";
@@ -160,6 +161,7 @@ type StageFlags = Pick<
   | "receipt"
   | "mutationLane"
   | "mutationEngine"
+  | "mutationShard"
   | "incremental"
   | "affected"
   | "broadAudit"
@@ -167,6 +169,20 @@ type StageFlags = Pick<
 > & { error?: string };
 
 const SHA_PATTERN = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u;
+
+function applyNightlyValueFlag(parsed: StageFlags, flag: string, value: string): boolean {
+  if (flag === "--mutation-shard" && parsed.mutationShard === undefined) {
+    const shard = parseMutationShardSpec(value);
+    if (!shard) return false;
+    parsed.mutationShard = shard;
+    return true;
+  }
+  if (flag === "--release-revision" && parsed.releaseRevision === undefined && SHA_PATTERN.test(value)) {
+    parsed.releaseRevision = value;
+    return true;
+  }
+  return false;
+}
 
 function applyValueFlag(stage: GateStage, parsed: StageFlags, flag: string, value: string): boolean {
   if (!value || value.startsWith("-")) return false;
@@ -195,16 +211,7 @@ function applyValueFlag(stage: GateStage, parsed: StageFlags, flag: string, valu
     parsed.mutationEngine = value;
     return true;
   }
-  if (
-    flag === "--release-revision" &&
-    stage === "nightly" &&
-    parsed.releaseRevision === undefined &&
-    SHA_PATTERN.test(value)
-  ) {
-    parsed.releaseRevision = value;
-    return true;
-  }
-  return false;
+  return stage === "nightly" ? applyNightlyValueFlag(parsed, flag, value) : false;
 }
 
 function parseStageFlags(stage: GateStage, rest: readonly string[]): StageFlags | undefined {
@@ -238,6 +245,7 @@ function parseStageFlags(stage: GateStage, rest: readonly string[]): StageFlags 
     pendingFlag = token;
   }
   if (pendingFlag !== undefined) return undefined;
+  if (parsed.mutationShard && (parsed.broadAudit || parsed.releaseRevision !== undefined)) return undefined;
   return parsed;
 }
 
@@ -263,6 +271,7 @@ function dispatchGate(args: readonly string[], options: RunOptions): Promise<Run
         receipt: parsed.receipt,
         mutationLane: parsed.mutationLane,
         mutationEngine: parsed.mutationEngine,
+        mutationShard: parsed.mutationShard,
         incremental: parsed.incremental,
         affected: parsed.affected,
         broadAudit: parsed.broadAudit,
