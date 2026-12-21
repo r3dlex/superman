@@ -107,12 +107,12 @@ A quality baseline that ticket work may only tighten: mutation scores may rise o
 _Avoid_: threshold (a ratchet moves); budget for the ratchet itself (`quality.mutation.budget` is the fast lane's mutant budget, which routes a selection, not a floor)
 
 **Corpus lane**:
-The whole declared product `src/` mutation measurement: the nightly run and a spec-kind baseline refresh. It is not the weekly broad audit.
+The whole declared product `src/` mutation measurement: the nightly run, a spec-kind baseline refresh, and D26 PR `g6-slow` whole-scope refreshes and whole-scope ratchet tightenings. It is not the weekly broad audit.
 _Avoid_: broad audit (that is the whole operational inventory)
 
 **Broad audit**:
-The weekly and release-bound whole approved operational mutation inventory, including product, bootstrap/verifier and governing rule code. It is not the nightly product corpus lane.
-_Avoid_: corpus lane (that is the nightly product scope)
+The weekly and release-bound whole approved operational mutation inventory, including product, bootstrap/verifier and governing rule code. It is not the product corpus lane.
+_Avoid_: corpus lane (that is the nightly/PR whole-scope product mutation scope)
 
 **Mutation engine**:
 The language-specific tool that generates and runs the mutants of one declared language scope for G6.
@@ -131,11 +131,11 @@ The most mutants one mutation engine's pull-request selection may hold in the fa
 _Avoid_: ratchet (a ratchet only tightens), threshold, a mutant's budget (one mutant's time limit is its timeout)
 
 **Corpus shard**:
-One deterministic, disjoint file subset of the declared product `src/` mutation scope assigned to a single nightly corpus job under `lpt-blob-bytes/1`, running Stryker on its owned files and the eight fresh critical cases natively and emitting a partial receipt (`satisfiesFullBar: false`) that is never judged against `superman.ratchet.json` alone; shard index `i` runs on leg `LEG_ORDER[i mod 3]` in wave `floor(i / 3)` with `LEG_ORDER = ["darwin-arm64","linux-x64","linux-arm64"]`, and every shard `0..K-1` must pass fail-closed verification in `superman gate nightly-merge` to form the nightly corpus verdict (decision D25).
+One deterministic, disjoint file subset of the declared product `src/` mutation scope assigned to a single corpus shard job under `lpt-blob-bytes/1` — either a nightly corpus shard (decision D25: shard index `i` runs on leg `LEG_ORDER[i mod 3]` in wave `floor(i / 3)` with `LEG_ORDER = ["darwin-arm64","linux-x64","linux-arm64"]` across 2 waves of 3, emitting a partial receipt with `satisfiesFullBar: false`) or a pull-request `g6-slow` whole-scope refresh or tightening shard (decision D26: configurable shard count `K`, default `K=12` homogeneous `linux-x64` single wave, and optional `--shard-leg <leg|csv>` and `--shard-weights <csv>` configured via `.github/workflows/ci.yml` flags, emitting `feedback: "scoped"`, `satisfiesFullBar: false`, and `verdict: "partial-feedback"` on pass or `verdict: "fail"` on deadline/error) — running Stryker on its owned files and the eight fresh critical cases natively and never judged against `superman.ratchet.json` alone; every shard `0..K-1` must pass fail-closed verification in `superman gate nightly-merge` (D25) or `superman gate slow-merge` (D26) to form the nightly corpus or single required `g6-slow` verdict.
 _Avoid_: sample, partial baseline, split run (implies non-exhaustive coverage)
 
 **Partition digest**:
-The SHA-256 hash of the canonical JSON description of a nightly corpus shard partition (`algorithm: "lpt-blob-bytes/1"`, `evaluatedSha`, `scope` as the sorted path array `S`, and ordered `shards` with ascending `id` `0..K-1`, fixed assigned `leg`, and lexicographically sorted `files`), recomputed independently from `evaluatedSha`'s Git tree during `superman gate nightly-merge` so mismatched or substituted shard assignments fail closed (decision D25).
+The SHA-256 hash of the canonical JSON description of a corpus shard partition (`algorithm: "lpt-blob-bytes/1"`, `evaluatedSha`, `scope` as the sorted path array `S`, and ordered `shards` with ascending `id` `0..K-1`, assigned canonical `leg` from D25's fixed `LEG_ORDER` or D26's configured `.github/workflows/ci.yml` leg assignment, and lexicographically sorted `files`), recomputed independently from `evaluatedSha`'s Git tree during `superman gate nightly-merge` (D25) or `superman gate slow-merge` and `superman merge-ready` (D26, where D26 also binds exact `shardWeights` equality across `quality.shard`, `slow-merge`, and `quality.shardMerge`) so mismatched, reweighted, or substituted shard assignments fail closed.
 _Avoid_: shard hash (ambiguous with one shard's file list), qualityInputsHash (that binds policy inputs, not the per-commit shard partition)
 
 **Receipt**:
