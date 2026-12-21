@@ -68,6 +68,7 @@ import { type CachedPassLookup, type G2Scopes, type GateScopePlan, planGateScope
 import { evaluateFullCorpusDuplication } from "./jscpd.ts";
 import { type CriticalCaseSpec, criticalCaseArgv } from "./mutation.ts";
 import type { MutationEngineAdapter } from "./mutationEngine.ts";
+import type { MutationShardSpec } from "./mutationShard.ts";
 import {
   assertCompleteAccounting,
   evaluateGateStatus,
@@ -128,6 +129,7 @@ export type StageQualityOptions = {
   gate?: string;
   mutationLane?: "fast" | "slow";
   mutationEngine?: string;
+  mutationShard?: MutationShardSpec;
   mutationAdapters?: readonly MutationEngineAdapter[];
   incremental?: boolean;
   broadAudit?: boolean;
@@ -1243,6 +1245,7 @@ async function runStageG6Wrapper(d: GateDispatchContext): Promise<ReceiptResultI
     evaluatedSha: d.options.evaluatedSha,
     mutationLane: d.options.mutationLane,
     mutationEngine: d.options.mutationEngine ?? nonEmptyText(d.env.SUPERMAN_MUTATION_ENGINE),
+    mutationShard: d.options.mutationShard,
     mutationEngines: d.options.config?.gates.mutation?.engines,
     mutationAdapters: d.options.mutationAdapters,
     affectedProviders: d.options.affectedModel?.providers.map((entry) => entry.id),
@@ -1777,6 +1780,7 @@ type StageMeta = {
   stage: QualityStage;
   leg: string;
   scoped: boolean;
+  sharded: boolean;
   executionIdentity: Record<string, unknown>;
   runtimeIdentity: Record<string, unknown>;
   hbmCtx: { baseSha: string; headSha: string; testedMergeSha: string; leg: string };
@@ -1865,7 +1869,7 @@ function finalizeStageOutcome(
     quality: d.quality,
     broadAudit: d.broadAudit,
     annotations: formatCiAnnotations(toReceiptResults(results), meta.hbmCtx),
-    satisfiesFullBar: !meta.scoped && verdict === "pass",
+    satisfiesFullBar: !meta.scoped && !meta.sharded && verdict === "pass",
     verdict,
     code,
     stdout: stdoutLines.length ? `${stdoutLines.join("\n")}\n` : "",
@@ -1956,6 +1960,7 @@ function buildStageMeta(options: StageQualityOptions, env: Record<string, string
     stage: options.stage,
     leg,
     scoped: Boolean(options.gate),
+    sharded: Boolean(options.mutationShard),
     executionIdentity: applyExecutionProfileIdentity(
       options.stage,
       options.evaluatedSha,

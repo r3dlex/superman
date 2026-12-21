@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, test } from "vitest";
@@ -604,5 +604,203 @@ describe("gate --mutation-engine CLI flag", () => {
     directories.push(cwd);
     const res = await run(["gate", "pre-pr", "--gate", "G4", "--base", "HEAD", "--mutation-engine", "muex"], { cwd });
     expect(res.stderr).not.toContain("usage:");
+  });
+});
+
+describe("gate --mutation-shard CLI flag", () => {
+  test("accepts valid --mutation-shard i/K only on gate nightly and refuses pre-commit, pre-pr, ci, and invalid specs", async () => {
+    for (const valid of [
+      ["gate", "nightly", "--mutation-shard", "0/1"],
+      ["gate", "nightly", "--mutation-shard", "0/6"],
+      ["gate", "nightly", "--mutation-shard", "5/6"],
+      ["gate", "nightly", "--gate", "G6", "--mutation-shard", "2/6"],
+    ]) {
+      const res = await run(valid, { cwd: "/nonexistent", host: notARepoHost });
+      expect(res.code, valid.join(" ")).toBe(2);
+      expect(res.stderr, valid.join(" ")).toBe("gate nightly: not a Git repository\n");
+    }
+
+    const sha40 = "a".repeat(40);
+    for (const bad of [
+      ["gate", "pre-commit", "--mutation-shard", "0/6"],
+      ["gate", "pre-pr", "--mutation-shard", "0/6"],
+      ["gate", "ci", "--mutation-shard", "0/6"],
+      ["gate", "nightly", "--mutation-shard"],
+      ["gate", "nightly", "--mutation-shard", ""],
+      ["gate", "nightly", "--mutation-shard", "0/0"],
+      ["gate", "nightly", "--mutation-shard", "-1/6"],
+      ["gate", "nightly", "--mutation-shard", "0/-6"],
+      ["gate", "nightly", "--mutation-shard", "6/6"],
+      ["gate", "nightly", "--mutation-shard", "7/6"],
+      ["gate", "nightly", "--mutation-shard", "01/6"],
+      ["gate", "nightly", "--mutation-shard", "0/06"],
+      ["gate", "nightly", "--mutation-shard", "0/6a"],
+      ["gate", "nightly", "--mutation-shard", "a/6"],
+      ["gate", "nightly", "--mutation-shard", "0/b"],
+      ["gate", "nightly", "--mutation-shard", "0/"],
+      ["gate", "nightly", "--mutation-shard", "/6"],
+      ["gate", "nightly", "--mutation-shard", "0/6/1"],
+      ["gate", "nightly", "--mutation-shard", "1.5/6"],
+      ["gate", "nightly", "--mutation-shard", "0/6", "--mutation-shard", "1/6"],
+      ["gate", "nightly", "--mutation-shard", "0/6", "--broad-audit"],
+      ["gate", "nightly", "--broad-audit", "--mutation-shard", "0/6"],
+      ["gate", "nightly", "--mutation-shard", "0/6", "--release-revision", sha40],
+      ["gate", "nightly", "--release-revision", sha40, "--mutation-shard", "0/6"],
+    ]) {
+      expect(await run(bad, { cwd: "/nonexistent", host: notARepoHost }), bad.join(" ")).toEqual({
+        code: 2,
+        stdout: "",
+        stderr: USAGE,
+      });
+    }
+  });
+
+  test("forwards --mutation-shard 0/2 through runStageGate and emits a partial nightly shard receipt", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "superman-cli-shard-"));
+    directories.push(cwd);
+    mkdirSync(join(cwd, ".git"), { recursive: true });
+    mkdirSync(join(cwd, ".superman", "ci"), { recursive: true });
+    mkdirSync(join(cwd, "src"), { recursive: true });
+    const srcA = "export function add(a: number, b: number): number {\n  return a + b;\n}\n";
+    const srcB = "export function mul(a: number, b: number): number {\n  return a * b + a * b;\n}\n";
+    writeFileSync(join(cwd, "src", "a.ts"), srcA);
+    writeFileSync(join(cwd, "src", "b.ts"), srcB);
+    writeFileSync(
+      join(cwd, "stryker.config.json"),
+      JSON.stringify({ testRunner: "vitest", incremental: false, mutator: { excludedMutations: ["StringLiteral"] } }),
+    );
+    writeFileSync(
+      join(cwd, ".superman", "ci", "tool-assets.json"),
+      JSON.stringify({
+        deno: {
+          version: "2.9.9",
+          status: "accepted",
+          approval: "gate1#1",
+          "linux-x64": {
+            url: "https://github.com/denoland/deno/releases/download/v2.9.9/deno.zip",
+            sha256: "a".repeat(64),
+          },
+        },
+      }),
+    );
+    writeFileSync(
+      join(cwd, ".superman", "ci", "bootstrap.json"),
+      JSON.stringify({
+        version: 1,
+        tools: { stryker: "10.1.1", typescript: "5.9.3" },
+        policyInputs: ["stryker.config.json"],
+        quality: { mutation: { scope: ["src/**/*.ts", "!**/*.test.ts"], critical: [] } },
+      }),
+    );
+    writeFileSync(
+      join(cwd, "superman.config.json"),
+      configTemplate({
+        appId: 42,
+        appSlug: "acme-agent",
+        approver: "octo",
+        repo: "acme/widgets",
+        requiredChecks: [{ workflow: ".github/workflows/superman.yml", job: "gates", app: "github-actions" }],
+      }),
+    );
+    const sha = "a".repeat(40);
+    const fixedMs = Date.parse("2026-12-20T12:00:00.000Z");
+    const lsTreeLong = [
+      `100644 blob ${sha} ${String(Buffer.byteLength(srcA)).padStart(7, " ")}\tsrc/a.ts`,
+      `100644 blob ${sha} ${String(Buffer.byteLength(srcB)).padStart(7, " ")}\tsrc/b.ts`,
+      "",
+    ].join("\0");
+    const { host } = responderHost(
+      [
+        [({ program, args }) => program === "git" && args[1] === "--show-toplevel", { stdout: `${cwd}\n` }],
+        [
+          ({ program, args }) => program === "git" && args.includes("--absolute-git-dir"),
+          { stdout: `${join(cwd, ".git")}\n.git\n${cwd}\n` },
+        ],
+        [({ program, args }) => program === "git" && args.includes("HEAD^1^{commit}"), { stdout: `${sha}\n` }],
+        [({ program, args }) => program === "git" && args.includes("HEAD^{commit}"), { stdout: `${sha}\n` }],
+        [({ program, args }) => program === "git" && args[0] === "symbolic-ref", { stdout: "main\n" }],
+        [({ program, args }) => program === "git" && args.includes("ls-files"), { stdout: "" }],
+        [
+          ({ program, args }) => program === "git" && args[0] === "ls-tree" && args.includes("-l"),
+          { stdout: lsTreeLong },
+        ],
+        [
+          ({ program, args }) => program === "git" && args[0] === "ls-tree" && args.includes("--name-only"),
+          { stdout: "src/a.ts\0src/b.ts\0stryker.config.json\0" },
+        ],
+        [({ program, args }) => program === "git" && args[0] === "diff", { stdout: "" }],
+        [({ program, args }) => program === "git" && args[0] === "show", { status: 128, stderr: "not found" }],
+        [({ program, args }) => program === "git" && args[0] === "status", { stdout: "" }],
+        [
+          ({ args }) => args.includes("stryker") && !args.includes("--dryRunOnly"),
+          (call) => {
+            const mutateIdx = call.args.indexOf("--mutate");
+            const selectors = mutateIdx >= 0 ? call.args[mutateIdx + 1].split(",") : [];
+            const filesMap: Record<string, unknown> = {};
+            for (const file of selectors) {
+              filesMap[file] = {
+                language: "typescript",
+                source: readFileSync(join(cwd, file), "utf8"),
+                mutants: [
+                  {
+                    id: `m-${file}`,
+                    mutatorName: "ArithmeticOperator",
+                    replacement: "a - b",
+                    location: { start: { line: 2, column: 10 }, end: { line: 2, column: 15 } },
+                    status: "Killed",
+                    killedBy: ["t1"],
+                    testsCompleted: 1,
+                  },
+                ],
+              };
+            }
+            mkdirSync(join(cwd, ".superman-ci"), { recursive: true });
+            writeFileSync(
+              join(cwd, ".superman-ci", "mutation.json"),
+              JSON.stringify({
+                schemaVersion: "1.0",
+                framework: { name: "StrykerJS", version: "10.1.1", dependencies: { typescript: "5.9.3" } },
+                projectRoot: realpathSync(cwd),
+                thresholds: { high: 80, low: 60, break: null },
+                config: {
+                  inPlace: true,
+                  force: true,
+                  incremental: false,
+                  dryRunOnly: false,
+                  testRunner: "vitest",
+                  mutate: selectors,
+                  mutator: { excludedMutations: ["StringLiteral"] },
+                },
+                testFiles: { "test/a.test.ts": { tests: [{ id: "t1", name: "works" }] } },
+                files: filesMap,
+              }),
+            );
+            return { status: 0, stdout: "", stderr: "" };
+          },
+        ],
+      ],
+      cwd,
+    );
+
+    const res = await run(
+      ["gate", "nightly", "--gate", "G6", "--mutation-shard", "0/2", "--receipt", ".superman-ci/shard-0.json"],
+      { cwd, host, env: { SUPERMAN_LEG: "linux-x64" }, now: () => fixedMs },
+    );
+    expect(res.code, res.stderr).toBe(0);
+    const receipt = JSON.parse(readFileSync(join(cwd, ".superman-ci", "shard-0.json"), "utf8")) as {
+      kind: string;
+      satisfiesFullBar?: boolean;
+      quality?: { shard?: { shardIndex?: number; shardCount?: number; ownedFiles?: string[]; notMeasured?: string[] } };
+      results: Array<{ gate: string; status: string; notMeasured?: string[] }>;
+    };
+    expect(receipt.kind).toBe("gate.nightly");
+    expect(receipt.satisfiesFullBar).toBe(false);
+    expect(receipt.quality?.shard).toMatchObject({
+      shardIndex: 0,
+      shardCount: 2,
+      ownedFiles: ["src/b.ts"],
+      notMeasured: ["src/a.ts"],
+    });
+    expect(receipt.results[0]).toMatchObject({ gate: "G6", status: "pass", notMeasured: ["src/a.ts"] });
   });
 });

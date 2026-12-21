@@ -6,6 +6,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -3141,5 +3142,223 @@ describe("runStageGate — fast unit branch & mutant coverage via responderHost"
     expect(badSlowMr.code).toBe(1);
     expect(badSlowMr.stderr).toContain("reports failed quality ratchet");
     expect(badSlowMr.stderr).toContain("reports 3 critical survivors");
+  });
+});
+
+describe("runStageGate — nightly --mutation-shard validation and partial receipt forwarding", () => {
+  test("refuses mutationShard on pre-pr and ci, invalid i/K bounds, and combinations with broadAudit or releaseRevision", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "superman-runner-shard-"));
+    directories.push(cwd);
+    const validShard = { shardIndex: 0, shardCount: 6 };
+    const { host } = responderHost([[() => true, { status: 128, stderr: "should not invoke git" }]], cwd);
+
+    const onPrePr = await runStageGate({
+      cwd,
+      stage: "pre-pr",
+      gate: "G4",
+      mutationShard: validShard,
+      host,
+      now: FIXED_NOW,
+    });
+    expect(onPrePr.code).toBe(2);
+    expect(onPrePr.stderr).toContain("--mutation-shard");
+
+    const onCi = await runStageGate({
+      cwd,
+      stage: "ci",
+      gate: "G4",
+      mutationShard: validShard,
+      host,
+      now: FIXED_NOW,
+    });
+    expect(onCi.code).toBe(2);
+    expect(onCi.stderr).toContain("--mutation-shard");
+
+    for (const badShard of [
+      { shardIndex: 6, shardCount: 6 },
+      { shardIndex: -1, shardCount: 6 },
+      { shardIndex: 0, shardCount: 0 },
+      { shardIndex: 0.5, shardCount: 6 },
+    ]) {
+      const invalid = await runStageGate({
+        cwd,
+        stage: NIGHTLY_STAGE,
+        gate: "G6",
+        mutationShard: badShard,
+        host,
+        now: FIXED_NOW,
+      });
+      expect(invalid.code, JSON.stringify(badShard)).toBe(2);
+      expect(invalid.stderr, JSON.stringify(badShard)).toContain("--mutation-shard");
+    }
+
+    const withBroad = await runStageGate({
+      cwd,
+      stage: NIGHTLY_STAGE,
+      gate: "G6",
+      mutationShard: validShard,
+      broadAudit: true,
+      host,
+      now: FIXED_NOW,
+    });
+    expect(withBroad.code).toBe(2);
+    expect(withBroad.stderr).toContain("--mutation-shard");
+
+    const withRelease = await runStageGate({
+      cwd,
+      stage: NIGHTLY_STAGE,
+      gate: "G6",
+      mutationShard: validShard,
+      releaseRevision: HEAD_SHA,
+      host,
+      now: FIXED_NOW,
+    });
+    expect(withRelease.code).toBe(2);
+    expect(withRelease.stderr).toContain("--mutation-shard");
+  });
+
+  test("forwards valid mutationShard on nightly and writes partial gate.nightly receipt with satisfiesFullBar=false and feedback=partial", async () => {
+    const srcA = "export function alpha(x: number): number {\n  return x + 1;\n}\n";
+    const srcB = "export function beta(x: number): number {\n  return x + 2 + x + 3;\n}\n";
+    const validToolAssets = JSON.stringify({
+      deno: {
+        version: "2.9.9",
+        status: "accepted",
+        approval: "gate1#1",
+        "linux-x64": {
+          url: "https://github.com/denoland/deno/releases/download/v2.9.9/deno.zip",
+          sha256: "a".repeat(64),
+        },
+      },
+    });
+    const bootstrap = JSON.stringify({
+      version: 1,
+      tools: { stryker: "10.1.1", typescript: "5.9.3" },
+      policyInputs: ["stryker.config.json"],
+      stages: {
+        "pre-commit": { feedback: "partial", scope: "staged", gates: ["G6"] },
+        "pre-pr": { feedback: "partial", scope: "staged", gates: ["G6"] },
+        ci: { feedback: "partial", scope: "staged", gates: ["G6"] },
+        nightly: { feedback: "partial", scope: "staged", gates: ["G6"] },
+      },
+      quality: { mutation: { scope: ["src/**/*.ts", "!**/*.test.ts"], critical: [] } },
+    });
+    const strykerCfg = JSON.stringify({
+      testRunner: "vitest",
+      incremental: false,
+      mutator: { excludedMutations: ["StringLiteral"] },
+    });
+    const lsTreeLong = [
+      `100644 blob ${HEAD_SHA} ${String(Buffer.byteLength(srcA)).padStart(7, " ")}\tsrc/a.ts`,
+      `100644 blob ${HEAD_SHA} ${String(Buffer.byteLength(srcB)).padStart(7, " ")}\tsrc/b.ts`,
+      "",
+    ].join("\0");
+
+    let repoCwd = "";
+    const runner = setupVirtualRunner({
+      branch: "main",
+      baseSha: BASE_SHA,
+      headSha: HEAD_SHA,
+      nightlyPrevReply: { stdout: `${BASE_SHA}\n` },
+      candidateEntries: [
+        { path: "src/a.ts", content: srcA },
+        { path: "src/b.ts", content: srcB },
+        { path: "stryker.config.json", content: strykerCfg },
+      ],
+      diskFiles: {
+        ".superman/ci/tool-assets.json": validToolAssets,
+        ".superman/ci/bootstrap.json": bootstrap,
+        "stryker.config.json": strykerCfg,
+        "src/a.ts": srcA,
+        "src/b.ts": srcB,
+      },
+      extraRows: [
+        [
+          ({ program, args }) => program === "git" && args[0] === "ls-tree" && args.includes("-l"),
+          { stdout: lsTreeLong },
+        ],
+        [
+          ({ args }) => args.includes("stryker") && !args.includes("--dryRunOnly"),
+          (call) => {
+            const idx = call.args.indexOf("--mutate");
+            const selectors = idx >= 0 ? call.args[idx + 1].split(",") : [];
+            const filesMap: Record<string, unknown> = {};
+            for (const file of selectors) {
+              filesMap[file] = {
+                language: "typescript",
+                source: readFileSync(join(repoCwd, file), "utf8"),
+                mutants: [
+                  {
+                    id: `m-${file}`,
+                    mutatorName: "ArithmeticOperator",
+                    replacement: "x - 1",
+                    location: { start: { line: 2, column: 10 }, end: { line: 2, column: 15 } },
+                    status: "Killed",
+                    killedBy: ["t1"],
+                    testsCompleted: 1,
+                  },
+                ],
+              };
+            }
+            writeFile(
+              repoCwd,
+              ".superman-ci/mutation.json",
+              JSON.stringify({
+                schemaVersion: "1.0",
+                framework: { name: "StrykerJS", version: "10.1.1", dependencies: { typescript: "5.9.3" } },
+                projectRoot: realpathSync(repoCwd),
+                thresholds: { high: 80, low: 60, break: null },
+                config: {
+                  inPlace: true,
+                  force: true,
+                  incremental: false,
+                  dryRunOnly: false,
+                  testRunner: "vitest",
+                  mutate: selectors,
+                  mutator: { excludedMutations: ["StringLiteral"] },
+                },
+                testFiles: { "test/a.test.ts": { tests: [{ id: "t1", name: "kills" }] } },
+                files: filesMap,
+              }),
+            );
+            return { status: 0, stdout: "", stderr: "" };
+          },
+        ],
+      ],
+    });
+    repoCwd = runner.cwd;
+
+    const unscopedNightlyShard = await runStageGate({
+      cwd: runner.cwd,
+      stage: NIGHTLY_STAGE,
+      mutationShard: { shardIndex: 1, shardCount: 2 },
+      host: runner.host,
+      env: { SUPERMAN_LEG: "linux-x64" },
+      now: FIXED_NOW,
+    });
+    expect(unscopedNightlyShard.code, unscopedNightlyShard.stderr).toBe(0);
+    const receipt = JSON.parse(readFileSync(unscopedNightlyShard.receipt as string, "utf8")) as {
+      kind: string;
+      feedback: string;
+      satisfiesFullBar: boolean;
+      verdict: string;
+      quality?: { shard?: Record<string, unknown> };
+      results: Array<{ gate: string; status: string; notMeasured?: string[] }>;
+    };
+    expect(receipt.kind).toBe("gate.nightly");
+    expect(receipt.verdict).toBe("pass");
+    expect(receipt.feedback).toBe("partial");
+    expect(receipt.satisfiesFullBar).toBe(false);
+    expect(receipt.quality?.shard).toMatchObject({
+      algorithm: "lpt-blob-bytes/1",
+      shardIndex: 1,
+      shardCount: 2,
+      leg: "linux-x64",
+      wave: 0,
+      ownedFiles: ["src/a.ts"],
+      notMeasured: ["src/b.ts"],
+      dryRunSkipped: true,
+    });
+    expect(receipt.results[0]).toMatchObject({ gate: "G6", status: "pass", notMeasured: ["src/b.ts"] });
   });
 });

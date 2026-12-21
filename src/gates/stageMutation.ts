@@ -76,6 +76,15 @@ import {
   type MutationFileSelection,
   type MutationSelection,
 } from "./mutationSelection.ts";
+import {
+  isValidMutationShardSpec,
+  loadTreeBlobSizes,
+  type MutationShardAssignment,
+  type MutationShardPartition,
+  type MutationShardSpec,
+  NIGHTLY_SHARD_STRYKER_MS,
+  partitionMutationCorpus,
+} from "./mutationShard.ts";
 import { evaluateGateStatus, type GateStatusDeclaration } from "./qualityPolicy.ts";
 import {
   computeSourceDigest,
@@ -107,6 +116,7 @@ export type StageMutationContext = {
   testedMergeSha: string;
   evaluatedSha: string;
   mutationLane?: "fast" | "slow";
+  mutationShard?: MutationShardSpec;
   incremental?: boolean;
   broadAudit?: boolean;
   releaseRevision?: string;
@@ -137,6 +147,9 @@ export type StageMutationContext = {
   timeoutMs?: number;
   readGitBlob: (sha: string, path: string) => Promise<string | undefined>;
   readUnifiedDiff: (file: string) => Promise<string | undefined>;
+  readTreeBlobSizes?: (
+    sha: string,
+  ) => Promise<{ ok: true; sizes: ReadonlyMap<string, number> } | { ok: false; reason: string }>;
   materializeBaseSnapshot?: (files: readonly string[], baseShaOverride: string) => Promise<string | undefined>;
   affectedForceFull?: AffectedReceiptBlock["forceFull"];
   mutationEngines?: readonly MutationEngineConfigEntry[];
@@ -2010,6 +2023,26 @@ function buildG6SuccessOutcome(
   };
 }
 
+type CriticalCaseOutcome = { id: string; case: string; runner: string; status: "pass" };
+
+type ShardCounts = MutationMeasurement["counts"] & { excluded: number; totalMutants: number };
+
+type ShardBaseInfo = {
+  algorithm: MutationShardPartition["algorithm"];
+  shardIndex: number;
+  shardCount: number;
+  leg: MutationShardAssignment["leg"];
+  wave: number;
+  partitionDigest: string;
+  ownedFiles: string[];
+  notMeasured: string[];
+  ownedBytes: number;
+  criticalCases: CriticalCaseOutcome[];
+  deadlineMs: number;
+  jobCapMs: number;
+  dryRunSkipped: true;
+};
+
 type MeasuredLanePrep = {
   lane: MutationLaneKind;
   budget?: MutationBudgetTracker;
@@ -2020,6 +2053,7 @@ type MeasuredLanePrep = {
   excludedMutations: string[];
   campaign: CampaignSpan[];
   dispositions: ReviewedDisposition[];
+  criticalOutcomes: CriticalCaseOutcome[];
   faultControlsTriggered: boolean;
   compareBaseSha: string;
   nightlySingleCorpus: boolean;
@@ -2038,6 +2072,10 @@ const BASELINE_REFRESH: LaneScope = {
 const NIGHTLY_CORPUS: LaneScope = {
   mode: "full",
   reason: "the corpus lane: the nightly run measures the whole declared mutation scope",
+};
+const NIGHTLY_CORPUS_SHARD: LaneScope = {
+  mode: "full",
+  reason: "the corpus lane: deterministic nightly corpus shard (lpt-blob-bytes/1)",
 };
 const RATCHET_TIGHTENING: LaneScope = {
   mode: "full",
@@ -2746,7 +2784,330 @@ async function runChangedLineLane(ctx: StageMutationContext, prep: MeasuredLaneP
   });
 }
 
+function emptyShardCounts(): ShardCounts {
+  return {
+    Killed: 0,
+    Survived: 0,
+    NoCoverage: 0,
+    Timeout: 0,
+    CompileError: 0,
+    RuntimeError: 0,
+    Ignored: 0,
+    Pending: 0,
+    excluded: 0,
+    totalMutants: 0,
+  };
+}
+
+function shardCountsFromMeasurement(measurement: MutationMeasurement): ShardCounts {
+  return {
+    ...measurement.counts,
+    excluded: measurement.excluded,
+    totalMutants: measurement.totalMutants,
+  };
+}
+
+function buildShardBaseInfo(
+  partition: MutationShardPartition,
+  selected: { shard: MutationShardAssignment; ownedFiles: string[]; notMeasured: string[] },
+  criticalOutcomes: CriticalCaseOutcome[],
+): ShardBaseInfo {
+  return {
+    algorithm: partition.algorithm,
+    shardIndex: selected.shard.id,
+    shardCount: partition.shards.length,
+    leg: selected.shard.leg,
+    wave: selected.shard.wave,
+    partitionDigest: partition.partitionDigest,
+    ownedFiles: selected.ownedFiles,
+    notMeasured: selected.notMeasured,
+    ownedBytes: selected.shard.totalBytes,
+    criticalCases: criticalOutcomes,
+    deadlineMs: NIGHTLY_SHARD_STRYKER_MS,
+    jobCapMs: WHOLE_SCOPE_MS,
+    dryRunSkipped: true,
+  };
+}
+
+function failShardOutcome(
+  prep: MeasuredLanePrep,
+  shardInfo: ShardBaseInfo,
+  result: ReceiptResultInput,
+  measured?: { counts: ShardCounts; mutationScore: number },
+): StageMutationOutcome {
+  const shardPayload = measured ? { ...shardInfo, ...measured } : shardInfo;
+  return buildFailureOutcome(
+    prep,
+    { ...result, notMeasured: shardInfo.notMeasured },
+    { extraQuality: { shard: shardPayload } },
+  );
+}
+
+function finalizeShardOutcome(
+  ctx: StageMutationContext,
+  prep: MeasuredLanePrep,
+  budget: MutationBudgetTracker,
+  data: {
+    scope: SelectedScopeInfo;
+    shardInfo: ShardBaseInfo;
+    counts: ShardCounts;
+    score: number;
+    controls: MutationControls;
+  },
+): StageMutationOutcome {
+  const shardPayload = { ...data.shardInfo, counts: data.counts, mutationScore: data.score };
+  const budgetStatus = budget.checkStatus();
+  if (!budgetStatus.ok) {
+    return buildFailureOutcome(
+      prep,
+      {
+        gate: "G6",
+        status: "fail",
+        kind: budgetStatus.kind,
+        reason: budgetStatus.reason,
+        toolVersion: ctx.tools.stryker,
+        notMeasured: data.shardInfo.notMeasured,
+      },
+      { budgetStatus, extraQuality: { shard: shardPayload } },
+    );
+  }
+  const outcome = finalizeBudgetOutcome(ctx, prep, budget, {
+    scope: data.scope,
+    score: data.score,
+    totalMutants: data.counts.totalMutants,
+    dryRunMutants: 0,
+    controls: data.controls,
+    extraQuality: { shard: shardPayload },
+  });
+  return {
+    ...outcome,
+    result: {
+      ...outcome.result,
+      notMeasured: data.shardInfo.notMeasured,
+      rawCounts: data.counts,
+    },
+  };
+}
+
+function checkShardActivation(
+  ctx: StageMutationContext,
+  prep: MeasuredLanePrep,
+  budget: MutationBudgetTracker,
+  shardInfo: ShardBaseInfo,
+): { ok: true; activationPassed: boolean } | { ok: false; outcome: StageMutationOutcome } {
+  const began = ctx.now().getTime();
+  const candidateSet = new Set(ctx.candidateFiles);
+  const missingCampaign = prep.campaign
+    .map((span) => span.file)
+    .filter((file) => !candidateSet.has(file) || !existsSync(join(ctx.scanRoot, file)));
+  const activationPassed = missingCampaign.length === 0;
+  budget.recordPhase("controls", ctx.now().getTime() - began);
+  if (prep.faultControlsTriggered && prep.campaign.length > 0 && !activationPassed) {
+    const missing = [...new Set(missingCampaign)].sort().join(", ");
+    return {
+      ok: false,
+      outcome: failShardOutcome(prep, shardInfo, {
+        gate: "G6",
+        status: "fail",
+        kind: "incomplete-report",
+        reason: `G6: bounded fault controls failed: missing campaign file(s): ${missing}`,
+        toolVersion: ctx.tools.stryker,
+      }),
+    };
+  }
+  return { ok: true, activationPassed };
+}
+
+async function resolveNightlyShardPlan(
+  ctx: StageMutationContext,
+  prep: MeasuredLanePrep,
+  shardSpec: MutationShardSpec,
+): Promise<
+  { ok: true; shardInfo: ShardBaseInfo; scope: SelectedScopeInfo } | { ok: false; outcome: StageMutationOutcome }
+> {
+  const declaredScope = wholeScopeSelection(ctx).allSelectors;
+  if (declaredScope.length === 0) return { ok: false, outcome: emptyWholeScopeOutcome(ctx, prep) };
+  const sizeRes = ctx.readTreeBlobSizes
+    ? await ctx.readTreeBlobSizes(ctx.evaluatedSha)
+    : await loadTreeBlobSizes(ctx.root, ctx.evaluatedSha, { host: ctx.host, env: ctx.env });
+  if (!sizeRes.ok) {
+    return {
+      ok: false,
+      outcome: buildFailureOutcome(prep, {
+        gate: "G6",
+        status: "fail",
+        kind: "incomplete-report",
+        reason: sizeRes.reason,
+        toolVersion: ctx.tools.stryker,
+      }),
+    };
+  }
+  const temporalFiles = prep.dispositions.filter((d) => d.kind === "temporal").map((d) => d.file);
+  const partRes = partitionMutationCorpus({
+    evaluatedSha: ctx.evaluatedSha,
+    scope: declaredScope,
+    blobSizes: sizeRes.sizes,
+    shardCount: shardSpec.shardCount,
+    temporalFiles,
+  });
+  if (!partRes.ok) {
+    return {
+      ok: false,
+      outcome: buildFailureOutcome(prep, {
+        gate: "G6",
+        status: "fail",
+        kind: "policy-refusal",
+        reason: partRes.reason,
+        toolVersion: ctx.tools.stryker,
+      }),
+    };
+  }
+  const shard = partRes.partition.shards[shardSpec.shardIndex];
+  const ownedFiles = [...shard.files];
+  const ownedSet = new Set(ownedFiles);
+  const notMeasured = partRes.partition.scope.filter((file) => !ownedSet.has(file));
+  const scope: SelectedScopeInfo = {
+    existingFiles: ownedFiles,
+    existingSelectors: ownedFiles,
+    newFiles: [],
+    allSelectors: ownedFiles,
+    broadened: false,
+    broadenedReasons: [],
+  };
+  recordSelection(ctx, prep, scope, NIGHTLY_CORPUS_SHARD);
+  return {
+    ok: true,
+    shardInfo: buildShardBaseInfo(partRes.partition, { shard, ownedFiles, notMeasured }, prep.criticalOutcomes),
+    scope,
+  };
+}
+
+async function evaluateMeasuredShard(
+  ctx: StageMutationContext,
+  prep: MeasuredLanePrep,
+  state: {
+    scope: SelectedScopeInfo;
+    shardInfo: ShardBaseInfo;
+    budget: MutationBudgetTracker;
+    activationPassed: boolean;
+    measurement: MutationMeasurement;
+  },
+): Promise<StageMutationOutcome> {
+  const { scope, shardInfo, budget, activationPassed, measurement } = state;
+  if (measurement.totalMutants + measurement.excluded === 0) {
+    return failShardOutcome(
+      prep,
+      shardInfo,
+      {
+        gate: "G6",
+        status: "fail",
+        kind: "incomplete-report",
+        reason: "G6: nightly shard measured report discovered 0 mutants for owned files",
+        toolVersion: ctx.tools.stryker,
+      },
+      { counts: shardCountsFromMeasurement(measurement), mutationScore: measurement.mutationScore },
+    );
+  }
+  const counts = shardCountsFromMeasurement(measurement);
+  const controls: MutationControls = {
+    discoveryPassed: true,
+    activationPassed,
+    attributionPassed: activationPassed,
+  };
+  const timeoutErr = await confirmMeasurementTimeouts(ctx, measurement, {
+    snapshotDir: ctx.scanRoot,
+    excludedMutations: prep.excludedMutations,
+    campaign: prep.campaign,
+    dispositions: prep.dispositions,
+    controls,
+    healthyControls: activationPassed,
+    budget,
+    strykerEnv: prep.strykerEnv,
+  });
+  if (timeoutErr) {
+    return failShardOutcome(prep, shardInfo, timeoutErr, { counts, mutationScore: measurement.mutationScore });
+  }
+  const criticalFailures = findWholeScopeCriticalFailures(measurement);
+  if (criticalFailures.length > 0) {
+    return failShardOutcome(
+      prep,
+      shardInfo,
+      {
+        gate: "G6",
+        status: "fail",
+        kind: "critical-survivor",
+        reason: `G6: ${criticalFailures.length} unresolved critical or named-fault mutant(s) during nightly shard verification`,
+        toolVersion: ctx.tools.stryker,
+        survivors: criticalFailures.slice(0, 20).map(summarizeMutant),
+      },
+      { counts, mutationScore: measurement.mutationScore },
+    );
+  }
+  return finalizeShardOutcome(ctx, prep, budget, {
+    scope,
+    shardInfo,
+    counts,
+    score: measurement.mutationScore,
+    controls,
+  });
+}
+
+async function runNightlyCorpusShardLane(
+  ctx: StageMutationContext,
+  prep: MeasuredLanePrep,
+  shardSpec: MutationShardSpec,
+): Promise<StageMutationOutcome> {
+  const plan = await resolveNightlyShardPlan(ctx, prep, shardSpec);
+  if (!plan.ok) return plan.outcome;
+  const { shardInfo, scope } = plan;
+  const budget = ensureBudget(ctx, prep);
+  const activation = checkShardActivation(ctx, prep, budget, shardInfo);
+  if (!activation.ok) return activation.outcome;
+  const { activationPassed } = activation;
+  if (shardInfo.ownedFiles.length === 0) {
+    const controls: MutationControls = {
+      discoveryPassed: true,
+      activationPassed,
+      attributionPassed: activationPassed,
+    };
+    return finalizeShardOutcome(ctx, prep, budget, {
+      scope,
+      shardInfo,
+      counts: emptyShardCounts(),
+      score: 100,
+      controls,
+    });
+  }
+  const provisionalControls: MutationControls = {
+    discoveryPassed: activationPassed,
+    activationPassed,
+    attributionPassed: activationPassed,
+  };
+  const measured = await runSingleStrykerMeasurement(ctx, {
+    snapshotDir: ctx.scanRoot,
+    files: shardInfo.ownedFiles,
+    selectors: shardInfo.ownedFiles,
+    excludedMutations: prep.excludedMutations,
+    campaign: prep.campaign,
+    dispositions: prep.dispositions,
+    controls: provisionalControls,
+    budget,
+    phase: "candidateRun",
+    allowOmittedZeroMutantFiles: true,
+    strykerEnv: prep.strykerEnv,
+  });
+  if (!measured.ok) return failShardOutcome(prep, shardInfo, measured.result);
+  return evaluateMeasuredShard(ctx, prep, {
+    scope,
+    shardInfo,
+    budget,
+    activationPassed,
+    measurement: measured.measurement,
+  });
+}
+
 async function runMeasuredLane(ctx: StageMutationContext, prep: MeasuredLanePrep): Promise<StageMutationOutcome> {
+  if (ctx.mutationShard) return runNightlyCorpusShardLane(ctx, prep, ctx.mutationShard);
   if (prep.ratchet.proposed) {
     return runWholeScopeRatchetVerification(ctx, prep, {
       kind: "proposed",
@@ -2873,6 +3234,13 @@ async function executeStrykerStageG6(ctx: StageMutationContext): Promise<StageMu
   if (!ratchetRes.ok) return { result: stampStrykerIdentity(ctx, ratchetRes.result, initialSelectionRule) };
   const isWholeScopeRefresh = Boolean(ratchetRes.ratchet.proposed || ratchetRes.ratchet.tightening);
   const selectionRule = strykerSelectionRule(ctx, lane, isWholeScopeRefresh);
+  const isShardRun = ctx.mutationShard !== undefined;
+  const shardBudget = isShardRun
+    ? createMutationBudgetTracker("broad", () => ctx.now().getTime(), {
+        aggregateDeadlineMs: NIGHTLY_SHARD_STRYKER_MS,
+        jobCapMs: WHOLE_SCOPE_MS,
+      })
+    : undefined;
   const critBegan = ctx.now().getTime();
   const criticalRes = await executeFreshCriticalCases({
     root: ctx.scanRoot,
@@ -2882,22 +3250,59 @@ async function executeStrykerStageG6(ctx: StageMutationContext): Promise<StageMu
   });
   const critMs = ctx.now().getTime() - critBegan;
   if (!criticalRes.ok) {
+    const failureResult: ReceiptResultInput = {
+      gate: "G6",
+      status: "fail",
+      kind: criticalRes.kind,
+      reason: criticalRes.reason,
+    };
+    if (ctx.mutationShard && shardBudget) {
+      const loadedOnFailure = loadStrykerPolicyInputs(ctx);
+      if (loadedOnFailure.ok) {
+        shardBudget.recordPhase("controls", critMs);
+        const prep: MeasuredLanePrep = {
+          lane,
+          budget: shardBudget,
+          prePhases: { controls: 0, startup: 0, dryRun: 0 },
+          isWholeScopeRefresh,
+          startupBegan: ctx.now().getTime(),
+          startupRecorded: false,
+          excludedMutations: loadedOnFailure.excludedMutations,
+          campaign: loadedOnFailure.campaign,
+          dispositions: loadedOnFailure.dispositions,
+          criticalOutcomes: [],
+          faultControlsTriggered: false,
+          compareBaseSha: ctx.baseSha,
+          nightlySingleCorpus: false,
+          strykerEnv: {},
+          ratchet: ratchetRes.ratchet,
+        };
+        const plan = await resolveNightlyShardPlan(ctx, prep, ctx.mutationShard);
+        const outcome = plan.ok
+          ? failShardOutcome(prep, plan.shardInfo, failureResult, {
+              counts: emptyShardCounts(),
+              mutationScore: 0,
+            })
+          : plan.outcome;
+        const stamped = stampStrykerIdentity(ctx, outcome.result, selectionRule);
+        return { ...outcome, result: prep.governing ? withScope(stamped, prep.governing) : stamped };
+      }
+    }
     return {
-      result: stampStrykerIdentity(
-        ctx,
-        { gate: "G6", status: "fail", kind: criticalRes.kind, reason: criticalRes.reason },
-        selectionRule,
-      ),
+      result: stampStrykerIdentity(ctx, failureResult, selectionRule),
     };
   }
-  const budget = lane === "normal" ? undefined : createLaneBudget(lane, () => ctx.now().getTime(), isWholeScopeRefresh);
-  const prePhases = { controls: critMs, startup: 0, dryRun: 0 };
+  if (shardBudget) shardBudget.recordPhase("controls", critMs);
+  const budget =
+    shardBudget ??
+    (lane === "normal" ? undefined : createLaneBudget(lane, () => ctx.now().getTime(), isWholeScopeRefresh));
+  const prePhases = { controls: shardBudget ? 0 : critMs, startup: 0, dryRun: 0 };
   const startupBegan = ctx.now().getTime();
   const faultControlsTriggered = shouldRerunFaultControls([...ctx.changedFiles], ctx.mutationPolicy.critical);
   let broadAudit: Record<string, unknown> | undefined;
   let compareBaseSha = ctx.baseSha;
   let nightlySingleCorpus = false;
-  if (ctx.stage === "nightly") {
+  if (ctx.stage === "nightly" && !isShardRun) {
     const nightlyRes = await evaluateNightlyBroad(ctx);
     if (!nightlyRes.ok) {
       return {
@@ -2931,6 +3336,7 @@ async function executeStrykerStageG6(ctx: StageMutationContext): Promise<StageMu
       isWholeScopeRefresh,
       startupBegan,
       startupRecorded: false,
+      criticalOutcomes: criticalRes.outcomes,
       faultControlsTriggered,
       compareBaseSha,
       nightlySingleCorpus,
@@ -2939,9 +3345,10 @@ async function executeStrykerStageG6(ctx: StageMutationContext): Promise<StageMu
       broadAudit,
     };
     const outcome = await runMeasuredLane(ctx, prep);
+    const stamped = stampStrykerIdentity(ctx, outcome.result, selectionRule);
     return {
       ...outcome,
-      result: withScope(stampStrykerIdentity(ctx, outcome.result, selectionRule), prep.governing as GateScope),
+      result: prep.governing ? withScope(stamped, prep.governing) : stamped,
     };
   } finally {
     rmSync(workerTmpDir, { recursive: true });
@@ -2953,6 +3360,35 @@ function resolveSeamLane(ctx: StageMutationContext): MutationEngineLane {
   if (ctx.corpusLane || ctx.stage === "nightly") return "corpus";
   if (ctx.compareLane) return "compare";
   return ctx.mutationLane === "slow" ? "slow" : "normal";
+}
+
+function validateShardRequest(ctx: StageMutationContext): ReceiptResultInput | undefined {
+  if (ctx.mutationShard === undefined) return undefined;
+  if (ctx.stage !== "nightly") {
+    return {
+      gate: "G6",
+      status: "fail",
+      kind: "policy-refusal",
+      reason: "G6: --mutation-shard is only permitted on the nightly stage",
+    };
+  }
+  if (!isValidMutationShardSpec(ctx.mutationShard)) {
+    return {
+      gate: "G6",
+      status: "fail",
+      kind: "policy-refusal",
+      reason: "G6: invalid --mutation-shard specification",
+    };
+  }
+  if (ctx.broadAudit || ctx.releaseRevision !== undefined) {
+    return {
+      gate: "G6",
+      status: "fail",
+      kind: "policy-refusal",
+      reason: "G6: --mutation-shard cannot be combined with broad-audit or release-revision",
+    };
+  }
+  return undefined;
 }
 
 export async function executeStageG6(ctx: StageMutationContext): Promise<StageMutationOutcome> {
@@ -2971,6 +3407,8 @@ export async function executeStageG6(ctx: StageMutationContext): Promise<StageMu
       },
     };
   }
+  const shardValidationErr = validateShardRequest(ctx);
+  if (shardValidationErr) return { result: shardValidationErr };
   if (ctx.mutationEngines !== undefined) {
     const dispRaw = readJsonStrict(join(ctx.scanRoot, ".superman/ci/mutation-dispositions.json"));
     if (!dispRaw.ok) {

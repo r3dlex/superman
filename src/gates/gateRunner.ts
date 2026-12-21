@@ -26,6 +26,7 @@ import { loadRepoConfig } from "../repoConfig.ts";
 import { isRegularFileMode, lsTreeEntries, type TreeObjectEntry } from "./effectiveConfig.ts";
 import { type CachedPassLookup, freshPolicyScope, withScope } from "./gateScopes.ts";
 import { validatePolicyInventories } from "./inventories.ts";
+import { isValidMutationShardSpec, type MutationShardSpec } from "./mutationShard.ts";
 import { type BranchClassification, classifyBranch, evaluatePathPolicy, type PathPolicyResult } from "./pathPolicy.ts";
 import { runBehaviorReplay, runRefactorReplay } from "./replay.ts";
 import {
@@ -45,6 +46,7 @@ export type GateRunnerOptions = {
   receipt?: string;
   mutationLane?: "fast" | "slow";
   mutationEngine?: string;
+  mutationShard?: MutationShardSpec;
   incremental?: boolean;
   affected?: boolean;
   broadAudit?: boolean;
@@ -327,6 +329,7 @@ async function evaluateQualityDriver(ctx: {
     gate: options.gate,
     mutationLane: options.mutationLane,
     mutationEngine: options.mutationEngine,
+    mutationShard: options.mutationShard,
     incremental: options.incremental,
     broadAudit: options.broadAudit,
     releaseRevision: options.releaseRevision,
@@ -367,7 +370,7 @@ async function evaluateQualityDriver(ctx: {
     quality: outcome.quality,
     broadAudit: outcome.broadAudit,
     annotations: outcome.annotations,
-    feedback: scopedCi ? "scoped" : options.gate ? "partial" : "full",
+    feedback: scopedCi ? "scoped" : options.gate || options.mutationShard ? "partial" : "full",
     verdict: outcome.verdict,
     stdout: outcome.stdout,
     stderr: `${outcome.stderr}${ghAnnotations}`,
@@ -844,6 +847,16 @@ async function resolveStageAffected(
   return computed.ok ? { ok: true, model: computed.model } : computed;
 }
 
+function validateMutationShardOption(stage: GateStage, options: GateRunnerOptions): string | undefined {
+  if (options.mutationShard === undefined) return undefined;
+  if (stage !== "nightly") return "--mutation-shard is only permitted on gate nightly";
+  if (!isValidMutationShardSpec(options.mutationShard)) return "invalid --mutation-shard specification";
+  if (options.broadAudit || options.releaseRevision !== undefined) {
+    return "--mutation-shard cannot be combined with --broad-audit or --release-revision";
+  }
+  return undefined;
+}
+
 export async function runStageGate(options: GateRunnerOptions): Promise<GateRunnerOutcome> {
   const now = options.now ?? (() => new Date());
   const startDate = now();
@@ -852,6 +865,8 @@ export async function runStageGate(options: GateRunnerOptions): Promise<GateRunn
   const env = options.env ?? process.env;
   const target = { host: options.host, env };
   const label = `gate ${options.stage}`;
+  const shardErr = validateMutationShardOption(options.stage, options);
+  if (shardErr) return { code: 2, stdout: "", stderr: line(label, ": ", shardErr) };
   const repo = await loadRepoConfig(options.cwd, target, label);
   if (!repo.ok) return { code: 2, stdout: "", stderr: repo.stderr };
   const { root, config } = repo;
