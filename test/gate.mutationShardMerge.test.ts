@@ -3013,3 +3013,872 @@ describe("ticket 99 chunk1 mutation survivors", () => {
     }
   });
 });
+
+describe("ticket 99 chunk2 mutation survivors", () => {
+  const BOOTSTRAP = ".superman/ci/bootstrap.json";
+  const PROFILES = ".superman/ci/execution-profiles.json";
+  const TOOL_ASSETS = ".superman/ci/tool-assets.json";
+  const DISPOSITIONS = ".superman/ci/mutation-dispositions.json";
+  const RATCHET = "superman.ratchet.json";
+  const LOCK = "superman.lock.json";
+  const POLICY_PATHS = [BOOTSTRAP, PROFILES, TOOL_ASSETS, DISPOSITIONS, RATCHET] as const;
+
+  type PolicyHostOptions = {
+    blobs?: Record<string, string | undefined>;
+    showMissing?: readonly string[];
+    reverseTree?: boolean;
+  };
+
+  function recordAt(parent: Record<string, unknown>, key: string): Record<string, unknown> {
+    const value = parent[key];
+    if (typeof value !== "object" || value === null || Array.isArray(value)) {
+      throw new Error(`expected object at ${key}`);
+    }
+    return value as Record<string, unknown>;
+  }
+
+  function readJsonRecord(fixture: Fixture, rel: string): Record<string, unknown> {
+    return JSON.parse(readFileSync(join(fixture.cwd, rel), "utf8")) as Record<string, unknown>;
+  }
+
+  function policyHost(fixture: Fixture, options?: PolicyHostOptions) {
+    const entries = new Map<string, { content?: string; size: number }>();
+    for (const path of fixture.scopeFiles) entries.set(path, { size: fixture.sizes.get(path) ?? 0 });
+    for (const path of POLICY_PATHS) {
+      const content = readFileSync(join(fixture.cwd, path), "utf8");
+      entries.set(path, { content, size: Buffer.byteLength(content, "utf8") });
+    }
+    for (const [path, content] of Object.entries(options?.blobs ?? {})) {
+      if (content === undefined) entries.delete(path);
+      else entries.set(path, { content, size: Buffer.byteLength(content, "utf8") });
+    }
+    const paths = [...entries.keys()];
+    if (options?.reverseTree) paths.reverse();
+    let lsTree = "";
+    for (const path of paths) {
+      const entry = entries.get(path) as { size: number };
+      lsTree += `100644 blob ${"0".repeat(40)} ${String(entry.size)}\t${path}\0`;
+    }
+    const showMissing = new Set(options?.showMissing ?? []);
+    const gitDir = join(fixture.cwd, ".git");
+    const { host } = responderHost(
+      [
+        [
+          ({ program, args }) => program === "git" && args[0] === "rev-parse" && args.includes("--absolute-git-dir"),
+          { stdout: `${gitDir}\n${gitDir}\n${fixture.cwd}\n` },
+        ],
+        [
+          ({ program, args }) => program === "git" && args[0] === "rev-parse" && args[1] === "--show-toplevel",
+          { stdout: `${fixture.cwd}\n` },
+        ],
+        [({ program, args }) => program === "git" && args[0] === "ls-files", { stdout: "" }],
+        [({ program, args }) => program === "git" && args[0] === "ls-tree", { stdout: lsTree }],
+        [
+          ({ program, args }) => program === "git" && args[0] === "show",
+          ({ args }) => {
+            const spec = args[1] ?? "";
+            const colon = spec.indexOf(":");
+            const path = colon >= 0 ? spec.slice(colon + 1) : "";
+            const entry = entries.get(path);
+            if (showMissing.has(path) || entry?.content === undefined) {
+              return { status: 128, stderr: "fatal: missing path\n" };
+            }
+            return { stdout: entry.content };
+          },
+        ],
+      ],
+      fixture.cwd,
+    );
+    return host;
+  }
+
+  async function runPolicy(fixture: Fixture, options?: PolicyHostOptions): Promise<RunResult> {
+    return run(mergeArgs(fixture), {
+      cwd: fixture.cwd,
+      host: policyHost(fixture, options),
+      env: fixture.targetEnv,
+      now: () => FIXED_NOW_MS,
+    });
+  }
+
+  function expectExactFailure(result: RunResult, message: string): void {
+    expect({ code: result.code, stdout: result.stdout, stderr: result.stderr }).toEqual({
+      code: 1,
+      stdout: "",
+      stderr: `${message}\n`,
+    });
+  }
+
+  function expectExactSuccess(result: RunResult): void {
+    expect({ code: result.code, stdout: result.stdout, stderr: result.stderr }).toEqual({
+      code: 0,
+      stdout: "G6: pass\n",
+      stderr: "",
+    });
+  }
+
+  function expectExactToolFailure(result: RunResult, message: string): void {
+    expect({ code: result.code, stdout: result.stdout, stderr: result.stderr }).toEqual({
+      code: 2,
+      stdout: "",
+      stderr: `gate nightly-merge: ${message}\n`,
+    });
+  }
+
+  function bootstrapMutation(doc: Record<string, unknown>): Record<string, unknown> {
+    return recordAt(recordAt(doc, "quality"), "mutation");
+  }
+
+  function toolAssetsDeno(doc: Record<string, unknown>): Record<string, unknown> {
+    return recordAt(doc, "deno");
+  }
+
+  function writeMutationShards(
+    fixture: Fixture,
+    mutate: (receipt: Record<string, unknown>, index: number) => void,
+  ): void {
+    writeDefaultShards(fixture, (index, receipt) => {
+      mutate(receipt, index);
+      return receipt;
+    });
+  }
+
+  function writeShardOneMutation(fixture: Fixture, mutate: (receipt: Record<string, unknown>) => void): void {
+    writeDefaultShards(fixture, (index, receipt) => {
+      if (index === 1) mutate(receipt);
+      return receipt;
+    });
+  }
+
+  function g6ResultOf(receipt: Record<string, unknown>): Record<string, unknown> {
+    return (receipt.results as Array<Record<string, unknown>>)[0] as Record<string, unknown>;
+  }
+
+  function writeCompiledShards(fixture: Fixture): void {
+    writeMutationShards(fixture, (receipt) => {
+      const runtime = runtimeIdentityOf(receipt);
+      setNested(runtime, "form", "compiled");
+      setNested(runtime, "standalone", true);
+      delete runtime.v8;
+      delete runtime.typescript;
+      delete runtime.mainModule;
+      delete runtime.execPath;
+      setNested(runtime, "executableSha256", SUPERMAN_BINARY_SHA);
+      setNested(runtime, "compiledProvenance", {
+        compilerVersion: "2.9.9",
+        denortSha256: DENORT_BINARY_SHA,
+        artifactSha256: SUPERMAN_BINARY_SHA,
+        buildRecipeSha256: SUPERMAN_RECIPE_SHA,
+        measuredSourceSha: fixture.sha,
+        nativeConformance: "pass",
+      });
+    });
+  }
+
+  function versionedProductProfile(mutationScore: number, engine = "stryker"): Record<string, unknown> {
+    return {
+      profile: "product",
+      engine,
+      scope: "repo",
+      lane: "corpus",
+      qualityInputsHash: "a".repeat(64),
+      sourceDigest: "b".repeat(64),
+      files: { "src/a.ts": "c".repeat(64) },
+      mutationScore,
+      counts: {
+        Killed: 1,
+        Survived: 0,
+        NoCoverage: 0,
+        Timeout: 0,
+        CompileError: 0,
+        RuntimeError: 0,
+        Ignored: 0,
+        Pending: 0,
+        totalMutants: 1,
+      },
+      receiptRef: {
+        receiptDigest: "d".repeat(64),
+        verdict: "pass",
+        inputIntegrityStatus: "pass",
+        gateStatus: "pass",
+        reportPresent: true,
+      },
+      dispositions: [],
+    };
+  }
+
+  test("loads policy inputs from the evaluated tree and refuses missing or malformed blobs", async () => {
+    const fixture = setupFixture({ k: 3 });
+    writeDefaultShards(fixture);
+    expectExactToolFailure(
+      await runPolicy(fixture, { showMissing: [BOOTSTRAP] }),
+      `cannot read ${BOOTSTRAP} at ${fixture.sha}`,
+    );
+    expectExactFailure(await runPolicy(fixture, { blobs: { [BOOTSTRAP]: undefined } }), `G6: ${BOOTSTRAP} is missing`);
+    expectExactFailure(await runPolicy(fixture, { blobs: { [BOOTSTRAP]: "{bad" } }), `G6: malformed ${BOOTSTRAP}`);
+    expectExactFailure(await runPolicy(fixture, { blobs: { [PROFILES]: undefined } }), `G6: ${PROFILES} is missing`);
+    expectExactFailure(await runPolicy(fixture, { blobs: { [PROFILES]: "{bad" } }), `G6: malformed ${PROFILES}`);
+    expectExactFailure(
+      await runPolicy(fixture, { blobs: { [TOOL_ASSETS]: undefined } }),
+      `G6: ${TOOL_ASSETS} is missing`,
+    );
+    expectExactFailure(await runPolicy(fixture, { blobs: { [TOOL_ASSETS]: "{bad" } }), `G6: malformed ${TOOL_ASSETS}`);
+    expectExactFailure(
+      await runPolicy(fixture, { blobs: { [RATCHET]: undefined } }),
+      `G6: ${RATCHET} is missing; product mutation baseline is uninitialized`,
+    );
+    expectExactFailure(
+      await runPolicy(fixture, { blobs: { [DISPOSITIONS]: "{bad" } }),
+      `G6: malformed ${DISPOSITIONS}`,
+    );
+    expectExactFailure(
+      await runPolicy(fixture, { blobs: { [DISPOSITIONS]: JSON.stringify({ version: 1, dispositions: "bad" }) } }),
+      `G6: ${DISPOSITIONS}: dispositions must be an array`,
+    );
+  });
+
+  test("validates bootstrap pins, scope patterns, and absent quality or critical configuration", async () => {
+    const fixture = setupFixture({ k: 3 });
+    writeDefaultShards(fixture);
+    const bootstrap = readJsonRecord(fixture, BOOTSTRAP);
+    const noTools = structuredClone(bootstrap);
+    delete noTools.tools;
+    expectExactFailure(
+      await runPolicy(fixture, { blobs: { [BOOTSTRAP]: JSON.stringify(noTools) } }),
+      `G6: ${BOOTSTRAP}: tools must be an object`,
+    );
+    const stringTools = structuredClone(bootstrap);
+    setNested(stringTools, "tools", "bad");
+    expectExactFailure(
+      await runPolicy(fixture, { blobs: { [BOOTSTRAP]: JSON.stringify(stringTools) } }),
+      `G6: ${BOOTSTRAP}: tools must be an object`,
+    );
+    const emptyKey = structuredClone(bootstrap);
+    setNested(emptyKey, "tools", { "": "1.0" });
+    expectExactFailure(
+      await runPolicy(fixture, { blobs: { [BOOTSTRAP]: JSON.stringify(emptyKey) } }),
+      `G6: ${BOOTSTRAP}: invalid tool pin for `,
+    );
+    const emptyValue = structuredClone(bootstrap);
+    setNested(recordAt(emptyValue, "tools"), "stryker", "");
+    expectExactFailure(
+      await runPolicy(fixture, { blobs: { [BOOTSTRAP]: JSON.stringify(emptyValue) } }),
+      `G6: ${BOOTSTRAP}: invalid tool pin for stryker`,
+    );
+    const noScope = structuredClone(bootstrap);
+    delete bootstrapMutation(noScope).scope;
+    expectExactSuccess(await runPolicy(fixture, { blobs: { [BOOTSTRAP]: JSON.stringify(noScope) } }));
+    for (const scope of [[], "src/**/*.ts", ["src/**/*.ts", ""], ["src/**/*.ts", { length: 1 }]] as const) {
+      const badScope = structuredClone(bootstrap);
+      setNested(bootstrapMutation(badScope), "scope", scope);
+      expectExactFailure(
+        await runPolicy(fixture, { blobs: { [BOOTSTRAP]: JSON.stringify(badScope) } }),
+        `G6: ${BOOTSTRAP}: quality.mutation.scope must be a non-empty string array`,
+      );
+    }
+    const negativeScope = structuredClone(bootstrap);
+    setNested(bootstrapMutation(negativeScope), "scope", ["!src/**"]);
+    expectExactFailure(
+      await runPolicy(fixture, { blobs: { [BOOTSTRAP]: JSON.stringify(negativeScope) } }),
+      `G6: ${BOOTSTRAP}: quality.mutation.scope must include a positive pattern`,
+    );
+    const emptyScope = structuredClone(bootstrap);
+    setNested(bootstrapMutation(emptyScope), "scope", ["nope/**"]);
+    expectExactFailure(
+      await runPolicy(fixture, { blobs: { [BOOTSTRAP]: JSON.stringify(emptyScope) } }),
+      "G6: mutation shard scope cannot be empty",
+    );
+
+    writeMutationShards(fixture, (receipt) => {
+      delete qualityShard(receipt).criticalCases;
+    });
+    const noQuality = structuredClone(bootstrap);
+    delete noQuality.quality;
+    expectExactSuccess(await runPolicy(fixture, { blobs: { [BOOTSTRAP]: JSON.stringify(noQuality) } }));
+    const noCritical = structuredClone(bootstrap);
+    delete bootstrapMutation(noCritical).critical;
+    expectExactSuccess(await runPolicy(fixture, { blobs: { [BOOTSTRAP]: JSON.stringify(noCritical) } }));
+  });
+
+  test("validates critical case specifications and accepts node-test runners", async () => {
+    const fixture = setupFixture({ k: 3 });
+    writeDefaultShards(fixture);
+    const bootstrap = readJsonRecord(fixture, BOOTSTRAP);
+    expectExactFailure(
+      await runPolicy(fixture, {
+        blobs: {
+          [BOOTSTRAP]: JSON.stringify({
+            ...bootstrap,
+            quality: { mutation: { scope: ["src/**/*.ts"], critical: "nope" } },
+          }),
+        },
+      }),
+      `G6: ${BOOTSTRAP}: quality.mutation.critical must be an array`,
+    );
+    const invalidCases: unknown[] = [
+      [null],
+      [{ module: "src/a.ts", case: "test/x.test.ts", runner: "vitest" }],
+      [{ id: "x", case: "test/x.test.ts", runner: "vitest" }],
+      [{ id: "x", module: "src/a.ts", runner: "vitest" }],
+      [{ id: "x", module: "src/a.ts", case: "test/x.test.ts" }],
+      [{ id: "x", module: "src/a.ts", case: "test/x.test.ts", runner: "jest" }],
+    ];
+    for (const critical of invalidCases) {
+      const doc = structuredClone(bootstrap);
+      setNested(bootstrapMutation(doc), "critical", critical);
+      expectExactFailure(
+        await runPolicy(fixture, { blobs: { [BOOTSTRAP]: JSON.stringify(doc) } }),
+        `G6: ${BOOTSTRAP}: quality.mutation.critical contains an invalid critical case`,
+      );
+    }
+    const duplicate = structuredClone(bootstrap);
+    setNested(bootstrapMutation(duplicate), "critical", [
+      { id: "dup", module: "src/a.ts", case: "test/x.test.ts", runner: "vitest" },
+      { id: "dup", module: "src/a.ts", case: "test/x.test.ts", runner: "vitest" },
+    ]);
+    expectExactFailure(
+      await runPolicy(fixture, { blobs: { [BOOTSTRAP]: JSON.stringify(duplicate) } }),
+      `G6: ${BOOTSTRAP}: duplicate critical case id dup`,
+    );
+    const nodeTest = structuredClone(bootstrap);
+    setNested(bootstrapMutation(nodeTest), "critical", [
+      { id: "node-case", module: "src/a.ts", case: "test/n.test.ts", runner: "node-test" },
+    ]);
+    writeMutationShards(fixture, (receipt) => {
+      setNested(qualityShard(receipt), "criticalCases", [
+        { id: "node-case", case: "test/n.test.ts", runner: "node-test", status: "pass" },
+      ]);
+    });
+    expectExactSuccess(await runPolicy(fixture, { blobs: { [BOOTSTRAP]: JSON.stringify(nodeTest) } }));
+  });
+
+  test("validates execution profiles documents and rejects duplicate profile ids", async () => {
+    const fixture = setupFixture({ k: 3 });
+    writeDefaultShards(fixture);
+    for (const doc of [
+      { version: 1, profiles: [] },
+      { version: 2, profiles: [] },
+      { version: 1, profiles: "bad" },
+    ]) {
+      expectExactFailure(
+        await runPolicy(fixture, { blobs: { [PROFILES]: JSON.stringify(doc) } }),
+        `G6: invalid ${PROFILES}`,
+      );
+    }
+    const profile = (fixture.profiles["darwin-arm64"] as ProfileFixture).profile;
+    expectExactFailure(
+      await runPolicy(fixture, {
+        blobs: { [PROFILES]: JSON.stringify({ version: 1, profiles: [profile, profile] }) },
+      }),
+      `G6: ${PROFILES} contains duplicate profile ids`,
+    );
+  });
+
+  test("validates tool assets runtime metadata and accepted platform approvals", async () => {
+    const fixture = setupFixture({ k: 3 });
+    writeDefaultShards(fixture);
+    const assets = readJsonRecord(fixture, TOOL_ASSETS);
+    const bootstrap = readJsonRecord(fixture, BOOTSTRAP);
+    const noDeno = structuredClone(assets);
+    delete noDeno.deno;
+    expectExactFailure(
+      await runPolicy(fixture, { blobs: { [TOOL_ASSETS]: JSON.stringify(noDeno) } }),
+      `G6: invalid ${TOOL_ASSETS} deno version`,
+    );
+    const stringDeno = structuredClone(assets);
+    setNested(stringDeno, "deno", "bad");
+    expectExactFailure(
+      await runPolicy(fixture, { blobs: { [TOOL_ASSETS]: JSON.stringify(stringDeno) } }),
+      `G6: invalid ${TOOL_ASSETS} deno version`,
+    );
+    const noVersion = structuredClone(assets);
+    delete toolAssetsDeno(noVersion).version;
+    expectExactFailure(
+      await runPolicy(fixture, { blobs: { [TOOL_ASSETS]: JSON.stringify(noVersion) } }),
+      `G6: invalid ${TOOL_ASSETS} deno version`,
+    );
+    const noNodePin = structuredClone(bootstrap);
+    delete recordAt(noNodePin, "tools").node;
+    expectExactFailure(
+      await runPolicy(fixture, { blobs: { [BOOTSTRAP]: JSON.stringify(noNodePin) } }),
+      `G6: ${BOOTSTRAP}: tools.node pin is required for runtime identity`,
+    );
+    for (const digests of [undefined, "bad", []]) {
+      const doc = structuredClone(assets);
+      const deno = toolAssetsDeno(doc);
+      if (digests === undefined) delete deno.digests;
+      else setNested(deno, "digests", digests);
+      expectExactFailure(
+        await runPolicy(fixture, { blobs: { [TOOL_ASSETS]: JSON.stringify(doc) } }),
+        `G6: invalid ${TOOL_ASSETS} deno.digests`,
+      );
+    }
+    for (const digests of [[null], [{ sha256: "a".repeat(64) }], [{ name: "x" }], [{ name: "x", sha256: "bad" }]]) {
+      const doc = structuredClone(assets);
+      setNested(toolAssetsDeno(doc), "digests", digests);
+      expectExactFailure(
+        await runPolicy(fixture, { blobs: { [TOOL_ASSETS]: JSON.stringify(doc) } }),
+        `G6: invalid ${TOOL_ASSETS} deno.digests entry`,
+      );
+    }
+    const missingBinary = structuredClone(assets);
+    delete recordAt(toolAssetsDeno(missingBinary), "linux-x64").binarySha256;
+    expectExactFailure(
+      await runPolicy(fixture, { blobs: { [TOOL_ASSETS]: JSON.stringify(missingBinary) } }),
+      `G6: invalid ${TOOL_ASSETS} deno linux-x64 binarySha256`,
+    );
+    const badBinary = structuredClone(assets);
+    setNested(recordAt(toolAssetsDeno(badBinary), "linux-x64"), "binarySha256", "not-a-sha");
+    expectExactFailure(
+      await runPolicy(fixture, { blobs: { [TOOL_ASSETS]: JSON.stringify(badBinary) } }),
+      `G6: invalid ${TOOL_ASSETS} deno linux-x64 binarySha256`,
+    );
+    const linuxShard = fixture.partition.shards.findIndex((shard) => shard.leg === "linux-x64");
+    const candidateAsset = structuredClone(assets);
+    setNested(recordAt(toolAssetsDeno(candidateAsset), "linux-x64"), "status", "candidate");
+    expectExactFailure(
+      await runPolicy(fixture, { blobs: { [TOOL_ASSETS]: JSON.stringify(candidateAsset) } }),
+      `G6: nightly corpus merge incomplete: shard ${String(linuxShard)} runtimeIdentity has no accepted pinned deno binary digest for linux-x64`,
+    );
+    const candidateTool = structuredClone(assets);
+    setNested(toolAssetsDeno(candidateTool), "status", "candidate");
+    const firstLeg = (fixture.partition.shards[0] as MutationShardPartition["shards"][number]).leg;
+    expectExactFailure(
+      await runPolicy(fixture, { blobs: { [TOOL_ASSETS]: JSON.stringify(candidateTool) } }),
+      `G6: nightly corpus merge incomplete: shard 0 runtimeIdentity has no accepted pinned deno binary digest for ${firstLeg}`,
+    );
+    const assetApprovalFallback = structuredClone(assets);
+    delete recordAt(toolAssetsDeno(assetApprovalFallback), "linux-x64").approval;
+    expectExactSuccess(await runPolicy(fixture, { blobs: { [TOOL_ASSETS]: JSON.stringify(assetApprovalFallback) } }));
+    const noApprovals = structuredClone(assets);
+    delete toolAssetsDeno(noApprovals).approval;
+    delete recordAt(toolAssetsDeno(noApprovals), "linux-x64").approval;
+    expectExactFailure(
+      await runPolicy(fixture, { blobs: { [TOOL_ASSETS]: JSON.stringify(noApprovals) } }),
+      `G6: nightly corpus merge incomplete: shard ${String(linuxShard)} runtimeIdentity has no accepted pinned deno binary digest for linux-x64`,
+    );
+    const noDenort = structuredClone(assets);
+    delete noDenort.denort;
+    expectExactSuccess(await runPolicy(fixture, { blobs: { [TOOL_ASSETS]: JSON.stringify(noDenort) } }));
+    const noSuperman = structuredClone(assets);
+    delete noSuperman.superman;
+    expectExactSuccess(await runPolicy(fixture, { blobs: { [TOOL_ASSETS]: JSON.stringify(noSuperman) } }));
+    const noEntrypoint = structuredClone(assets);
+    delete toolAssetsDeno(noEntrypoint).entrypoint;
+    expectExactSuccess(await runPolicy(fixture, { blobs: { [TOOL_ASSETS]: JSON.stringify(noEntrypoint) } }));
+  });
+
+  test("admits compiled runtime evidence only with valid denort and superman asset hashes", async () => {
+    const fixture = setupFixture({ k: 3 });
+    const assets = readJsonRecord(fixture, TOOL_ASSETS);
+    const firstLeg = (fixture.partition.shards[0] as MutationShardPartition["shards"][number]).leg;
+    const expectedDenial = `G6: nightly corpus merge incomplete: shard 0 runtimeIdentity compiled form is not admitted by tool-assets for ${firstLeg}`;
+    writeCompiledShards(fixture);
+    expectExactSuccess(await runPolicy(fixture));
+    const oldDenort = structuredClone(assets);
+    setNested(recordAt(oldDenort, "denort"), "version", "2.9.7");
+    expectExactFailure(
+      await runPolicy(fixture, { blobs: { [TOOL_ASSETS]: JSON.stringify(oldDenort) } }),
+      expectedDenial,
+    );
+    const noDenort = structuredClone(assets);
+    delete noDenort.denort;
+    expectExactFailure(
+      await runPolicy(fixture, { blobs: { [TOOL_ASSETS]: JSON.stringify(noDenort) } }),
+      expectedDenial,
+    );
+    const invalidSuperman = structuredClone(assets);
+    const superman = recordAt(invalidSuperman, "superman");
+    for (const key of ["darwin-arm64", "linux-x64", "linux-arm64"]) {
+      setNested(recordAt(superman, key), "binarySha256", "not-a-sha");
+    }
+    expectExactFailure(
+      await runPolicy(fixture, { blobs: { [TOOL_ASSETS]: JSON.stringify(invalidSuperman) } }),
+      expectedDenial,
+    );
+  });
+
+  test("validates superman.lock.json deno pins and malformed lock documents", async () => {
+    const fixture = setupFixture({ k: 3 });
+    writeDefaultShards(fixture);
+    expectExactSuccess(await runPolicy(fixture, { blobs: { [LOCK]: JSON.stringify({ tools: { deno: "2.9.9" } }) } }));
+    expectExactFailure(
+      await runPolicy(fixture, { blobs: { [LOCK]: JSON.stringify({ tools: { deno: "2.9.8" } }) } }),
+      `G6: deno pin disagrees between ${TOOL_ASSETS} and ${LOCK}`,
+    );
+    expectExactFailure(await runPolicy(fixture, { blobs: { [LOCK]: "{bad" } }), `G6: malformed ${LOCK}`);
+    expectExactFailure(await runPolicy(fixture, { blobs: { [LOCK]: "null" } }), `G6: malformed ${LOCK}`);
+    for (const lock of [{ version: 1 }, { tools: {} }, { tools: "bad" }, { tools: { deno: "" } }]) {
+      expectExactSuccess(await runPolicy(fixture, { blobs: { [LOCK]: JSON.stringify(lock) } }));
+    }
+  });
+
+  test("loads temporal dispositions, ignores non-temporal and malformed entries, and sorts scope files", async () => {
+    const fixture = setupFixture({ k: 3 });
+    writeDefaultShards(fixture);
+    expectExactSuccess(await runPolicy(fixture, { blobs: { [DISPOSITIONS]: JSON.stringify({ version: 1 }) } }));
+    expectExactSuccess(await runPolicy(fixture, { blobs: { [DISPOSITIONS]: undefined } }));
+    expectExactSuccess(await runPolicy(fixture, { reverseTree: true }));
+
+    const temporal = setupFixture({
+      k: 2,
+      temporalFiles: ["src/c.ts"],
+      sourceFiles: { "src/a.ts": "x".repeat(20), "src/b.ts": "x".repeat(10), "src/c.ts": "x".repeat(9) },
+    });
+    writeDefaultShards(temporal);
+    expectExactSuccess(await runPolicy(temporal));
+    const mixed = await runPolicy(temporal, {
+      blobs: {
+        [DISPOSITIONS]: JSON.stringify({
+          version: 1,
+          dispositions: [
+            { kind: "temporal", file: "src/c.ts" },
+            { kind: "equivalent", file: "src/a.ts" },
+            null,
+            { kind: "temporal", file: "" },
+            { kind: "temporal" },
+          ],
+        }),
+      },
+    });
+    expectExactSuccess(mixed);
+    const receipt = readMergedReceipt(temporal);
+    const quality = receipt.quality as Record<string, unknown>;
+    expect(quality.partitionDigest).toBe(temporal.partition.partitionDigest);
+  });
+
+  test("reads versioned product ratchet floors and refuses invalid or uninitialized product profiles", async () => {
+    const fixture = setupFixture({ k: 3 });
+    writeDefaultShards(fixture);
+    const scoped = await runPolicy(fixture, {
+      blobs: {
+        [RATCHET]: JSON.stringify({ version: 1, profiles: { "product:stryker": versionedProductProfile(40) } }),
+      },
+    });
+    expectExactSuccess(scoped);
+    expect((readMergedReceipt(fixture).quality as Record<string, unknown>).ratchet).toEqual({
+      floor: 40,
+      mutationScore: 900 / 13,
+      ok: true,
+    });
+    const unscoped = await runPolicy(fixture, {
+      blobs: { [RATCHET]: JSON.stringify({ version: 1, profiles: { product: versionedProductProfile(35) } }) },
+    });
+    expectExactSuccess(unscoped);
+    expect((readMergedReceipt(fixture).quality as Record<string, unknown>).ratchet).toEqual({
+      floor: 35,
+      mutationScore: 900 / 13,
+      ok: true,
+    });
+    expectExactFailure(
+      await runPolicy(fixture, {
+        blobs: {
+          [RATCHET]: JSON.stringify({
+            version: 1,
+            profiles: { product: versionedProductProfile(40, "other-engine") },
+          }),
+        },
+      }),
+      `G6: malformed ${RATCHET}: unscoped "product" profile must use engine "stryker"`,
+    );
+    expectExactFailure(
+      await runPolicy(fixture, {
+        blobs: { [RATCHET]: JSON.stringify({ version: 1, profiles: {} }) },
+      }),
+      `G6: ${RATCHET}: product mutation baseline is uninitialized`,
+    );
+  });
+
+  test("validates shard receipt kind, stage, full-bar, exit code, verdict, and result statuses", async () => {
+    const fixture = setupFixture({ k: 3 });
+    const expectShardFailure = async (
+      mutate: (receipt: Record<string, unknown>) => void,
+      message: string,
+    ): Promise<void> => {
+      writeShardOneMutation(fixture, mutate);
+      expectExactFailure(await runPolicy(fixture), message);
+    };
+    await expectShardFailure(
+      (receipt) => setNested(receipt, "kind", "gate.ci"),
+      "G6: nightly corpus merge incomplete: shard 1 must be a gate.nightly nightly shard receipt",
+    );
+    await expectShardFailure(
+      (receipt) => setNested(receipt, "stage", "ci"),
+      "G6: nightly corpus merge incomplete: shard 1 must be a gate.nightly nightly shard receipt",
+    );
+    await expectShardFailure(
+      (receipt) => setNested(receipt, "satisfiesFullBar", true),
+      "G6: nightly corpus merge incomplete: shard 1 must record satisfiesFullBar false",
+    );
+    await expectShardFailure((receipt) => {
+      setNested(receipt, "verdict", "fail");
+      setNested(receipt, "results", [
+        { gate: "G6", status: "pass" },
+        { gate: "G6", status: "fail", kind: "incomplete-report", reason: "boom" },
+      ]);
+    }, "G6: nightly corpus merge incomplete: shard 1 failed: boom");
+    await expectShardFailure((receipt) => {
+      setNested(receipt, "verdict", "fail");
+      setNested(receipt, "results", [
+        { gate: "G6", status: "pass" },
+        { gate: "G6", status: "deferred", reason: "later" },
+      ]);
+    }, "G6: nightly corpus merge incomplete: shard 1 failed: later");
+    await expectShardFailure((receipt) => {
+      setNested(receipt, "verdict", "fail");
+      setNested(receipt, "results", [{ gate: "G6", status: "pass" }]);
+    }, "G6: nightly corpus merge incomplete: shard 1 failed: fail");
+    await expectShardFailure((receipt) => {
+      setNested(receipt, "verdict", "fail");
+      setNested(receipt, "results", [{ gate: "G6", status: "fail", kind: "critical-survivor", reason: "crit" }]);
+    }, "G6: nightly corpus critical failure: shard 1 failed: crit");
+    await expectShardFailure(
+      (receipt) => setNested(receipt, "exitCode", 1),
+      "G6: nightly corpus merge incomplete: shard 1 failed: exitCode 1",
+    );
+    writeShardOneMutation(fixture, (receipt) => {
+      delete receipt.exitCode;
+    });
+    expectExactSuccess(await runPolicy(fixture));
+    await expectShardFailure((receipt) => {
+      setNested(receipt, "results", [
+        { gate: "G6", status: "pass" },
+        { gate: "G6", status: "fail", kind: "incomplete-report", reason: "why" },
+      ]);
+    }, "G6: nightly corpus merge incomplete: shard 1 failed: why");
+    await expectShardFailure((receipt) => {
+      setNested(receipt, "results", [
+        { gate: "G6", status: "pass" },
+        { gate: "G11", status: "deferred", kind: "critical-survivor", reason: "wait" },
+      ]);
+    }, "G6: nightly corpus critical failure: shard 1 failed: wait");
+    await expectShardFailure((receipt) => {
+      setNested(receipt, "results", [
+        { gate: "G6", status: "pass" },
+        { gate: "G11", status: "fail", reason: "bad" },
+      ]);
+    }, "G6: nightly corpus merge incomplete: shard 1 failed: bad");
+    await expectShardFailure(
+      (receipt) => setNested(receipt, "results", [{ gate: "G6", status: "n/a" }]),
+      "G6: nightly corpus merge incomplete: shard 1 missing a passing G6 result",
+    );
+  });
+
+  test("validates shard inputIntegrity, pinned tools, trivy G11 skipping, runtime identity, and stryker tool identity", async () => {
+    const fixture = setupFixture({ k: 3 });
+    const expectShardFailure = async (
+      mutate: (receipt: Record<string, unknown>) => void,
+      message: string,
+      options?: PolicyHostOptions,
+    ): Promise<RunResult> => {
+      writeShardOneMutation(fixture, mutate);
+      const result = await runPolicy(fixture, options);
+      expectExactFailure(result, message);
+      return result;
+    };
+    const missingIntegrity = await expectShardFailure((receipt) => {
+      delete receipt.inputIntegrity;
+    }, "G6: nightly corpus merge incomplete: shard 1 inputIntegrity is missing");
+    expect(missingIntegrity.code).toBe(1);
+    expect(readMergedReceipt(fixture).inputIntegrity).toEqual({
+      status: "fail",
+      scope: "whole-tree",
+      reason: "shard inputIntegrity is missing",
+    });
+    await expectShardFailure(
+      (receipt) => setNested(receipt, "inputIntegrity", { status: "fail", scope: "whole-tree", reason: "dirty tree" }),
+      "G6: nightly corpus merge incomplete: shard 1 inputIntegrity failed: dirty tree",
+    );
+    await expectShardFailure(
+      (receipt) => setNested(receipt, "inputIntegrity", { status: "fail", scope: "whole-tree" }),
+      "G6: nightly corpus merge incomplete: shard 1 inputIntegrity failed: input integrity failed",
+    );
+    await expectShardFailure(
+      (receipt) => setNested(receipt, "inputIntegrity", { status: "pass", scope: "index" }),
+      "G6: nightly corpus merge incomplete: shard 1 inputIntegrity.scope must be whole-tree",
+    );
+    await expectShardFailure((receipt) => {
+      delete receipt.tools;
+    }, "G6: nightly corpus merge incomplete: shard 1 missing tools identity");
+    await expectShardFailure((receipt) => {
+      delete (receipt.tools as Record<string, unknown>).typescript;
+    }, "G6: nightly corpus merge incomplete: shard 1 missing pinned tool typescript");
+    const bootstrap = readJsonRecord(fixture, BOOTSTRAP);
+    const trivyBootstrap = structuredClone(bootstrap);
+    setNested(recordAt(trivyBootstrap, "tools"), "trivy", "0.50.0");
+    const trivyOptions = { blobs: { [BOOTSTRAP]: JSON.stringify(trivyBootstrap) } };
+    writeDefaultShards(fixture);
+    expectExactSuccess(await runPolicy(fixture, trivyOptions));
+    const g11Pass = (receipt: Record<string, unknown>) => {
+      const results = receipt.results as Array<Record<string, unknown>>;
+      results.push({ gate: "G11", status: "pass" });
+    };
+    const g11Failure = (receipt: Record<string, unknown>) => {
+      const results = receipt.results as Array<Record<string, unknown>>;
+      results.push({ gate: "G11", status: "n/a" });
+    };
+    await expectShardFailure(
+      g11Pass,
+      "G6: nightly corpus merge incomplete: shard 1 missing pinned tool trivy",
+      trivyOptions,
+    );
+    writeShardOneMutation(fixture, g11Failure);
+    expectExactSuccess(await runPolicy(fixture, trivyOptions));
+
+    const noStrykerPin = structuredClone(bootstrap);
+    delete recordAt(noStrykerPin, "tools").stryker;
+    await expectShardFailure(
+      (receipt) => {
+        delete (receipt.tools as Record<string, unknown>).stryker;
+      },
+      "G6: nightly corpus merge incomplete: shard 1 missing stryker tool identity",
+      { blobs: { [BOOTSTRAP]: JSON.stringify(noStrykerPin) } },
+    );
+    await expectShardFailure((receipt) => {
+      delete receipt.runtimeIdentity;
+    }, "G6: nightly corpus merge incomplete: shard 1 missing runtimeIdentity");
+  });
+
+  test("validates shard quality report algorithm, shardCount, and sorted unique string lists", async () => {
+    const fixture = setupFixture({ k: 3 });
+    const expectShardFailure = async (
+      mutate: (receipt: Record<string, unknown>) => void,
+      message: string,
+    ): Promise<void> => {
+      writeShardOneMutation(fixture, mutate);
+      expectExactFailure(await runPolicy(fixture), message);
+    };
+    await expectShardFailure(
+      (receipt) => setNested(qualityShard(receipt), "algorithm", "other"),
+      "G6: nightly corpus merge incomplete: shard 1 quality.shard.algorithm must be lpt-blob-bytes/1",
+    );
+    await expectShardFailure(
+      (receipt) => setNested(qualityShard(receipt), "shardCount", 4),
+      "G6: nightly corpus merge incomplete: shard 1 shardCount 4 disagrees with expected 3",
+    );
+    await expectShardFailure(
+      (receipt) => setNested(qualityShard(receipt), "ownedFiles", "src/a.ts"),
+      "G6: nightly corpus merge incomplete: shard 1 quality.shard.ownedFiles must be a string array",
+    );
+    await expectShardFailure(
+      (receipt) => setNested(qualityShard(receipt), "ownedFiles", ["src/a.ts", ""]),
+      "G6: nightly corpus merge incomplete: shard 1 quality.shard.ownedFiles must be a string array",
+    );
+    await expectShardFailure(
+      (receipt) => setNested(qualityShard(receipt), "ownedFiles", ["src/a.ts", { length: 1 }]),
+      "G6: nightly corpus merge incomplete: shard 1 quality.shard.ownedFiles must be a string array",
+    );
+    await expectShardFailure(
+      (receipt) => setNested(qualityShard(receipt), "ownedFiles", ["src/b.ts", "src/a.ts"]),
+      "G6: nightly corpus merge incomplete: shard 1 quality.shard.ownedFiles must be sorted and unique",
+    );
+    await expectShardFailure(
+      (receipt) => setNested(qualityShard(receipt), "ownedFiles", ["src/a.ts", "src/a.ts"]),
+      "G6: nightly corpus merge incomplete: shard 1 quality.shard.ownedFiles must be sorted and unique",
+    );
+    await expectShardFailure(
+      (receipt) => setNested(qualityShard(receipt), "notMeasured", "bad"),
+      "G6: nightly corpus merge incomplete: shard 1 quality.shard.notMeasured must be a string array",
+    );
+  });
+
+  test("validates shard counts values, invalidating outcomes, and active total sums", async () => {
+    const fixture = setupFixture({ k: 3 });
+    const expectShardFailure = async (
+      mutate: (receipt: Record<string, unknown>) => void,
+      message: string,
+    ): Promise<void> => {
+      writeShardOneMutation(fixture, mutate);
+      expectExactFailure(await runPolicy(fixture), message);
+    };
+    await expectShardFailure((receipt) => {
+      delete qualityShard(receipt).counts;
+    }, "G6: nightly corpus merge incomplete: shard 1 missing shard report counts");
+    const replaceCount = (receipt: Record<string, unknown>, key: string, value: unknown) => {
+      const counts = { ...(qualityShard(receipt).counts as Record<string, unknown>) };
+      setNested(counts, key, value);
+      setNested(qualityShard(receipt), "counts", counts);
+    };
+    await expectShardFailure(
+      (receipt) => replaceCount(receipt, "Killed", 1.5),
+      "G6: nightly corpus merge incomplete: shard 1 count Killed must be a non-negative integer",
+    );
+    await expectShardFailure(
+      (receipt) => replaceCount(receipt, "Killed", -1),
+      "G6: nightly corpus merge incomplete: shard 1 count Killed must be a non-negative integer",
+    );
+    await expectShardFailure(
+      (receipt) => replaceCount(receipt, "Killed", "3"),
+      "G6: nightly corpus merge incomplete: shard 1 count Killed must be a non-negative integer",
+    );
+    await expectShardFailure(
+      (receipt) => replaceCount(receipt, "CompileError", 1),
+      "G6: nightly corpus merge incomplete: shard 1 invalidating outcome CompileError=1",
+    );
+    await expectShardFailure((receipt) => {
+      const counts = qualityShard(receipt).counts as Record<string, number>;
+      replaceCount(receipt, "Killed", counts.Killed - 1);
+    }, "G6: nightly corpus merge incomplete: shard 1 counts do not sum to totalMutants");
+  });
+
+  test("enforces ownedFiles and count boundary rules", async () => {
+    const fixture = setupFixture({ k: 3 });
+    const shardOne = fixture.partition.shards[1] as MutationShardPartition["shards"][number];
+    const omitted = shardOne.files.join(", ");
+    const zeros = {
+      Killed: 0,
+      Survived: 0,
+      NoCoverage: 0,
+      Timeout: 0,
+      CompileError: 0,
+      RuntimeError: 0,
+      Ignored: 0,
+      Pending: 0,
+      excluded: 0,
+      totalMutants: 0,
+    };
+    writeShardOneMutation(fixture, (receipt) => {
+      const shard = qualityShard(receipt);
+      const g6 = g6ResultOf(receipt);
+      setNested(shard, "ownedFiles", []);
+      setNested(shard, "notMeasured", fixture.scopeFiles);
+      setNested(shard, "counts", zeros);
+      setNested(shard, "mutationScore", 100);
+      setNested(g6, "rawCounts", zeros);
+      setNested(g6, "score", 100);
+      setNested(g6, "notMeasured", fixture.scopeFiles);
+    });
+    expectExactFailure(
+      await runPolicy(fixture),
+      `G6: nightly corpus merge incomplete: ownedFiles union omits declared scope file(s): ${omitted}`,
+    );
+
+    const oneMutant = { ...zeros, Killed: 1, totalMutants: 1 };
+    writeShardOneMutation(fixture, (receipt) => {
+      const shard = qualityShard(receipt);
+      const g6 = g6ResultOf(receipt);
+      setNested(shard, "ownedFiles", []);
+      setNested(shard, "notMeasured", fixture.scopeFiles);
+      setNested(shard, "counts", oneMutant);
+      setNested(shard, "mutationScore", 100);
+      setNested(g6, "rawCounts", oneMutant);
+      setNested(g6, "score", 100);
+      setNested(g6, "notMeasured", fixture.scopeFiles);
+    });
+    expectExactFailure(
+      await runPolicy(fixture),
+      "G6: nightly corpus merge incomplete: shard 1 invalid shard counts: empty ownedFiles with mutants",
+    );
+
+    const oneMutantOneExcluded = { ...oneMutant, excluded: 1 };
+    writeShardOneMutation(fixture, (receipt) => {
+      const shard = qualityShard(receipt);
+      const g6 = g6ResultOf(receipt);
+      setNested(shard, "counts", oneMutantOneExcluded);
+      setNested(shard, "mutationScore", 100);
+      setNested(g6, "rawCounts", oneMutantOneExcluded);
+      setNested(g6, "score", 100);
+    });
+    expectExactSuccess(await runPolicy(fixture));
+  });
+});

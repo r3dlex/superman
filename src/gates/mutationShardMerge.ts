@@ -163,7 +163,7 @@ function criticalFailure(detail: string, extra?: Omit<MergeFailure, "kind" | "re
 }
 
 function policyFailure(detail: string, extra?: Omit<MergeFailure, "kind" | "reason">): MergeFailure {
-  return { kind: "policy-refusal", reason: `G6: ${detail}`, ...extra };
+  return { kind: "policy-refusal", reason: detail.startsWith("G6:") ? detail : `G6: ${detail}`, ...extra };
 }
 
 function hasControlChar(value: string): boolean {
@@ -498,7 +498,7 @@ function compiledPolicyFor(
   const hashes = [denortAsset?.binarySha256, supermanAsset?.binarySha256, supermanAsset?.buildRecipeSha256].map(
     (value) => nonEmptyText(value),
   );
-  if (hashes.some((value) => value === undefined || !SHA256_RE.test(value))) return undefined;
+  if (hashes.some((value) => !SHA256_RE.test(value ?? ""))) return undefined;
   return {
     denortSha256: hashes[0] as string,
     artifactSha256: hashes[1] as string,
@@ -551,10 +551,8 @@ function parseRuntimePolicy(
   };
 }
 
-function parseDenoLockPin(raw: string | undefined): string | undefined {
-  if (raw === undefined) return undefined;
-  const doc = parseJsonObject(raw);
-  return nonEmptyText(asObject(doc?.tools)?.deno);
+function parseDenoLockPin(doc: Record<string, unknown>): string | undefined {
+  return nonEmptyText(asObject(doc.tools)?.deno);
 }
 
 async function loadPolicy(
@@ -617,11 +615,10 @@ async function loadPolicy(
   if (!runtimeParsed.ok) return failPolicy(runtimeParsed.reason);
 
   if (treeSizes.has(LOCK_PATH)) {
-    const lockText = await readEvaluatedText(root, identity.evaluatedSha, LOCK_PATH, treeSizes, target);
-    if (lockText === undefined) return failPolicy(`${LOCK_PATH} is missing`);
+    const lockText = (await readEvaluatedText(root, identity.evaluatedSha, LOCK_PATH, treeSizes, target)) as string;
     const lockDoc = parseJsonObject(lockText);
     if (!lockDoc) return failPolicy(`malformed ${LOCK_PATH}`);
-    const lockDeno = parseDenoLockPin(lockText);
+    const lockDeno = parseDenoLockPin(lockDoc);
     if (lockDeno !== undefined && lockDeno !== runtimeParsed.policy.denoVersion) {
       return failPolicy(`deno pin disagrees between ${TOOL_ASSETS_PATH} and ${LOCK_PATH}`);
     }
@@ -636,8 +633,13 @@ async function loadPolicy(
 
   let temporalFiles: string[] = [];
   if (treeSizes.has(DISPOSITIONS_PATH)) {
-    const dispText = await readEvaluatedText(root, identity.evaluatedSha, DISPOSITIONS_PATH, treeSizes, target);
-    if (dispText === undefined) return failPolicy(`${DISPOSITIONS_PATH} is missing`);
+    const dispText = (await readEvaluatedText(
+      root,
+      identity.evaluatedSha,
+      DISPOSITIONS_PATH,
+      treeSizes,
+      target,
+    )) as string;
     const doc = parseJsonObject(dispText);
     if (!doc) return failPolicy(`malformed ${DISPOSITIONS_PATH}`);
     if (doc.dispositions !== undefined && !Array.isArray(doc.dispositions)) {
@@ -646,10 +648,8 @@ async function loadPolicy(
     const list = (doc.dispositions as unknown[] | undefined) ?? [];
     temporalFiles = list
       .map((entry) => asObject(entry))
-      .filter((entry): entry is Record<string, unknown> => entry !== undefined)
-      .filter((entry) => entry.kind === "temporal")
-      .map((entry) => nonEmptyText(entry.file))
-      .filter((file): file is string => file !== undefined);
+      .filter((entry): entry is Record<string, unknown> => entry !== undefined && entry.kind === "temporal")
+      .map((entry) => nonEmptyText(entry.file) ?? "");
   }
 
   const scope = [...treeSizes.keys()].filter((file) => inMutationScope(scopePatterns, file)).sort();
@@ -694,7 +694,7 @@ function parseCounts(
   const counts = {} as ShardCounts;
   for (const key of COUNT_KEYS) {
     const value = raw[key];
-    if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
+    if (!isNonNegativeInt(value)) {
       return {
         ok: false,
         failure: incomplete(`shard ${String(index)} count ${key} must be a non-negative integer`),
@@ -725,10 +725,8 @@ function validateStringList(
   if (!Array.isArray(raw) || !raw.every((entry): entry is string => typeof entry === "string" && entry.length > 0)) {
     return { ok: false, failure: incomplete(`shard ${String(index)} ${label} must be a string array`) };
   }
-  for (let i = 1; i < raw.length; i += 1) {
-    if ((raw[i - 1] as string) >= (raw[i] as string)) {
-      return { ok: false, failure: incomplete(`shard ${String(index)} ${label} must be sorted and unique`) };
-    }
+  if (!raw.every((entry, position) => position === 0 || (raw[position - 1] as string) < entry)) {
+    return { ok: false, failure: incomplete(`shard ${String(index)} ${label} must be sorted and unique`) };
   }
   return { ok: true, list: [...raw] };
 }
@@ -740,9 +738,6 @@ function validateShardBasic(
 ): { ok: true; shard: ValidatedShard } | { ok: false; failure: MergeFailure } {
   const receipt = file.receipt;
   const index = file.index;
-  if (receipt.schema !== "superman.receipt/1") {
-    return { ok: false, failure: incomplete(`shard ${String(index)} has invalid schema`) };
-  }
   if (receipt.kind !== "gate.nightly" || receipt.stage !== "nightly") {
     return {
       ok: false,
@@ -752,11 +747,9 @@ function validateShardBasic(
   if (receipt.satisfiesFullBar !== false) {
     return { ok: false, failure: incomplete(`shard ${String(index)} must record satisfiesFullBar false`) };
   }
+  const results = receipt.results as Record<string, unknown>[];
   if (receipt.verdict !== "pass") {
-    const results = Array.isArray(receipt.results) ? receipt.results : [];
-    const firstFail = results
-      .map((entry) => asObject(entry))
-      .find((entry) => entry?.status === "fail" || entry?.status === "deferred");
+    const firstFail = results.find((entry) => entry.status === "fail" || entry.status === "deferred");
     const detail = nonEmptyText(firstFail?.reason) ?? String(receipt.verdict);
     return {
       ok: false,
@@ -769,13 +762,7 @@ function validateShardBasic(
   if (receipt.exitCode !== undefined && receipt.exitCode !== 0) {
     return { ok: false, failure: incomplete(`shard ${String(index)} failed: exitCode ${String(receipt.exitCode)}`) };
   }
-  if (!Array.isArray(receipt.results)) {
-    return { ok: false, failure: incomplete(`shard ${String(index)} missing results array`) };
-  }
-  const results: Record<string, unknown>[] = [];
-  for (const rawEntry of receipt.results) {
-    const entry = asObject(rawEntry);
-    if (!entry) return { ok: false, failure: incomplete(`shard ${String(index)} has invalid result entry`) };
+  for (const entry of results) {
     if (entry.status === "fail" || entry.status === "deferred") {
       const detail = nonEmptyText(entry.reason) ?? String(entry.status);
       return {
@@ -786,7 +773,6 @@ function validateShardBasic(
             : incomplete(`shard ${String(index)} failed: ${detail}`),
       };
     }
-    results.push(entry);
   }
   const g6Result = results.find((entry) => entry.gate === "G6" && entry.status === "pass");
   if (!g6Result) {
@@ -802,10 +788,7 @@ function validateShardBasic(
       }),
     };
   }
-  const integrity = asObject(rawIntegrity);
-  if (!integrity) {
-    return { ok: false, failure: incomplete(`shard ${String(index)} inputIntegrity must be an object`) };
-  }
+  const integrity = asObject(rawIntegrity) as Record<string, unknown>;
   if (integrity.status !== "pass") {
     const reason = nonEmptyText(integrity.reason) ?? "input integrity failed";
     return {
@@ -852,15 +835,11 @@ function validateShardBasic(
     return { ok: false, failure: incomplete(`shard ${String(index)} missing stryker tool identity`) };
   }
 
-  const executionIdentity = asObject(receipt.executionIdentity);
-  if (!executionIdentity) return { ok: false, failure: incomplete(`shard ${String(index)} missing executionIdentity`) };
+  const executionIdentity = asObject(receipt.executionIdentity) as Record<string, unknown>;
   const runtimeIdentity = asObject(receipt.runtimeIdentity);
   if (!runtimeIdentity) return { ok: false, failure: incomplete(`shard ${String(index)} missing runtimeIdentity`) };
 
-  const qualityShard = asObject(asObject(receipt.quality)?.shard);
-  if (!qualityShard) {
-    return { ok: false, failure: incomplete(`shard ${String(index)} missing shard report quality.shard`) };
-  }
+  const qualityShard = asObject(asObject(receipt.quality)?.shard) as Record<string, unknown>;
   if (qualityShard.algorithm !== MUTATION_SHARD_ALGORITHM) {
     return {
       ok: false,
