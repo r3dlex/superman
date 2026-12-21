@@ -2063,6 +2063,14 @@ type MeasuredLanePrep = {
   governing?: GateScope;
 };
 
+type FailureOutcomePrep = Pick<MeasuredLanePrep, "lane" | "budget" | "prePhases" | "broadAudit">;
+
+type SelectionRecordPrep = Pick<MeasuredLanePrep, "governing" | "startupRecorded" | "prePhases" | "startupBegan">;
+
+type ShardPlanPrep = FailureOutcomePrep &
+  SelectionRecordPrep &
+  Pick<MeasuredLanePrep, "dispositions" | "criticalOutcomes">;
+
 type LaneScope = Pick<GateScope, "mode" | "reason">;
 
 const BASELINE_REFRESH: LaneScope = {
@@ -2128,7 +2136,7 @@ function ensureBudget(ctx: StageMutationContext, prep: MeasuredLanePrep): Mutati
 
 function recordSelection(
   ctx: StageMutationContext,
-  prep: MeasuredLanePrep,
+  prep: SelectionRecordPrep,
   scope: SelectedScopeInfo,
   lane: LaneScope,
 ): void {
@@ -2164,7 +2172,7 @@ function buildMeasurementParams(
   };
 }
 
-function mergedPhases(prep: MeasuredLanePrep, budgetPhases?: Record<string, number>): Record<string, number> {
+function mergedPhases(prep: FailureOutcomePrep, budgetPhases?: Record<string, number>): Record<string, number> {
   if (!budgetPhases) return { ...prep.prePhases };
   return {
     ...budgetPhases,
@@ -2175,7 +2183,7 @@ function mergedPhases(prep: MeasuredLanePrep, budgetPhases?: Record<string, numb
 }
 
 function buildFailureOutcome(
-  prep: MeasuredLanePrep,
+  prep: FailureOutcomePrep,
   result: ReceiptResultInput,
   extra?: {
     dryRunMutants?: number;
@@ -2525,7 +2533,7 @@ function checkWholeScopeCriticalFailures(
   );
 }
 
-function emptyWholeScopeOutcome(ctx: StageMutationContext, prep: MeasuredLanePrep): StageMutationOutcome {
+function emptyWholeScopeOutcome(ctx: StageMutationContext, prep: FailureOutcomePrep): StageMutationOutcome {
   return buildFailureOutcome(prep, {
     gate: "G6",
     status: "fail",
@@ -2830,7 +2838,7 @@ function buildShardBaseInfo(
 }
 
 function failShardOutcome(
-  prep: MeasuredLanePrep,
+  prep: FailureOutcomePrep,
   shardInfo: ShardBaseInfo,
   result: ReceiptResultInput,
   measured?: { counts: ShardCounts; mutationScore: number },
@@ -2902,7 +2910,7 @@ function checkShardActivation(
     .filter((file) => !candidateSet.has(file) || !existsSync(join(ctx.scanRoot, file)));
   const activationPassed = missingCampaign.length === 0;
   budget.recordPhase("controls", ctx.now().getTime() - began);
-  if (prep.faultControlsTriggered && prep.campaign.length > 0 && !activationPassed) {
+  if (prep.faultControlsTriggered && missingCampaign.length > 0) {
     const missing = [...new Set(missingCampaign)].sort().join(", ");
     return {
       ok: false,
@@ -2920,7 +2928,7 @@ function checkShardActivation(
 
 async function resolveNightlyShardPlan(
   ctx: StageMutationContext,
-  prep: MeasuredLanePrep,
+  prep: ShardPlanPrep,
   shardSpec: MutationShardSpec,
 ): Promise<
   { ok: true; shardInfo: ShardBaseInfo; scope: SelectedScopeInfo } | { ok: false; outcome: StageMutationOutcome }
@@ -3235,12 +3243,16 @@ async function executeStrykerStageG6(ctx: StageMutationContext): Promise<StageMu
   const isWholeScopeRefresh = Boolean(ratchetRes.ratchet.proposed || ratchetRes.ratchet.tightening);
   const selectionRule = strykerSelectionRule(ctx, lane, isWholeScopeRefresh);
   const isShardRun = ctx.mutationShard !== undefined;
-  const shardBudget = isShardRun
-    ? createMutationBudgetTracker("broad", () => ctx.now().getTime(), {
-        aggregateDeadlineMs: NIGHTLY_SHARD_STRYKER_MS,
-        jobCapMs: WHOLE_SCOPE_MS,
-      })
-    : undefined;
+  const shardRun =
+    ctx.mutationShard === undefined
+      ? undefined
+      : {
+          spec: ctx.mutationShard,
+          budget: createMutationBudgetTracker("broad", () => ctx.now().getTime(), {
+            aggregateDeadlineMs: NIGHTLY_SHARD_STRYKER_MS,
+            jobCapMs: WHOLE_SCOPE_MS,
+          }),
+        };
   const critBegan = ctx.now().getTime();
   const criticalRes = await executeFreshCriticalCases({
     root: ctx.scanRoot,
@@ -3256,28 +3268,20 @@ async function executeStrykerStageG6(ctx: StageMutationContext): Promise<StageMu
       kind: criticalRes.kind,
       reason: criticalRes.reason,
     };
-    if (ctx.mutationShard && shardBudget) {
+    if (shardRun) {
       const loadedOnFailure = loadStrykerPolicyInputs(ctx);
       if (loadedOnFailure.ok) {
-        shardBudget.recordPhase("controls", critMs);
-        const prep: MeasuredLanePrep = {
+        shardRun.budget.recordPhase("controls", critMs);
+        const prep: ShardPlanPrep = {
           lane,
-          budget: shardBudget,
+          budget: shardRun.budget,
           prePhases: { controls: 0, startup: 0, dryRun: 0 },
-          isWholeScopeRefresh,
           startupBegan: ctx.now().getTime(),
           startupRecorded: false,
-          excludedMutations: loadedOnFailure.excludedMutations,
-          campaign: loadedOnFailure.campaign,
           dispositions: loadedOnFailure.dispositions,
           criticalOutcomes: [],
-          faultControlsTriggered: false,
-          compareBaseSha: ctx.baseSha,
-          nightlySingleCorpus: false,
-          strykerEnv: {},
-          ratchet: ratchetRes.ratchet,
         };
-        const plan = await resolveNightlyShardPlan(ctx, prep, ctx.mutationShard);
+        const plan = await resolveNightlyShardPlan(ctx, prep, shardRun.spec);
         const outcome = plan.ok
           ? failShardOutcome(prep, plan.shardInfo, failureResult, {
               counts: emptyShardCounts(),
@@ -3292,11 +3296,14 @@ async function executeStrykerStageG6(ctx: StageMutationContext): Promise<StageMu
       result: stampStrykerIdentity(ctx, failureResult, selectionRule),
     };
   }
-  if (shardBudget) shardBudget.recordPhase("controls", critMs);
+  if (shardRun) shardRun.budget.recordPhase("controls", critMs);
   const budget =
-    shardBudget ??
-    (lane === "normal" ? undefined : createLaneBudget(lane, () => ctx.now().getTime(), isWholeScopeRefresh));
-  const prePhases = { controls: shardBudget ? 0 : critMs, startup: 0, dryRun: 0 };
+    shardRun !== undefined
+      ? shardRun.budget
+      : lane === "normal"
+        ? undefined
+        : createLaneBudget(lane, () => ctx.now().getTime(), isWholeScopeRefresh);
+  const prePhases = { controls: shardRun !== undefined ? 0 : critMs, startup: 0, dryRun: 0 };
   const startupBegan = ctx.now().getTime();
   const faultControlsTriggered = shouldRerunFaultControls([...ctx.changedFiles], ctx.mutationPolicy.critical);
   let broadAudit: Record<string, unknown> | undefined;

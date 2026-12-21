@@ -3145,6 +3145,10 @@ describe("runStageGate — fast unit branch & mutant coverage via responderHost"
   });
 });
 
+function mutationShardOption(shard: { shardIndex: number; shardCount: number }) {
+  return { mutationShard: shard };
+}
+
 describe("runStageGate — nightly --mutation-shard validation and partial receipt forwarding", () => {
   test("refuses mutationShard on pre-pr and ci, invalid i/K bounds, and combinations with broadAudit or releaseRevision", async () => {
     const cwd = mkdtempSync(join(tmpdir(), "superman-runner-shard-"));
@@ -3156,7 +3160,7 @@ describe("runStageGate — nightly --mutation-shard validation and partial recei
       cwd,
       stage: "pre-pr",
       gate: "G4",
-      mutationShard: validShard,
+      ...mutationShardOption(validShard),
       host,
       now: FIXED_NOW,
     });
@@ -3167,7 +3171,7 @@ describe("runStageGate — nightly --mutation-shard validation and partial recei
       cwd,
       stage: "ci",
       gate: "G4",
-      mutationShard: validShard,
+      ...mutationShardOption(validShard),
       host,
       now: FIXED_NOW,
     });
@@ -3184,7 +3188,7 @@ describe("runStageGate — nightly --mutation-shard validation and partial recei
         cwd,
         stage: NIGHTLY_STAGE,
         gate: "G6",
-        mutationShard: badShard,
+        ...mutationShardOption(badShard),
         host,
         now: FIXED_NOW,
       });
@@ -3196,7 +3200,7 @@ describe("runStageGate — nightly --mutation-shard validation and partial recei
       cwd,
       stage: NIGHTLY_STAGE,
       gate: "G6",
-      mutationShard: validShard,
+      ...mutationShardOption(validShard),
       broadAudit: true,
       host,
       now: FIXED_NOW,
@@ -3208,7 +3212,7 @@ describe("runStageGate — nightly --mutation-shard validation and partial recei
       cwd,
       stage: NIGHTLY_STAGE,
       gate: "G6",
-      mutationShard: validShard,
+      ...mutationShardOption(validShard),
       releaseRevision: HEAD_SHA,
       host,
       now: FIXED_NOW,
@@ -3331,7 +3335,7 @@ describe("runStageGate — nightly --mutation-shard validation and partial recei
     const unscopedNightlyShard = await runStageGate({
       cwd: runner.cwd,
       stage: NIGHTLY_STAGE,
-      mutationShard: { shardIndex: 1, shardCount: 2 },
+      ...mutationShardOption({ shardIndex: 1, shardCount: 2 }),
       host: runner.host,
       env: { SUPERMAN_LEG: "linux-x64" },
       now: FIXED_NOW,

@@ -5234,6 +5234,15 @@ test("ticket 96: names the error code in the reason of an errored Stryker run", 
   expect(timedOut.result.reason).toBe("G6: Stryker run failed: spawn pnpm ETIMEDOUT (ETIMEDOUT)");
 });
 
+function withShard(
+  shard: { shardIndex: number; shardCount: number },
+  readTreeBlobSizes?: (
+    sha: string,
+  ) => Promise<{ ok: true; sizes: ReadonlyMap<string, number> } | { ok: false; reason: string }>,
+) {
+  return readTreeBlobSizes === undefined ? { mutationShard: shard } : { mutationShard: shard, readTreeBlobSizes };
+}
+
 function makeEightCriticalCases(): StageMutationContext["mutationPolicy"]["critical"] {
   return [
     { id: "policy-selection", module: "src/a.ts", case: "test/c1.test.ts", runner: "vitest" },
@@ -5282,8 +5291,7 @@ test("ticket 98: nightly shard runs Stryker only on ownedFiles, records notMeasu
         candidateFiles: files,
         changedFiles: [],
       }),
-      mutationShard: { shardIndex, shardCount: 6 },
-      readTreeBlobSizes: async () => ({ ok: true, sizes }),
+      ...withShard({ shardIndex, shardCount: 6 }, async () => ({ ok: true, sizes })),
     });
     expect(out.result.status, out.result.reason).toBe("pass");
     const dryRuns = calls.filter((c) => c.args.includes("stryker") && c.args.includes("--dryRunOnly"));
@@ -5319,6 +5327,19 @@ test("ticket 98: nightly shard runs Stryker only on ownedFiles, records notMeasu
       totalMutants: ownedFiles.length,
     });
     expect(out.result.rawCounts).toEqual(shard?.counts);
+    expect(out.quality).toMatchObject({
+      broadened: false,
+      broadenedReasons: [],
+      controls: { discoveryPassed: true, activationPassed: true, attributionPassed: true },
+    });
+    expect(out.result.evidence).toEqual({
+      scope: {
+        mode: "full",
+        cache: "never",
+        reason: "the corpus lane: deterministic nightly corpus shard (lpt-blob-bytes/1)",
+        files: ownedFiles,
+      },
+    });
     digests.add(String(shard?.partitionDigest ?? ""));
     allOwned.push(...ownedFiles);
     legsAndWaves.push({ id: shardIndex, leg: shard?.leg, wave: shard?.wave });
@@ -5351,8 +5372,7 @@ test("ticket 98: nightly shard verifies discovery directly from measured Stryker
       candidateFiles: files,
       changedFiles: [],
     }),
-    mutationShard: { shardIndex: 0, shardCount: 3 },
-    readTreeBlobSizes: async () => ({ ok: true, sizes }),
+    ...withShard({ shardIndex: 0, shardCount: 3 }, async () => ({ ok: true, sizes })),
   });
   expect(calls.filter((c) => c.args.includes("--dryRunOnly"))).toHaveLength(0);
   expect(out.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
@@ -5376,8 +5396,7 @@ test("ticket 98: nightly shard enforces internal shard deadline strictly below 6
       candidateFiles: files,
       changedFiles: [],
     }),
-    mutationShard: { shardIndex: 0, shardCount: 3 },
-    readTreeBlobSizes: async () => ({ ok: true, sizes }),
+    ...withShard({ shardIndex: 0, shardCount: 3 }, async () => ({ ok: true, sizes })),
   });
   expect(fast.result.status, fast.result.reason).toBe("pass");
   const fastShard = fast.quality?.shard as { deadlineMs?: number; jobCapMs?: number } | undefined;
@@ -5403,8 +5422,7 @@ test("ticket 98: nightly shard enforces internal shard deadline strictly below 6
       changedFiles: [],
       now: () => new Date(clock),
     }),
-    mutationShard: { shardIndex: 1, shardCount: 3 },
-    readTreeBlobSizes: async () => ({ ok: true, sizes }),
+    ...withShard({ shardIndex: 1, shardCount: 3 }, async () => ({ ok: true, sizes })),
   });
   expect(exceeded.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
   expect(exceeded.result.reason).toContain("exceeded aggregate mutation deadline");
@@ -5444,8 +5462,7 @@ test("ticket 98: nightly shard enforces internal shard deadline strictly below 6
       mutationPolicy: { scope: ["src/**/*.ts", "!**/*.test.ts"], budget: 40, critical: critCase },
       now: () => new Date(preSpawnClock),
     }),
-    mutationShard: { shardIndex: 0, shardCount: 3 },
-    readTreeBlobSizes: async () => ({ ok: true, sizes }),
+    ...withShard({ shardIndex: 0, shardCount: 3 }, async () => ({ ok: true, sizes })),
   });
   expect(preSpawnExceeded.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
   expect(preSpawnExceeded.result.reason).toContain("exceeded aggregate mutation deadline before spawn");
@@ -5483,8 +5500,7 @@ test("ticket 98: nightly shard replays confirmTimeouts inside the shard budget a
       changedFiles: [],
       now: () => new Date(clock),
     }),
-    mutationShard: { shardIndex: 0, shardCount: 6 },
-    readTreeBlobSizes: async () => ({ ok: true, sizes }),
+    ...withShard({ shardIndex: 0, shardCount: 6 }, async () => ({ ok: true, sizes })),
   });
   expect(host.calls.filter(isTimeoutReplay)).toHaveLength(1);
   expect(res.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
@@ -5509,8 +5525,7 @@ test("ticket 98: nightly shard runs all 8 fresh critical acceptance cases native
       changedFiles: [],
       mutationPolicy: { scope: ["src/**/*.ts", "!**/*.test.ts"], budget: 40, critical: eightCases },
     }),
-    mutationShard: { shardIndex: 2, shardCount: 6 },
-    readTreeBlobSizes: async () => ({ ok: true, sizes }),
+    ...withShard({ shardIndex: 2, shardCount: 6 }, async () => ({ ok: true, sizes })),
   });
   expect(passed.result.status, passed.result.reason).toBe("pass");
   const vitestCalls = calls.filter((c) => c.args.includes("vitest"));
@@ -5553,11 +5568,12 @@ test("ticket 98: nightly shard runs all 8 fresh critical acceptance cases native
       candidateFiles: files,
       changedFiles: [],
       mutationPolicy: { scope: ["src/**/*.ts", "!**/*.test.ts"], budget: 40, critical: eightCases },
+      now: makeClock(1000),
     }),
-    mutationShard: { shardIndex: 2, shardCount: 6 },
-    readTreeBlobSizes: async () => ({ ok: true, sizes }),
+    ...withShard({ shardIndex: 2, shardCount: 6 }, async () => ({ ok: true, sizes })),
   });
   expect(failed.result).toMatchObject({ gate: "G6", status: "fail", kind: "failed-command" });
+  expect(failed.quality?.phases).toMatchObject({ controls: 1000, startup: 1000, dryRun: 0 });
   expect(failed.result.reason).toContain("duplication-mutation");
   expect(failingFifth.calls.some((c) => c.args.includes("stryker"))).toBe(false);
   const failedShard = failed.quality?.shard as
@@ -5602,8 +5618,7 @@ test("ticket 98: partial shard skips whole-repo superman.ratchet.json floor comp
       changedFiles: [],
       readGitBlob: async (_sha, path) => (path === "superman.ratchet.json" ? ratchetJson : undefined),
     }),
-    mutationShard: { shardIndex: 0, shardCount: 3 },
-    readTreeBlobSizes: async () => ({ ok: true, sizes }),
+    ...withShard({ shardIndex: 0, shardCount: 3 }, async () => ({ ok: true, sizes })),
   });
   expect(shardRes.result.status, shardRes.result.reason).toBe("pass");
   expect(shardRes.result.score).toBe(50);
@@ -5680,7 +5695,7 @@ test("ticket 98: partial shard skips whole-repo superman.ratchet.json floor comp
     evaluatedSha: MERGE_SHA,
     branch: "main",
     leg: "linux-x64",
-    mutationShard: { shardIndex: 0, shardCount: 3 },
+    ...withShard({ shardIndex: 0, shardCount: 3 }),
     host: stageHost.host,
     env: {},
     now: () => new Date(FIXED_TIME),
@@ -5715,6 +5730,18 @@ test("ticket 98: nightly shard spreads temporal dispositions, handles sparse K >
     JSON.stringify({
       version: 1,
       dispositions: [
+        {
+          identity: "non-temporal-f0-equiv",
+          file: "src/f0.ts",
+          kind: "equivalent",
+          status: "Survived",
+          behaviour: "unchanged",
+          domain: "d",
+          argument: "a",
+          evidence: "e",
+          approved: "2026-12-19",
+          assumptions: [{ path: "src/f0.ts", sha256: sha256(readFileSync(join(dir, "src/f0.ts"), "utf8")) }],
+        },
         {
           identity: f4Id,
           file: "src/f4.ts",
@@ -5751,8 +5778,7 @@ test("ticket 98: nightly shard spreads temporal dispositions, handles sparse K >
       candidateFiles: files,
       changedFiles: [],
     }),
-    mutationShard: { shardIndex: 0, shardCount: 2 },
-    readTreeBlobSizes: async () => ({ ok: true, sizes }),
+    ...withShard({ shardIndex: 0, shardCount: 2 }, async () => ({ ok: true, sizes })),
   });
   const shard1 = await executeStageG6({
     ...makeCtx(dir, makeHost(dir).host, {
@@ -5762,13 +5788,20 @@ test("ticket 98: nightly shard spreads temporal dispositions, handles sparse K >
       candidateFiles: files,
       changedFiles: [],
     }),
-    mutationShard: { shardIndex: 1, shardCount: 2 },
-    readTreeBlobSizes: async () => ({ ok: true, sizes }),
+    ...withShard({ shardIndex: 1, shardCount: 2 }, async () => ({ ok: true, sizes })),
   });
   expect(shard0.result.status, shard0.result.reason).toBe("pass");
   expect(shard1.result.status, shard1.result.reason).toBe("pass");
-  expect((shard0.quality?.shard as { ownedFiles?: string[] } | undefined)?.ownedFiles).toContain("src/f4.ts");
-  expect((shard1.quality?.shard as { ownedFiles?: string[] } | undefined)?.ownedFiles).toContain("src/f5.ts");
+  expect((shard0.quality?.shard as { ownedFiles?: string[] } | undefined)?.ownedFiles).toEqual([
+    "src/f1.ts",
+    "src/f2.ts",
+    "src/f4.ts",
+  ]);
+  expect((shard1.quality?.shard as { ownedFiles?: string[] } | undefined)?.ownedFiles).toEqual([
+    "src/f0.ts",
+    "src/f3.ts",
+    "src/f5.ts",
+  ]);
 
   const sparseHost = makeHost(dir);
   const sparseEmpty = await executeStageG6({
@@ -5779,12 +5812,14 @@ test("ticket 98: nightly shard spreads temporal dispositions, handles sparse K >
       candidateFiles: ["src/f0.ts"],
       changedFiles: [],
     }),
-    mutationShard: { shardIndex: 1, shardCount: 2 },
-    readTreeBlobSizes: async () => ({ ok: true, sizes }),
+    ...withShard({ shardIndex: 1, shardCount: 2 }, async () => ({ ok: true, sizes })),
   });
   expect(sparseEmpty.result.status, sparseEmpty.result.reason).toBe("pass");
   expect(sparseHost.calls.some((c) => c.args.includes("stryker"))).toBe(false);
   expect(sparseEmpty.result.notMeasured).toEqual(["src/f0.ts"]);
+  expect(sparseEmpty.quality).toMatchObject({
+    controls: { discoveryPassed: true, activationPassed: true, attributionPassed: true },
+  });
   expect(sparseEmpty.quality?.shard).toMatchObject({
     shardIndex: 1,
     shardCount: 2,
@@ -5812,10 +5847,16 @@ test("ticket 98: nightly shard spreads temporal dispositions, handles sparse K >
       candidateFiles: files,
       changedFiles: [],
     }),
-    mutationShard: { shardIndex: 1, shardCount: 2 },
-    readTreeBlobSizes: async () => ({ ok: true, sizes }),
+    ...withShard({ shardIndex: 1, shardCount: 2 }, async () => ({ ok: true, sizes })),
   });
   expect(critSurv.result).toMatchObject({ gate: "G6", status: "fail", kind: "critical-survivor" });
+  expect(critSurv.result.survivors).toHaveLength(1);
+  expect(critSurv.result.survivors?.[0]).toMatchObject({
+    file: "src/f0.ts",
+    mutatorName: "ArithmeticOperator",
+    status: "Survived",
+    line: 2,
+  });
   expect(critSurv.quality?.shard).toMatchObject({ shardIndex: 1, shardCount: 2 });
 
   const blobFail = await executeStageG6({
@@ -5826,8 +5867,7 @@ test("ticket 98: nightly shard spreads temporal dispositions, handles sparse K >
       candidateFiles: files,
       changedFiles: [],
     }),
-    mutationShard: { shardIndex: 0, shardCount: 2 },
-    readTreeBlobSizes: async () => ({ ok: false, reason: "G6: blob lookup failed" }),
+    ...withShard({ shardIndex: 0, shardCount: 2 }, async () => ({ ok: false, reason: "G6: blob lookup failed" })),
   });
   expect(blobFail.result).toMatchObject({
     gate: "G6",
@@ -5838,25 +5878,25 @@ test("ticket 98: nightly shard spreads temporal dispositions, handles sparse K >
 
   const nonNightly = await executeStageG6({
     ...makeCtx(dir, makeHost(dir).host, { stage: "ci" }),
-    mutationShard: { shardIndex: 0, shardCount: 2 },
+    ...withShard({ shardIndex: 0, shardCount: 2 }),
   });
   expect(nonNightly.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
 
   const badBounds = await executeStageG6({
     ...makeCtx(dir, makeHost(dir).host, { stage: "nightly", branch: "main" }),
-    mutationShard: { shardIndex: 2, shardCount: 2 },
+    ...withShard({ shardIndex: 2, shardCount: 2 }),
   });
   expect(badBounds.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
 
   const withBroad = await executeStageG6({
     ...makeCtx(dir, makeHost(dir).host, { stage: "nightly", branch: "main", broadAudit: true }),
-    mutationShard: { shardIndex: 0, shardCount: 2 },
+    ...withShard({ shardIndex: 0, shardCount: 2 }),
   });
   expect(withBroad.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
 
   const withRelease = await executeStageG6({
     ...makeCtx(dir, makeHost(dir).host, { stage: "nightly", branch: "main", releaseRevision: MERGE_SHA }),
-    mutationShard: { shardIndex: 0, shardCount: 2 },
+    ...withShard({ shardIndex: 0, shardCount: 2 }),
   });
   expect(withRelease.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
 
@@ -5868,8 +5908,7 @@ test("ticket 98: nightly shard spreads temporal dispositions, handles sparse K >
       candidateFiles: files,
       changedFiles: [],
     }),
-    mutationShard: { shardIndex: 0, shardCount: 2 },
-    readTreeBlobSizes: async () => ({ ok: true, sizes: new Map() }),
+    ...withShard({ shardIndex: 0, shardCount: 2 }, async () => ({ ok: true, sizes: new Map() })),
   });
   expect(missingSize.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
 
@@ -5901,8 +5940,7 @@ test("ticket 98: nightly shard spreads temporal dispositions, handles sparse K >
       candidateFiles: files,
       changedFiles: [],
     }),
-    mutationShard: { shardIndex: 0, shardCount: 2 },
-    readTreeBlobSizes: async () => ({ ok: true, sizes }),
+    ...withShard({ shardIndex: 0, shardCount: 2 }, async () => ({ ok: true, sizes })),
   });
   expect(withExcluded.result.status, withExcluded.result.reason).toBe("pass");
   expect(withExcluded.quality?.shard).toMatchObject({
@@ -5924,8 +5962,7 @@ test("ticket 98: nightly shard spreads temporal dispositions, handles sparse K >
       candidateFiles: files,
       changedFiles: [],
     }),
-    mutationShard: { shardIndex: 0, shardCount: 2 },
-    readTreeBlobSizes: async () => ({ ok: true, sizes }),
+    ...withShard({ shardIndex: 0, shardCount: 2 }, async () => ({ ok: true, sizes })),
   });
   expect(unconfirmedTimeout.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
   expect(unconfirmedTimeout.result.reason).toContain("unexplained mutant timeout");
@@ -5944,8 +5981,7 @@ test("ticket 98: nightly shard spreads temporal dispositions, handles sparse K >
       candidateFiles: files,
       changedFiles: ["src/f0.ts"],
     }),
-    mutationShard: { shardIndex: 0, shardCount: 2 },
-    readTreeBlobSizes: async () => ({ ok: true, sizes }),
+    ...withShard({ shardIndex: 0, shardCount: 2 }, async () => ({ ok: true, sizes })),
   });
   expect(missingCampaignRes.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
   expect(missingCampaignRes.result.reason).toContain("missing campaign file");
@@ -5959,7 +5995,218 @@ test("ticket 98: nightly shard spreads temporal dispositions, handles sparse K >
       candidateFiles: ["README.md"],
       changedFiles: [],
     }),
-    mutationShard: { shardIndex: 0, shardCount: 2 },
+    ...withShard({ shardIndex: 0, shardCount: 2 }),
   });
   expect(emptyScope.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+});
+
+test("ticket 98: nightly shard records critical and activation control phases and tolerates triggered fault controls with no missing campaign files", async () => {
+  const { dir, files, sizes } = setupMultiFileShardRepo();
+  const { host, calls } = makeHost(dir);
+  const out = await executeStageG6({
+    ...makeCtx(dir, host, {
+      stage: "nightly",
+      branch: "main",
+      baseFiles: files,
+      candidateFiles: files,
+      changedFiles: ["src/f0.ts"],
+      now: makeClock(1000),
+    }),
+    ...withShard({ shardIndex: 0, shardCount: 3 }, async () => ({ ok: true, sizes })),
+  });
+  expect(out.result.status, out.result.reason).toBe("pass");
+  expect(out.quality?.phases).toMatchObject({ controls: 2000, startup: 1000, dryRun: 0 });
+  expect(out.quality).toMatchObject({ faultControlsTriggered: true });
+  expect(calls.some((c) => c.args.includes("--dryRunOnly"))).toBe(false);
+});
+
+test("ticket 98: nightly shard bounded fault controls report sorted missing campaign files and fail on missing candidate or disk spans", async () => {
+  const sortedRepo = setupMultiFileShardRepo();
+  writeFile(
+    sortedRepo.dir,
+    ".superman/ci/critical-campaign.json",
+    JSON.stringify({
+      version: 1,
+      root: "src",
+      groups: [
+        {
+          id: "grp-z",
+          case: "test/a.test.ts",
+          name: "add",
+          platform: "all",
+          spans: [{ module: "missing-z.ts", anchor: "x" }],
+        },
+        {
+          id: "grp-a",
+          case: "test/a.test.ts",
+          name: "add",
+          platform: "all",
+          spans: [{ module: "missing-a.ts", anchor: "x" }],
+        },
+      ],
+    }),
+  );
+  const sorted = await executeStageG6({
+    ...makeCtx(sortedRepo.dir, makeHost(sortedRepo.dir).host, {
+      stage: "nightly",
+      branch: "main",
+      baseFiles: sortedRepo.files,
+      candidateFiles: sortedRepo.files,
+      changedFiles: ["src/f0.ts"],
+    }),
+    ...withShard({ shardIndex: 0, shardCount: 3 }, async () => ({ ok: true, sizes: sortedRepo.sizes })),
+  });
+  expect(sorted.result).toMatchObject({
+    gate: "G6",
+    status: "fail",
+    kind: "incomplete-report",
+    reason: "G6: bounded fault controls failed: missing campaign file(s): src/missing-a.ts, src/missing-z.ts",
+  });
+  expect(sorted.quality?.shard).toMatchObject({ shardIndex: 0, shardCount: 3 });
+
+  const missingDisk = setupMultiFileShardRepo();
+  rmSync(join(missingDisk.dir, "src/f0.ts"));
+  writeCampaign(missingDisk.dir, "grp-f0", "f0.ts");
+  const missingDiskRes = await executeStageG6({
+    ...makeCtx(missingDisk.dir, makeHost(missingDisk.dir).host, {
+      stage: "nightly",
+      branch: "main",
+      baseFiles: missingDisk.files,
+      candidateFiles: missingDisk.files,
+      changedFiles: ["src/f0.ts"],
+    }),
+    ...withShard({ shardIndex: 0, shardCount: 3 }, async () => ({ ok: true, sizes: missingDisk.sizes })),
+  });
+  expect(missingDiskRes.result).toMatchObject({
+    gate: "G6",
+    status: "fail",
+    kind: "incomplete-report",
+    reason: "G6: bounded fault controls failed: missing campaign file(s): src/f0.ts",
+  });
+
+  const notCandidate = setupMultiFileShardRepo();
+  writeCampaign(notCandidate.dir, "grp-f0", "f0.ts");
+  const notCandidateRes = await executeStageG6({
+    ...makeCtx(notCandidate.dir, makeHost(notCandidate.dir).host, {
+      stage: "nightly",
+      branch: "main",
+      baseFiles: notCandidate.files,
+      candidateFiles: notCandidate.files.filter((file) => file !== "src/f0.ts"),
+      changedFiles: ["src/f0.ts"],
+    }),
+    ...withShard({ shardIndex: 0, shardCount: 3 }, async () => ({ ok: true, sizes: notCandidate.sizes })),
+  });
+  expect(notCandidateRes.result).toMatchObject({
+    gate: "G6",
+    status: "fail",
+    kind: "incomplete-report",
+    reason: "G6: bounded fault controls failed: missing campaign file(s): src/f0.ts",
+  });
+
+  const notTriggered = setupMultiFileShardRepo();
+  writeCampaign(notTriggered.dir, "grp-missing", "missing.ts");
+  const notTriggeredRes = await executeStageG6({
+    ...makeCtx(notTriggered.dir, makeHost(notTriggered.dir).host, {
+      stage: "nightly",
+      branch: "main",
+      baseFiles: notTriggered.files,
+      candidateFiles: notTriggered.files,
+      changedFiles: [],
+    }),
+    ...withShard({ shardIndex: 0, shardCount: 3 }, async () => ({ ok: true, sizes: notTriggered.sizes })),
+  });
+  expect(notTriggeredRes.result.status, notTriggeredRes.result.reason).toBe("pass");
+  expect(notTriggeredRes.quality).toMatchObject({
+    controls: { discoveryPassed: true, activationPassed: false, attributionPassed: false },
+  });
+});
+
+test("ticket 98: nightly shard critical failure without readable Stryker policy omits shard metadata", async () => {
+  const { dir, files, sizes } = setupMultiFileShardRepo();
+  const eightCases = makeEightCriticalCases();
+  rmSync(join(dir, "stryker.config.json"));
+  const { host } = responderHost(
+    [[({ args }) => args.includes("vitest"), { status: 1, stdout: "", stderr: "critical case failed\n" }]],
+    dir,
+  );
+  const out = await executeStageG6({
+    ...makeCtx(dir, host, {
+      stage: "nightly",
+      branch: "main",
+      baseFiles: files,
+      candidateFiles: files,
+      changedFiles: [],
+      mutationPolicy: { scope: ["src/**/*.ts", "!**/*.test.ts"], budget: 40, critical: eightCases },
+    }),
+    ...withShard({ shardIndex: 0, shardCount: 3 }, async () => ({ ok: true, sizes })),
+  });
+  expect(out.result).toMatchObject({ gate: "G6", status: "fail", kind: "failed-command" });
+  expect(out.result.reason).toContain("policy-selection");
+  expect(out.quality).toBeUndefined();
+});
+
+test("ticket 98: nightly shard fails closed when the measured Stryker run fails", async () => {
+  const { dir, files, sizes } = setupMultiFileShardRepo();
+  const { host } = makeHost(dir, { onRun: () => ({ status: 1, stderr: "shard crashed\n" }) });
+  const out = await executeStageG6({
+    ...makeCtx(dir, host, {
+      stage: "nightly",
+      branch: "main",
+      baseFiles: files,
+      candidateFiles: files,
+      changedFiles: [],
+    }),
+    ...withShard({ shardIndex: 0, shardCount: 3 }, async () => ({ ok: true, sizes })),
+  });
+  expect(out.result).toMatchObject({
+    gate: "G6",
+    status: "fail",
+    kind: "failed-command",
+    reason: "G6: Stryker run failed: shard crashed",
+  });
+  expect(out.quality?.shard).toMatchObject({ shardIndex: 0, shardCount: 3 });
+  expect(out.quality?.shard).not.toHaveProperty("counts");
+});
+
+test("ticket 98: nightly shard caps critical survivor summary at 20", async () => {
+  const { dir, files, sizes } = setupMultiFileShardRepo();
+  writeCampaign(dir, "grp-f0", "f0.ts");
+  const { host } = makeHost(dir, {
+    onRun: (_call, parsed) => ({
+      mutantsByFile: Object.fromEntries(
+        parsed.files.map((file, fileIdx) => [
+          file,
+          file === "src/f0.ts"
+            ? Array.from({ length: 21 }, (_, idx) =>
+                makeMutant(idx + 1, {
+                  id: `crit-${idx}`,
+                  status: "Survived",
+                  replacement: `a - b${idx}`,
+                }),
+              )
+            : [makeMutant(100 + fileIdx, { status: "Killed" })],
+        ]),
+      ),
+    }),
+  });
+  const out = await executeStageG6({
+    ...makeCtx(dir, host, {
+      stage: "nightly",
+      branch: "main",
+      baseFiles: files,
+      candidateFiles: files,
+      changedFiles: [],
+    }),
+    ...withShard({ shardIndex: 0, shardCount: 1 }, async () => ({ ok: true, sizes })),
+  });
+  expect(out.result.status, out.result.reason).toBe("fail");
+  expect(out.result.kind, out.result.reason).toBe("critical-survivor");
+  expect(out.result.reason).toContain("21 unresolved critical");
+  expect(out.result.survivors).toHaveLength(20);
+  expect(out.result.survivors?.[0]).toMatchObject({
+    id: "crit-0",
+    file: "src/f0.ts",
+    status: "Survived",
+    line: 2,
+  });
 });

@@ -18,6 +18,8 @@ import {
 } from "../src/gates/mutationShard.ts";
 import { nodeHost, responderHost } from "./support/execHost.ts";
 
+type ShardEntry = { id: number; leg: string; wave: number; files: string[]; totalBytes: number };
+
 const SHA_40 = "a".repeat(40);
 const SHA_64 = "b".repeat(64);
 const tempDirs: string[] = [];
@@ -161,7 +163,7 @@ describe("lpt-blob-bytes/1 deterministic corpus partitioning", () => {
       { id: 2, leg: "linux-arm64", wave: 0, files: ["src/c.ts", "src/d.ts", "src/i.ts"], totalBytes: 1700 },
     ]);
 
-    const union = first.partition.shards.flatMap((shard) => shard.files);
+    const union = first.partition.shards.flatMap((shard: ShardEntry) => shard.files);
     expect(new Set(union).size).toBe(union.length);
     expect([...union].sort()).toEqual(sortedScope);
 
@@ -170,7 +172,7 @@ describe("lpt-blob-bytes/1 deterministic corpus partitioning", () => {
         algorithm: "lpt-blob-bytes/1",
         evaluatedSha: SHA_40,
         scope: sortedScope,
-        shards: first.partition.shards.map(({ id, leg, files }) => ({ id, leg, files })),
+        shards: first.partition.shards.map(({ id, leg, files }: ShardEntry) => ({ id, leg, files })),
       }),
     );
     expect(first.partition.partitionDigest).toBe(expectedDigest);
@@ -243,6 +245,24 @@ describe("lpt-blob-bytes/1 deterministic corpus partitioning", () => {
     expect(withoutTemporal.partition.partitionDigest).not.toBe(withTemporal.partition.partitionDigest);
   });
 
+  test("sorts temporal-disposition files by blob bytes descending before LPT assignment", () => {
+    const scope = ["src/t1.ts", "src/t2.ts", "src/t3.ts"];
+    const blobSizes = { "src/t1.ts": 100, "src/t2.ts": 500, "src/t3.ts": 300 };
+    const res = partitionMutationCorpus({
+      evaluatedSha: SHA_40,
+      scope,
+      blobSizes,
+      shardCount: 2,
+      temporalFiles: ["src/t1.ts", "src/t2.ts", "src/t3.ts"],
+    });
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.partition.shards).toEqual([
+      { id: 0, leg: "darwin-arm64", wave: 0, files: ["src/t2.ts"], totalBytes: 500 },
+      { id: 1, leg: "linux-x64", wave: 0, files: ["src/t1.ts", "src/t3.ts"], totalBytes: 400 },
+    ]);
+  });
+
   test("maps K=6 into two sequential waves of three across darwin-arm64, linux-x64, linux-arm64 and handles K > scope length", () => {
     const scope = Array.from({ length: 12 }, (_, idx) => `src/f${String(idx).padStart(2, "0")}.ts`);
     const blobSizes = Object.fromEntries(scope.map((file, idx) => [file, (idx + 1) * 100]));
@@ -251,7 +271,7 @@ describe("lpt-blob-bytes/1 deterministic corpus partitioning", () => {
     expect(k6.ok).toBe(true);
     if (!k6.ok) return;
 
-    expect(k6.partition.shards.map(({ id, leg, wave }) => ({ id, leg, wave }))).toEqual([
+    expect(k6.partition.shards.map(({ id, leg, wave }: ShardEntry) => ({ id, leg, wave }))).toEqual([
       { id: 0, leg: "darwin-arm64", wave: 0 },
       { id: 1, leg: "linux-x64", wave: 0 },
       { id: 2, leg: "linux-arm64", wave: 0 },
@@ -259,7 +279,7 @@ describe("lpt-blob-bytes/1 deterministic corpus partitioning", () => {
       { id: 4, leg: "linux-x64", wave: 1 },
       { id: 5, leg: "linux-arm64", wave: 1 },
     ]);
-    for (const shard of k6.partition.shards) {
+    for (const shard of k6.partition.shards as ShardEntry[]) {
       expect(shard.totalBytes).toBe(1300);
       expect(shard.files).toEqual([...shard.files].sort());
     }
@@ -273,7 +293,7 @@ describe("lpt-blob-bytes/1 deterministic corpus partitioning", () => {
     expect(sparse.ok).toBe(true);
     if (!sparse.ok) return;
     expect(sparse.partition.shards[6]).toEqual({ id: 6, leg: "darwin-arm64", wave: 2, files: [], totalBytes: 0 });
-    expect(sparse.partition.shards.flatMap((s) => s.files).sort()).toEqual(["src/a.ts", "src/b.ts"]);
+    expect(sparse.partition.shards.flatMap((s: ShardEntry) => s.files).sort()).toEqual(["src/a.ts", "src/b.ts"]);
   });
 
   test("selectMutationShard returns disjoint sorted ownedFiles and notMeasured whose union equals S, and refuses invalid index", () => {
@@ -341,7 +361,18 @@ describe("lpt-blob-bytes/1 deterministic corpus partitioning", () => {
       shardCount: 1,
     });
     expect(zeroRecord.ok).toBe(true);
-    for (const badSha of ["not-a-sha", `x${SHA_40}`, `${SHA_40}x`, `x${SHA_64}`, `${SHA_64}x`]) {
+    for (const badSha of [
+      "not-a-sha",
+      "a",
+      "a".repeat(39),
+      "a".repeat(41),
+      "a".repeat(63),
+      "a".repeat(65),
+      `x${SHA_40}`,
+      `${SHA_40}x`,
+      `x${SHA_64}`,
+      `${SHA_64}x`,
+    ]) {
       expect(
         partitionMutationCorpus({ evaluatedSha: badSha, scope: ["src/a.ts"], blobSizes: validSizes, shardCount: 2 }).ok,
         badSha,
@@ -427,6 +458,9 @@ describe("Git tree blob-size parsing and loading", () => {
         ["src/exec.ts", 1234],
       ]),
     );
+    expect(parseTreeBlobSizes(`100644   blob   ${SHA_40}     7\tsrc/spaced.ts\0`)).toEqual(
+      new Map([["src/spaced.ts", 7]]),
+    );
 
     expect(parseTreeBlobSizes("no-tab-record\0")).toBeUndefined();
     expect(parseTreeBlobSizes("\tsrc/no-header.ts\0")).toBeUndefined();
@@ -436,6 +470,7 @@ describe("Git tree blob-size parsing and loading", () => {
     expect(parseTreeBlobSizes(`100644 blob ${SHA_40} 99999999999999999999\tsrc/huge.ts\0`)).toBeUndefined();
     expect(parseTreeBlobSizes("bad header\tsrc/bad.ts\0")).toBeUndefined();
     expect(parseTreeBlobSizes(`100644 blob ${SHA_40}     12\t\0`)).toBeUndefined();
+    expect(parseTreeBlobSizes(`100644 blob ${SHA_40}     12`)).toBeUndefined();
   });
 
   test("loadTreeBlobSizes reads exact byte sizes from a real Git tree, forwards env, and fails closed on spawn, git, or parse errors", async () => {
@@ -461,15 +496,21 @@ describe("Git tree blob-size parsing and loading", () => {
     expect(envCheck.calls[0]?.env?.SHARD_ENV_MARKER).toBe("yes");
 
     const spawnErr = responderHost([[() => true, { throwNotFound: true }]], repo.cwd).host;
-    expect(await loadTreeBlobSizes(repo.cwd, repo.sha, { host: spawnErr })).toMatchObject({
+    expect(await loadTreeBlobSizes(repo.cwd, repo.sha, { host: spawnErr })).toEqual({
       ok: false,
-      reason: expect.stringContaining(repo.sha),
+      reason: `G6: failed to read Git blob sizes at ${repo.sha}: spawn git ENOENT`,
     });
 
-    const gitFailWithStderr = responderHost([[() => true, { status: 128, stderr: "bad object\n" }]], repo.cwd).host;
-    expect(await loadTreeBlobSizes(repo.cwd, repo.sha, { host: gitFailWithStderr })).toMatchObject({
+    const gitFailWithStderr = responderHost([[() => true, { status: 128, stderr: "  bad object  \n" }]], repo.cwd).host;
+    expect(await loadTreeBlobSizes(repo.cwd, repo.sha, { host: gitFailWithStderr })).toEqual({
       ok: false,
-      reason: expect.stringContaining("bad object"),
+      reason: `G6: failed to read Git blob sizes at ${repo.sha}: bad object`,
+    });
+
+    const gitFailWhitespaceStderr = responderHost([[() => true, { status: 129, stderr: "   \n" }]], repo.cwd).host;
+    expect(await loadTreeBlobSizes(repo.cwd, repo.sha, { host: gitFailWhitespaceStderr })).toEqual({
+      ok: false,
+      reason: `G6: failed to read Git blob sizes at ${repo.sha}: git exit 129`,
     });
 
     const gitFailEmptyStderr = responderHost([[() => true, { status: 2, stderr: "" }]], repo.cwd).host;

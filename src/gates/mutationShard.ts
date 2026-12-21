@@ -123,17 +123,16 @@ function resolveSizedFiles(
 
 function initializeShards(shardCount: number): MutationShardAssignment[] {
   const legCount = MUTATION_SHARD_LEG_ORDER.length;
-  const shards: MutationShardAssignment[] = [];
-  for (let id = 0; id < shardCount; id += 1) {
-    shards.push({
+  return Array.from({ length: shardCount }, (_, id) => {
+    const files: string[] = [];
+    return {
       id,
       leg: MUTATION_SHARD_LEG_ORDER[id % legCount],
       wave: Math.floor(id / legCount),
-      files: [],
+      files,
       totalBytes: 0,
-    });
-  }
-  return shards;
+    };
+  });
 }
 
 function assignEntriesLpt(shards: MutationShardAssignment[], entries: readonly SizedScopeFile[]): void {
@@ -212,7 +211,7 @@ export function parseTreeBlobSizes(stdout: string): Map<string, number> | undefi
   for (const record of stdout.split("\0")) {
     if (!record) continue;
     const tab = record.indexOf("\t");
-    if (tab < 0) return undefined;
+    if (tab === -1) return undefined;
     const header = record.slice(0, tab);
     const path = record.slice(tab + 1);
     const match = TREE_LONG_HEADER_RE.exec(header);
