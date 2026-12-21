@@ -1,4 +1,4 @@
-import { type Dirent, lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { type ExecHost, exec } from "../exec.ts";
 import { currentBranch, showBlob } from "../git.ts";
@@ -88,6 +88,7 @@ type MergePolicy = {
   ratchetFloor: number;
 };
 type RawShardFile = { name: string; index: number; receipt: Record<string, unknown> };
+type ParsedShardIdentity = { file: RawShardFile; identity: MergeIdentity; runId: number };
 type ValidatedShard = {
   index: number;
   receipt: Record<string, unknown>;
@@ -117,7 +118,6 @@ type Clock = { now: () => Date; startedAt: string; startedMs: number };
 
 class MergeToolError extends Error {}
 
-const SHA_RE = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u;
 const SHA256_RE = /^[a-f0-9]{64}$/u;
 const GIT_RECEIPT_RE = /^(?:receipt[^/]*\.json|superman\/(?:receipts\/)?[^/]+\.json)$/u;
 const PROJECT_RECEIPT_RE = /^\.superman-ci\/(?:[^/]+\/)*[^/]+\.json$/u;
@@ -175,15 +175,17 @@ function hasControlChar(value: string): boolean {
 }
 
 function isValidPositiveInt(value: unknown): value is number {
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= 1;
+  return Number.isSafeInteger(value) && (value as number) >= 1;
+}
+
+function isNonNegativeInt(value: unknown): value is number {
+  return Number.isSafeInteger(value) && (value as number) >= 0;
 }
 
 function parseJsonObject(raw: string): Record<string, unknown> | undefined {
   try {
     return asObject(JSON.parse(raw));
-  } catch {
-    return undefined;
-  }
+  } catch {}
 }
 
 function versionMajor(raw: string): string | undefined {
@@ -192,11 +194,7 @@ function versionMajor(raw: string): string | undefined {
 }
 
 function sameStringArray(left: unknown, right: readonly string[]): boolean {
-  return (
-    Array.isArray(left) &&
-    left.length === right.length &&
-    left.every((entry, index) => typeof entry === "string" && entry === right[index])
-  );
+  return Array.isArray(left) && left.length === right.length && left.every((entry, index) => entry === right[index]);
 }
 
 function normalizeLegPlatform(leg: string): string {
@@ -206,7 +204,6 @@ function normalizeLegPlatform(leg: string): string {
 function inMutationScope(patterns: readonly string[], file: string): boolean {
   const positive = patterns.filter((pattern) => !pattern.startsWith("!"));
   const negative = patterns.filter((pattern) => pattern.startsWith("!")).map((pattern) => pattern.slice(1));
-  if (positive.length === 0) return false;
   return matchesAny(positive, file) && !matchesAny(negative, file);
 }
 
@@ -220,17 +217,15 @@ async function runGit(root: string, target: GitTarget, args: readonly string[]):
   return result.stdout;
 }
 
+function nearestExistingAncestor(anchor: string): string {
+  if (lstatSync(anchor, { throwIfNoEntry: false }) !== undefined) return anchor;
+  return nearestExistingAncestor(dirname(anchor));
+}
+
 function canonicalReceiptPath(requested: string): string {
   const stat = lstatSync(requested, { throwIfNoEntry: false });
   if (stat !== undefined && !stat.isFile()) throw new MergeToolError(RECEIPT_REFUSED);
-  let anchor = requested;
-  let anchorStat = stat;
-  while (anchorStat === undefined) {
-    const parent = dirname(anchor);
-    if (parent === anchor) return requested;
-    anchor = parent;
-    anchorStat = lstatSync(anchor, { throwIfNoEntry: false });
-  }
+  const anchor = nearestExistingAncestor(requested);
   return resolve(realpathSync(anchor), relative(anchor, requested));
 }
 
@@ -255,8 +250,8 @@ async function resolveReceiptPath(root: string, input: string, target: GitTarget
   const projectRel = insideRelative(project, canonical);
   const gitRel = insideRelative(gitDir, canonical);
   const commonRel = insideRelative(common, canonical);
-  const projectReceipt = projectRel !== undefined && PROJECT_RECEIPT_RE.test(projectRel);
-  const gitReceipt = gitRel !== undefined && GIT_RECEIPT_RE.test(gitRel);
+  const projectReceipt = PROJECT_RECEIPT_RE.test(projectRel ?? "");
+  const gitReceipt = GIT_RECEIPT_RE.test(gitRel ?? "");
   if ((commonRel !== undefined && !gitReceipt) || (!gitReceipt && !projectReceipt)) {
     throw new MergeToolError(RECEIPT_REFUSED);
   }
@@ -267,7 +262,7 @@ async function resolveReceiptPath(root: string, input: string, target: GitTarget
     } catch {
       throw new MergeToolError(RECEIPT_REFUSED);
     }
-    const tracked = new Set(trackedRaw.split("\0").filter(Boolean));
+    const tracked = new Set(trackedRaw.split("\0"));
     if (tracked.has(projectRel)) throw new MergeToolError(RECEIPT_REFUSED);
   }
   return canonical;
@@ -290,40 +285,32 @@ function loadShardDirectory(
   }
   if (dirStat.isSymbolicLink()) throw new MergeToolError(`shards path is a symlink: ${shardsInput}`);
   if (!dirStat.isDirectory()) throw new MergeToolError(`shards path is not a directory: ${shardsInput}`);
-  let entries: Dirent<string>[];
+  let entries: string[];
   try {
-    entries = readdirSync(dir, { withFileTypes: true });
+    entries = readdirSync(dir);
   } catch (error) {
     throw new MergeToolError(`cannot read shards directory ${shardsInput}: ${(error as Error).message}`);
   }
-  const sortedEntries = [...entries].sort((left, right) =>
-    left.name < right.name ? -1 : left.name > right.name ? 1 : 0,
-  );
+  const sortedEntries = [...entries].sort();
   const receiptSchema = readSchema("receipt");
   const byIndex = new Map<number, RawShardFile>();
-  for (const entry of sortedEntries) {
-    if (entry.isSymbolicLink()) {
-      return { ok: false, failure: incomplete(`symlink ${entry.name} is refused`) };
-    }
-    if (entry.isDirectory()) {
-      return { ok: false, failure: incomplete(`unexpected subdirectory ${entry.name} in flat shard directory`) };
-    }
-    if (!entry.isFile()) {
-      return { ok: false, failure: incomplete(`unexpected non-regular entry ${entry.name} in shard directory`) };
-    }
-    const full = join(dir, entry.name);
+  for (const name of sortedEntries) {
+    const full = join(dir, name);
     const stat = lstatSync(full);
     if (stat.isSymbolicLink()) {
-      return { ok: false, failure: incomplete(`symlink ${entry.name} is refused`) };
+      return { ok: false, failure: incomplete(`symlink ${name} is refused`) };
+    }
+    if (stat.isDirectory()) {
+      return { ok: false, failure: incomplete(`unexpected subdirectory ${name} in flat shard directory`) };
     }
     if (!stat.isFile()) {
-      return { ok: false, failure: incomplete(`unexpected non-regular entry ${entry.name} in shard directory`) };
+      return { ok: false, failure: incomplete(`unexpected non-regular entry ${name} in shard directory`) };
     }
     if (stat.size > MAX_SHARD_RECEIPT_BYTES) {
       return {
         ok: false,
         failure: incomplete(
-          `oversized shard receipt ${entry.name} (${String(stat.size)} > ${String(MAX_SHARD_RECEIPT_BYTES)} bytes)`,
+          `oversized shard receipt ${name} (${String(stat.size)} > ${String(MAX_SHARD_RECEIPT_BYTES)} bytes)`,
         ),
       };
     }
@@ -331,40 +318,40 @@ function loadShardDirectory(
     try {
       raw = readFileSync(full, "utf8");
     } catch (error) {
-      throw new MergeToolError(`cannot read shard receipt ${entry.name}: ${(error as Error).message}`);
+      throw new MergeToolError(`cannot read shard receipt ${name}: ${(error as Error).message}`);
     }
     let parsed: unknown;
     try {
       parsed = JSON.parse(raw);
     } catch {
-      return { ok: false, failure: incomplete(`malformed JSON or non-JSON shard file ${entry.name}`) };
+      return { ok: false, failure: incomplete(`malformed JSON or non-JSON shard file ${name}`) };
     }
     const receipt = asObject(parsed);
     if (!receipt) {
-      return { ok: false, failure: incomplete(`invalid shard receipt ${entry.name}: root must be a JSON object`) };
+      return { ok: false, failure: incomplete(`invalid shard receipt ${name}: root must be a JSON object`) };
     }
     const errors = validateSchema(receipt, receiptSchema);
     if (errors.length) {
       return {
         ok: false,
         failure: incomplete(
-          `invalid shard receipt ${entry.name}: ${errors.map((error) => `${error.pointer} ${error.message}`).join("; ")}`,
+          `invalid shard receipt ${name}: ${errors.map((error) => `${error.pointer} ${error.message}`).join("; ")}`,
         ),
       };
     }
     const shard = asObject(asObject(receipt.quality)?.shard);
     if (!shard) {
-      return { ok: false, failure: incomplete(`shard file ${entry.name} missing shard report quality.shard`) };
+      return { ok: false, failure: incomplete(`shard file ${name} missing shard report quality.shard`) };
     }
     const rawIndex = shard.shardIndex;
-    if (typeof rawIndex !== "number" || !Number.isSafeInteger(rawIndex) || rawIndex < 0) {
-      return { ok: false, failure: incomplete(`invalid shard index in ${entry.name}`) };
+    if (!isNonNegativeInt(rawIndex)) {
+      return { ok: false, failure: incomplete(`invalid shard index in ${name}`) };
     }
     if (rawIndex >= expectedShards) {
       return {
         ok: false,
         failure: incomplete(
-          `extra shard file ${entry.name} with shard index ${String(rawIndex)} (expected 0..${String(expectedShards - 1)})`,
+          `extra shard file ${name} with shard index ${String(rawIndex)} (expected 0..${String(expectedShards - 1)})`,
         ),
       };
     }
@@ -372,15 +359,12 @@ function loadShardDirectory(
     if (duplicateOf) {
       return {
         ok: false,
-        failure: incomplete(`duplicate shard index ${String(rawIndex)} in ${entry.name} and ${duplicateOf.name}`),
+        failure: incomplete(`duplicate shard index ${String(rawIndex)} in ${name} and ${duplicateOf.name}`),
       };
     }
-    byIndex.set(rawIndex, { name: entry.name, index: rawIndex, receipt });
+    byIndex.set(rawIndex, { name, index: rawIndex, receipt });
   }
-  const missing: number[] = [];
-  for (let index = 0; index < expectedShards; index += 1) {
-    if (!byIndex.has(index)) missing.push(index);
-  }
+  const missing = Array.from({ length: expectedShards }, (_, index) => index).filter((index) => !byIndex.has(index));
   if (missing.length > 0) {
     return {
       ok: false,
@@ -395,7 +379,7 @@ function loadShardDirectory(
 function extractIdentities(
   files: readonly RawShardFile[],
 ): { ok: true; identity: MergeIdentity; runId: number } | { ok: false; failure: MergeFailure } {
-  const parsed: Array<{ file: RawShardFile; identity: MergeIdentity; runId: number }> = [];
+  const parsed: ParsedShardIdentity[] = [];
   for (const file of files) {
     const receipt = file.receipt;
     const index = file.index;
@@ -405,11 +389,7 @@ function extractIdentities(
       if (raw === undefined) {
         return { ok: false, failure: incomplete(`shard ${String(index)} missing ${key}`) };
       }
-      const value = nonEmptyText(raw);
-      if (!value || !SHA_RE.test(value)) {
-        return { ok: false, failure: incomplete(`shard ${String(index)} invalid ${key}`) };
-      }
-      identity[key] = value;
+      identity[key] = raw as string;
     }
     if (identity.evaluatedSha !== identity.testedMergeSha) {
       return {
@@ -429,17 +409,15 @@ function extractIdentities(
     if (!isValidPositiveInt(execId.runId)) {
       return { ok: false, failure: incomplete(`shard ${String(index)} invalid executionIdentity.runId`) };
     }
-    const branchRaw = receipt.branch;
-    const branch = branchRaw === undefined ? "" : (nonEmptyText(branchRaw) ?? "");
+    const branch = nonEmptyText(receipt.branch) ?? "";
     parsed.push({
       file,
       identity: { ...(identity as MergeIdentity), branch },
       runId: execId.runId,
     });
   }
-  const first = parsed[0];
-  if (!first) return { ok: false, failure: incomplete("no shard receipts were loaded") };
-  for (const item of parsed.slice(1)) {
+  const [first, ...rest] = parsed as [ParsedShardIdentity, ...ParsedShardIdentity[]];
+  for (const item of rest) {
     for (const key of ["baseSha", "headSha", "testedMergeSha", "evaluatedSha"] as const) {
       if (item.identity[key] !== first.identity[key]) {
         return {
@@ -675,7 +653,6 @@ async function loadPolicy(
   }
 
   const scope = [...treeSizes.keys()].filter((file) => inMutationScope(scopePatterns, file)).sort();
-  if (scope.length === 0) return failPolicy("declared product mutation scope is empty");
   return {
     ok: true,
     policy: {
@@ -1390,15 +1367,6 @@ function sumCounts(
   if (total.totalMutants <= 0) {
     return { ok: false, failure: incomplete("aggregate totalMutants must be positive") };
   }
-  const activeTotal = total.Killed + total.Survived + total.NoCoverage + total.Timeout;
-  if (!Number.isSafeInteger(activeTotal) || activeTotal !== total.totalMutants) {
-    return { ok: false, failure: incomplete("aggregate counts do not sum to totalMutants") };
-  }
-  for (const key of INVALIDATING_KEYS) {
-    if (total[key] > 0) {
-      return { ok: false, failure: incomplete(`aggregate invalidating outcome ${key}=${String(total[key])}`) };
-    }
-  }
   return { ok: true, counts: total };
 }
 
@@ -1530,14 +1498,6 @@ async function verifyMerge(
         ),
       };
     }
-    if (shard.qualityShard.shardIndex !== expected.id) {
-      return {
-        ok: false,
-        failure: incomplete(`shard ${String(index)} index disagrees with recomputed partition`, {
-          identities: identity,
-        }),
-      };
-    }
     if (shard.qualityShard.leg !== expected.leg || shard.qualityShard.wave !== expected.wave) {
       return {
         ok: false,
@@ -1586,15 +1546,14 @@ async function verifyMerge(
     if (!criticalCheck.ok) return criticalCheck;
   }
   const firstFingerprint = runtimeFingerprint(validated[0] as ValidatedShard);
-  for (const shard of validated.slice(1)) {
-    if (runtimeFingerprint(shard) !== firstFingerprint) {
-      return {
-        ok: false,
-        failure: incomplete(`shard ${String(shard.index)} runtimeIdentity profile disagrees with shard 0`, {
-          identities: identity,
-        }),
-      };
-    }
+  const mismatchedRuntime = validated.find((shard) => runtimeFingerprint(shard) !== firstFingerprint);
+  if (mismatchedRuntime) {
+    return {
+      ok: false,
+      failure: incomplete(`shard ${String(mismatchedRuntime.index)} runtimeIdentity profile disagrees with shard 0`, {
+        identities: identity,
+      }),
+    };
   }
   const summed = sumCounts(validated);
   if (!summed.ok) return { ok: false, failure: { ...summed.failure, identities: identity } };

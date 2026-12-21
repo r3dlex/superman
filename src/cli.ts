@@ -181,15 +181,15 @@ function hasControlChar(value: string): boolean {
   return false;
 }
 
-function isSafeCliPath(value: string): boolean {
+function isSafeCliPath(value: string | undefined): boolean {
   if (!value || value.startsWith("-") || hasControlChar(value)) return false;
   return !value.split(/[\\/]/u).includes("..");
 }
 
-function parseExpectedShardCount(raw: string | undefined): number | undefined {
-  if (raw === undefined || !/^[1-9]\d*$/u.test(raw)) return undefined;
+function parseExpectedShardCount(raw: string): number | undefined {
+  if (!/^[1-9]\d*$/u.test(raw)) return undefined;
   const count = Number(raw);
-  return Number.isSafeInteger(count) && count >= 1 && count <= MAX_EXPECTED_SHARDS ? count : undefined;
+  return count <= MAX_EXPECTED_SHARDS ? count : undefined;
 }
 
 function parseNightlyMergeArgs(rest: readonly string[]): NightlyMergeArgs | undefined {
@@ -199,7 +199,7 @@ function parseNightlyMergeArgs(rest: readonly string[]): NightlyMergeArgs | unde
   for (let index = 0; index < rest.length; index += 1) {
     const flag = rest[index];
     const value = rest[index + 1];
-    if (flag === "--shards" && shards === undefined && value !== undefined && isSafeCliPath(value)) {
+    if (flag === "--shards" && shards === undefined && isSafeCliPath(value)) {
       shards = value;
       index += 1;
       continue;
@@ -211,7 +211,7 @@ function parseNightlyMergeArgs(rest: readonly string[]): NightlyMergeArgs | unde
       index += 1;
       continue;
     }
-    if (flag === "--receipt" && receipt === undefined && value !== undefined && isSafeCliPath(value)) {
+    if (flag === "--receipt" && receipt === undefined && isSafeCliPath(value)) {
       receipt = value;
       index += 1;
       continue;
