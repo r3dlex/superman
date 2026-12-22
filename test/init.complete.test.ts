@@ -289,7 +289,7 @@ test("init writes every reviewed surface byte-stably", async () => {
   expect(git(cwd, "config", "--local", "--get", "core.hooksPath")).toBe(".superman/hooks");
   expect(readFileSync(join(cwd, "lefthook.yml"), "utf8")).toBe(
     [
-      "min_version: 2.3.2",
+      "min_version: 2.3.3",
       "no_auto_install: true",
       "assert_lefthook_installed: true",
       "pre-commit:",

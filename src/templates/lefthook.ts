@@ -1,5 +1,5 @@
-const LEFTHOOK_VERSION = "2.3.2";
-const REVIEWED_LEFTHOOK_VERSIONS = [LEFTHOOK_VERSION, "2.3.3"];
+const LEFTHOOK_VERSION = "2.3.3";
+const REVIEWED_LEFTHOOK_VERSIONS = [LEFTHOOK_VERSION];
 const LEFTHOOK_JOB = "superman gate pre-commit";
 
 export function lefthookVersion(output: string): string | undefined {

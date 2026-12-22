@@ -76,7 +76,7 @@ import { execFileSync } from "node:child_process";
 const args = process.argv.slice(2);
 const staged = execFileSync("git", ["diff", "--cached", "--name-only", "-z"], { encoding: "utf8" }).split("\\0").filter(Boolean);
 appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ argv: args, env: process.env, cwd: process.cwd(), staged }) + "\\n");
-if (args[0] === "version") { process.stdout.write("2.3.2\\n"); process.exit(0); }
+if (args[0] === "version") { process.stdout.write("2.3.3\\n"); process.exit(0); }
 if (args[0] === "dump") { process.stdout.write(${JSON.stringify(dump)}); process.exit(0); }
 if (args[0] === "run") {
   const startedAt = new Date().toISOString();
@@ -168,7 +168,7 @@ function fastFixture(options: FastFixtureOptions = {}): {
   mkdirSync(join(directory, ".git"), { recursive: true });
   writeHookFixtureFiles(directory, { wrapper: options.wrapper });
   const dump = options.dumpText ?? JSON.stringify(options.dump ?? lefthookEffective());
-  const version = options.version ?? "2.3.2";
+  const version = options.version ?? "2.3.3";
   const recorded: { argv: string[] }[] = [];
   const { host } = responderHost(
     [
@@ -265,7 +265,7 @@ function receiptlessHost(cwd: string): ExecHost {
     [
       [matchCall("git", (args) => args[0] === "rev-parse" && args[1] === "--show-toplevel"), { stdout: `${cwd}\n` }],
       [matchCall("git", (args) => args.includes("superman/receipts")), { status: 1 }],
-      [matchCall("lefthook", (args) => args[0] === "version"), { stdout: "2.3.2\n" }],
+      [matchCall("lefthook", (args) => args[0] === "version"), { stdout: "2.3.3\n" }],
       [matchCall("lefthook", (args) => args[0] === "dump"), { stdout: JSON.stringify(lefthookEffective()) }],
       [matchCall("lefthook", (args) => args[0] === "run"), { stdout: "lefthook output\n" }],
     ],
@@ -319,7 +319,7 @@ test("a wrong or missing Lefthook fails closed before the run", async () => {
   const wrong = fastFixture({ version: "2.2.1" });
   const wrongResult = await wrong.run();
   expect(wrongResult.code).toBe(2);
-  expect(wrongResult.stderr).toContain("Lefthook 2.2.1 is not the reviewed 2.3.2");
+  expect(wrongResult.stderr).toContain("Lefthook 2.2.1 is not the reviewed 2.3.3");
   expect(wrong.recorded.some((call) => call.argv[0] === "run")).toBe(false);
 
   const missing = fastFixture({ versionMissing: true });
@@ -820,7 +820,7 @@ test("an overflowing Lefthook run keeps its spawn error", async () => {
     cwd,
     `#!/usr/bin/env node
 const args = process.argv.slice(2);
-if (args[0] === "version") { process.stdout.write("2.3.2\\n"); process.exit(0); }
+if (args[0] === "version") { process.stdout.write("2.3.3\\n"); process.exit(0); }
 if (args[0] === "dump") { process.stdout.write(${JSON.stringify(JSON.stringify(lefthookEffective()))}); process.exit(0); }
 process.stdout.write("x".repeat(600));
 process.exit(0);
@@ -874,10 +874,10 @@ test("a gate receipt with an out-of-range exit code fails hook receipt schema va
   expect(result.stderr).toContain("the receipt is not schema-valid: /supermanExit");
 });
 
-test("the adapter accepts real Lefthook 2.3.2 dump output that omits stage_fixed: false", async () => {
+test("the adapter accepts real Lefthook 2.3.3 dump output that omits stage_fixed: false", async () => {
   const realDump = {
     assert_lefthook_installed: true,
-    min_version: "2.3.2",
+    min_version: "2.3.3",
     no_auto_install: true,
     "pre-commit": {
       commands: {
@@ -898,7 +898,7 @@ test("the adapter accepts real Lefthook 2.3.2 dump output that omits stage_fixed
 test("the adapter accepts an explicit stage_fixed: false effective dump", async () => {
   const explicitDump = {
     assert_lefthook_installed: true,
-    min_version: "2.3.2",
+    min_version: "2.3.3",
     no_auto_install: true,
     "pre-commit": {
       commands: {
@@ -922,7 +922,7 @@ test.each<[string, Record<string, unknown>]>([
     "stage_fixed: true",
     {
       assert_lefthook_installed: true,
-      min_version: "2.3.2",
+      min_version: "2.3.3",
       no_auto_install: true,
       "pre-commit": { commands: { superman: { run: "superman gate pre-commit", stage_fixed: true } } },
     },
@@ -931,7 +931,7 @@ test.each<[string, Record<string, unknown>]>([
     "non-boolean stage_fixed",
     {
       assert_lefthook_installed: true,
-      min_version: "2.3.2",
+      min_version: "2.3.3",
       no_auto_install: true,
       "pre-commit": { commands: { superman: { run: "superman gate pre-commit", stage_fixed: "false" } } },
     },
@@ -940,7 +940,7 @@ test.each<[string, Record<string, unknown>]>([
     "extra field on superman command",
     {
       assert_lefthook_installed: true,
-      min_version: "2.3.2",
+      min_version: "2.3.3",
       no_auto_install: true,
       "pre-commit": { commands: { superman: { run: "superman gate pre-commit", glob: "*.ts" } } },
     },
@@ -949,7 +949,7 @@ test.each<[string, Record<string, unknown>]>([
     "extra command alongside omitted stage_fixed",
     {
       assert_lefthook_installed: true,
-      min_version: "2.3.2",
+      min_version: "2.3.3",
       no_auto_install: true,
       "pre-commit": {
         commands: {
@@ -963,7 +963,7 @@ test.each<[string, Record<string, unknown>]>([
     "wrong run command",
     {
       assert_lefthook_installed: true,
-      min_version: "2.3.2",
+      min_version: "2.3.3",
       no_auto_install: true,
       "pre-commit": { commands: { superman: { run: "superman gate pre-commit --all" } } },
     },
@@ -972,7 +972,7 @@ test.each<[string, Record<string, unknown>]>([
     "no_auto_install: false",
     {
       assert_lefthook_installed: true,
-      min_version: "2.3.2",
+      min_version: "2.3.3",
       no_auto_install: false,
       "pre-commit": { commands: { superman: { run: "superman gate pre-commit" } } },
     },
@@ -981,7 +981,7 @@ test.each<[string, Record<string, unknown>]>([
     "assert_lefthook_installed: false",
     {
       assert_lefthook_installed: false,
-      min_version: "2.3.2",
+      min_version: "2.3.3",
       no_auto_install: true,
       "pre-commit": { commands: { superman: { run: "superman gate pre-commit" } } },
     },
@@ -990,14 +990,14 @@ test.each<[string, Record<string, unknown>]>([
     "missing no_auto_install",
     {
       assert_lefthook_installed: true,
-      min_version: "2.3.2",
+      min_version: "2.3.3",
       "pre-commit": { commands: { superman: { run: "superman gate pre-commit" } } },
     },
   ],
   [
     "missing assert_lefthook_installed",
     {
-      min_version: "2.3.2",
+      min_version: "2.3.3",
       no_auto_install: true,
       "pre-commit": { commands: { superman: { run: "superman gate pre-commit" } } },
     },
@@ -1006,7 +1006,7 @@ test.each<[string, Record<string, unknown>]>([
     "extra top-level field",
     {
       assert_lefthook_installed: true,
-      min_version: "2.3.2",
+      min_version: "2.3.3",
       no_auto_install: true,
       extends: ["other.yml"],
       "pre-commit": { commands: { superman: { run: "superman gate pre-commit" } } },
@@ -1029,7 +1029,7 @@ test.each<[string, Record<string, unknown>]>([
   expect(fix.recorded.some((call) => call.argv[0] === "run")).toBe(false);
 });
 
-const NEXT_WRAPPER = [
+const PINNED_WRAPPER = [
   "min_version: 2.3.3",
   "no_auto_install: true",
   "assert_lefthook_installed: true",
@@ -1041,45 +1041,30 @@ const NEXT_WRAPPER = [
   "",
 ].join("\n");
 
-function effectiveDump(minVersion: string, superman: Record<string, unknown> = {}): Record<string, unknown> {
+function effectiveDump(minVersion: string): Record<string, unknown> {
   return {
     assert_lefthook_installed: true,
     min_version: minVersion,
     no_auto_install: true,
-    "pre-commit": { commands: { superman: { run: "superman gate pre-commit", ...superman } } },
+    "pre-commit": { commands: { superman: { run: "superman gate pre-commit" } } },
   };
 }
-
-test.each<[string, Record<string, unknown>]>([
-  ["omits stage_fixed", effectiveDump("2.3.3")],
-  ["keeps stage_fixed: false", effectiveDump("2.3.3", { stage_fixed: false })],
-])("the adapter runs the reviewed 2.3.3 wrapper with the 2.3.3 binary when its dump %s", async (_label, dump) => {
-  const fix = fastFixture({ wrapper: NEXT_WRAPPER, version: "2.3.3", dump });
-  const result = await fix.run();
-  expect(result.code, result.stdout + result.stderr).toBe(0);
-  expect(fix.recorded.at(-1)).toEqual({ argv: ["run", "pre-commit", "--no-auto-install", "--no-stage-fixed"] });
-});
 
 test.each<[string, FastFixtureOptions, string]>([
   [
     "the 2.3.3 wrapper with the 2.3.2 binary",
-    { wrapper: NEXT_WRAPPER, version: "2.3.2", dump: effectiveDump("2.3.3") },
+    { wrapper: PINNED_WRAPPER, version: "2.3.2", dump: effectiveDump("2.3.3") },
     "Lefthook 2.3.2 is not the reviewed 2.3.3",
   ],
   [
-    "the 2.3.2 wrapper with the 2.3.3 binary",
-    { version: "2.3.3", dump: effectiveDump("2.3.2") },
-    "Lefthook 2.3.3 is not the reviewed 2.3.2",
-  ],
-  [
     "the 2.3.3 wrapper with a 2.3.2 dump",
-    { wrapper: NEXT_WRAPPER, version: "2.3.3", dump: effectiveDump("2.3.2") },
+    { wrapper: PINNED_WRAPPER, version: "2.3.3", dump: effectiveDump("2.3.2") },
     "the effective Lefthook config is not the reviewed wrapper",
   ],
   [
-    "the 2.3.2 wrapper with a 2.3.3 dump",
-    { version: "2.3.2", dump: effectiveDump("2.3.3") },
-    "the effective Lefthook config is not the reviewed wrapper",
+    "the retired 2.3.2 wrapper with its own binary and dump",
+    { wrapper: PINNED_WRAPPER.replace("2.3.3", "2.3.2"), version: "2.3.2", dump: effectiveDump("2.3.2") },
+    "lefthook.yml differs from the reviewed wrapper",
   ],
 ])("the adapter refuses %s", async (_label, options, refusal) => {
   const fix = fastFixture(options);
@@ -1090,12 +1075,12 @@ test.each<[string, FastFixtureOptions, string]>([
 });
 
 test.each<[string, string]>([
-  ["the 2.3.3 wrapper with an added key", `${NEXT_WRAPPER}      skip: true\n`],
-  ["the 2.3.3 wrapper with another command", NEXT_WRAPPER.replace("superman gate pre-commit", "true")],
-  ["the 2.3.3 wrapper with stage_fixed: true", NEXT_WRAPPER.replace("stage_fixed: false", "stage_fixed: true")],
-  ["the 2.3.3 wrapper without its final newline", NEXT_WRAPPER.trimEnd()],
-  ["a wrapper for the earlier 2.2.2 pin", NEXT_WRAPPER.replace("2.3.3", "2.2.2")],
-  ["a wrapper for an unreviewed version", NEXT_WRAPPER.replace("2.3.3", "2.3.4")],
+  ["the 2.3.3 wrapper with an added key", `${PINNED_WRAPPER}      skip: true\n`],
+  ["the 2.3.3 wrapper with another command", PINNED_WRAPPER.replace("superman gate pre-commit", "true")],
+  ["the 2.3.3 wrapper with stage_fixed: true", PINNED_WRAPPER.replace("stage_fixed: false", "stage_fixed: true")],
+  ["the 2.3.3 wrapper without its final newline", PINNED_WRAPPER.trimEnd()],
+  ["a wrapper for the earlier 2.2.2 pin", PINNED_WRAPPER.replace("2.3.3", "2.2.2")],
+  ["a wrapper for an unreviewed version", PINNED_WRAPPER.replace("2.3.3", "2.3.4")],
   ["an empty wrapper", ""],
 ])("the adapter refuses %s before it calls Lefthook", async (_label, wrapper) => {
   const fix = fastFixture({ wrapper, version: "2.3.3", dump: effectiveDump("2.3.3") });
