@@ -25,7 +25,7 @@
 
 **Blocked by:** 102
 
-**Status:** blocked
+**Status:** resolved
 
 **Kind:** behavior
 

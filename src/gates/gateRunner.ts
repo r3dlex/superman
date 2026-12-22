@@ -204,7 +204,7 @@ function readPullRequestEvent(
   }
 }
 
-async function validateCiHbm(
+export async function validateCiHbm(
   root: string,
   baseSha: string,
   evaluatedSha: string,
