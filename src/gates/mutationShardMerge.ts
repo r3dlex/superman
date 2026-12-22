@@ -2564,6 +2564,10 @@ function validateSlowShard(
   };
 }
 
+function nulSeparatedPaths(raw: string): string[] {
+  return raw.split("\0").filter(Boolean);
+}
+
 async function deriveTighteningExpectation(params: {
   root: string;
   target: GitTarget;
@@ -2578,9 +2582,9 @@ async function deriveTighteningExpectation(params: {
     runGit(root, target, ["ls-tree", "-r", "--name-only", "-z", identity.evaluatedSha]),
     runGit(root, target, ["diff", "--name-only", "-z", "--no-renames", diffBase, identity.evaluatedSha]),
   ]);
-  const baseSet = new Set(baseTree.split("\0").filter(Boolean));
-  const candidateFiles = candidateTree.split("\0").filter(Boolean);
-  const changedSet = new Set(diffOut.split("\0").filter(Boolean));
+  const baseSet = new Set(nulSeparatedPaths(baseTree));
+  const candidateFiles = nulSeparatedPaths(candidateTree);
+  const changedSet = new Set(nulSeparatedPaths(diffOut));
   const changedInScope = candidateFiles.filter((file) => inMutationScope(patterns, file) && changedSet.has(file));
   const changed = new Set<string>();
   const added = new Set<string>();
