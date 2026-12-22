@@ -2,7 +2,15 @@
 
 **What to build:** A static mutant sits in code that runs outside a test, usually while its module loads. When G6 cannot confirm the timeout of such a mutant (spec §5.4), its reason says so and names what the author can do. No verdict changes.
 
-1. The refusal keeps its kind, `incomplete-report`, and its text up to the number of replays. For a static mutant it goes on: `static mutant: its code runs while the module loads, where Stryker counts no hits; add a test that runs into the loop, or move the call out of the module's top level`.
+**Blocked by:** 72
+
+**Status:** blocked
+
+**Kind:** behavior
+
+**Protected-path follow-up:** None.
+
+1. The refusal keeps its kind, `incomplete-report`, and its text up to the number of replays. For a static mutant it goes on after a semicolon: `<today's text> after <n> replay(s); static mutant: its code runs outside a test, usually while the module loads, where Stryker counts no hits; move the call out of the module's top level and let a test run into the loop`. That advice holds whenever Stryker switches a static mutant on: after the move the mutant is no longer static. A test alone would be enough today, but only because of the late switch (third row of the table below), so the reason does not suggest it.
 2. Each entry in a static mutant's `replays` evidence carries `static: true`, so that a reader does not take its `Survived` for a real survivor.
 3. A test guards what the replay relies on. It starts the pinned Stryker on a small fixture whose loop hangs while the module loads and in a test, with `--testFiles`, and expects `Timeout` with the reason `Hit limit reached (<n>/<limit>)`. The test imports nothing from `src/`, so G6 does not run it for every mutant.
 
@@ -62,15 +70,7 @@ Ticket 72 stays right to refuse a static named fault: there the second run has t
 
 **Scope boundary:** `src/gates/mutation.ts`, `src/gates/stageMutation.ts` only where it hands the mark on, `test/gate.mutation.test.ts`, `test/gate.stageMutation.test.ts`, and one new process test for the guard. Unchanged: which replays run and how often, `coveringReplayTestFiles`, `buildStrykerArgs`, the 120 s cap, ticket 72's rule for named faults, `vitest.config.stryker.ts`, `stryker.config.json` and every protected path.
 
-**Order:** ticket 72 comes first, because it reads Stryker's `static` mark and changes the same functions. Landing before ticket 70, which renames them, is preferred. It is not a condition.
-
-**Blocked by:** 72
-
-**Status:** blocked
-
-**Kind:** behavior
-
-**Protected-path follow-up:** None.
+**Order:** ticket 72 comes first, because it reads Stryker's `static` mark and changes the same functions. Landing before ticket 70, which renames them, is preferred. It is not a condition. Ticket 108 changes the same failing outcome: it adds the scores to the receipt of a failed timeout replay, this ticket the reason. Neither waits for the other; whoever lands second keeps both.
 
 - [ ] Red-first tests in `test/gate.mutation.test.ts` prove that an unconfirmed timeout of a static mutant is refused with the text above, once for a replay that reports `Survived` and once for a replay that reports `Timeout` without the hit limit. Both are red on base because the reason lacks the text.
 - [ ] The refusal of a mutant that is not static keeps its exact text, and a report without Stryker's `static` mark counts as not static.
