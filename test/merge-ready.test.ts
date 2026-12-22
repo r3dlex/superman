@@ -15,6 +15,7 @@ import { afterAll, expect, test, vi } from "vitest";
 import { run as cliRun } from "../src/cli.ts";
 import type { ExecHost } from "../src/exec.ts";
 import { carriedReceipts, type ForgeContext } from "../src/forge.ts";
+import { partitionMutationBlobs } from "../src/gates/mutationShard.ts";
 
 const directories: string[] = [];
 afterAll(() => {
@@ -49,6 +50,16 @@ const PROFILE_HASH_MAC = "e".repeat(64);
 const PROFILE_HASH_X64 = "f".repeat(64);
 const PROFILE_HASH_SLOW = "7".repeat(64);
 const FULL_SCOPE = ["G1", "G2", "G3", "G4", "G5", "G6", "G7", "G8", "G9", "G10", "G11"];
+const SHARD_CRITICAL_IDS = [
+  "critical-0",
+  "critical-1",
+  "critical-2",
+  "critical-3",
+  "critical-4",
+  "critical-5",
+  "critical-6",
+  "critical-7",
+];
 
 type Json = Record<string, unknown>;
 
@@ -93,6 +104,17 @@ function defaultBootstrap(): Json {
       "pre-pr": { feedback: "full", scope: "full", gates: FULL_SCOPE },
       ci: { feedback: "full", scope: "full", gates: FULL_SCOPE },
       nightly: { feedback: "full", scope: "full", gates: FULL_SCOPE },
+    },
+    quality: {
+      mutation: {
+        scope: ["src/**/*.ts", "!**/*.test.ts"],
+        critical: SHARD_CRITICAL_IDS.map((id) => ({
+          id,
+          module: "src/app.ts",
+          case: "test/app.test.ts",
+          runner: "vitest",
+        })),
+      },
     },
     declarations: [
       { gate: "G7", stage: "ci", leg: "macos-arm64", status: "unarmed", reason: "tickets 08-10" },
@@ -201,7 +223,7 @@ function defaultExecutionProfiles(): Json {
       },
       {
         id: "linux-x64-slow",
-        jobs: ["g6-slow"],
+        jobs: ["g6-slow", "g6-slow-shard (0)"],
         platform: "linux-x64",
         os: "linux",
         arch: "x64",
@@ -251,6 +273,7 @@ type Forge = {
   headFiles: Record<string, string>;
   /** Raw JSON bodies returned for diff-bearing `commits/<sha>` (for >1 MiB patch payload tests). */
   restCommits?: Record<string, unknown>;
+  replies?: Record<string, { stdout: string; code: number; stderr?: string }>;
   rules: Json[];
   /** Per-run jobs, artifacts and receipts; RUN's are the fields above. */
   jobsByRun?: Record<string, Json[]>;
@@ -476,6 +499,7 @@ function treeResponse(files: Record<string, string>, treeSha: string): Json {
       path,
       mode: "100644",
       type: "blob",
+      size: Buffer.byteLength(text, "utf8"),
       sha: sha(text).slice(0, 40),
     })),
   };
@@ -510,7 +534,8 @@ function route(forge: Forge, path: string): unknown {
   if (match) {
     const rev = match[1] as string;
     if (rev === forge.baseHead || rev === B) return treeResponse(forge.baseFiles, rev);
-    if (rev === H) return treeResponse(forge.headFiles, rev);
+    if (rev === H) return treeResponse({ ...forge.headFiles, "src/head-only.ts": "export const headOnly = 1;\n" }, rev);
+    if (rev === M) return treeResponse(forge.headFiles, rev);
   }
   if (rest.startsWith("contents/")) {
     const filePath = rest
@@ -573,6 +598,8 @@ function answer(
   if (args[0] !== "api") throw new Error(`unexpected gh ${args.join(" ")}`);
   const path = args.find((argument) => argument.startsWith("repos/")) ?? "";
   const resource = path.split("?")[0] as string;
+  const reply = forge.replies?.[resource];
+  if (reply) return reply;
   if (forge.failing?.includes(resource)) return { stdout: "", code: 1 };
   if (forge.hidden?.includes(resource)) return { stdout: "", code: 1, stderr: "gh: Not Found (HTTP 404)\n" };
   if (forge.refused?.includes(resource)) return { stdout: "", code: 1, stderr: "gh: Forbidden (HTTP 403)\n" };
@@ -2277,4 +2304,977 @@ test("artifact pairing uses Kuhn augmenting paths when an earlier unlabeled job 
   expect(result.stderr).not.toContain("uploaded no CI receipt");
   expect(result.stderr).toContain("job gates (ubuntu-24.04) receipt is missing executionIdentity");
   expect(result.stderr).toContain("job gates (macos-15) uses unknown or unapproved profile bogus-late-profile");
+});
+
+function addSlowCheck(config: Config): void {
+  config.forge.requiredChecks.push({ workflow: WORKFLOW, job: "g6-slow", app: "github-actions" });
+}
+
+function shardPartition(forge: Forge) {
+  const blobs = Object.entries(forge.headFiles)
+    .filter(([path]) => /^src\/.*\.ts$/u.test(path) && !/\.test\.ts$/u.test(path))
+    .map(([path, text]) => ({ path, size: Buffer.byteLength(text, "utf8") }));
+  const result = partitionMutationBlobs({
+    blobs,
+    temporalFiles: [],
+    evaluatedSha: M,
+    shardCount: 1,
+    legOrder: ["linux-x64"],
+    shardWeights: [1],
+  });
+  if (!result.ok) throw new Error(result.reason);
+  return result.partition;
+}
+
+function shardCounts(): Json {
+  return {
+    Killed: 4,
+    Survived: 1,
+    NoCoverage: 0,
+    Timeout: 0,
+    CompileError: 0,
+    RuntimeError: 0,
+    Ignored: 0,
+    Pending: 0,
+    excluded: 0,
+    totalMutants: 5,
+  };
+}
+
+function validShardMergeMetadata(forge: Forge): Json {
+  const partition = shardPartition(forge);
+  const base = ciReceipt("x64");
+  const executionIdentity = {
+    ...(base.executionIdentity as Json),
+    profileId: "linux-x64-slow",
+    profileHash: PROFILE_HASH_SLOW,
+    job: "g6-slow-shard (0)",
+  };
+  const counts = shardCounts();
+  const shard = {
+    shardIndex: 0,
+    job: "g6-slow-shard (0)",
+    leg: partition.shards[0]?.leg ?? "linux-x64",
+    headSha: H,
+    baseSha: B,
+    testedMergeSha: M,
+    evaluatedSha: M,
+    runId: RUN,
+    attempt: 1,
+    executionIdentity,
+    runtimeIdentity: base.runtimeIdentity,
+    inputIntegrity: { status: "pass", scope: "whole-tree" },
+    tools: base.tools,
+    ownedFiles: partition.shards[0]?.files ?? [],
+    counts,
+    totalMutants: 5,
+    excluded: 0,
+    criticalCaseIds: [...SHARD_CRITICAL_IDS],
+  };
+  return {
+    algorithm: "lpt-blob-bytes/1",
+    shardCount: 1,
+    partitionDigest: partition.partitionDigest,
+    shardWeights: [1],
+    legOrder: ["linux-x64"],
+    qualityInputsHash: "b".repeat(64),
+    headSha: H,
+    baseSha: B,
+    testedMergeSha: M,
+    evaluatedSha: M,
+    prKind: "ticket",
+    runId: RUN,
+    attempt: 1,
+    repository: REPO,
+    workflow: WORKFLOW,
+    mode: "proposed",
+    counts,
+    totalMutants: 5,
+    excluded: 0,
+    mutationScore: 80,
+    shards: [shard],
+  };
+}
+
+function slowReceiptWith(qualityPatch: Json = {}): Json {
+  const receipt = ciReceipt("x64");
+  receipt.verdict = "partial-feedback";
+  receipt.feedback = "scoped";
+  receipt.satisfiesFullBar = false;
+  receipt.scope = ["G6"];
+  receipt.results = [{ gate: "G6", status: "pass" }];
+  const executionIdentity = {
+    ...(receipt.executionIdentity as Json),
+    profileId: "linux-x64-slow",
+    profileHash: PROFILE_HASH_SLOW,
+    job: "g6-slow",
+  };
+  receipt.executionIdentity = executionIdentity;
+  receipt.quality = {
+    lane: "slow",
+    mode: "proposed",
+    ratchetOk: true,
+    criticalSurvivors: 0,
+    score: 80,
+    totalMutants: 5,
+    counts: {
+      Killed: 4,
+      Survived: 1,
+      NoCoverage: 0,
+      Timeout: 0,
+      CompileError: 0,
+      RuntimeError: 0,
+      Ignored: 0,
+      Pending: 0,
+    },
+    ...qualityPatch,
+  };
+  return receipt;
+}
+
+function slowForge(
+  options: { artifactName?: string; receipt?: Json; addShardJob?: boolean; shardApp?: string } = {},
+): Forge {
+  const forge = passingForge();
+  const slowJob = {
+    id: 9002,
+    name: "g6-slow",
+    status: "completed",
+    conclusion: "success",
+    run_attempt: 1,
+    head_sha: H,
+    started_at: "2026-12-04T10:01:00Z",
+    completed_at: "2026-12-04T10:25:00Z",
+    labels: ["self-hosted", "Linux", "X64", "r3dlex-org"],
+    runner_id: 102,
+    runner_name: "r3dlex-x64-1",
+    runner_group_id: 10,
+    runner_group_name: "r3dlex-pr",
+  };
+  forge.jobs = [...forge.jobs, slowJob];
+  forge.checkRuns["9002"] = {
+    id: 9002,
+    name: "g6-slow",
+    head_sha: H,
+    conclusion: "success",
+    app: { slug: "github-actions" },
+  };
+  if (options.addShardJob) {
+    forge.jobs = [
+      ...forge.jobs,
+      {
+        ...slowJob,
+        id: 9003,
+        name: "g6-slow-shard (0)",
+      },
+    ];
+    forge.checkRuns["9003"] = {
+      id: 9003,
+      name: "g6-slow-shard (0)",
+      head_sha: H,
+      conclusion: "success",
+      app: { slug: options.shardApp ?? "github-actions" },
+    };
+  }
+  const artifactName = options.artifactName ?? "g6-slow";
+  forge.artifacts = [
+    ...forge.artifacts,
+    {
+      id: 7,
+      name: artifactName,
+      expired: false,
+      created_at: "2026-12-04T10:22:00Z",
+      workflow_run: { id: RUN, head_sha: H, head_branch: BRANCH },
+    },
+  ];
+  forge.receipts = { ...forge.receipts, [artifactName]: options.receipt ?? slowReceiptWith() };
+  return forge;
+}
+
+function treeRequests(seen: Seen): string[] {
+  return seen.calls
+    .filter((call) => call.program === "gh" && call.args[0] === "api")
+    .flatMap((call) => call.args)
+    .flatMap((arg) => {
+      const match = /repos\/r3dlex\/superman\/git\/trees\/([0-9a-f]{40}|[0-9a-f]{64})/u.exec(arg);
+      return match ? [match[1] as string] : [];
+    });
+}
+
+function extraTreeRequests(seen: Seen): string[] {
+  return treeRequests(seen).filter((sha) => sha !== B && sha !== H);
+}
+
+function checkRunRequests(seen: Seen): string[] {
+  return seen.calls
+    .filter((call) => call.program === "gh" && call.args[0] === "api")
+    .flatMap((call) => call.args)
+    .flatMap((arg) => {
+      const match = /repos\/r3dlex\/superman\/check-runs\/(\d+)/u.exec(arg);
+      return match ? [match[1] as string] : [];
+    });
+}
+
+function validShardedForge(): Forge {
+  const metadata = validShardMergeMetadata(passingForge());
+  return slowForge({ addShardJob: true, receipt: slowReceiptWith({ shardMerge: metadata }) });
+}
+
+function bindReceipt(receipt: Json, workflow: string, runId: number, patch: Json = {}): Json {
+  return {
+    ...receipt,
+    executionIdentity: {
+      ...(receipt.executionIdentity as Json),
+      workflow,
+      runId,
+      ...patch,
+    },
+  };
+}
+
+function forgeJob(id: number, name: string, extra: Json = {}): Json {
+  return {
+    id,
+    name,
+    status: "completed",
+    conclusion: "success",
+    run_attempt: 1,
+    head_sha: H,
+    started_at: "2026-12-04T10:01:00Z",
+    completed_at: "2026-12-04T10:25:00Z",
+    labels: ["self-hosted", "Linux", "X64", "r3dlex-org"],
+    runner_id: 102,
+    runner_name: "r3dlex-x64-1",
+    runner_group_id: 10,
+    runner_group_name: "r3dlex-pr",
+    ...extra,
+  };
+}
+
+function forgeCheckRun(id: number, name: string, app: unknown = { slug: "github-actions" }): Json {
+  return { id, name, head_sha: H, conclusion: "success", app };
+}
+
+function forgeArtifact(id: number, name: string, runId: number, createdAt = "2026-12-04T10:22:00Z"): Json {
+  return {
+    id,
+    name,
+    expired: false,
+    created_at: createdAt,
+    workflow_run: { id: runId, head_sha: H, head_branch: BRANCH },
+  };
+}
+
+const SLOW_WORKFLOW = ".github/workflows/slow.yml";
+const RUN2 = 4343;
+
+function addSlowWorkflowRun(forge: Forge): void {
+  forge.runs = [...forge.runs, { ...(forge.runs[0] as Json), id: RUN2, path: SLOW_WORKFLOW, run_number: 8 }];
+}
+
+function addSlowWorkflowCheck(config: Config): void {
+  config.forge.requiredChecks.push({ workflow: SLOW_WORKFLOW, job: "g6-slow", app: "github-actions" });
+}
+
+function twoWorkflowChecks(config: Config): void {
+  config.forge.requiredChecks = [
+    { workflow: WORKFLOW, job: "gates (macos-15)", app: "github-actions" },
+    { workflow: SLOW_WORKFLOW, job: "gates (ubuntu-24.04)", app: "github-actions" },
+  ];
+}
+
+test("drops intermediate g6-slow-shard artifacts before pairing and downloading", async () => {
+  const forge = passingForge();
+  forge.artifacts = [
+    ...forge.artifacts,
+    { id: 90, name: "g6-slow-shard-0", expired: false, created_at: "2026-12-04T10:22:00Z" },
+    { id: 91, name: "g6-slow-shard-attempt-1-0", expired: false, created_at: "2026-12-04T10:22:00Z" },
+    { id: 92, name: "g6-slow-shard", expired: false, created_at: "2026-12-04T10:22:00Z" },
+  ];
+  const failedShard = ciReceipt("x64");
+  failedShard.verdict = "fail";
+  failedShard.results = [{ gate: "G6", status: "fail", reason: "deadline" }];
+  forge.receipts = {
+    ...forge.receipts,
+    "g6-slow-shard-0": failedShard,
+    "g6-slow-shard-attempt-1-0": failedShard,
+    "g6-slow-shard": failedShard,
+  };
+  const seen: Seen = { calls: [], downloads: [] };
+  const result = await mergeReady(forge, undefined, { seen });
+  expect(result.code).toBe(0);
+  expect(result.stderr).toBe("");
+  const requested = seen.calls
+    .filter((call) => call.program === "gh" && call.args[0] === "run" && call.args[1] === "download")
+    .flatMap((call) => call.args);
+  expect(requested).not.toContain("g6-slow-shard-0");
+  expect(requested).not.toContain("g6-slow-shard-attempt-1-0");
+  expect(requested).not.toContain("g6-slow-shard");
+});
+
+test("a failed attempt-1 shard artifact does not poison a carried-over bootstrap job on attempt 2", async () => {
+  const forge = passingForge();
+  forge.runs = [{ ...forge.runs[0], run_attempt: 2 }];
+  forge.jobs = forge.jobs.map((job, index) =>
+    index === 1
+      ? {
+          ...job,
+          run_attempt: 2,
+          started_at: "2026-12-04T11:00:00Z",
+          completed_at: "2026-12-04T11:20:00Z",
+        }
+      : job,
+  );
+  forge.artifacts = [
+    { ...forge.artifacts[0], created_at: "2026-12-04T10:20:00Z" },
+    { ...forge.artifacts[1], created_at: "2026-12-04T11:15:00Z" },
+    { id: 91, name: "g6-slow-shard-attempt-1-0", expired: false, created_at: "2026-12-04T10:22:00Z" },
+  ];
+  const failedShard = ciReceipt("x64");
+  failedShard.verdict = "fail";
+  failedShard.results = [{ gate: "G6", status: "fail", reason: "deadline" }];
+  const x64Attempt2 = ciReceipt("x64");
+  x64Attempt2.executionIdentity = { ...(x64Attempt2.executionIdentity as Json), attempt: 2 };
+  forge.receipts = {
+    "gates-darwin-arm64": ciReceipt("mac"),
+    "gates-linux-x64": x64Attempt2,
+    "g6-slow-shard-attempt-1-0": failedShard,
+  };
+  const result = await mergeReady(forge);
+  expect(result.stderr).toBe("");
+  expect(result.code).toBe(0);
+});
+
+test("a required job hiding its receipt under a g6-slow-shard artifact fails as unmatched", async () => {
+  const forge = slowForge({ artifactName: "g6-slow-shard-attempt-1-0" });
+  const result = await mergeReady(forge, addSlowCheck);
+  expect(result.code).toBe(1);
+  expect(result.stderr).toContain("required job g6-slow uploaded no CI receipt while it ran");
+});
+
+test("any paired required-job receipt carrying quality.shard fails closed unconditionally", async () => {
+  const bootstrapShard = passingForge();
+  bootstrapShard.receipts = bothReceipts({
+    ...ciReceipt(),
+    quality: { shard: { shardIndex: 0, shardCount: 1 } },
+  });
+  const bootstrapResult = await mergeReady(bootstrapShard);
+  expect(bootstrapResult.code).toBe(1);
+  expect(bootstrapResult.stderr).toContain("quality.shard");
+
+  const slowShard = slowForge({
+    receipt: slowReceiptWith({ shard: { shardIndex: 0, shardCount: 1 } }),
+  });
+  const slowResult = await mergeReady(slowShard, addSlowCheck);
+  expect(slowResult.code).toBe(1);
+  expect(slowResult.stderr).toContain("quality.shard");
+});
+
+test("valid sharded g6-slow passes and loads the evaluatedSha tree rather than the head tree", async () => {
+  const metadata = validShardMergeMetadata(passingForge());
+  const forge = slowForge({ addShardJob: true, receipt: slowReceiptWith({ shardMerge: metadata }) });
+  const seen: Seen = { calls: [], downloads: [] };
+  const result = await mergeReady(forge, addSlowCheck, { seen });
+  expect(result.stderr).toBe("");
+  expect(result.code).toBe(0);
+  const treeCalls = seen.calls
+    .filter((call) => call.program === "gh" && call.args[0] === "api")
+    .flatMap((call) => call.args.filter((arg) => arg.includes("/git/trees/")));
+  expect(treeCalls.some((arg) => arg.includes(`/git/trees/${M}`))).toBe(true);
+});
+
+test("a non-g6-slow paired receipt carrying quality.shardMerge is refused", async () => {
+  const forge = passingForge();
+  const metadata = validShardMergeMetadata(forge);
+  const mac = ciReceipt("mac");
+  mac.quality = { shardMerge: metadata };
+  forge.receipts = { "gates-darwin-arm64": mac, "gates-linux-x64": ciReceipt("x64") };
+  const result = await mergeReady(forge);
+  expect(result.code).toBe(1);
+  expect(result.stderr).toContain("receipt must not carry quality.shardMerge");
+});
+
+test("duplicate g6-slow receipt claims are refused", async () => {
+  const metadata = validShardMergeMetadata(passingForge());
+  const forge = slowForge({ addShardJob: true, receipt: slowReceiptWith({ shardMerge: metadata }) });
+  const slowJob = forge.jobs.find((job) => job.name === "g6-slow") as Json;
+  forge.jobs = [...forge.jobs, { ...slowJob, id: 9012 }];
+  forge.checkRuns["9012"] = {
+    id: 9012,
+    name: "g6-slow",
+    head_sha: H,
+    conclusion: "success",
+    app: { slug: "github-actions" },
+  };
+  forge.artifacts = [
+    ...forge.artifacts,
+    {
+      id: 8,
+      name: "g6-slow-duplicate",
+      expired: false,
+      created_at: "2026-12-04T10:23:00Z",
+      workflow_run: { id: RUN, head_sha: H, head_branch: BRANCH },
+    },
+  ];
+  forge.receipts = {
+    ...forge.receipts,
+    "g6-slow-duplicate": slowReceiptWith({ shardMerge: metadata }),
+  };
+  const seen: Seen = { calls: [], downloads: [] };
+  const result = await mergeReady(forge, addSlowCheck, { seen });
+  expect(result.code).toBe(1);
+  expect(result.stderr).toContain("duplicate g6-slow receipt claims are refused");
+  expect(extraTreeRequests(seen)).toEqual([]);
+});
+
+test("shard job check-run lookup failure or 404 fails closed", async () => {
+  const metadata = validShardMergeMetadata(passingForge());
+  const cases: [string, (forge: Forge) => void][] = [
+    ["failure", (forge) => (forge.failing = ["repos/r3dlex/superman/check-runs/9003"])],
+    [
+      "404",
+      (forge) => {
+        forge.hidden = ["repos/r3dlex/superman/check-runs/9003"];
+      },
+    ],
+    ["missing", (forge) => delete forge.checkRuns["9003"]],
+  ];
+  for (const [label, mutate] of cases) {
+    const forge = slowForge({ addShardJob: true, receipt: slowReceiptWith({ shardMerge: metadata }) });
+    mutate(forge);
+    const result = await mergeReady(forge, addSlowCheck);
+    expect(result.code, label).toBe(1);
+    expect(result.stderr, label).toContain("check run producer could not be verified");
+  }
+});
+
+test("the required g6-slow check must pair with its merged g6-slow receipt artifact", async () => {
+  const receipt = slowReceiptWith();
+  receipt.executionIdentity = {
+    ...(receipt.executionIdentity as Json),
+    job: "g6-slow-shard (0)",
+  };
+  const forge = slowForge({ receipt });
+  const result = await mergeReady(forge, addSlowCheck);
+  expect(result.code).toBe(1);
+  expect(result.stderr).toContain("must pair with its merged g6-slow receipt artifact");
+});
+
+test.each<[string, unknown]>([
+  ["null", null],
+  ["false", false],
+  ["string", "shardMerge"],
+  ["number", 42],
+  ["array", []],
+])("g6-slow carrying a %s quality.shardMerge fails closed", async (_, value) => {
+  const forge = slowForge({ receipt: slowReceiptWith({ shardMerge: value }) });
+  const result = await mergeReady(forge, addSlowCheck);
+  expect(result.code).toBe(1);
+  expect(result.stderr).toContain("quality.shardMerge");
+});
+
+test("g6-slow carrying quality.shardMerge with G6 n/a, non-strict ratchetOk, or non-zero or missing criticalSurvivors fails closed", async () => {
+  const metadata = validShardMergeMetadata(passingForge());
+  const g6Na = slowReceiptWith({ shardMerge: metadata });
+  g6Na.results = [{ gate: "G6", status: "n/a", reason: "within fast-lane budget" }];
+  const g6Result = await mergeReady(slowForge({ receipt: g6Na }), addSlowCheck);
+  expect(g6Result.code).toBe(1);
+  expect(g6Result.stderr).toContain("quality.shardMerge requires G6 pass");
+
+  const missingRatchet = slowReceiptWith({ shardMerge: metadata });
+  delete (missingRatchet.quality as Json).ratchetOk;
+  const missingRatchetResult = await mergeReady(slowForge({ receipt: missingRatchet }), addSlowCheck);
+  expect(missingRatchetResult.code).toBe(1);
+  expect(missingRatchetResult.stderr).toContain("ratchetOk");
+
+  const falseRatchet = slowReceiptWith({ shardMerge: metadata });
+  (falseRatchet.quality as Json).ratchetOk = false;
+  const falseRatchetResult = await mergeReady(slowForge({ receipt: falseRatchet }), addSlowCheck);
+  expect(falseRatchetResult.code).toBe(1);
+  expect(falseRatchetResult.stderr).toContain("ratchetOk");
+
+  const missingCritical = slowReceiptWith({ shardMerge: metadata });
+  delete (missingCritical.quality as Json).criticalSurvivors;
+  const missingCriticalResult = await mergeReady(slowForge({ receipt: missingCritical }), addSlowCheck);
+  expect(missingCriticalResult.code).toBe(1);
+  expect(missingCriticalResult.stderr).toContain("criticalSurvivors");
+
+  const nonzeroCritical = slowReceiptWith({ shardMerge: metadata });
+  (nonzeroCritical.quality as Json).criticalSurvivors = 2;
+  const nonzeroCriticalResult = await mergeReady(slowForge({ receipt: nonzeroCritical }), addSlowCheck);
+  expect(nonzeroCriticalResult.code).toBe(1);
+  expect(nonzeroCriticalResult.stderr).toContain("criticalSurvivors");
+});
+
+test("quality.shardMerge rejects metadata schema violations", async () => {
+  const baseMetadata = validShardMergeMetadata(passingForge());
+  const mutations: [string, (metadata: Json) => void][] = [
+    ["missing outer field", (m) => delete m.evaluatedSha],
+    ["extra outer field", (m) => (m.extra = true)],
+    ["wrong algorithm", (m) => (m.algorithm = "other")],
+    ["wrong shardCount type", (m) => (m.shardCount = "1")],
+    ["zero shardCount", (m) => (m.shardCount = 0)],
+    ["invalid partitionDigest", (m) => (m.partitionDigest = "not-hex")],
+    ["invalid shardWeights", (m) => (m.shardWeights = [0])],
+    ["wrong shardWeights length", (m) => (m.shardWeights = [1, 1])],
+    ["non-canonical legOrder", (m) => (m.legOrder = ["macos-arm64"])],
+    ["empty legOrder", (m) => (m.legOrder = [])],
+    ["invalid qualityInputsHash", (m) => (m.qualityInputsHash = "bad")],
+    ["invalid headSha", (m) => (m.headSha = "bad")],
+    ["invalid prKind", (m) => (m.prKind = "feature")],
+    ["non-positive runId", (m) => (m.runId = 0)],
+    ["wrong attempt type", (m) => (m.attempt = "1")],
+    ["empty repository", (m) => (m.repository = "")],
+    ["empty workflow", (m) => (m.workflow = "")],
+    ["invalid mode", (m) => (m.mode = "other")],
+    ["missing count field", (m) => delete (m.counts as Json).Pending],
+    ["negative count", (m) => ((m.counts as Json).Killed = -1)],
+    ["negative totalMutants", (m) => (m.totalMutants = -1)],
+    ["wrong excluded type", (m) => (m.excluded = "0")],
+    ["wrong mutationScore type", (m) => (m.mutationScore = "80")],
+    ["shards not array", (m) => (m.shards = {})],
+    ["shard missing field", (m) => delete ((m.shards as Json[])[0] as Json).runtimeIdentity],
+    ["shard extra field", (m) => (((m.shards as Json[])[0] as Json).extra = true)],
+    ["shard wrong job", (m) => (((m.shards as Json[])[0] as Json).job = "g6-slow-shard (1)")],
+    ["shard wrong shardIndex", (m) => (((m.shards as Json[])[0] as Json).shardIndex = 1)],
+    ["shard wrong leg", (m) => (((m.shards as Json[])[0] as Json).leg = "macos-arm64")],
+    [
+      "shard wrong inputIntegrity",
+      (m) => (((m.shards as Json[])[0] as Json).inputIntegrity = { status: "fail", scope: "whole-tree" }),
+    ],
+    ["shard missing inputIntegrity", (m) => delete ((m.shards as Json[])[0] as Json).inputIntegrity],
+    ["shard wrong tools", (m) => (((m.shards as Json[])[0] as Json).tools = "bad")],
+    ["shard wrong ownedFiles", (m) => (((m.shards as Json[])[0] as Json).ownedFiles = "src/app.ts")],
+    [
+      "shard duplicate ownedFiles",
+      (m) => (((m.shards as Json[])[0] as Json).ownedFiles = ["src/app.ts", "src/app.ts"]),
+    ],
+    ["shard wrong counts", (m) => (((m.shards as Json[])[0] as Json).counts = "bad")],
+    ["shard wrong criticalCaseIds", (m) => (((m.shards as Json[])[0] as Json).criticalCaseIds = "critical-0")],
+    [
+      "shard duplicate criticalCaseIds",
+      (m) => (((m.shards as Json[])[0] as Json).criticalCaseIds = [...SHARD_CRITICAL_IDS.slice(0, 7), "critical-0"]),
+    ],
+    ["shard wrong changedLineChecked", (m) => (((m.shards as Json[])[0] as Json).changedLineChecked = false)],
+    [
+      "shard wrong changedLineBlockingSurvivors",
+      (m) => (((m.shards as Json[])[0] as Json).changedLineBlockingSurvivors = 1),
+    ],
+  ];
+  for (const [label, mutate] of mutations) {
+    const metadata = structuredClone(baseMetadata);
+    mutate(metadata);
+    const result = await mergeReady(slowForge({ receipt: slowReceiptWith({ shardMerge: metadata }) }), addSlowCheck);
+    expect(result.code, label).toBe(1);
+    expect(result.stderr, label).toContain("quality.shardMerge");
+  }
+});
+
+test("claimsSlowJob recognizes g6-slow by check, job name, or receipt execution identity", async () => {
+  const types = (await import("../src/mergeReady/types.ts")) as unknown as Record<string, unknown>;
+  expect(typeof types.claimsSlowJob).toBe("function");
+  const claimsSlowJob = types.claimsSlowJob as (item: unknown) => boolean;
+  const claim = (checkJob: string, jobName: string, identityJob?: string) => ({
+    check: { job: checkJob },
+    job: { name: jobName },
+    receipt: identityJob === undefined ? {} : { executionIdentity: { job: identityJob } },
+  });
+  expect(claimsSlowJob(claim("g6-slow", "gates (ubuntu-24.04)", "gates (ubuntu-24.04)"))).toBe(true);
+  expect(claimsSlowJob(claim("gates (ubuntu-24.04)", "g6-slow", "gates (ubuntu-24.04)"))).toBe(true);
+  expect(claimsSlowJob(claim("gates (ubuntu-24.04)", "gates (macos-15)", "g6-slow"))).toBe(true);
+  expect(claimsSlowJob(claim("g6-slow", "g6-slow", "g6-slow"))).toBe(true);
+  expect(claimsSlowJob(claim("gates (ubuntu-24.04)", "gates (macos-15)"))).toBe(false);
+  expect(claimsSlowJob(claim("gates (ubuntu-24.04)", "gates (macos-15)", "gates-linux-x64"))).toBe(false);
+});
+
+test("a slow job pairs with a multi-receipt artifact when one receipt claims g6-slow", async () => {
+  const forge = slowForge({ artifactName: "g6-slow-multi" });
+  forge.files = { "g6-slow-multi": { "z-other.json": JSON.stringify(ciReceipt("x64")) } };
+  const result = await mergeReady(forge, addSlowCheck);
+  expect(result.code).toBe(1);
+  expect(result.stderr).toContain("duplicate g6-slow receipt claims are refused");
+  expect(result.stderr).not.toContain("must pair with its merged g6-slow receipt artifact");
+});
+
+test("a slow job upload whose receipt lacks executionIdentity is refused without crashing", async () => {
+  const receipt = slowReceiptWith();
+  delete receipt.executionIdentity;
+  const forge = slowForge({ receipt });
+  const result = await mergeReady(forge, addSlowCheck);
+  expect(result.code).toBe(1);
+  expect(result.stderr).toContain("required job g6-slow must pair with its merged g6-slow receipt artifact");
+});
+
+test("an unmatched non-slow required job with a during-run non-slow upload reports only its missing receipt", async () => {
+  const forge = passingForge();
+  forge.artifacts = [forge.artifacts[0] as Json];
+  forge.receipts = { "gates-darwin-arm64": ciReceipt("mac") };
+  const result = await mergeReady(forge);
+  expect(result.code).toBe(1);
+  expect(result.stderr).toContain("required job gates (ubuntu-24.04) uploaded no CI receipt while it ran");
+  expect(result.stderr).not.toContain("must pair with its merged g6-slow receipt artifact");
+});
+
+test("an unmatched g6-slow job with only out-of-window uploads is not mispaired", async () => {
+  const forge = slowForge();
+  forge.artifacts = forge.artifacts.map((artifact) => ({ ...artifact, created_at: "2026-12-04T09:00:00Z" }));
+  const result = await mergeReady(forge, addSlowCheck);
+  expect(result.code).toBe(1);
+  expect(result.stderr).toContain("required job g6-slow uploaded no CI receipt while it ran");
+  expect(result.stderr).not.toContain("must pair with its merged g6-slow receipt artifact");
+});
+
+test("an unmatched g6-slow job is mispaired when some but not every upload is a during-run non-slow receipt", async () => {
+  const forge = slowForge();
+  const receipt = slowReceiptWith();
+  receipt.executionIdentity = { ...(receipt.executionIdentity as Json), job: "gates (macos-15)" };
+  forge.receipts = { ...forge.receipts, "g6-slow": receipt, old: ciReceipt("x64") };
+  forge.artifacts = [...forge.artifacts, forgeArtifact(8, "old", RUN, "2026-12-04T09:00:00Z")];
+  const result = await mergeReady(forge, addSlowCheck);
+  expect(result.code).toBe(1);
+  expect(result.stderr).toContain("required job g6-slow must pair with its merged g6-slow receipt artifact");
+});
+
+test("an unmatched g6-slow job with only a slow receipt upload during its run is not mispaired", async () => {
+  const forge = slowForge();
+  const slowJob = forge.jobs.find((entry) => entry.name === "g6-slow") as Json;
+  slowJob.started_at = "2026-12-04T10:21:30Z";
+  forge.artifacts = forge.artifacts.filter((artifact) => artifact.name !== "gates-linux-x64");
+  forge.files = { "g6-slow": { "x64.json": JSON.stringify(ciReceipt("x64")) } };
+  const result = await mergeReady(forge, addSlowCheck);
+  expect(result.code).toBe(1);
+  expect(result.stderr).toContain("required job g6-slow uploaded no CI receipt while it ran");
+  expect(result.stderr).not.toContain("must pair with its merged g6-slow receipt artifact");
+});
+
+test("a configured g6-slow check missing from the run jobs fails without crashing", async () => {
+  const forge = passingForge();
+  const result = await mergeReady(forge, addSlowCheck);
+  expect(result.code).toBe(1);
+  expect(result.stderr).toContain("has no required job g6-slow");
+});
+
+test.each<[string, (forge: Forge) => void]>([
+  [
+    "skipped",
+    (forge) => {
+      const job = forge.jobs.find((entry) => entry.id === 9003) as Json;
+      job.conclusion = "skipped";
+    },
+  ],
+  [
+    "wrong-attempt",
+    (forge) => {
+      const job = forge.jobs.find((entry) => entry.id === 9003) as Json;
+      job.run_attempt = 2;
+    },
+  ],
+])("a %s g6-slow-shard job does not trigger a check-run lookup", async (_, mutate) => {
+  const forge = validShardedForge();
+  mutate(forge);
+  const seen: Seen = { calls: [], downloads: [] };
+  const result = await mergeReady(forge, addSlowCheck, { seen });
+  expect(result.code).toBe(1);
+  expect(checkRunRequests(seen).filter((id) => id === "9003")).toEqual([]);
+});
+
+test("a g6-slow job without run_attempt falls back to the run attempt for shard evidence and tree loading", async () => {
+  const forge = validShardedForge();
+  for (const job of forge.jobs) {
+    if (job.name === "g6-slow" || job.name === "g6-slow-shard (0)") delete (job as Json).run_attempt;
+  }
+  const seen: Seen = { calls: [], downloads: [] };
+  const result = await mergeReady(forge, addSlowCheck, { seen });
+  expect(result.stderr).toBe("");
+  expect(result.code).toBe(0);
+  expect(treeRequests(seen)).toContain(M);
+});
+
+test("a slow job claim from receipt execution identity alone does not load the shard tree", async () => {
+  const metadata = validShardMergeMetadata(passingForge());
+  const forge = passingForge();
+  const receipt = ciReceipt("mac");
+  receipt.executionIdentity = { ...(receipt.executionIdentity as Json), job: "g6-slow" };
+  receipt.quality = { ratchetOk: true, criticalSurvivors: 0, shardMerge: metadata };
+  forge.receipts = { "gates-darwin-arm64": receipt, "gates-linux-x64": ciReceipt("x64") };
+  const seen: Seen = { calls: [], downloads: [] };
+  const result = await mergeReady(forge, undefined, { seen });
+  expect(result.code).toBe(1);
+  expect(extraTreeRequests(seen)).toEqual([]);
+});
+
+test.each<[string, (quality: Json) => void]>([
+  ["missing ratchetOk", (quality) => delete quality.ratchetOk],
+  ["false ratchetOk", (quality) => (quality.ratchetOk = false)],
+  ["missing criticalSurvivors", (quality) => delete quality.criticalSurvivors],
+  ["nonzero criticalSurvivors", (quality) => (quality.criticalSurvivors = 2)],
+])("g6-slow quality with %s prevents shard tree loading", async (_, mutate) => {
+  const metadata = validShardMergeMetadata(passingForge());
+  const receipt = slowReceiptWith({ shardMerge: metadata });
+  mutate(receipt.quality as Json);
+  const forge = slowForge({ addShardJob: true, receipt });
+  const seen: Seen = { calls: [], downloads: [] };
+  const result = await mergeReady(forge, addSlowCheck, { seen });
+  expect(result.code).toBe(1);
+  expect(extraTreeRequests(seen)).toEqual([]);
+});
+
+test("a g6-slow shardMerge receipt with a malformed result entry before G6 pass still loads the shard tree", async () => {
+  const metadata = validShardMergeMetadata(passingForge());
+  const receipt = slowReceiptWith({ shardMerge: metadata });
+  receipt.results = [null, { gate: "G6", status: "pass" }];
+  const forge = slowForge({ addShardJob: true, receipt });
+  const seen: Seen = { calls: [], downloads: [] };
+  const result = await mergeReady(forge, addSlowCheck, { seen });
+  expect(result.stderr).toBe("");
+  expect(result.code).toBe(0);
+  expect(extraTreeRequests(seen)).toContain(M);
+});
+
+test("a g6-slow shardMerge receipt without a G6 result does not load the shard tree", async () => {
+  const metadata = validShardMergeMetadata(passingForge());
+  const receipt = slowReceiptWith({ shardMerge: metadata });
+  receipt.results = [{ gate: "G1", status: "pass" }];
+  const forge = slowForge({ addShardJob: true, receipt });
+  const seen: Seen = { calls: [], downloads: [] };
+  const result = await mergeReady(forge, addSlowCheck, { seen });
+  expect(result.code).toBe(1);
+  expect(extraTreeRequests(seen)).toEqual([]);
+});
+
+test.each<[string, (metadata: Json) => void]>([
+  ["headSha", (metadata) => (metadata.headSha = "1".repeat(40))],
+  ["baseSha", (metadata) => (metadata.baseSha = "2".repeat(40))],
+  ["testedMergeSha", (metadata) => (metadata.testedMergeSha = "3".repeat(40))],
+  ["evaluatedSha", (metadata) => (metadata.evaluatedSha = "4".repeat(40))],
+  ["runId", (metadata) => (metadata.runId = RUN + 1)],
+  ["attempt", (metadata) => (metadata.attempt = 2)],
+  ["repository", (metadata) => (metadata.repository = "other/repo")],
+  ["workflow", (metadata) => (metadata.workflow = ".github/workflows/other.yml")],
+  ["prKind", (metadata) => (metadata.prKind = "spec")],
+])(
+  "quality.shardMerge metadata %s disagreeing with the g6-slow receipt does not load the shard tree",
+  async (_, mutate) => {
+    const metadata = validShardMergeMetadata(passingForge());
+    mutate(metadata);
+    const forge = slowForge({ addShardJob: true, receipt: slowReceiptWith({ shardMerge: metadata }) });
+    const seen: Seen = { calls: [], downloads: [] };
+    const result = await mergeReady(forge, addSlowCheck, { seen });
+    expect(result.code).toBe(1);
+    expect(extraTreeRequests(seen)).toEqual([]);
+  },
+);
+
+test.each<[string, (shard: Json) => void]>([
+  ["headSha", (shard) => (shard.headSha = "1".repeat(40))],
+  ["baseSha", (shard) => (shard.baseSha = "2".repeat(40))],
+  ["testedMergeSha", (shard) => (shard.testedMergeSha = "3".repeat(40))],
+  ["evaluatedSha", (shard) => (shard.evaluatedSha = "4".repeat(40))],
+  ["runId", (shard) => (shard.runId = RUN + 1)],
+  ["attempt", (shard) => (shard.attempt = 2)],
+])(
+  "quality.shardMerge shard %s disagreeing with the g6-slow receipt does not load the shard tree",
+  async (_, mutate) => {
+    const metadata = validShardMergeMetadata(passingForge());
+    const shard = (metadata.shards as Json[])[0] as Json;
+    mutate(shard);
+    const forge = slowForge({ addShardJob: true, receipt: slowReceiptWith({ shardMerge: metadata }) });
+    const seen: Seen = { calls: [], downloads: [] };
+    const result = await mergeReady(forge, addSlowCheck, { seen });
+    expect(result.code).toBe(1);
+    expect(extraTreeRequests(seen)).toEqual([]);
+  },
+);
+
+test("shardMerge metadata prKind is ignored when the branch names no single PR kind", async () => {
+  const metadata = validShardMergeMetadata(passingForge());
+  const forge = slowForge({ addShardJob: true, receipt: slowReceiptWith({ shardMerge: metadata }) });
+  const branch = "feature/merge-ready";
+  forge.pull = { ...forge.pull, head: { ref: branch, sha: H, repo: { full_name: REPO } } };
+  forge.runs = forge.runs.map((run) => ({ ...run, head_branch: branch }));
+  for (const [name, body] of Object.entries(forge.receipts)) {
+    if (typeof body === "string") continue;
+    forge.receipts[name] = { ...body, branch };
+  }
+  const seen: Seen = { calls: [], downloads: [] };
+  const result = await mergeReady(forge, addSlowCheck, { seen });
+  expect(result.code).toBe(1);
+  expect(result.stderr).toContain("names no PR kind");
+  expect(extraTreeRequests(seen)).toContain(M);
+});
+
+test("a shard check-run lookup exiting nonzero with JSON fails closed", async () => {
+  const forge = validShardedForge();
+  forge.replies = {
+    "repos/r3dlex/superman/check-runs/9003": {
+      stdout: JSON.stringify(forgeCheckRun(9003, "g6-slow-shard (0)")),
+      code: 1,
+    },
+  };
+  const result = await mergeReady(forge, addSlowCheck);
+  expect(result.code).toBe(1);
+  expect(result.stderr).toContain("shard job g6-slow-shard (0) check run producer could not be verified");
+});
+
+test.each<[string, (forge: Forge) => void]>([
+  ["garbled JSON", (forge) => (forge.garbled = ["repos/r3dlex/superman/check-runs/9003"])],
+  [
+    "null JSON",
+    (forge) => {
+      forge.checkRuns["9003"] = null as unknown as Json;
+    },
+  ],
+  [
+    "array JSON",
+    (forge) => {
+      forge.checkRuns["9003"] = [] as unknown as Json;
+    },
+  ],
+  [
+    "missing app",
+    (forge) => {
+      forge.checkRuns["9003"] = { id: 9003, name: "g6-slow-shard (0)", head_sha: H, conclusion: "success" };
+    },
+  ],
+  [
+    "null app",
+    (forge) => {
+      forge.checkRuns["9003"] = forgeCheckRun(9003, "g6-slow-shard (0)", null);
+    },
+  ],
+  [
+    "non-string app slug",
+    (forge) => {
+      forge.checkRuns["9003"] = forgeCheckRun(9003, "g6-slow-shard (0)", { slug: 42 });
+    },
+  ],
+])("a shard check-run response with %s fails closed as an unverified producer", async (_, mutate) => {
+  const forge = validShardedForge();
+  mutate(forge);
+  const result = await mergeReady(forge, addSlowCheck);
+  expect(result.code).toBe(1);
+  expect(result.stderr).toContain("shard job g6-slow-shard (0) check run producer could not be verified");
+  expect(result.stderr).not.toContain("check run comes from 42");
+});
+
+test("a configured g6-slow check in another workflow loads shard evidence from its own run", async () => {
+  const metadata = validShardMergeMetadata(passingForge());
+  metadata.workflow = SLOW_WORKFLOW;
+  metadata.runId = RUN2;
+  const shard = (metadata.shards as Json[])[0] as Json;
+  shard.runId = RUN2;
+  shard.executionIdentity = {
+    ...(shard.executionIdentity as Json),
+    workflow: SLOW_WORKFLOW,
+    runId: RUN2,
+  };
+  const slowReceipt = bindReceipt(slowReceiptWith({ shardMerge: metadata }), SLOW_WORKFLOW, RUN2);
+  const forge = passingForge();
+  addSlowWorkflowRun(forge);
+  const defaultJobs = forge.jobs.map((job) => ({ ...job }));
+  forge.jobsByRun = {
+    [RUN]: [...defaultJobs, forgeJob(9003, "g6-slow-shard (0)")],
+    [RUN2]: [forgeJob(9102, "g6-slow"), forgeJob(9103, "g6-slow-shard (0)")],
+  };
+  forge.artifactsByRun = {
+    [RUN]: forge.artifacts,
+    [RUN2]: [forgeArtifact(7, "g6-slow", RUN2)],
+  };
+  forge.receiptsByRun = {
+    [RUN]: forge.receipts as Record<string, Json>,
+    [RUN2]: { "g6-slow": slowReceipt },
+  };
+  forge.checkRuns = {
+    ...forge.checkRuns,
+    "9003": forgeCheckRun(9003, "g6-slow-shard (0)"),
+    "9102": forgeCheckRun(9102, "g6-slow"),
+    "9103": forgeCheckRun(9103, "g6-slow-shard (0)"),
+  };
+  const seen: Seen = { calls: [], downloads: [] };
+  const result = await mergeReady(forge, addSlowWorkflowCheck, { seen });
+  expect(result.stderr).toBe("");
+  expect(result.code).toBe(0);
+  expect(checkRunRequests(seen)).toContain("9103");
+  expect(checkRunRequests(seen)).not.toContain("9003");
+});
+
+test("a configured g6-slow check with no run for its workflow does not fall back to another workflow's shard job", async () => {
+  const forge = passingForge();
+  forge.jobs = [...forge.jobs, forgeJob(9003, "g6-slow-shard (0)")];
+  forge.checkRuns["9003"] = forgeCheckRun(9003, "g6-slow-shard (0)");
+  const seen: Seen = { calls: [], downloads: [] };
+  const result = await mergeReady(forge, addSlowWorkflowCheck, { seen });
+  expect(result.code).toBe(1);
+  expect(result.stderr).toContain(`no ${SLOW_WORKFLOW} run tested the head ${H} on ${BRANCH}`);
+  expect(checkRunRequests(seen)).not.toContain("9003");
+});
+
+test("a configured g6-slow check with no workflow runs fails closed without crashing", async () => {
+  const forge = passingForge();
+  forge.runs = [];
+  const result = await mergeReady(forge, addSlowCheck);
+  expect(result.code).toBe(1);
+  expect(result.stderr).toContain(`no ${WORKFLOW} run tested the head ${H} on ${BRANCH}`);
+});
+
+test("without a configured g6-slow check, shard evidence falls back to a workflow whose jobs include a shard job", async () => {
+  const forge = passingForge();
+  forge.jobs = [...forge.jobs, forgeJob(9003, "g6-slow-shard (0)")];
+  forge.checkRuns["9003"] = forgeCheckRun(9003, "g6-slow-shard (0)");
+  const seen: Seen = { calls: [], downloads: [] };
+  const result = await mergeReady(forge, undefined, { seen });
+  expect(result.code).toBe(1);
+  expect(result.stderr).toContain("job g6-slow lacks valid quality.shardMerge");
+  expect(checkRunRequests(seen)).toContain("9003");
+});
+
+test("without a configured g6-slow check, fallback skips workflows with no slow or shard jobs", async () => {
+  const forge = passingForge();
+  addSlowWorkflowRun(forge);
+  forge.jobsByRun = {
+    [RUN]: [forge.jobs[0] as Json],
+    [RUN2]: [forge.jobs[1] as Json, forgeJob(9003, "g6-slow-shard (0)")],
+  };
+  forge.artifactsByRun = {
+    [RUN]: [forge.artifacts[0] as Json],
+    [RUN2]: [forge.artifacts[1] as Json],
+  };
+  forge.receiptsByRun = {
+    [RUN]: { "gates-darwin-arm64": ciReceipt("mac") },
+    [RUN2]: { "gates-linux-x64": bindReceipt(ciReceipt("x64"), SLOW_WORKFLOW, RUN2) },
+  };
+  forge.checkRuns["9003"] = forgeCheckRun(9003, "g6-slow-shard (0)");
+  const seen: Seen = { calls: [], downloads: [] };
+  const result = await mergeReady(forge, twoWorkflowChecks, { seen });
+  expect(result.code).toBe(1);
+  expect(result.stderr).toContain("job g6-slow lacks valid quality.shardMerge");
+  expect(checkRunRequests(seen)).toContain("9003");
+});
+
+test("without a configured g6-slow check, fallback prefers an earlier workflow with only a g6-slow job", async () => {
+  const forge = passingForge();
+  addSlowWorkflowRun(forge);
+  forge.jobsByRun = {
+    [RUN]: [forgeJob(9002, "g6-slow")],
+    [RUN2]: [forge.jobs[1] as Json, forgeJob(9003, "g6-slow-shard (0)")],
+  };
+  forge.artifactsByRun = {
+    [RUN]: [],
+    [RUN2]: [forge.artifacts[1] as Json],
+  };
+  forge.receiptsByRun = {
+    [RUN]: {},
+    [RUN2]: { "gates-linux-x64": bindReceipt(ciReceipt("x64"), SLOW_WORKFLOW, RUN2) },
+  };
+  forge.checkRuns = {
+    ...forge.checkRuns,
+    "9002": forgeCheckRun(9002, "g6-slow"),
+    "9003": forgeCheckRun(9003, "g6-slow-shard (0)"),
+  };
+  const seen: Seen = { calls: [], downloads: [] };
+  const result = await mergeReady(forge, twoWorkflowChecks, { seen });
+  expect(result.code).toBe(1);
+  expect(result.stderr).toContain("has no required job gates (macos-15)");
+  expect(result.stderr).not.toContain("lacks valid quality.shardMerge");
+  expect(checkRunRequests(seen)).not.toContain("9003");
 });

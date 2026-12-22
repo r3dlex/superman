@@ -8,6 +8,8 @@ import { join } from "node:path";
 import { afterAll, describe, expect, test } from "vitest";
 import { run as cliRun } from "../src/cli.ts";
 import type { ExecHost } from "../src/exec.ts";
+import { partitionMutationBlobs } from "../src/gates/mutationShard.ts";
+import * as qualityAccounting from "../src/mergeReady/qualityAccounting.ts";
 import { isCommitSha, isSha256Hex, isValidIso } from "../src/mergeReady/types.ts";
 
 const directories: string[] = [];
@@ -43,6 +45,16 @@ const IMAGE_DIGEST = `sha256:${"8".repeat(64)}`;
 const DENORT_SHA = "9".repeat(64);
 const COMPILED_ART_SHA = "6".repeat(64);
 const RECIPE_SHA = "0".repeat(64);
+const SHARD_CRITICAL_IDS = [
+  "critical-0",
+  "critical-1",
+  "critical-2",
+  "critical-3",
+  "critical-4",
+  "critical-5",
+  "critical-6",
+  "critical-7",
+];
 
 type Json = Record<string, unknown>;
 
@@ -87,6 +99,17 @@ function baseBootstrap(): Json {
         feedback: "full",
         scope: "full",
         gates: ["G1", "G2", "G3", "G4", "G5", "G6", "G7", "G8", "G9", "G10", "G11"],
+      },
+    },
+    quality: {
+      mutation: {
+        scope: ["src/**/*.ts", "!**/*.test.ts"],
+        critical: SHARD_CRITICAL_IDS.map((id) => ({
+          id,
+          module: "src/app.ts",
+          case: "test/app.test.ts",
+          runner: "vitest",
+        })),
       },
     },
     declarations: [],
@@ -310,6 +333,11 @@ type IdentityScenario = {
   artifacts?: Json[];
   receipts?: Record<string, Json>;
   checkApps?: Record<number, string>;
+  headFilesPatch?: Record<string, string>;
+  trees?: Record<string, Json>;
+  contentsOverrides?: Record<string, Json>;
+  contentFailures?: Record<string, { stdout: string; stderr?: string; code: number }>;
+  runAttempt?: number;
 };
 
 function defaultJobs(): Json[] {
@@ -386,6 +414,7 @@ async function runScenario(scenario: IdentityScenario = {}) {
     ...baseFiles,
     "src/app.ts": "export const x = 2;\n",
     "wiki/guide.md": "# Updated\n",
+    ...(scenario.headFilesPatch ?? {}),
   };
   const forgeBaseContents: Record<string, string> = { ...baseFiles, ...policyContents };
   const makeTree = (files: Record<string, string>, treeSha: string) => ({
@@ -395,6 +424,7 @@ async function runScenario(scenario: IdentityScenario = {}) {
       path,
       mode: "100644",
       type: "blob",
+      size: Buffer.byteLength(text, "utf8"),
       sha: sha(text).slice(0, 40),
     })),
   });
@@ -464,7 +494,7 @@ async function runScenario(scenario: IdentityScenario = {}) {
             event: "pull_request",
             status: "completed",
             conclusion: "success",
-            run_attempt: 1,
+            run_attempt: scenario.runAttempt ?? 1,
             run_number: 7,
             head_sha: H,
             head_branch: branch,
@@ -481,15 +511,29 @@ async function runScenario(scenario: IdentityScenario = {}) {
     if (rest.startsWith("git/commits/")) {
       return wrap({ sha: rest.slice("git/commits/".length), parents: [{ sha: B }, { sha: H }] });
     }
-    if (rest === `git/trees/${B}`) return wrap(makeTree(baseFiles, B));
-    if (rest === `git/trees/${H}`) return wrap(makeTree(headFiles, H));
+    const treeMatch = /^git\/trees\/([0-9a-f]{40}|[0-9a-f]{64})$/u.exec(rest);
+    if (treeMatch) {
+      const treeSha = treeMatch[1] as string;
+      if (scenario.trees && Object.hasOwn(scenario.trees, treeSha)) return wrap(scenario.trees[treeSha]);
+      if (treeSha === B) return wrap(makeTree(baseFiles, B));
+      if (treeSha === H) return wrap(makeTree({ ...headFiles, "src/head-only.ts": "export const headOnly = 1;\n" }, H));
+      if (treeSha === M) return wrap(makeTree(headFiles, M));
+    }
     if (rest.startsWith("contents/")) {
       const path = rest
         .slice("contents/".length)
         .split("/")
         .map((s) => decodeURIComponent(s))
         .join("/");
-      const ref = url.searchParams.get("ref");
+      const ref = url.searchParams.get("ref") ?? "";
+      const key = `${ref}:${path}`;
+      if (scenario.contentFailures && Object.hasOwn(scenario.contentFailures, key)) {
+        const failure = scenario.contentFailures[key];
+        return { stdout: failure.stdout, stderr: failure.stderr ?? "", code: failure.code };
+      }
+      if (scenario.contentsOverrides && Object.hasOwn(scenario.contentsOverrides, key)) {
+        return wrap(scenario.contentsOverrides[key]);
+      }
       const content = (ref === B ? forgeBaseContents : headFiles)[path];
       if (content === undefined) return { stdout: "", stderr: "gh: Not Found (HTTP 404)\n", code: 1 };
       return wrap({ type: "file", encoding: "base64", content: encodeBase64(content) });
@@ -3632,5 +3676,2552 @@ describe("merge-ready §5.10 actual runtime identity validation", () => {
     expect(isSha256Hex(["a".repeat(64)])).toBe(false);
     expect(isCommitSha(["a".repeat(40)])).toBe(false);
     expect(isValidIso(2026)).toBe(false);
+  });
+});
+
+type SlowScenarioOptions = {
+  shardCount?: number;
+  legOrder?: string[];
+  shardWeights?: number[];
+  mode?: "proposed" | "tightening";
+  carriedAttempt?: boolean;
+  counts?: Json[];
+  profiles?: Json;
+  jobs?: Json[];
+  artifacts?: Json[];
+  checkApps?: Record<number, string>;
+  trees?: Record<string, Json>;
+  contentsOverrides?: Record<string, Json>;
+  contentFailures?: Record<string, { stdout: string; stderr?: string; code: number }>;
+  headFilesPatch?: Record<string, string>;
+  temporalFiles?: string[];
+  bootstrap?: Json;
+  toolAssets?: Json;
+};
+
+function slowConfigText(): string {
+  const config = JSON.parse(validConfig) as Json;
+  ((config.forge as Json).requiredChecks as Json[]).push({
+    workflow: WORKFLOW,
+    job: "g6-slow",
+    app: "github-actions",
+  });
+  return JSON.stringify(config);
+}
+
+function slowProfiles(shardCount: number): Json {
+  const profiles = baseProfiles();
+  const baseX64 = (profiles.profiles as Json[])[1] as Json;
+  (profiles.profiles as Json[]).push({
+    ...baseX64,
+    id: "linux-x64-slow",
+    jobs: ["g6-slow", ...Array.from({ length: shardCount }, (_, index) => `g6-slow-shard (${index})`)],
+    profileHash: PROFILE_HASH_SLOW,
+  });
+  return profiles;
+}
+
+function slowJobs(shardCount: number, carried: boolean): Json[] {
+  const gates = defaultJobs().map((job) =>
+    carried
+      ? {
+          ...job,
+          run_attempt: 2,
+          started_at: "2026-12-04T11:00:00Z",
+          completed_at: "2026-12-04T11:20:00Z",
+        }
+      : job,
+  );
+  const slow = {
+    id: 9002,
+    name: "g6-slow",
+    conclusion: "success",
+    run_attempt: 1,
+    started_at: "2026-12-04T10:01:00Z",
+    completed_at: "2026-12-04T10:25:00Z",
+    labels: ["self-hosted", "Linux", "X64", "r3dlex-org"],
+    runner_id: 102,
+    runner_name: "r3dlex-x64-1",
+    runner_group_id: 10,
+    runner_group_name: "r3dlex-pr",
+  };
+  const shards = Array.from({ length: shardCount }, (_, index) => ({
+    ...slow,
+    id: 9100 + index,
+    name: `g6-slow-shard (${index})`,
+  }));
+  return [...gates, slow, ...shards];
+}
+
+function slowArtifacts(carried: boolean): Json[] {
+  const gates = defaultArtifacts().map((artifact) =>
+    carried ? { ...artifact, created_at: "2026-12-04T11:15:00Z" } : artifact,
+  );
+  return [...gates, { id: 7, name: "g6-slow", expired: false, created_at: "2026-12-04T10:22:00Z" }];
+}
+
+function slowBaseReceipts(carried: boolean): Record<string, Json> {
+  const mac = makeReceipt("mac");
+  const x64 = makeReceipt("x64");
+  if (carried) {
+    for (const receipt of [mac, x64]) {
+      receipt.executionIdentity = { ...(receipt.executionIdentity as Json), attempt: 2 };
+    }
+  }
+  return { "gates-darwin-arm64": mac, "gates-linux-x64": x64 };
+}
+
+function slowCount(killed: number, survived: number): Json {
+  return {
+    Killed: killed,
+    Survived: survived,
+    NoCoverage: 0,
+    Timeout: 0,
+    CompileError: 0,
+    RuntimeError: 0,
+    Ignored: 0,
+    Pending: 0,
+    excluded: 0,
+    totalMutants: killed + survived,
+  };
+}
+
+function defaultSlowCounts(shardCount: number): Json[] {
+  if (shardCount === 1) return [slowCount(4, 1)];
+  if (shardCount === 2) return [slowCount(4, 1), slowCount(5, 0)];
+  return Array.from({ length: shardCount }, (_, index) => slowCount(index === 0 ? 4 : 5, 0));
+}
+
+function slowScopeFiles(headFilesPatch: Record<string, string>): Record<string, string> {
+  return { "src/app.ts": "export const x = 2;\n", ...headFilesPatch };
+}
+
+function slowPartition(
+  shardCount: number,
+  legOrder: string[],
+  shardWeights: number[],
+  headFilesPatch: Record<string, string>,
+  temporalFiles: string[],
+) {
+  const files = slowScopeFiles(headFilesPatch);
+  const blobs = Object.entries(files)
+    .filter(([path]) => /^src\/.*\.ts$/u.test(path) && !/\.test\.ts$/u.test(path))
+    .map(([path, text]) => ({ path, size: Buffer.byteLength(text, "utf8") }));
+  const result = partitionMutationBlobs({
+    blobs,
+    temporalFiles,
+    evaluatedSha: M,
+    shardCount,
+    legOrder,
+    shardWeights,
+  });
+  if (!result.ok) throw new Error(result.reason);
+  return result.partition;
+}
+
+function slowMetadata(
+  partition: { partitionDigest: string; shards: { leg: string; files: string[] }[] },
+  countsList: Json[],
+  mode: "proposed" | "tightening",
+): Json {
+  const shards = partition.shards.map((shard, index) => {
+    const base = makeReceipt("x64");
+    const counts = countsList[index] as Json;
+    const executionIdentity = {
+      ...(base.executionIdentity as Json),
+      profileId: "linux-x64-slow",
+      profileHash: PROFILE_HASH_SLOW,
+      job: `g6-slow-shard (${index})`,
+      leg: shard.leg,
+    };
+    return {
+      shardIndex: index,
+      job: `g6-slow-shard (${index})`,
+      leg: shard.leg,
+      headSha: H,
+      baseSha: B,
+      testedMergeSha: M,
+      evaluatedSha: M,
+      runId: RUN,
+      attempt: 1,
+      executionIdentity,
+      runtimeIdentity: base.runtimeIdentity,
+      inputIntegrity: { status: "pass", scope: "whole-tree" },
+      tools: base.tools,
+      ownedFiles: [...shard.files],
+      counts,
+      totalMutants: counts.totalMutants,
+      excluded: counts.excluded,
+      criticalCaseIds: [...SHARD_CRITICAL_IDS],
+      ...(mode === "tightening"
+        ? {
+            changedLineChecked: true,
+            changedOwnedFiles: [],
+            newOwnedFiles: [...shard.files],
+            changedLineBlockingSurvivors: 0,
+          }
+        : {}),
+    };
+  });
+  const summed = {
+    Killed: 0,
+    Survived: 0,
+    NoCoverage: 0,
+    Timeout: 0,
+    CompileError: 0,
+    RuntimeError: 0,
+    Ignored: 0,
+    Pending: 0,
+    excluded: 0,
+    totalMutants: 0,
+  };
+  for (const shard of shards) {
+    for (const key of Object.keys(summed) as (keyof typeof summed)[]) {
+      summed[key] += ((shard.counts as Json)[key] as number) ?? 0;
+    }
+  }
+  const score = summed.totalMutants > 0 ? (100 * summed.Killed) / summed.totalMutants : 0;
+  return {
+    algorithm: "lpt-blob-bytes/1",
+    shardCount: partition.shards.length,
+    partitionDigest: partition.partitionDigest,
+    shardWeights: partition.shards.map((_, index) => slowWeightsForTest[index]),
+    legOrder: partition.shards.length > 0 ? [...new Set(partition.shards.map((shard) => shard.leg))] : [],
+    qualityInputsHash: "b".repeat(64),
+    headSha: H,
+    baseSha: B,
+    testedMergeSha: M,
+    evaluatedSha: M,
+    prKind: "ticket",
+    runId: RUN,
+    attempt: 1,
+    repository: REPO,
+    workflow: WORKFLOW,
+    mode,
+    counts: summed,
+    totalMutants: summed.totalMutants,
+    excluded: summed.excluded,
+    mutationScore: score,
+    shards,
+  };
+}
+
+const slowWeightsForTest = [1, 1];
+
+function slowMergedReceipt(metadata: Json, carried: boolean): Json {
+  const receipt = makeReceipt("x64");
+  receipt.feedback = "scoped";
+  receipt.satisfiesFullBar = false;
+  receipt.verdict = "partial-feedback";
+  receipt.scope = ["G6"];
+  receipt.results = [{ gate: "G6", status: "pass" }];
+  receipt.executionIdentity = {
+    ...(receipt.executionIdentity as Json),
+    profileId: "linux-x64-slow",
+    profileHash: PROFILE_HASH_SLOW,
+    job: "g6-slow",
+    attempt: 1,
+  };
+  const counts = metadata.counts as Json;
+  receipt.quality = {
+    lane: "slow",
+    mode: metadata.mode,
+    ratchetOk: true,
+    criticalSurvivors: 0,
+    score: metadata.mutationScore,
+    totalMutants: metadata.totalMutants,
+    counts: {
+      Killed: counts.Killed,
+      Survived: counts.Survived,
+      NoCoverage: counts.NoCoverage,
+      Timeout: counts.Timeout,
+      CompileError: counts.CompileError,
+      RuntimeError: counts.RuntimeError,
+      Ignored: counts.Ignored,
+      Pending: counts.Pending,
+    },
+    shardMerge: metadata,
+  };
+  if (carried) receipt.executionIdentity = { ...(receipt.executionIdentity as Json), attempt: 1 };
+  return receipt;
+}
+
+function setSlowReceipt(scenario: IdentityScenario, metadata: Json, mutate?: (receipt: Json) => void): void {
+  const receipt = slowMergedReceipt(metadata, scenario.runAttempt === 2);
+  mutate?.(receipt);
+  scenario.receipts = { ...(scenario.receipts ?? {}), "g6-slow": receipt };
+}
+
+function slowScenario(options: SlowScenarioOptions = {}) {
+  const shardCount = options.shardCount ?? 2;
+  const legOrder = options.legOrder ?? ["linux-x64"];
+  const shardWeights = options.shardWeights ?? Array.from({ length: shardCount }, () => 1);
+  const headFilesPatch = options.headFilesPatch ?? (shardCount >= 2 ? { "src/b.ts": "export const y = 3;\n" } : {});
+  const temporalFiles = options.temporalFiles ?? [];
+  const partition = slowPartition(shardCount, legOrder, shardWeights, headFilesPatch, temporalFiles);
+  const metadata = slowMetadata(partition, options.counts ?? defaultSlowCounts(shardCount), options.mode ?? "proposed");
+  metadata.shardWeights = shardWeights;
+  metadata.legOrder = legOrder;
+  const carried = options.carriedAttempt === true;
+  const scenario: IdentityScenario = {
+    configText: slowConfigText(),
+    bootstrap: options.bootstrap,
+    toolAssets: options.toolAssets,
+    profiles: options.profiles ?? slowProfiles(shardCount),
+    jobs: options.jobs ?? slowJobs(shardCount, carried),
+    artifacts: options.artifacts ?? slowArtifacts(carried),
+    receipts: { ...slowBaseReceipts(carried), "g6-slow": slowMergedReceipt(metadata, carried) },
+    checkApps: options.checkApps,
+    headFilesPatch,
+    trees: options.trees,
+    contentsOverrides: options.contentsOverrides,
+    contentFailures: options.contentFailures,
+    runAttempt: carried ? 2 : 1,
+  };
+  return { scenario, metadata };
+}
+
+function slowTreeEntries(files: Record<string, string>): Json[] {
+  return Object.entries(files).map(([path, text]) => ({
+    path,
+    mode: "100644",
+    type: "blob",
+    size: Buffer.byteLength(text, "utf8"),
+    sha: sha(text).slice(0, 40),
+  }));
+}
+
+function multiLegSlowScenario(): IdentityScenario {
+  const shardCount = 3;
+  const legOrder = ["linux-x64", "darwin-arm64"];
+  const headFilesPatch = {
+    "src/b.ts": "export const y = 3;\n",
+    "src/c.ts": "export const z = 4;\n",
+  };
+  const { scenario, metadata } = slowScenario({ shardCount, legOrder, headFilesPatch });
+  const profiles = structuredClone(scenario.profiles as Json);
+  const mac = (profiles.profiles as Json[])[0] as Json;
+  (profiles.profiles as Json[]).push({
+    ...mac,
+    id: "macos-arm64-slow",
+    jobs: ["g6-slow-shard (1)"],
+    profileHash: PROFILE_HASH_MAC,
+  });
+  scenario.profiles = profiles;
+  const shards = metadata.shards as Json[];
+  for (const [index, shard] of shards.entries()) {
+    if (shard.leg !== "darwin-arm64") continue;
+    const macReceipt = makeReceipt("mac");
+    shard.executionIdentity = {
+      ...(macReceipt.executionIdentity as Json),
+      profileId: "macos-arm64-slow",
+      profileHash: PROFILE_HASH_MAC,
+      job: `g6-slow-shard (${index})`,
+      leg: "darwin-arm64",
+    };
+    shard.runtimeIdentity = macReceipt.runtimeIdentity;
+  }
+  scenario.jobs = (scenario.jobs as Json[]).map((job) => {
+    const darwinShard = shards.some((shard) => shard.job === job.name && shard.leg === "darwin-arm64");
+    if (!darwinShard) return job;
+    return {
+      ...job,
+      labels: ["self-hosted", "macOS", "ARM64", "r3dlex-org"],
+      runner_id: 101,
+      runner_name: "r3dlex-mac-1",
+    };
+  });
+  setSlowReceipt(scenario, metadata);
+  return scenario;
+}
+
+describe("merge-ready D26 Forge shard jobs, baseSha profiles/runtime/tools, and quality.shardMerge", () => {
+  test("passes with verified shard Forge jobs, baseSha profiles/runtime/tools, HTTP 404 dispositions, partition digest, counts, and critical cases", async () => {
+    const { scenario } = slowScenario();
+    const res = await runScenario(scenario);
+    expect(res.stderr).toBe("");
+    expect(res.code).toBe(0);
+  });
+
+  test("passes tightening mode with changed-line provenance fields", async () => {
+    const { scenario } = slowScenario({ mode: "tightening" });
+    const res = await runScenario(scenario);
+    expect(res.stderr).toBe("");
+    expect(res.code).toBe(0);
+  });
+
+  test("passes with K>2 shards and a cyclic multi-leg legOrder", async () => {
+    const res = await runScenario(multiLegSlowScenario());
+    expect(res.stderr).toBe("");
+    expect(res.code).toBe(0);
+  });
+
+  test("reads the evaluatedSha Git tree rather than the head tree", async () => {
+    const { scenario } = slowScenario();
+    const res = await runScenario(scenario);
+    expect(res.stderr).toBe("");
+    expect(res.code).toBe(0);
+  });
+
+  test("ignores skipped g6-slow-shard jobs", async () => {
+    const { scenario } = slowScenario();
+    const shardZero = (scenario.jobs as Json[]).find((job) => job.name === "g6-slow-shard (0)") as Json;
+    scenario.jobs = [
+      ...(scenario.jobs as Json[]),
+      { ...shardZero, id: 9196, name: "g6-slow-shard (2)", conclusion: "skipped" },
+    ];
+    const res = await runScenario(scenario);
+    expect(res.stderr).toBe("");
+    expect(res.code).toBe(0);
+  });
+
+  test("does not demand quality.shardMerge for shard jobs from another attempt when g6-slow is unsharded", async () => {
+    const { scenario, metadata } = slowScenario();
+    const receipt = slowMergedReceipt(metadata, false);
+    delete (receipt.quality as Json).shardMerge;
+    scenario.receipts = { ...(scenario.receipts as Record<string, Json>), "g6-slow": receipt };
+    scenario.jobs = (scenario.jobs as Json[]).map((job) =>
+      job.name === "g6-slow-shard (0)" || job.name === "g6-slow-shard (1)" ? { ...job, run_attempt: 2 } : job,
+    );
+    const res = await runScenario(scenario);
+    expect(res.stderr).toBe("");
+    expect(res.code).toBe(0);
+  });
+
+  test("passes carried-over passing attempt-1 sharded g6-slow after only bootstrap legs reran on attempt 2", async () => {
+    const { scenario } = slowScenario({ carriedAttempt: true });
+    const res = await runScenario(scenario);
+    expect(res.stderr).toBe("");
+    expect(res.code).toBe(0);
+  });
+
+  test("reads temporal dispositions at evaluatedSha and partitions with them", async () => {
+    const big = `export const big = '${"x".repeat(80)}';\n`;
+    const { scenario } = slowScenario({
+      headFilesPatch: { "src/big.ts": big },
+      temporalFiles: ["src/app.ts"],
+      contentsOverrides: {
+        [`${M}:.superman/ci/mutation-dispositions.json`]: {
+          type: "file",
+          encoding: "base64",
+          content: encodeBase64(
+            JSON.stringify({ version: 1, dispositions: [{ kind: "temporal", file: "src/app.ts" }] }),
+          ),
+        },
+      },
+    });
+    const res = await runScenario(scenario);
+    expect(res.stderr).toBe("");
+    expect(res.code).toBe(0);
+  });
+
+  test("rejects missing, failed, non-github-actions, duplicate, extra, malformed, and wrong-attempt shard jobs", async () => {
+    const missing = slowScenario();
+    missing.scenario.jobs = (missing.scenario.jobs as Json[]).filter((job) => job.name !== "g6-slow-shard (1)");
+    const missingRes = await runScenario(missing.scenario);
+    expect(missingRes.code).toBe(1);
+    expect(missingRes.stderr).toContain("no g6-slow-shard job g6-slow-shard (1)");
+
+    const failed = slowScenario();
+    failed.scenario.jobs = (failed.scenario.jobs as Json[]).map((job) =>
+      job.name === "g6-slow-shard (0)" ? { ...job, conclusion: "failure" } : job,
+    );
+    const failedRes = await runScenario(failed.scenario);
+    expect(failedRes.code).toBe(1);
+    expect(failedRes.stderr).toContain("concluded failure");
+
+    const wrongApp = slowScenario({ checkApps: { 9100: "impostor-app" } });
+    const wrongAppRes = await runScenario(wrongApp.scenario);
+    expect(wrongAppRes.code).toBe(1);
+    expect(wrongAppRes.stderr).toContain("impostor-app");
+
+    const duplicate = slowScenario();
+    const shardZero = (duplicate.scenario.jobs as Json[]).find((job) => job.name === "g6-slow-shard (0)");
+    duplicate.scenario.jobs = [...(duplicate.scenario.jobs as Json[]), { ...(shardZero as Json), id: 9199 }];
+    const duplicateRes = await runScenario(duplicate.scenario);
+    expect(duplicateRes.code).toBe(1);
+    expect(duplicateRes.stderr).toContain("duplicated");
+
+    const extra = slowScenario();
+    extra.scenario.jobs = [
+      ...(extra.scenario.jobs as Json[]),
+      { ...(shardZero as Json), id: 9198, name: "g6-slow-shard (2)" },
+    ];
+    const extraRes = await runScenario(extra.scenario);
+    expect(extraRes.code).toBe(1);
+    expect(extraRes.stderr).toContain("malformed or unexpected");
+
+    const malformed = slowScenario();
+    malformed.scenario.jobs = [
+      ...(malformed.scenario.jobs as Json[]),
+      { ...(shardZero as Json), id: 9197, name: "g6-slow-shard bad" },
+    ];
+    const malformedRes = await runScenario(malformed.scenario);
+    expect(malformedRes.code).toBe(1);
+    expect(malformedRes.stderr).toContain("malformed or unexpected");
+
+    const wrongAttempt = slowScenario();
+    wrongAttempt.scenario.jobs = (wrongAttempt.scenario.jobs as Json[]).map((job) =>
+      job.name === "g6-slow-shard (0)" ? { ...job, run_attempt: 2 } : job,
+    );
+    const wrongAttemptRes = await runScenario(wrongAttempt.scenario);
+    expect(wrongAttemptRes.code).toBe(1);
+    expect(wrongAttemptRes.stderr).toContain("no g6-slow-shard job g6-slow-shard (0)");
+  });
+
+  test("fails closed when non-skipped shard jobs exist without valid quality.shardMerge or while g6-slow reports G6 n/a", async () => {
+    const noMerge = slowScenario();
+    setSlowReceipt(noMerge.scenario, noMerge.metadata, (receipt) => {
+      delete (receipt.quality as Json).shardMerge;
+    });
+    const noMergeRes = await runScenario(noMerge.scenario);
+    expect(noMergeRes.code).toBe(1);
+    expect(noMergeRes.stderr).toContain("lacks valid quality.shardMerge");
+
+    const g6Na = slowScenario();
+    setSlowReceipt(g6Na.scenario, g6Na.metadata, (receipt) => {
+      receipt.results = [{ gate: "G6", status: "n/a", reason: "within budget" }];
+    });
+    const g6NaRes = await runScenario(g6Na.scenario);
+    expect(g6NaRes.code).toBe(1);
+    expect(g6NaRes.stderr).toContain("G6 n/a");
+  });
+
+  test("rejects hosted runners/labels, unapproved runners, wrong groups, profile hash mismatches, and profile platform leg mismatches", async () => {
+    const hostedLabel = slowScenario();
+    hostedLabel.scenario.jobs = (hostedLabel.scenario.jobs as Json[]).map((job) =>
+      job.name === "g6-slow-shard (0)" ? { ...job, labels: ["self-hosted", "ubuntu-24.04"] } : job,
+    );
+    const hostedLabelRes = await runScenario(hostedLabel.scenario);
+    expect(hostedLabelRes.code).toBe(1);
+    expect(hostedLabelRes.stderr).toContain("hosted label");
+
+    const hostedRunner = slowScenario();
+    hostedRunner.scenario.jobs = (hostedRunner.scenario.jobs as Json[]).map((job) =>
+      job.name === "g6-slow-shard (0)" ? { ...job, runner_name: "GitHub Actions 31" } : job,
+    );
+    const hostedRunnerMetadata = structuredClone(hostedRunner.metadata);
+    ((hostedRunnerMetadata.shards as Json[])[0] as Json).executionIdentity = {
+      ...(((hostedRunnerMetadata.shards as Json[])[0] as Json).executionIdentity as Json),
+      runnerName: "GitHub Actions 31",
+    };
+    setSlowReceipt(hostedRunner.scenario, hostedRunnerMetadata);
+    const hostedRunnerRes = await runScenario(hostedRunner.scenario);
+    expect(hostedRunnerRes.code).toBe(1);
+    expect(hostedRunnerRes.stderr).toContain("hosted runner");
+
+    const unapproved = slowScenario();
+    unapproved.scenario.jobs = (unapproved.scenario.jobs as Json[]).map((job) =>
+      job.name === "g6-slow-shard (0)" ? { ...job, runner_id: 999, runner_name: "rogue-box" } : job,
+    );
+    const unapprovedMetadata = structuredClone(unapproved.metadata);
+    ((unapprovedMetadata.shards as Json[])[0] as Json).executionIdentity = {
+      ...(((unapprovedMetadata.shards as Json[])[0] as Json).executionIdentity as Json),
+      runnerId: 999,
+      runnerName: "rogue-box",
+    };
+    setSlowReceipt(unapproved.scenario, unapprovedMetadata);
+    const unapprovedRes = await runScenario(unapproved.scenario);
+    expect(unapprovedRes.code).toBe(1);
+    expect(unapprovedRes.stderr).toContain("unapproved runner");
+
+    const wrongGroup = slowScenario();
+    wrongGroup.scenario.jobs = (wrongGroup.scenario.jobs as Json[]).map((job) =>
+      job.name === "g6-slow-shard (0)" ? { ...job, runner_group_name: "other-group" } : job,
+    );
+    const wrongGroupMetadata = structuredClone(wrongGroup.metadata);
+    ((wrongGroupMetadata.shards as Json[])[0] as Json).executionIdentity = {
+      ...(((wrongGroupMetadata.shards as Json[])[0] as Json).executionIdentity as Json),
+      runnerGroup: "other-group",
+    };
+    setSlowReceipt(wrongGroup.scenario, wrongGroupMetadata);
+    const wrongGroupRes = await runScenario(wrongGroup.scenario);
+    expect(wrongGroupRes.code).toBe(1);
+    expect(wrongGroupRes.stderr).toContain("runner group does not match");
+
+    const badHash = slowScenario();
+    const badHashMetadata = structuredClone(badHash.metadata);
+    ((badHashMetadata.shards as Json[])[0] as Json).executionIdentity = {
+      ...(((badHashMetadata.shards as Json[])[0] as Json).executionIdentity as Json),
+      profileHash: "0".repeat(64),
+    };
+    setSlowReceipt(badHash.scenario, badHashMetadata);
+    const badHashRes = await runScenario(badHash.scenario);
+    expect(badHashRes.code).toBe(1);
+    expect(badHashRes.stderr).toContain("profileHash");
+
+    const wrongLeg = slowScenario({ legOrder: ["linux-arm64"] });
+    const wrongLegRes = await runScenario(wrongLeg.scenario);
+    expect(wrongLegRes.code).toBe(1);
+    expect(wrongLegRes.stderr).toContain("approved profile platform");
+  });
+
+  test("rejects per-shard runtimeIdentity and tools mismatches against baseSha", async () => {
+    const runtimeCases: [string, (rt: Json) => void, string][] = [
+      ["deno version", (rt) => (rt.denoVersion = "2.8.0"), "2.9.8"],
+      ["executable digest", (rt) => (rt.executableSha256 = "0".repeat(64)), "executableSha256"],
+      ["nodeDenoGlobal shim", (rt) => ((rt.nodeHost as Json).nodeDenoGlobal = "object"), "shim"],
+      ["node major", (rt) => ((rt.nodeHost as Json).version = "v22.0.0"), "pinned major"],
+      ["allow-all flag", (rt) => (rt.launchFlags = ["-A", "--no-prompt"]), "-A"],
+      ["missing no-prompt", (rt) => (rt.launchFlags = ["--no-config"]), "--no-prompt"],
+      ["wrong entrypoint", (rt) => (rt.mainModule = "file:///repo/src/other.ts"), "does not match"],
+      ["not source", (rt) => (rt.mainModule = "file:///repo/bin/superman"), "not a source file"],
+      ["candidate-only", (rt) => (rt.candidateOnly = true), "candidate-only"],
+    ];
+    for (const [label, mutate, expected] of runtimeCases) {
+      const { scenario, metadata } = slowScenario();
+      const changed = structuredClone(metadata);
+      mutate(((changed.shards as Json[])[0] as Json).runtimeIdentity as Json);
+      setSlowReceipt(scenario, changed);
+      const res = await runScenario(scenario);
+      expect(res.code, label).toBe(1);
+      expect(res.stderr, label).toContain(expected);
+    }
+
+    const toolCases: [string, (tools: Json) => void, string][] = [
+      ["wrong stryker", (tools) => (tools.stryker = "0.0.1"), "tool stryker version"],
+      ["missing biome", (tools) => delete tools.biome, "missing or invalid tool version for biome"],
+      ["wrong node major", (tools) => (tools.node = "24.0.0"), "node version"],
+      ["missing coverageV8 pin", (tools) => delete tools.coverageV8, "coverageV8"],
+    ];
+    for (const [label, mutate, expected] of toolCases) {
+      const { scenario, metadata } = slowScenario();
+      if (label === "missing coverageV8 pin") {
+        const bootstrap = baseBootstrap();
+        (bootstrap.tools as Json).coverageV8 = "5.1.2";
+        for (const receipt of Object.values(scenario.receipts as Record<string, Json>)) {
+          (receipt.tools as Json).coverageV8 = "5.1.2";
+        }
+        scenario.bootstrap = bootstrap;
+      }
+      const changed = structuredClone(metadata);
+      mutate(((changed.shards as Json[])[0] as Json).tools as Json);
+      setSlowReceipt(scenario, changed);
+      const res = await runScenario(scenario);
+      expect(res.code, label).toBe(1);
+      expect(res.stderr, label).toContain(expected);
+    }
+  });
+
+  test("rejects truncated trees, symlink and submodule scope entries, invalid sizes, and malformed dispositions", async () => {
+    const base = slowScenario();
+    const normalTree = {
+      sha: M,
+      truncated: false,
+      tree: slowTreeEntries(slowScopeFiles({ "src/b.ts": "export const y = 3;\n" })),
+    };
+
+    const truncated = slowScenario({ trees: { [M]: { ...normalTree, truncated: true } } });
+    const truncatedRes = await runScenario(truncated.scenario);
+    expect(truncatedRes.code).toBe(1);
+    expect(truncatedRes.stderr).toContain("truncated");
+
+    const symlink = slowScenario({
+      trees: {
+        [M]: {
+          sha: M,
+          truncated: false,
+          tree: [
+            { path: "src/app.ts", mode: "120000", type: "blob", size: 10, sha: "a".repeat(40) },
+            ...normalTree.tree.slice(1),
+          ],
+        },
+      },
+    });
+    const symlinkRes = await runScenario(symlink.scenario);
+    expect(symlinkRes.code).toBe(1);
+    expect(symlinkRes.stderr).toContain("symlink");
+
+    const submodule = slowScenario({
+      trees: {
+        [M]: {
+          sha: M,
+          truncated: false,
+          tree: [
+            { path: "src/app.ts", mode: "160000", type: "commit", sha: "a".repeat(40) },
+            ...normalTree.tree.slice(1),
+          ],
+        },
+      },
+    });
+    const submoduleRes = await runScenario(submodule.scenario);
+    expect(submoduleRes.code).toBe(1);
+    expect(submoduleRes.stderr).toContain("submodule");
+
+    const negativeSize = slowScenario({
+      trees: {
+        [M]: {
+          sha: M,
+          truncated: false,
+          tree: [{ ...(normalTree.tree[0] as Json), size: -1 }, ...normalTree.tree.slice(1)],
+        },
+      },
+    });
+    const negativeSizeRes = await runScenario(negativeSize.scenario);
+    expect(negativeSizeRes.code).toBe(1);
+    expect(negativeSizeRes.stderr).toContain("size");
+
+    const nonIntegerSize = slowScenario({
+      trees: {
+        [M]: {
+          sha: M,
+          truncated: false,
+          tree: [{ ...(normalTree.tree[0] as Json), size: 1.5 }, ...normalTree.tree.slice(1)],
+        },
+      },
+    });
+    const nonIntegerSizeRes = await runScenario(nonIntegerSize.scenario);
+    expect(nonIntegerSizeRes.code).toBe(1);
+    expect(nonIntegerSizeRes.stderr).toContain("size");
+
+    const dispositionsKey = `${M}:.superman/ci/mutation-dispositions.json`;
+    const non404 = slowScenario({
+      contentFailures: { [dispositionsKey]: { stdout: "", stderr: "gh: Server Error (HTTP 500)\n", code: 1 } },
+    });
+    const non404Res = await runScenario(non404.scenario);
+    expect(non404Res.code).toBe(1);
+    expect(non404Res.stderr).toContain("mutation-dispositions.json");
+
+    const malformedJson = slowScenario({
+      contentsOverrides: {
+        [dispositionsKey]: { type: "file", encoding: "base64", content: encodeBase64("{bad") },
+      },
+    });
+    const malformedJsonRes = await runScenario(malformedJson.scenario);
+    expect(malformedJsonRes.code).toBe(1);
+    expect(malformedJsonRes.stderr).toContain("mutation-dispositions.json");
+
+    const symlinkContent = slowScenario({
+      contentsOverrides: { [dispositionsKey]: { type: "symlink", target: "x" } },
+    });
+    const symlinkContentRes = await runScenario(symlinkContent.scenario);
+    expect(symlinkContentRes.code).toBe(1);
+    expect(symlinkContentRes.stderr).toContain("mutation-dispositions.json");
+
+    const nonBase64 = slowScenario({
+      contentsOverrides: {
+        [dispositionsKey]: { type: "file", encoding: "base64", content: "!!!!" },
+      },
+    });
+    const nonBase64Res = await runScenario(nonBase64.scenario);
+    expect(nonBase64Res.code).toBe(1);
+    expect(nonBase64Res.stderr).toContain("mutation-dispositions.json");
+
+    const malformedShape = slowScenario({
+      contentsOverrides: {
+        [dispositionsKey]: {
+          type: "file",
+          encoding: "base64",
+          content: encodeBase64(JSON.stringify({ version: 1, dispositions: "bad" })),
+        },
+      },
+    });
+    const malformedShapeRes = await runScenario(malformedShape.scenario);
+    expect(malformedShapeRes.code).toBe(1);
+    expect(malformedShapeRes.stderr).toContain("mutation-dispositions.json");
+
+    const truncatedK = slowScenario({
+      trees: {
+        [M]: {
+          sha: M,
+          truncated: false,
+          tree: normalTree.tree.slice(0, 1),
+        },
+      },
+    });
+    const truncatedKRes = await runScenario(truncatedK.scenario);
+    expect(truncatedKRes.code).toBe(1);
+    expect(truncatedKRes.stderr).toContain("exceeds declared scope size");
+  });
+
+  test("rejects forged partitionDigest, ownedFiles, shardWeights, and aggregate count sums", async () => {
+    const digest = slowScenario();
+    const digestMetadata = structuredClone(digest.metadata);
+    digestMetadata.partitionDigest = "f".repeat(64);
+    setSlowReceipt(digest.scenario, digestMetadata);
+    const digestRes = await runScenario(digest.scenario);
+    expect(digestRes.code).toBe(1);
+    expect(digestRes.stderr).toContain("partitionDigest");
+
+    const owned = slowScenario();
+    const ownedMetadata = structuredClone(owned.metadata);
+    ((ownedMetadata.shards as Json[])[0] as Json).ownedFiles = ["src/b.ts"];
+    setSlowReceipt(owned.scenario, ownedMetadata);
+    const ownedRes = await runScenario(owned.scenario);
+    expect(ownedRes.code).toBe(1);
+    expect(ownedRes.stderr).toContain("ownedFiles");
+
+    const overlap = slowScenario();
+    const overlapMetadata = structuredClone(overlap.metadata);
+    ((overlapMetadata.shards as Json[])[0] as Json).ownedFiles = ["src/app.ts", "src/b.ts"];
+    ((overlapMetadata.shards as Json[])[1] as Json).ownedFiles = ["src/b.ts"];
+    setSlowReceipt(overlap.scenario, overlapMetadata);
+    const overlapRes = await runScenario(overlap.scenario);
+    expect(overlapRes.code).toBe(1);
+    expect(overlapRes.stderr).toContain("ownedFiles");
+
+    const weights = slowScenario({
+      headFilesPatch: { "src/b.ts": "export const y = 3;\n", "src/c.ts": "x" },
+    });
+    const weightMetadata = structuredClone(weights.metadata);
+    weightMetadata.shardWeights = [1, 2];
+    setSlowReceipt(weights.scenario, weightMetadata);
+    const weightRes = await runScenario(weights.scenario);
+    expect(weightRes.code).toBe(1);
+    expect(weightRes.stderr).toContain("partitionDigest");
+
+    const invalidWeights = slowScenario();
+    const invalidWeightMetadata = structuredClone(invalidWeights.metadata);
+    invalidWeightMetadata.shardWeights = [0, 1];
+    setSlowReceipt(invalidWeights.scenario, invalidWeightMetadata);
+    const invalidWeightRes = await runScenario(invalidWeights.scenario);
+    expect(invalidWeightRes.code).toBe(1);
+    expect(invalidWeightRes.stderr).toContain("shardWeights");
+
+    const outerTotal = slowScenario();
+    setSlowReceipt(outerTotal.scenario, outerTotal.metadata, (receipt) => {
+      (receipt.quality as Json).totalMutants = 11;
+    });
+    const outerTotalRes = await runScenario(outerTotal.scenario);
+    expect(outerTotalRes.code).toBe(1);
+    expect(outerTotalRes.stderr).toContain("quality.totalMutants");
+
+    const outerKilled = slowScenario();
+    setSlowReceipt(outerKilled.scenario, outerKilled.metadata, (receipt) => {
+      ((receipt.quality as Json).counts as Json).Killed = 10;
+    });
+    const outerKilledRes = await runScenario(outerKilled.scenario);
+    expect(outerKilledRes.code).toBe(1);
+    expect(outerKilledRes.stderr).toContain("quality.counts.Killed");
+
+    const score = slowScenario();
+    const scoreMetadata = structuredClone(score.metadata);
+    scoreMetadata.mutationScore = 91;
+    setSlowReceipt(score.scenario, scoreMetadata);
+    const scoreRes = await runScenario(score.scenario);
+    expect(scoreRes.code).toBe(1);
+    expect(scoreRes.stderr).toContain("mutationScore");
+
+    const invalidating = slowScenario();
+    const invalidatingMetadata = structuredClone(invalidating.metadata);
+    (((invalidatingMetadata.shards as Json[])[0] as Json).counts as Json).CompileError = 1;
+    setSlowReceipt(invalidating.scenario, invalidatingMetadata);
+    const invalidatingRes = await runScenario(invalidating.scenario);
+    expect(invalidatingRes.code).toBe(1);
+    expect(invalidatingRes.stderr).toContain("invalidating");
+
+    const missingCritical = slowScenario();
+    const missingCriticalMetadata = structuredClone(missingCritical.metadata);
+    ((missingCriticalMetadata.shards as Json[])[1] as Json).criticalCaseIds = SHARD_CRITICAL_IDS.slice(0, 7);
+    setSlowReceipt(missingCritical.scenario, missingCriticalMetadata);
+    const missingCriticalRes = await runScenario(missingCritical.scenario);
+    expect(missingCriticalRes.code).toBe(1);
+    expect(missingCriticalRes.stderr).toContain("criticalCaseIds");
+  });
+
+  test("rejects shard-entry and outer shardMerge H/B/M, runId, attempt, repository, and workflow mismatches", async () => {
+    for (const [field, value] of [
+      ["headSha", "d".repeat(40)],
+      ["baseSha", "e".repeat(40)],
+      ["testedMergeSha", "f".repeat(40)],
+      ["evaluatedSha", "1".repeat(40)],
+      ["runId", RUN + 1],
+      ["attempt", 2],
+    ] as [string, unknown][]) {
+      const { scenario, metadata } = slowScenario();
+      const changed = structuredClone(metadata);
+      ((changed.shards as Json[])[0] as Json)[field] = value;
+      setSlowReceipt(scenario, changed);
+      const res = await runScenario(scenario);
+      expect(res.code, `shard ${field}`).toBe(1);
+      expect(res.stderr, `shard ${field}`).toContain(`shard 0 ${field}`);
+    }
+
+    for (const [field, value] of [
+      ["headSha", "d".repeat(40)],
+      ["baseSha", "e".repeat(40)],
+      ["testedMergeSha", "f".repeat(40)],
+      ["evaluatedSha", "1".repeat(40)],
+      ["runId", RUN + 1],
+      ["attempt", 2],
+      ["repository", "other/repo"],
+      ["workflow", ".github/workflows/other.yml"],
+    ] as [string, unknown][]) {
+      const { scenario, metadata } = slowScenario();
+      const changed = structuredClone(metadata);
+      changed[field] = value;
+      setSlowReceipt(scenario, changed);
+      const res = await runScenario(scenario);
+      expect(res.code, `outer ${field}`).toBe(1);
+      expect(res.stderr, `outer ${field}`).toContain(`quality.shardMerge ${field}`);
+    }
+  });
+
+  test("rejects extra or missing shardMerge fields and wrong-typed shard fields", async () => {
+    const cases: [string, (metadata: Json) => void][] = [
+      ["missing shardMerge field", (metadata) => delete metadata.qualityInputsHash],
+      ["extra shardMerge field", (metadata) => (metadata.extra = 1)],
+      ["missing shard entry field", (metadata) => delete ((metadata.shards as Json[])[0] as Json).inputIntegrity],
+      ["extra shard entry field", (metadata) => (((metadata.shards as Json[])[0] as Json).extra = true)],
+      ["wrong-typed shard entry counts", (metadata) => (((metadata.shards as Json[])[0] as Json).counts = "bad")],
+      [
+        "tightening missing changedLineChecked",
+        (metadata) => {
+          metadata.mode = "tightening";
+          delete ((metadata.shards as Json[])[0] as Json).changedLineChecked;
+          delete ((metadata.shards as Json[])[1] as Json).changedLineChecked;
+        },
+      ],
+    ];
+    for (const [label, mutate] of cases) {
+      const { scenario, metadata } = slowScenario();
+      const changed = structuredClone(metadata);
+      mutate(changed);
+      setSlowReceipt(scenario, changed);
+      const res = await runScenario(scenario);
+      expect(res.code, label).toBe(1);
+      expect(res.stderr, label).toContain("quality.shardMerge");
+    }
+  });
+
+  test("rejects missing or tampered outer quality score and missing outer invalidating count keys", async () => {
+    const fallbackScore = slowScenario();
+    setSlowReceipt(fallbackScore.scenario, fallbackScore.metadata, (receipt) => {
+      const quality = receipt.quality as Json;
+      quality.mutationScore = quality.score;
+      delete quality.score;
+    });
+    const fallbackRes = await runScenario(fallbackScore.scenario);
+    expect(fallbackRes.code).toBe(1);
+    expect(fallbackRes.stderr).toContain("outer g6-slow quality.score must be a finite number");
+
+    const tamperedScore = slowScenario();
+    setSlowReceipt(tamperedScore.scenario, tamperedScore.metadata, (receipt) => {
+      (receipt.quality as Json).score = 99;
+    });
+    const tamperedRes = await runScenario(tamperedScore.scenario);
+    expect(tamperedRes.code).toBe(1);
+    expect(tamperedRes.stderr).toContain("outer g6-slow quality.score disagrees with the conservative shard sum");
+
+    const missingInvalidating = slowScenario();
+    setSlowReceipt(missingInvalidating.scenario, missingInvalidating.metadata, (receipt) => {
+      delete ((receipt.quality as Json).counts as Json).CompileError;
+    });
+    const missingInvalidatingRes = await runScenario(missingInvalidating.scenario);
+    expect(missingInvalidatingRes.code).toBe(1);
+    expect(missingInvalidatingRes.stderr).toContain("outer g6-slow quality.counts.CompileError is missing");
+  });
+
+  test("rejects wrong, duplicate, missing, and short critical case declarations", async () => {
+    const wrong = slowScenario();
+    const wrongMetadata = structuredClone(wrong.metadata);
+    for (const shard of wrongMetadata.shards as Json[]) {
+      shard.criticalCaseIds = SHARD_CRITICAL_IDS.map((_, index) => `wrong-${index}`);
+    }
+    setSlowReceipt(wrong.scenario, wrongMetadata);
+    const wrongRes = await runScenario(wrong.scenario);
+    expect(wrongRes.code).toBe(1);
+    expect(wrongRes.stderr).toContain("criticalCaseIds do not account");
+
+    const duplicateEntry = slowScenario();
+    const duplicateEntryMetadata = structuredClone(duplicateEntry.metadata);
+    ((duplicateEntryMetadata.shards as Json[])[0] as Json).criticalCaseIds = [
+      ...SHARD_CRITICAL_IDS.slice(0, 7),
+      "critical-0",
+    ];
+    setSlowReceipt(duplicateEntry.scenario, duplicateEntryMetadata);
+    const duplicateEntryRes = await runScenario(duplicateEntry.scenario);
+    expect(duplicateEntryRes.code).toBe(1);
+    expect(duplicateEntryRes.stderr).toContain("criticalCaseIds contains duplicate entries");
+
+    const duplicateBootstrap = baseBootstrap();
+    const duplicatedCritical = ((duplicateBootstrap.quality as Json).mutation as Json).critical as Json[];
+    duplicatedCritical[7] = { ...duplicatedCritical[7], id: "critical-0" };
+    const duplicateOuterRes = await runScenario(slowScenario({ bootstrap: duplicateBootstrap }).scenario);
+    expect(duplicateOuterRes.code).toBe(1);
+    expect(duplicateOuterRes.stderr).toContain("8 unique ids");
+
+    const missingBootstrap = baseBootstrap();
+    delete ((missingBootstrap.quality as Json).mutation as Json).critical;
+    const missingCriticalRes = await runScenario(slowScenario({ bootstrap: missingBootstrap }).scenario);
+    expect(missingCriticalRes.code).toBe(1);
+    expect(missingCriticalRes.stderr).toContain("declare 8 critical cases");
+
+    const shortBootstrap = baseBootstrap();
+    ((shortBootstrap.quality as Json).mutation as Json).critical = SHARD_CRITICAL_IDS.slice(0, 7).map((id) => ({
+      id,
+    }));
+    const shortCriticalRes = await runScenario(slowScenario({ bootstrap: shortBootstrap }).scenario);
+    expect(shortCriticalRes.code).toBe(1);
+    expect(shortCriticalRes.stderr).toContain("declare 8 critical cases");
+  });
+
+  test("rejects unsafe and duplicate tree paths, malformed tree metadata, missing sizes, and malformed dispositions", async () => {
+    const baseTree = slowTreeEntries(slowScopeFiles({ "src/b.ts": "export const y = 3;\n" }));
+    const cases: [string, Json[], string][] = [
+      ["unsafe path", [{ ...(baseTree[0] as Json), path: "../escape.ts" }, ...baseTree.slice(1)], "unsafe path"],
+      ["duplicate path", [baseTree[0] as Json, baseTree[0] as Json, ...baseTree.slice(1)], "duplicate path"],
+      ["malformed mode", [{ ...(baseTree[0] as Json), mode: "10064" }, ...baseTree.slice(1)], "malformed mode"],
+      ["malformed type", [{ ...(baseTree[0] as Json), type: "bad" }, ...baseTree.slice(1)], "malformed type"],
+      ["malformed sha", [{ ...(baseTree[0] as Json), sha: "" }, ...baseTree.slice(1)], "malformed sha"],
+    ];
+    for (const [label, tree, expected] of cases) {
+      const { scenario } = slowScenario({ trees: { [M]: { sha: M, truncated: false, tree } } });
+      const res = await runScenario(scenario);
+      expect(res.code, label).toBe(1);
+      expect(res.stderr, label).toContain(expected);
+    }
+    const missingSize = { ...(baseTree[0] as Json) };
+    delete missingSize.size;
+    const missingSizeRes = await runScenario(
+      slowScenario({
+        trees: { [M]: { sha: M, truncated: false, tree: [missingSize, ...baseTree.slice(1)] } },
+      }).scenario,
+    );
+    expect(missingSizeRes.code).toBe(1);
+    expect(missingSizeRes.stderr).toContain("missing a valid blob size");
+
+    const dispositionsKey = `${M}:.superman/ci/mutation-dispositions.json`;
+    const malformedDisposition = slowScenario({
+      contentsOverrides: {
+        [dispositionsKey]: {
+          type: "file",
+          encoding: "base64",
+          content: encodeBase64(JSON.stringify({ version: 1, dispositions: [{ file: "src/app.ts", kind: "bogus" }] })),
+        },
+      },
+    });
+    const malformedDispositionRes = await runScenario(malformedDisposition.scenario);
+    expect(malformedDispositionRes.code).toBe(1);
+    expect(malformedDispositionRes.stderr).toContain("malformed disposition");
+
+    const malformedVersion = slowScenario({
+      contentsOverrides: {
+        [dispositionsKey]: {
+          type: "file",
+          encoding: "base64",
+          content: encodeBase64(JSON.stringify({ version: 2, dispositions: [] })),
+        },
+      },
+    });
+    const malformedVersionRes = await runScenario(malformedVersion.scenario);
+    expect(malformedVersionRes.code).toBe(1);
+    expect(malformedVersionRes.stderr).toContain("mutation-dispositions.json");
+    expect(malformedVersionRes.stderr).toContain("malformed");
+  });
+});
+
+type ShardTreeTestEvidence =
+  | { status: "absent" }
+  | { status: "loaded"; blobs: { path: string; size: number }[]; temporalFiles: string[] }
+  | { status: "invalid"; reasons: string[] };
+
+type ShardValidationResult = { ok: true; metadata: Json } | { ok: false; reasons: string[] };
+
+function candidateShardMergeValidator(): (raw: unknown) => ShardValidationResult {
+  const validator = (qualityAccounting as unknown as Record<string, unknown>).validateShardMergeMetadata;
+  expect(typeof validator).toBe("function");
+  return validator as (raw: unknown) => ShardValidationResult;
+}
+
+function shardEntry(metadata: Json, index = 0): Json {
+  return (metadata.shards as Json[])[index] as Json;
+}
+
+function slowTreeTestEvidence(
+  headFilesPatch: Record<string, string>,
+  temporalFiles: string[] = [],
+): ShardTreeTestEvidence {
+  const files = slowScopeFiles(headFilesPatch);
+  const blobs = Object.entries(files)
+    .filter(([path]) => /^src\/.*\.ts$/u.test(path) && !/\.test\.ts$/u.test(path))
+    .map(([path, text]) => ({ path, size: Buffer.byteLength(text, "utf8") }));
+  return { status: "loaded", blobs, temporalFiles };
+}
+
+function qualityAccountingReasons(
+  metadata: Json,
+  options: {
+    bootstrap?: Json;
+    tree?: ShardTreeTestEvidence;
+    mutateReceipt?: (receipt: Json) => void;
+  } = {},
+): string[] {
+  const receipt = slowMergedReceipt(metadata, false);
+  options.mutateReceipt?.(receipt);
+  const pairedJob = {
+    workflow: WORKFLOW,
+    check: { workflow: WORKFLOW, job: "g6-slow", app: "github-actions" },
+    run: { id: RUN, path: WORKFLOW, head_branch: BRANCH, run_number: 7, run_attempt: 1 },
+    job: {
+      id: 9002,
+      name: "g6-slow",
+      conclusion: "success",
+      started_at: "2026-12-04T10:01:00Z",
+      completed_at: "2026-12-04T10:25:00Z",
+    },
+    artifact: "",
+    receipt,
+  };
+  const context = {
+    bootstrap: options.bootstrap ?? baseBootstrap(),
+    coveragePolicy: { status: "absent" as const },
+    paired: [pairedJob],
+    legPlatforms: new Map([["g6-slow", "linux-x64" as const]]),
+    tree: options.tree,
+  };
+  return qualityAccounting.evaluateQualityAccounting(context);
+}
+
+describe("merge-ready Ticket 105 quality accounting mutation coverage", () => {
+  test("validates shardMerge metadata boundaries, field checks, and shard-entry constraints", () => {
+    const validate = candidateShardMergeValidator();
+    const { metadata } = slowScenario();
+    expect(validate("bad")).toEqual({ ok: false, reasons: ["quality.shardMerge must be an object"] });
+    expect(validate(metadata).ok).toBe(true);
+    const withReason = structuredClone(metadata);
+    shardEntry(withReason).inputIntegrity = { status: "pass", scope: "whole-tree", reason: "explained" };
+    expect(validate(withReason).ok).toBe(true);
+    const proposedWithTightening = structuredClone(metadata);
+    Object.assign(shardEntry(proposedWithTightening), {
+      changedLineChecked: true,
+      changedOwnedFiles: [],
+      newOwnedFiles: ["src/app.ts"],
+      changedLineBlockingSurvivors: 0,
+    });
+    expect(validate(proposedWithTightening).ok).toBe(true);
+    expect(validate(slowScenario({ mode: "tightening" }).metadata).ok).toBe(true);
+
+    const topLevelCases: [string, (changed: Json) => void, string][] = [
+      [
+        "algorithm",
+        (changed) => (changed.algorithm = "other"),
+        "quality.shardMerge.algorithm must be lpt-blob-bytes/1",
+      ],
+      [
+        "shardCount",
+        (changed) => (changed.shardCount = 0),
+        "quality.shardMerge.shardCount must be a positive safe integer",
+      ],
+      [
+        "partitionDigest",
+        (changed) => (changed.partitionDigest = "bad"),
+        "quality.shardMerge.partitionDigest must be sha256 hex",
+      ],
+      [
+        "shardWeights array",
+        (changed) => (changed.shardWeights = "bad"),
+        "quality.shardMerge.shardWeights must be an array",
+      ],
+      [
+        "shardWeights length",
+        (changed) => (changed.shardWeights = [1]),
+        "quality.shardMerge.shardWeights length must equal shardCount",
+      ],
+      ["legOrder array", (changed) => (changed.legOrder = "bad"), "quality.shardMerge.legOrder must be an array"],
+      ["legOrder empty", (changed) => (changed.legOrder = []), "quality.shardMerge.legOrder must not be empty"],
+      [
+        "legOrder too long",
+        (changed) => (changed.legOrder = ["linux-x64", "linux-x64", "linux-x64"]),
+        "quality.shardMerge.legOrder length must not exceed shardCount",
+      ],
+      [
+        "legOrder non-canonical",
+        (changed) => (changed.legOrder = ["linux-x64", "bogus"]),
+        "quality.shardMerge.legOrder contains a non-canonical leg",
+      ],
+      [
+        "legOrder non-string",
+        (changed) => (changed.legOrder = ["linux-x64", 42]),
+        "quality.shardMerge.legOrder contains a non-canonical leg",
+      ],
+      [
+        "qualityInputsHash",
+        (changed) => (changed.qualityInputsHash = "bad"),
+        "quality.shardMerge.qualityInputsHash must be sha256 hex",
+      ],
+      [
+        "prKind string",
+        (changed) => (changed.prKind = "other"),
+        "quality.shardMerge.prKind must be spec, ticket or chore",
+      ],
+      ["prKind type", (changed) => (changed.prKind = 42), "quality.shardMerge.prKind must be spec, ticket or chore"],
+      ["runId", (changed) => (changed.runId = 0), "quality.shardMerge.runId must be a positive safe integer"],
+      ["attempt", (changed) => (changed.attempt = 0), "quality.shardMerge.attempt must be a positive safe integer"],
+      [
+        "repository",
+        (changed) => (changed.repository = ""),
+        "quality.shardMerge.repository must be a non-empty string",
+      ],
+      ["workflow", (changed) => (changed.workflow = ""), "quality.shardMerge.workflow must be a non-empty string"],
+      ["mode value", (changed) => (changed.mode = "other"), "quality.shardMerge.mode must be proposed or tightening"],
+      ["mode type", (changed) => (changed.mode = 42), "quality.shardMerge.mode must be proposed or tightening"],
+      ["counts object", (changed) => (changed.counts = "bad"), "quality.shardMerge.counts must be an object"],
+      [
+        "counts missing key",
+        (changed) => delete (changed.counts as Json).Killed,
+        "quality.shardMerge.counts is missing field Killed",
+      ],
+      [
+        "counts extra key",
+        (changed) => ((changed.counts as Json).extra = 1),
+        "quality.shardMerge.counts has unexpected field extra",
+      ],
+      [
+        "totalMutants negative",
+        (changed) => (changed.totalMutants = -1),
+        "quality.shardMerge.totalMutants must be a non-negative safe integer",
+      ],
+      [
+        "totalMutants type",
+        (changed) => (changed.totalMutants = "10"),
+        "quality.shardMerge.totalMutants must be a non-negative safe integer",
+      ],
+      [
+        "excluded negative",
+        (changed) => (changed.excluded = -1),
+        "quality.shardMerge.excluded must be a non-negative safe integer",
+      ],
+      [
+        "excluded fractional",
+        (changed) => (changed.excluded = 1.5),
+        "quality.shardMerge.excluded must be a non-negative safe integer",
+      ],
+      [
+        "excluded coercible",
+        (changed) => (changed.excluded = "1"),
+        "quality.shardMerge.excluded must be a non-negative safe integer",
+      ],
+      [
+        "mutationScore type",
+        (changed) => (changed.mutationScore = "90"),
+        "quality.shardMerge.mutationScore must be a finite number",
+      ],
+      [
+        "mutationScore infinite",
+        (changed) => (changed.mutationScore = Number.POSITIVE_INFINITY),
+        "quality.shardMerge.mutationScore must be a finite number",
+      ],
+      [
+        "mutationScore NaN",
+        (changed) => (changed.mutationScore = Number.NaN),
+        "quality.shardMerge.mutationScore must be a finite number",
+      ],
+      ["shards array", (changed) => (changed.shards = "bad"), "quality.shardMerge.shards must be an array"],
+      ["shards empty", (changed) => (changed.shards = []), "quality.shardMerge.shards must not be empty"],
+      [
+        "shards count",
+        (changed) => (changed.shards = [shardEntry(changed)]),
+        "quality.shardMerge.shards length must equal shardCount",
+      ],
+      [
+        "missing field",
+        (changed) => delete changed.qualityInputsHash,
+        "quality.shardMerge is missing field qualityInputsHash",
+      ],
+      ["unexpected field", (changed) => (changed.extra = 1), "quality.shardMerge has unexpected field extra"],
+    ];
+    for (const key of ["headSha", "baseSha", "testedMergeSha", "evaluatedSha"] as const) {
+      topLevelCases.push([
+        `outer ${key}`,
+        (changed) => (changed[key] = "bad"),
+        `quality.shardMerge.${key} must be a commit SHA`,
+      ]);
+    }
+    for (const weight of [0, -1, "1", Number.POSITIVE_INFINITY, Number.NaN] as const) {
+      topLevelCases.push([
+        `shardWeights entry ${String(weight)}`,
+        (changed) => (changed.shardWeights = [weight, weight]),
+        "quality.shardMerge.shardWeights entries must be positive finite numbers",
+      ]);
+    }
+    for (const value of [-1, 1.5, "1"] as const) {
+      topLevelCases.push([
+        `counts value ${String(value)}`,
+        (changed) => ((changed.counts as Json).Killed = value),
+        "quality.shardMerge.counts.Killed must be a non-negative safe integer",
+      ]);
+    }
+    for (const [label, mutate, expected] of topLevelCases) {
+      const changed = structuredClone(metadata);
+      mutate(changed);
+      const result = validate(changed);
+      expect(result.ok, label).toBe(false);
+      if (!result.ok) expect(result.reasons, label).toContain(expected);
+    }
+
+    const entryPrefix = "quality.shardMerge.shards[0]";
+    const entryCases: [string, (changed: Json) => void, string][] = [
+      ["entry object", (changed) => ((changed.shards as unknown[])[0] = "bad"), `${entryPrefix} must be an object`],
+      [
+        "entry leg string",
+        (changed) => (shardEntry(changed).leg = "bogus"),
+        `${entryPrefix}.leg must be a canonical mutation shard leg`,
+      ],
+      [
+        "entry leg type",
+        (changed) => (shardEntry(changed).leg = 42),
+        `${entryPrefix}.leg must be a canonical mutation shard leg`,
+      ],
+      [
+        "inputIntegrity object",
+        (changed) => (shardEntry(changed).inputIntegrity = "bad"),
+        `${entryPrefix}.inputIntegrity must be an object`,
+      ],
+      [
+        "inputIntegrity missing scope",
+        (changed) => (shardEntry(changed).inputIntegrity = { status: "pass" }),
+        `${entryPrefix}.inputIntegrity is missing field scope`,
+      ],
+      [
+        "inputIntegrity scope",
+        (changed) => (shardEntry(changed).inputIntegrity = { status: "pass", scope: "partial" }),
+        `${entryPrefix}.inputIntegrity must record status pass and scope whole-tree`,
+      ],
+      [
+        "inputIntegrity status",
+        (changed) => (shardEntry(changed).inputIntegrity = { status: "fail", scope: "whole-tree" }),
+        `${entryPrefix}.inputIntegrity must record status pass and scope whole-tree`,
+      ],
+      [
+        "inputIntegrity empty reason",
+        (changed) => (shardEntry(changed).inputIntegrity = { status: "pass", scope: "whole-tree", reason: "" }),
+        `${entryPrefix}.inputIntegrity.reason must be a non-empty string when present`,
+      ],
+      [
+        "ownedFiles array",
+        (changed) => (shardEntry(changed).ownedFiles = ["ok", ""]),
+        `${entryPrefix}.ownedFiles must be an array of non-empty strings`,
+      ],
+      ["counts object", (changed) => (shardEntry(changed).counts = "bad"), `${entryPrefix}.counts must be an object`],
+      [
+        "counts missing key",
+        (changed) => delete (shardEntry(changed).counts as Json).Killed,
+        `${entryPrefix}.counts is missing field Killed`,
+      ],
+      [
+        "counts extra key",
+        (changed) => ((shardEntry(changed).counts as Json).extra = 1),
+        `${entryPrefix}.counts has unexpected field extra`,
+      ],
+      [
+        "totalMutants",
+        (changed) => (shardEntry(changed).totalMutants = -1),
+        `${entryPrefix}.totalMutants must be a non-negative safe integer`,
+      ],
+      [
+        "excluded",
+        (changed) => (shardEntry(changed).excluded = -1),
+        `${entryPrefix}.excluded must be a non-negative safe integer`,
+      ],
+      [
+        "criticalCaseIds",
+        (changed) => (shardEntry(changed).criticalCaseIds = "bad"),
+        `${entryPrefix}.criticalCaseIds must be an array of non-empty strings`,
+      ],
+      [
+        "changedLineChecked",
+        (changed) => (shardEntry(changed).changedLineChecked = false),
+        `${entryPrefix}.changedLineChecked must be true`,
+      ],
+      [
+        "changedOwnedFiles",
+        (changed) => (shardEntry(changed).changedOwnedFiles = "bad"),
+        `${entryPrefix}.changedOwnedFiles must be an array of non-empty strings`,
+      ],
+      [
+        "newOwnedFiles",
+        (changed) => (shardEntry(changed).newOwnedFiles = "bad"),
+        `${entryPrefix}.newOwnedFiles must be an array of non-empty strings`,
+      ],
+      [
+        "changedLineBlockingSurvivors",
+        (changed) => (shardEntry(changed).changedLineBlockingSurvivors = 1),
+        `${entryPrefix}.changedLineBlockingSurvivors must be 0`,
+      ],
+    ];
+    for (const key of ["headSha", "baseSha", "testedMergeSha", "evaluatedSha"] as const) {
+      entryCases.push([
+        `entry ${key}`,
+        (changed) => (shardEntry(changed)[key] = "bad"),
+        `${entryPrefix}.${key} must be a commit SHA`,
+      ]);
+    }
+    entryCases.push(
+      [
+        "entry runId",
+        (changed) => (shardEntry(changed).runId = 0),
+        `${entryPrefix}.runId must be a positive safe integer`,
+      ],
+      [
+        "entry attempt",
+        (changed) => (shardEntry(changed).attempt = 0),
+        `${entryPrefix}.attempt must be a positive safe integer`,
+      ],
+    );
+    for (const value of [-1, 1.5, "1"] as const) {
+      entryCases.push([
+        `shard count Killed ${String(value)}`,
+        (changed) => ((shardEntry(changed).counts as Json).Killed = value),
+        `${entryPrefix}.counts.Killed must be a non-negative safe integer`,
+      ]);
+    }
+    for (const [label, mutate, expected] of entryCases) {
+      const changed = structuredClone(metadata);
+      mutate(changed);
+      const result = validate(changed);
+      expect(result.ok, label).toBe(false);
+      if (!result.ok) expect(result.reasons, label).toContain(expected);
+    }
+  });
+
+  test("reports shard, aggregate, outer, score, mode, critical, and tree accounting disagreements", () => {
+    const prefix = "execution identity: job g6-slow: quality.shardMerge";
+    const { metadata } = slowScenario();
+    const countCases: [string, (changed: Json) => void, string][] = [
+      [
+        "shard totalMutants",
+        (changed) => (shardEntry(changed).totalMutants = 999),
+        `${prefix} shard 0 totalMutants disagrees with counts.totalMutants`,
+      ],
+      [
+        "shard excluded",
+        (changed) => (shardEntry(changed).excluded = 2),
+        `${prefix} shard 0 excluded disagrees with counts.excluded`,
+      ],
+      [
+        "shard scored",
+        (changed) => ((shardEntry(changed).counts as Json).Killed = 3),
+        `${prefix} shard 0 scored counts do not sum to totalMutants`,
+      ],
+      [
+        "aggregate Killed",
+        (changed) => ((changed.counts as Json).Killed = 10),
+        `${prefix} counts.Killed disagrees with the sum across shards`,
+      ],
+      [
+        "aggregate totalMutants vs counts",
+        (changed) => ((changed.counts as Json).totalMutants = 11),
+        `${prefix} totalMutants disagrees with counts.totalMutants`,
+      ],
+      [
+        "aggregate excluded vs counts",
+        (changed) => ((changed.counts as Json).excluded = 1),
+        `${prefix} excluded disagrees with counts.excluded`,
+      ],
+      [
+        "aggregate totalMutants vs sum",
+        (changed) => (changed.totalMutants = 11),
+        `${prefix} totalMutants disagrees with the sum across shards`,
+      ],
+      [
+        "aggregate excluded vs sum",
+        (changed) => (changed.excluded = 1),
+        `${prefix} excluded disagrees with the sum across shards`,
+      ],
+    ];
+    for (const [label, mutate, expected] of countCases) {
+      const changed = structuredClone(metadata);
+      mutate(changed);
+      expect(qualityAccountingReasons(changed), label).toContain(expected);
+    }
+
+    const firstCounts = slowCount(4, 2);
+    firstCounts.NoCoverage = 2;
+    firstCounts.Timeout = 1;
+    firstCounts.totalMutants = 9;
+    const positiveCounts = slowScenario({ counts: [firstCounts, slowCount(5, 0)] });
+    expect(qualityAccountingReasons(positiveCounts.metadata)).toEqual([]);
+
+    const zeroCounts = slowScenario({ counts: [slowCount(0, 0), slowCount(0, 0)] });
+    expect(qualityAccountingReasons(zeroCounts.metadata)).toEqual([
+      `${prefix} totalMutants across shards must be positive`,
+      `${prefix} outer g6-slow quality.totalMutants must be positive`,
+    ]);
+
+    const outerCases: [string, (receipt: Json) => void, string][] = [
+      [
+        "outer counts missing",
+        (receipt) => delete (receipt.quality as Json).counts,
+        `${prefix} outer g6-slow quality.counts is missing`,
+      ],
+      [
+        "outer count invalid scalar",
+        (receipt) => (((receipt.quality as Json).counts as Json).Killed = -1),
+        `${prefix} outer g6-slow quality.counts.Killed must be a non-negative safe integer`,
+      ],
+      [
+        "outer count invalid type",
+        (receipt) => (((receipt.quality as Json).counts as Json).Survived = "1"),
+        `${prefix} outer g6-slow quality.counts.Survived must be a non-negative safe integer`,
+      ],
+      [
+        "outer count disagrees",
+        (receipt) => (((receipt.quality as Json).counts as Json).Killed = 10),
+        `${prefix} outer g6-slow quality.counts.Killed disagrees with the sum across shards`,
+      ],
+      [
+        "outer invalidating count",
+        (receipt) => (((receipt.quality as Json).counts as Json).CompileError = 1),
+        `${prefix} outer g6-slow quality.counts.CompileError must be zero`,
+      ],
+      [
+        "outer totalMutants type",
+        (receipt) => ((receipt.quality as Json).totalMutants = "10"),
+        `${prefix} outer g6-slow quality.totalMutants must be a non-negative safe integer`,
+      ],
+      [
+        "outer totalMutants negative",
+        (receipt) => ((receipt.quality as Json).totalMutants = -1),
+        `${prefix} outer g6-slow quality.totalMutants must be a non-negative safe integer`,
+      ],
+      [
+        "outer totalMutants zero",
+        (receipt) => ((receipt.quality as Json).totalMutants = 0),
+        `${prefix} outer g6-slow quality.totalMutants must be positive`,
+      ],
+      [
+        "outer totalMutants disagrees",
+        (receipt) => ((receipt.quality as Json).totalMutants = 11),
+        `${prefix} outer g6-slow quality.totalMutants disagrees with the sum across shards`,
+      ],
+    ];
+    for (const [label, mutateReceipt, expected] of outerCases) {
+      expect(qualityAccountingReasons(metadata, { mutateReceipt }), label).toContain(expected);
+    }
+
+    const finiteScoreMessage = `${prefix} outer g6-slow quality.score must be a finite number`;
+    const invalidScores: [string, (receipt: Json) => void][] = [
+      ["missing score", (receipt) => delete (receipt.quality as Json).score],
+      ["string score", (receipt) => ((receipt.quality as Json).score = "90")],
+      ["infinite score", (receipt) => ((receipt.quality as Json).score = Number.POSITIVE_INFINITY)],
+      ["NaN score", (receipt) => ((receipt.quality as Json).score = Number.NaN)],
+    ];
+    for (const [label, mutateReceipt] of invalidScores) {
+      expect(qualityAccountingReasons(metadata, { mutateReceipt }), label).toContain(finiteScoreMessage);
+    }
+    expect(
+      qualityAccountingReasons(metadata, { mutateReceipt: (receipt) => ((receipt.quality as Json).score = 99) }),
+    ).toContain(`${prefix} mutationScore disagrees with outer g6-slow quality.score`);
+
+    const scoreVsMutation = `${prefix} outer g6-slow quality.score disagrees with quality.mutationScore`;
+    expect(
+      qualityAccountingReasons(metadata, {
+        mutateReceipt: (receipt) => {
+          const quality = receipt.quality as Json;
+          quality.score = 90;
+          quality.mutationScore = 80;
+        },
+      }),
+    ).toEqual([scoreVsMutation]);
+    expect(
+      qualityAccountingReasons(metadata, {
+        mutateReceipt: (receipt) => {
+          const quality = receipt.quality as Json;
+          quality.score = 90;
+          quality.mutationScore = 90;
+        },
+      }),
+    ).toEqual([]);
+    expect(
+      qualityAccountingReasons(metadata, {
+        mutateReceipt: (receipt) => {
+          const quality = receipt.quality as Json;
+          delete quality.score;
+          quality.mutationScore = 80;
+        },
+      }),
+    ).toEqual([finiteScoreMessage]);
+
+    const modeMessage = `${prefix} mode disagrees with outer g6-slow quality.mode`;
+    expect(
+      qualityAccountingReasons(metadata, {
+        mutateReceipt: (receipt) => ((receipt.quality as Json).mode = "tightening"),
+      }),
+    ).toEqual([modeMessage]);
+    expect(
+      qualityAccountingReasons(metadata, {
+        mutateReceipt: (receipt) => delete (receipt.quality as Json).mode,
+      }),
+    ).toEqual([]);
+
+    const declareMessage = `${prefix} requires bootstrap.json quality.mutation.critical to declare 8 critical cases`;
+    const uniqueMessage = `${prefix} requires bootstrap.json quality.mutation.critical to contain 8 unique ids`;
+    const missingQualityBootstrap = baseBootstrap();
+    missingQualityBootstrap.quality = {};
+    expect(qualityAccountingReasons(metadata, { bootstrap: missingQualityBootstrap })).toEqual([declareMessage]);
+    const shortCriticalBootstrap = baseBootstrap();
+    ((shortCriticalBootstrap.quality as Json).mutation as Json).critical = SHARD_CRITICAL_IDS.slice(0, 7).map((id) => ({
+      id,
+    }));
+    expect(qualityAccountingReasons(metadata, { bootstrap: shortCriticalBootstrap })).toEqual([declareMessage]);
+    const malformedCriticalBootstrap = baseBootstrap();
+    ((malformedCriticalBootstrap.quality as Json).mutation as Json).critical = [
+      ...SHARD_CRITICAL_IDS.slice(0, 7).map((id) => ({ id })),
+      42,
+    ];
+    expect(qualityAccountingReasons(metadata, { bootstrap: malformedCriticalBootstrap })).toEqual([uniqueMessage]);
+    const duplicateCriticalBootstrap = baseBootstrap();
+    const duplicatedCritical = ((duplicateCriticalBootstrap.quality as Json).mutation as Json).critical as Json[];
+    duplicatedCritical[7] = { ...duplicatedCritical[7], id: "critical-0" };
+    expect(qualityAccountingReasons(metadata, { bootstrap: duplicateCriticalBootstrap })).toEqual([uniqueMessage]);
+
+    const extraCritical = structuredClone(metadata);
+    shardEntry(extraCritical).criticalCaseIds = [...SHARD_CRITICAL_IDS, "critical-extra"];
+    const accountMessage = `${prefix} shard 0 criticalCaseIds do not account for all declared critical cases`;
+    expect(qualityAccountingReasons(extraCritical)).toEqual([accountMessage]);
+    const wrongCritical = structuredClone(metadata);
+    shardEntry(wrongCritical).criticalCaseIds = [...SHARD_CRITICAL_IDS.slice(0, 7), "wrong-7"];
+    expect(qualityAccountingReasons(wrongCritical)).toEqual([accountMessage]);
+
+    expect(
+      qualityAccountingReasons(metadata, {
+        mutateReceipt: (receipt) => ((receipt.quality as Json).shard = undefined),
+      }),
+    ).toEqual([]);
+    expect(
+      qualityAccountingReasons(metadata, {
+        mutateReceipt: (receipt) => ((receipt.quality as Json).shardMerge = undefined),
+      }),
+    ).toEqual([]);
+
+    const requiresG6 = "execution identity: job g6-slow quality.shardMerge requires G6 pass, not G6 ";
+    const g6Cases: [string, Json[], string][] = [
+      ["missing", [], `${requiresG6}missing`],
+      ["null status", [{ gate: "G6", status: null }], `${requiresG6}missing`],
+      ["falsy status", [{ gate: "G6", status: false }], `${requiresG6}false`],
+      ["n/a", [{ gate: "G6", status: "n/a", reason: "within budget" }], `${requiresG6}n/a`],
+      ["fail", [{ gate: "G6", status: "fail", reason: "broken" }], `${requiresG6}fail`],
+    ];
+    for (const [label, results, expected] of g6Cases) {
+      const reasons = qualityAccountingReasons(metadata, {
+        mutateReceipt: (receipt) => (receipt.results = results),
+      });
+      expect(reasons, label).toContain(expected);
+    }
+
+    const patch = { "src/b.ts": "export const y = 3;\n" };
+    const treeScenario = slowScenario({ headFilesPatch: patch });
+    const tree = slowTreeTestEvidence(patch);
+    expect(qualityAccountingReasons(treeScenario.metadata)).toEqual([]);
+    expect(qualityAccountingReasons(treeScenario.metadata, { tree: { status: "absent" } })).toEqual([]);
+    expect(qualityAccountingReasons(treeScenario.metadata, { tree })).toEqual([]);
+    expect(
+      qualityAccountingReasons(treeScenario.metadata, {
+        tree: { status: "invalid", reasons: ["tree boom"] },
+      }),
+    ).toEqual([`${prefix} tree boom`]);
+
+    const ownedMismatch = structuredClone(treeScenario.metadata);
+    shardEntry(ownedMismatch).ownedFiles = ["src/b.ts"];
+    expect(qualityAccountingReasons(ownedMismatch, { tree })).toContain(
+      `${prefix} shard 0 ownedFiles disagree with evaluatedSha Git tree partition`,
+    );
+
+    const legMismatch = structuredClone(treeScenario.metadata);
+    shardEntry(legMismatch).leg = "linux-arm64";
+    expect(qualityAccountingReasons(legMismatch, { tree })).toContain(
+      `${prefix} shard 0 leg disagrees with evaluatedSha Git tree partition`,
+    );
+
+    const overlap = structuredClone(treeScenario.metadata);
+    shardEntry(overlap).ownedFiles = ["src/app.ts", "src/b.ts"];
+    shardEntry(overlap, 1).ownedFiles = ["src/b.ts"];
+    expect(qualityAccountingReasons(overlap, { tree })).toContain(`${prefix} shard 1 ownedFiles overlap on src/b.ts`);
+
+    const outOfScope = structuredClone(treeScenario.metadata);
+    shardEntry(outOfScope).ownedFiles = ["src/extra.ts"];
+    expect(qualityAccountingReasons(outOfScope, { tree })).toContain(
+      `${prefix} shard 0 ownedFiles contain out-of-scope src/extra.ts`,
+    );
+
+    const omitted = structuredClone(treeScenario.metadata);
+    shardEntry(omitted, 1).ownedFiles = [];
+    expect(qualityAccountingReasons(omitted, { tree })).toContain(`${prefix} shards omit scope file src/b.ts`);
+  });
+});
+
+type ForgeReply = {
+  stdout?: string;
+  stderr?: string;
+  code?: number | null;
+  chunks?: string[];
+  throwError?: Error;
+};
+
+type ForgeTreeEvidenceShape =
+  | { status: "absent" }
+  | { status: "loaded"; blobs: { path: string; size: number }[]; temporalFiles: string[] }
+  | { status: "invalid"; reasons: string[] };
+
+type ForgeTreeLoader = (
+  context: { cwd: string; host: ExecHost; env: Record<string, string | undefined>; repo: string },
+  evaluatedSha: string,
+  bootstrap: Record<string, unknown> | undefined,
+) => Promise<ForgeTreeEvidenceShape>;
+
+const dispositionsPathForTests = ".superman/ci/mutation-dispositions.json";
+const scopedBootstrapForTests: Json = {
+  quality: { mutation: { scope: ["src/**/*.ts", "!**/*.test.ts"] } },
+};
+
+async function requireForgeTreeLoader(): Promise<ForgeTreeLoader> {
+  let loaded: unknown;
+  try {
+    loaded = await import("../src/mergeReady/qualityAccounting.ts");
+  } catch {
+    loaded = undefined;
+  }
+  const moduleRecord = typeof loaded === "object" && loaded !== null ? (loaded as Record<string, unknown>) : undefined;
+  const loader = moduleRecord?.loadShardTreeEvidence;
+  expect(typeof loader).toBe("function");
+  return loader as ForgeTreeLoader;
+}
+
+function forgeTreeContext(handler: (args: string[]) => ForgeReply) {
+  class ForgeCommand {
+    private readonly reply: ForgeReply;
+    constructor(program: string, options: { args: string[] }) {
+      this.reply = handler([program, ...options.args]);
+      if (this.reply.throwError) throw this.reply.throwError;
+    }
+    spawn() {
+      const chunks = this.reply.chunks ?? [this.reply.stdout ?? ""];
+      const makeStream = (values: string[]) =>
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            for (const value of values) {
+              if (value) controller.enqueue(new TextEncoder().encode(value));
+            }
+            controller.close();
+          },
+        });
+      return {
+        pid: 1,
+        stdout: makeStream(chunks),
+        stderr: makeStream([this.reply.stderr ?? ""]),
+        status: Promise.resolve({ code: this.reply.code ?? 0, signal: null }),
+        kill() {},
+      };
+    }
+  }
+  const host: ExecHost = {
+    Command: ForgeCommand as unknown as ExecHost["Command"],
+    kill() {},
+    cwd: () => "/fake",
+  };
+  return { cwd: "/fake", host, env: { PATH: "/bin" }, repo: REPO };
+}
+
+function forgeTreeReply(tree: unknown): ForgeReply {
+  return { stdout: JSON.stringify(tree), stderr: "", code: 0 };
+}
+
+function githubContentsReply(text: string): ForgeReply {
+  return {
+    stdout: JSON.stringify({ type: "file", encoding: "base64", content: encodeBase64(text) }),
+    stderr: "",
+    code: 0,
+  };
+}
+
+function treeEntryForTests(overrides: Json = {}): Json {
+  return {
+    path: "src/a.ts",
+    mode: "100644",
+    type: "blob",
+    size: 10,
+    sha: "a".repeat(40),
+    ...overrides,
+  };
+}
+
+function treeDocForTests(entries: unknown[], extra: Json = {}): Json {
+  return { sha: M, truncated: false, tree: entries, ...extra };
+}
+
+async function loadForgeTreeEvidenceForTests(options: {
+  loader: ForgeTreeLoader;
+  treeReply: ForgeReply;
+  dispositionsReply?: ForgeReply;
+  bootstrap?: Record<string, unknown> | undefined;
+  sha?: string;
+}): Promise<ForgeTreeEvidenceShape> {
+  const dispositions = options.dispositionsReply ?? {
+    stdout: "",
+    stderr: "gh: Not Found (HTTP 404)\n",
+    code: 1,
+  };
+  const context = forgeTreeContext((args) =>
+    args.some((arg) => arg.includes("/git/trees/")) ? options.treeReply : dispositions,
+  );
+  return options.loader(context, options.sha ?? M, options.bootstrap);
+}
+
+async function loadTreeForTests(
+  loader: ForgeTreeLoader,
+  tree: unknown,
+  options: {
+    bootstrap?: Record<string, unknown> | undefined;
+    dispositionsReply?: ForgeReply;
+    treeReply?: ForgeReply;
+  } = {},
+): Promise<ForgeTreeEvidenceShape> {
+  return loadForgeTreeEvidenceForTests({
+    loader,
+    treeReply: options.treeReply ?? forgeTreeReply(tree),
+    dispositionsReply: options.dispositionsReply,
+    bootstrap: "bootstrap" in options ? options.bootstrap : scopedBootstrapForTests,
+  });
+}
+
+type ExecutionIdentityResultShape = {
+  reasons: string[];
+  legPlatforms: Map<string, string>;
+  shardRuntime: { jobName: string; evaluatedSha: unknown; runtimeIdentity: unknown; platform?: string }[];
+};
+
+type ExecutionIdentityEvaluator = (input: Record<string, unknown>) => ExecutionIdentityResultShape;
+
+async function requireExecutionIdentityEvaluator(): Promise<ExecutionIdentityEvaluator> {
+  const loaded: unknown = await import("../src/mergeReady/executionIdentities.ts");
+  const evaluator = (loaded as Record<string, unknown>).evaluateExecutionIdentities;
+  expect(typeof evaluator).toBe("function");
+  return evaluator as ExecutionIdentityEvaluator;
+}
+
+async function requireClaimsSlowJob(): Promise<(item: Record<string, unknown>) => boolean> {
+  const loaded: unknown = await import("../src/mergeReady/types.ts");
+  const claims = (loaded as Record<string, unknown>).claimsSlowJob;
+  expect(typeof claims).toBe("function");
+  return claims as (item: Record<string, unknown>) => boolean;
+}
+
+function executionIdentityBundle(profiles: Json): Json {
+  return {
+    bootstrap: { status: "absent" },
+    toolAssets: { status: "absent" },
+    executionProfiles: { status: "ok", source: "forge", data: profiles },
+    coverage: { status: "absent" },
+    broadAuditState: { status: "absent" },
+  };
+}
+
+function identitySlowJobForTests(name = "g6-slow", id = 9002, overrides: Json = {}): Json {
+  return {
+    id,
+    name,
+    conclusion: "success",
+    run_attempt: 1,
+    started_at: "2026-12-04T10:01:00Z",
+    completed_at: "2026-12-04T10:25:00Z",
+    labels: ["self-hosted", "Linux", "X64", "r3dlex-org"],
+    runner_id: 102,
+    runner_name: "r3dlex-x64-1",
+    runner_group_id: 10,
+    runner_group_name: "r3dlex-pr",
+    ...overrides,
+  };
+}
+
+type IdentityPairedOptions = {
+  metadata?: Json;
+  checkJob?: string;
+  jobName?: string;
+  jobOverrides?: Json;
+  receiptMutate?: (receipt: Json) => void;
+};
+
+function identityPairedItem(options: IdentityPairedOptions = {}): Json {
+  const metadata = options.metadata ?? slowScenario().metadata;
+  const checkJob = options.checkJob ?? "g6-slow";
+  const jobName = options.jobName ?? "g6-slow";
+  const receipt = slowMergedReceipt(metadata, false);
+  (receipt.executionIdentity as Json).job = jobName;
+  options.receiptMutate?.(receipt);
+  return {
+    workflow: WORKFLOW,
+    check: { workflow: WORKFLOW, job: checkJob, app: "github-actions" },
+    run: { id: RUN, path: WORKFLOW, head_branch: BRANCH, run_number: 7, run_attempt: 1 },
+    job: identitySlowJobForTests(jobName, 9002, options.jobOverrides),
+    artifact: "",
+    receipt,
+  };
+}
+
+function identityShardJobsForTests(metadata: Json, omit: string[] = []): Json[] {
+  const jobs = slowJobs(metadata.shardCount as number, false) as Json[];
+  return jobs
+    .filter((job) => typeof job.name === "string" && (job.name as string).startsWith("g6-slow-shard"))
+    .filter((job) => !omit.includes(job.name as string))
+    .map((job) => ({ job, checkRunApp: "github-actions" }));
+}
+
+function identitySlowJobsForTests(metadata: Json): Json[] {
+  return (slowJobs(metadata.shardCount as number, false) as Json[]).filter((job) => job.name === "g6-slow");
+}
+
+function identityShardForTests(
+  metadata: Json,
+  options: { shardJobs?: Json[]; slowJobs?: Json[]; runAttempt?: number } = {},
+): Json {
+  return {
+    workflow: WORKFLOW,
+    repository: REPO,
+    run: {
+      id: RUN,
+      path: WORKFLOW,
+      head_branch: BRANCH,
+      run_number: 7,
+      run_attempt: options.runAttempt ?? 1,
+    },
+    slowJobs: options.slowJobs ?? identitySlowJobsForTests(metadata),
+    shardJobs: options.shardJobs ?? identityShardJobsForTests(metadata),
+  };
+}
+
+function identityInputForTests(options: {
+  metadata?: Json;
+  paired?: Json[];
+  prKind?: "spec" | "ticket" | "chore";
+  profiles?: Json;
+  shard?: Json | undefined;
+  receiptMutate?: (receipt: Json) => void;
+}): Record<string, unknown> {
+  const metadata = options.metadata ?? slowScenario().metadata;
+  const profiles = options.profiles ?? slowProfiles(metadata.shardCount as number);
+  const paired = options.paired ?? [identityPairedItem({ metadata, receiptMutate: options.receiptMutate })];
+  const shard = "shard" in options ? options.shard : identityShardForTests(metadata);
+  const input: Record<string, unknown> = {
+    bundle: executionIdentityBundle(profiles),
+    commentsConfig: undefined,
+    paired,
+    shard,
+  };
+  if (options.prKind !== undefined) input.prKind = options.prKind;
+  return input;
+}
+
+describe("merge-ready Ticket 105 forge tree mutation coverage", () => {
+  test("loads tree scope defaults, custom includes, exclusions, and validates bootstrap scope", async () => {
+    const loader = await requireForgeTreeLoader();
+    expect(await loadTreeForTests(loader, treeDocForTests([treeEntryForTests()]), { bootstrap: undefined })).toEqual({
+      status: "invalid",
+      reasons: ["protected .superman/ci/bootstrap.json is unavailable for evaluated tree scope"],
+    });
+
+    const defaultTree = treeDocForTests([
+      treeEntryForTests({ path: "src/a.ts", size: 10 }),
+      treeEntryForTests({ path: "src/app.test.ts", size: 20 }),
+      treeEntryForTests({ path: "docs/readme.md", size: 30 }),
+    ]);
+    for (const bootstrap of [{}, { quality: {} }, { quality: { mutation: {} } }]) {
+      expect(await loadTreeForTests(loader, defaultTree, { bootstrap })).toEqual({
+        status: "loaded",
+        blobs: [{ path: "src/a.ts", size: 10 }],
+        temporalFiles: [],
+      });
+    }
+
+    const excludedTree = treeDocForTests([
+      treeEntryForTests({ path: "src/a.ts", size: 10 }),
+      treeEntryForTests({ path: "src/secret.ts", size: 20 }),
+    ]);
+    expect(
+      await loadTreeForTests(loader, excludedTree, {
+        bootstrap: { quality: { mutation: { scope: ["src/**/*.ts", "!src/secret.ts"] } } },
+      }),
+    ).toEqual({
+      status: "loaded",
+      blobs: [{ path: "src/a.ts", size: 10 }],
+      temporalFiles: [],
+    });
+
+    const customTree = treeDocForTests([
+      treeEntryForTests({ path: "lib/x.ts", size: 5 }),
+      treeEntryForTests({ path: "src/a.ts", size: 10 }),
+    ]);
+    expect(
+      await loadTreeForTests(loader, customTree, {
+        bootstrap: { quality: { mutation: { scope: ["lib/**/*.ts"] } } },
+      }),
+    ).toEqual({
+      status: "loaded",
+      blobs: [{ path: "lib/x.ts", size: 5 }],
+      temporalFiles: [],
+    });
+
+    const invalidScopeReason = "bootstrap.json quality.mutation.scope must be a non-empty string array";
+    for (const scope of ["bad", [], 42]) {
+      const result = await loadTreeForTests(loader, defaultTree, {
+        bootstrap: { quality: { mutation: { scope } } },
+      });
+      expect(result, JSON.stringify(scope)).toEqual({
+        status: "invalid",
+        reasons: [invalidScopeReason],
+      });
+    }
+    for (const scope of [
+      ["src/**/*.ts", ""],
+      ["src/**/*.ts", 42],
+    ]) {
+      const result = await loadTreeForTests(loader, defaultTree, {
+        bootstrap: { quality: { mutation: { scope } } },
+      });
+      expect(result, JSON.stringify(scope)).toEqual({
+        status: "invalid",
+        reasons: ["bootstrap.json quality.mutation.scope contains an invalid pattern"],
+      });
+    }
+    expect(
+      await loadTreeForTests(loader, defaultTree, {
+        bootstrap: { quality: { mutation: { scope: ["src/**/*.ts", "!"] } } },
+      }),
+    ).toEqual({
+      status: "invalid",
+      reasons: ["bootstrap.json quality.mutation.scope contains an empty exclusion"],
+    });
+    expect(
+      await loadTreeForTests(loader, defaultTree, {
+        bootstrap: { quality: { mutation: { scope: ["!src/secret.ts"] } } },
+      }),
+    ).toEqual({
+      status: "invalid",
+      reasons: ["bootstrap.json quality.mutation.scope has no inclusion pattern"],
+    });
+  });
+
+  test("validates tree metadata, paths, modes, types, shas, sizes, and blob order", async () => {
+    const loader = await requireForgeTreeLoader();
+    expect(await loadTreeForTests(loader, treeDocForTests([treeEntryForTests()]))).toEqual({
+      status: "loaded",
+      blobs: [{ path: "src/a.ts", size: 10 }],
+      temporalFiles: [],
+    });
+    expect(await loadTreeForTests(loader, null)).toEqual({
+      status: "invalid",
+      reasons: ["evaluatedSha Git tree response must be an object"],
+    });
+    expect(await loadTreeForTests(loader, { sha: M, tree: [treeEntryForTests()] })).toEqual({
+      status: "loaded",
+      blobs: [{ path: "src/a.ts", size: 10 }],
+      temporalFiles: [],
+    });
+    expect(await loadTreeForTests(loader, treeDocForTests([treeEntryForTests()], { truncated: true }))).toEqual({
+      status: "invalid",
+      reasons: ["evaluatedSha Git tree is truncated"],
+    });
+    expect(await loadTreeForTests(loader, treeDocForTests([treeEntryForTests()], { truncated: "yes" }))).toEqual({
+      status: "invalid",
+      reasons: ["evaluatedSha Git tree truncated flag must be a boolean"],
+    });
+    expect(await loadTreeForTests(loader, { sha: M, truncated: false, tree: "bad" })).toEqual({
+      status: "invalid",
+      reasons: ["evaluatedSha Git tree response must contain a tree array"],
+    });
+    expect(await loadTreeForTests(loader, treeDocForTests([null, treeEntryForTests()]))).toEqual({
+      status: "invalid",
+      reasons: ["evaluatedSha Git tree contains a non-object entry"],
+    });
+
+    for (const path of ["../escape.ts", "src/\u0001a.ts", "src/\u001f.ts", "src/\u007f.ts", "src\\bad.ts"]) {
+      const result = await loadTreeForTests(loader, treeDocForTests([treeEntryForTests({ path })]));
+      expect(result, path).toEqual({
+        status: "invalid",
+        reasons: [`evaluatedSha Git tree contains an unsafe path ${String(path)}`],
+      });
+    }
+
+    expect(await loadTreeForTests(loader, treeDocForTests([treeEntryForTests(), treeEntryForTests()]))).toEqual({
+      status: "invalid",
+      reasons: ["evaluatedSha Git tree contains duplicate path src/a.ts"],
+    });
+
+    for (const mode of ["10064", "1006440", "100644x", "x100644", "abcdef", "100648", "10066a", 100644]) {
+      const result = await loadTreeForTests(loader, treeDocForTests([treeEntryForTests({ mode })]));
+      expect(result, String(mode)).toEqual({
+        status: "invalid",
+        reasons: ["evaluatedSha Git tree entry src/a.ts has a malformed mode"],
+      });
+    }
+    for (const type of ["tag", "bad", ""]) {
+      const result = await loadTreeForTests(loader, treeDocForTests([treeEntryForTests({ type })]));
+      expect(result, type).toEqual({
+        status: "invalid",
+        reasons: ["evaluatedSha Git tree entry src/a.ts has a malformed type"],
+      });
+    }
+
+    for (const entry of [
+      treeEntryForTests({ mode: "160000", type: "blob" }),
+      treeEntryForTests({ mode: "100644", type: "commit" }),
+    ]) {
+      expect(await loadTreeForTests(loader, treeDocForTests([entry])), JSON.stringify(entry)).toEqual({
+        status: "invalid",
+        reasons: ["evaluatedSha Git tree scope entry src/a.ts is a submodule"],
+      });
+    }
+    for (const entry of [
+      treeEntryForTests({ type: "tree", mode: "100644" }),
+      treeEntryForTests({ type: "blob", mode: "100664" }),
+    ]) {
+      expect(await loadTreeForTests(loader, treeDocForTests([entry])), JSON.stringify(entry)).toEqual({
+        status: "invalid",
+        reasons: ["evaluatedSha Git tree scope entry src/a.ts is not a regular file"],
+      });
+    }
+
+    const entryWithoutSha = treeEntryForTests();
+    delete entryWithoutSha.sha;
+    expect(await loadTreeForTests(loader, treeDocForTests([entryWithoutSha]))).toEqual({
+      status: "loaded",
+      blobs: [{ path: "src/a.ts", size: 10 }],
+      temporalFiles: [],
+    });
+    for (const entrySha of ["", 123, null]) {
+      const result = await loadTreeForTests(loader, treeDocForTests([treeEntryForTests({ sha: entrySha })]));
+      expect(result, JSON.stringify(entrySha)).toEqual({
+        status: "invalid",
+        reasons: ["evaluatedSha Git tree entry src/a.ts has a malformed sha"],
+      });
+    }
+
+    const entryWithoutSize = treeEntryForTests();
+    delete entryWithoutSize.size;
+    expect(await loadTreeForTests(loader, treeDocForTests([entryWithoutSize]))).toEqual({
+      status: "invalid",
+      reasons: ["evaluatedSha Git tree scope entry src/a.ts is missing a valid blob size"],
+    });
+    expect(
+      await loadTreeForTests(loader, treeDocForTests([treeEntryForTests({ path: "src/empty.ts", size: 0 })])),
+    ).toEqual({
+      status: "loaded",
+      blobs: [{ path: "src/empty.ts", size: 0 }],
+      temporalFiles: [],
+    });
+    for (const size of [-1, 1.5, "10", null, 9007199254740992]) {
+      const entry = treeEntryForTests({ path: "docs/readme.md", size });
+      const result = await loadTreeForTests(loader, treeDocForTests([entry]));
+      expect(result, JSON.stringify(size)).toEqual({
+        status: "invalid",
+        reasons: ["evaluatedSha Git tree entry docs/readme.md has an invalid size"],
+      });
+    }
+
+    for (const paths of [
+      ["src/z.ts", "src/a.ts", "src/m.ts"],
+      ["src/a.ts", "src/b.ts", "src/c.ts"],
+      ["src/c.ts", "src/b.ts", "src/a.ts"],
+    ]) {
+      const entries = paths.map((path, index) => treeEntryForTests({ path, size: index + 1 }));
+      const expected = [...paths].sort().map((path) => ({ path, size: paths.indexOf(path) + 1 }));
+      expect(await loadTreeForTests(loader, treeDocForTests(entries)), paths.join(",")).toEqual({
+        status: "loaded",
+        blobs: expected,
+        temporalFiles: [],
+      });
+    }
+    const mixedPaths = [
+      "src/z.ts",
+      "src/Z.ts",
+      "src/0.ts",
+      "src/Z9.ts",
+      "src/a.b.ts",
+      "src/a/b.ts",
+      "src/_x.ts",
+      "src/A-1.ts",
+    ];
+    const mixedExpected = [
+      "src/0.ts",
+      "src/A-1.ts",
+      "src/Z.ts",
+      "src/Z9.ts",
+      "src/_x.ts",
+      "src/a.b.ts",
+      "src/a/b.ts",
+      "src/z.ts",
+    ];
+    expect(
+      await loadTreeForTests(
+        loader,
+        treeDocForTests(mixedPaths.map((path, index) => treeEntryForTests({ path, size: index + 1 }))),
+      ),
+    ).toEqual({
+      status: "loaded",
+      blobs: mixedExpected.map((path) => ({ path, size: mixedPaths.indexOf(path) + 1 })),
+      temporalFiles: [],
+    });
+  });
+
+  test("loads, sorts, and deduplicates temporal dispositions and rejects malformed or undecodable documents", async () => {
+    const loader = await requireForgeTreeLoader();
+    const what = `${dispositionsPathForTests} at ${M}`;
+    const tree = treeDocForTests([treeEntryForTests()]);
+    const validDispositions = JSON.stringify({
+      version: 1,
+      dispositions: [
+        { file: "src/z.ts", kind: "temporal" },
+        { file: "src/a.ts", kind: "temporal" },
+        { file: "src/b.ts", kind: "equivalent" },
+        { file: "src/z.ts", kind: "temporal" },
+      ],
+    });
+    expect(
+      await loadForgeTreeEvidenceForTests({
+        loader,
+        treeReply: forgeTreeReply(tree),
+        dispositionsReply: githubContentsReply(validDispositions),
+        bootstrap: scopedBootstrapForTests,
+      }),
+    ).toEqual({
+      status: "loaded",
+      blobs: [{ path: "src/a.ts", size: 10 }],
+      temporalFiles: ["src/a.ts", "src/z.ts"],
+    });
+
+    const invalidCases: [string, ForgeReply, string][] = [
+      ["malformed json", githubContentsReply("{bad"), `${what} is not valid JSON`],
+      ["null root", githubContentsReply("null"), `${what} is malformed`],
+      ["wrong version", githubContentsReply(JSON.stringify({ version: 2, dispositions: [] })), `${what} is malformed`],
+      [
+        "non-array dispositions",
+        githubContentsReply(JSON.stringify({ version: 1, dispositions: "bad" })),
+        `${what} is malformed`,
+      ],
+    ];
+    for (const [label, reply, expected] of invalidCases) {
+      expect(
+        await loadForgeTreeEvidenceForTests({
+          loader,
+          treeReply: forgeTreeReply(tree),
+          dispositionsReply: reply,
+          bootstrap: scopedBootstrapForTests,
+        }),
+        label,
+      ).toEqual({ status: "invalid", reasons: [expected] });
+    }
+
+    const malformedEntries: unknown[] = [
+      [null],
+      [42],
+      ["bad"],
+      [{}],
+      [{ file: "", kind: "equivalent" }],
+      [{ file: "   ", kind: "equivalent" }],
+      [{ file: "../escape.ts", kind: "equivalent" }],
+      [{ file: "src/a.ts", kind: "bogus" }],
+      [{ file: "src/a.ts" }],
+      [{ file: "src/a.ts", kind: 42 }],
+    ];
+    for (const dispositions of malformedEntries) {
+      const text = JSON.stringify({ version: 1, dispositions });
+      expect(
+        await loadForgeTreeEvidenceForTests({
+          loader,
+          treeReply: forgeTreeReply(tree),
+          dispositionsReply: githubContentsReply(text),
+          bootstrap: scopedBootstrapForTests,
+        }),
+        text,
+      ).toEqual({
+        status: "invalid",
+        reasons: [`${what} contains a malformed disposition`],
+      });
+    }
+
+    const replyCases: [string, ForgeReply, string][] = [
+      ["raw invalid json", { stdout: "{not-json", stderr: "", code: 0 }, `cannot parse ${what}`],
+      [
+        "symlink content",
+        { stdout: JSON.stringify({ type: "symlink", target: "x" }), stderr: "", code: 0 },
+        `${what} is not a base64 regular file`,
+      ],
+      ["overflow result", { chunks: ["x".repeat(1_048_577)], stderr: "", code: 0 }, `cannot read ${what}`],
+    ];
+    for (const [label, reply, expected] of replyCases) {
+      expect(
+        await loadForgeTreeEvidenceForTests({
+          loader,
+          treeReply: forgeTreeReply(tree),
+          dispositionsReply: reply,
+          bootstrap: scopedBootstrapForTests,
+        }),
+        label,
+      ).toEqual({ status: "invalid", reasons: [expected] });
+    }
+  });
+
+  test("wraps forge tree read failures and rethrows unexpected transport errors", async () => {
+    const loader = await requireForgeTreeLoader();
+    const enoent = Object.assign(new Error("spawn gh ENOENT"), { code: "ENOENT" });
+    expect(
+      await loadTreeForTests(loader, null, {
+        treeReply: { throwError: enoent },
+      }),
+    ).toEqual({
+      status: "invalid",
+      reasons: [`cannot read evaluated ${M}'s Git tree`],
+    });
+    await expect(
+      loadTreeForTests(loader, null, {
+        treeReply: { throwError: new Error("tree transport exploded") },
+      }),
+    ).rejects.toThrow("tree transport exploded");
+  });
+});
+
+describe("merge-ready Ticket 105 execution identity and slow claim mutation coverage", () => {
+  test("rejects shard prKind disagreements with pull request kind and receipt", async () => {
+    const evaluate = await requireExecutionIdentityEvaluator();
+    const metadata = slowScenario().metadata;
+    const pullMismatch = evaluate(identityInputForTests({ metadata, prKind: "spec" }));
+    expect(pullMismatch.reasons).toContain(
+      "execution identity: quality.shardMerge prKind disagrees with the pull request kind",
+    );
+    const pullMatch = evaluate(identityInputForTests({ metadata, prKind: "ticket" }));
+    expect(pullMatch.reasons).not.toContain(
+      "execution identity: quality.shardMerge prKind disagrees with the pull request kind",
+    );
+    const pullUndefined = evaluate(identityInputForTests({ metadata }));
+    expect(pullUndefined.reasons).not.toContain(
+      "execution identity: quality.shardMerge prKind disagrees with the pull request kind",
+    );
+    const receiptMismatch = evaluate(
+      identityInputForTests({
+        metadata,
+        receiptMutate: (receipt) => {
+          receipt.prKind = "spec";
+        },
+      }),
+    );
+    expect(receiptMismatch.reasons).toContain(
+      "execution identity: quality.shardMerge prKind disagrees with the g6-slow receipt",
+    );
+    const receiptMatch = evaluate(
+      identityInputForTests({
+        metadata,
+        receiptMutate: (receipt) => {
+          receipt.prKind = "ticket";
+        },
+      }),
+    );
+    expect(receiptMatch.reasons).not.toContain(
+      "execution identity: quality.shardMerge prKind disagrees with the g6-slow receipt",
+    );
+    const receiptNonString = evaluate(
+      identityInputForTests({
+        metadata,
+        receiptMutate: (receipt) => {
+          receipt.prKind = 42;
+        },
+      }),
+    );
+    expect(receiptNonString.reasons).not.toContain(
+      "execution identity: quality.shardMerge prKind disagrees with the g6-slow receipt",
+    );
+  });
+
+  test("refuses duplicate g6-slow receipt claims before shard validation", async () => {
+    const evaluate = await requireExecutionIdentityEvaluator();
+    const metadata = slowScenario().metadata;
+    const item = identityPairedItem({ metadata });
+    const result = evaluate(identityInputForTests({ metadata, paired: [item, item], shard: undefined }));
+    expect(result.reasons).toContain("execution identity: duplicate g6-slow receipt claims are refused");
+    expect(result.shardRuntime).toEqual([]);
+  });
+
+  test("requires both check and job slow names and finds the slow job fallback", async () => {
+    const evaluate = await requireExecutionIdentityEvaluator();
+    const metadata = slowScenario().metadata;
+    const lacks =
+      "execution identity: job g6-slow lacks valid quality.shardMerge (no G6 pass) while non-skipped g6-slow-shard jobs exist at attempt 1";
+    const checkOnly = evaluate(
+      identityInputForTests({
+        metadata,
+        paired: [identityPairedItem({ metadata, checkJob: "g6-slow", jobName: "g6-slow-shard (0)" })],
+      }),
+    );
+    expect(checkOnly.reasons).toContain(lacks);
+    const jobOnly = evaluate(
+      identityInputForTests({
+        metadata,
+        paired: [identityPairedItem({ metadata, checkJob: "gates (ubuntu-24.04)", jobName: "g6-slow" })],
+      }),
+    );
+    expect(jobOnly.reasons).toContain(lacks);
+
+    const fallbackPaired = identityPairedItem({
+      metadata,
+      checkJob: "other-check",
+      jobName: "other-job",
+      receiptMutate: (receipt) => {
+        (receipt.executionIdentity as Json).job = "g6-slow";
+      },
+    });
+    const fallbackShard = identityShardForTests(metadata, {
+      slowJobs: [
+        identitySlowJobForTests("slow-other", 9101, { run_attempt: 7 }),
+        identitySlowJobForTests("g6-slow", 9102, { run_attempt: 2 }),
+      ],
+      shardJobs: [
+        {
+          job: identitySlowJobForTests("g6-slow-shard (0)", 9100, { run_attempt: 2 }),
+          checkRunApp: "github-actions",
+        },
+      ],
+      runAttempt: 1,
+    });
+    const fallback = evaluate(
+      identityInputForTests({
+        metadata,
+        paired: [fallbackPaired],
+        shard: fallbackShard,
+      }),
+    );
+    expect(fallback.reasons).toContain(
+      "execution identity: job g6-slow lacks valid quality.shardMerge (no G6 pass) while non-skipped g6-slow-shard jobs exist at attempt 2",
+    );
+  });
+
+  test("filters receipt results, selects the G6 entry, and requires a G6 pass", async () => {
+    const evaluate = await requireExecutionIdentityEvaluator();
+    const metadata = slowScenario().metadata;
+    const prefix = "execution identity: job g6-slow lacks valid quality.shardMerge";
+    const filtered = evaluate(
+      identityInputForTests({
+        metadata,
+        receiptMutate: (receipt) => {
+          receipt.quality = {};
+          receipt.results = [null, { gate: "G6", status: "pass" }];
+        },
+      }),
+    );
+    expect(filtered.reasons).toContain(`${prefix} (G6 pass) while non-skipped g6-slow-shard jobs exist at attempt 1`);
+    const selected = evaluate(
+      identityInputForTests({
+        metadata,
+        receiptMutate: (receipt) => {
+          receipt.quality = {};
+          receipt.results = [
+            { gate: "G5", status: "fail" },
+            { gate: "G6", status: "pass" },
+          ];
+        },
+      }),
+    );
+    expect(selected.reasons).toContain(`${prefix} (G6 pass) while non-skipped g6-slow-shard jobs exist at attempt 1`);
+    const failed = evaluate(
+      identityInputForTests({
+        metadata,
+        receiptMutate: (receipt) => {
+          receipt.results = [{ gate: "G6", status: "fail" }];
+        },
+      }),
+    );
+    expect(failed.reasons).toContain(`${prefix} (G6 fail) while non-skipped g6-slow-shard jobs exist at attempt 1`);
+  });
+
+  test("computes shard runtime via profile fallback and rejects unapproved profile matches", async () => {
+    const evaluate = await requireExecutionIdentityEvaluator();
+    const metadata = slowScenario().metadata;
+    const profiles = slowProfiles(2);
+    const decoy = structuredClone((profiles.profiles as Json[])[0]) as Json;
+    decoy.id = "decoy-profile";
+    decoy.jobs = ["g6-slow-shard (0)"];
+    (profiles.profiles as Json[]).unshift(decoy);
+    const shard = identityShardForTests(metadata, {
+      shardJobs: identityShardJobsForTests(metadata, ["g6-slow-shard (0)"]),
+    });
+    const result = evaluate(identityInputForTests({ metadata, profiles, shard }));
+    const shards = metadata.shards as Json[];
+    expect(result.shardRuntime).toEqual([
+      {
+        jobName: "g6-slow-shard (0)",
+        evaluatedSha: M,
+        runtimeIdentity: shards[0].runtimeIdentity,
+        platform: "linux-x64",
+      },
+      {
+        jobName: "g6-slow-shard (1)",
+        evaluatedSha: M,
+        runtimeIdentity: shards[1].runtimeIdentity,
+        platform: "linux-x64",
+      },
+    ]);
+
+    const unknownMetadata = slowScenario().metadata;
+    const unknownEntry = (unknownMetadata.shards as Json[])[0] as Json;
+    delete (unknownEntry.executionIdentity as Json).profileId;
+    const unknownResult = evaluate(
+      identityInputForTests({
+        metadata: unknownMetadata,
+        profiles: slowProfiles(2),
+        shard: identityShardForTests(unknownMetadata, {
+          shardJobs: identityShardJobsForTests(unknownMetadata, ["g6-slow-shard (0)"]),
+        }),
+      }),
+    );
+    const unknownShards = unknownMetadata.shards as Json[];
+    expect(unknownResult.shardRuntime).toEqual([
+      {
+        jobName: "g6-slow-shard (0)",
+        evaluatedSha: M,
+        runtimeIdentity: unknownShards[0].runtimeIdentity,
+        platform: undefined,
+      },
+      {
+        jobName: "g6-slow-shard (1)",
+        evaluatedSha: M,
+        runtimeIdentity: unknownShards[1].runtimeIdentity,
+        platform: "linux-x64",
+      },
+    ]);
+  });
+
+  test("ignores duplicate shard job evidence when selecting the profile and rejects duplicate jobs", async () => {
+    const evaluate = await requireExecutionIdentityEvaluator();
+    const metadata = slowScenario().metadata;
+    const shardJobs = identityShardJobsForTests(metadata);
+    const firstEntry = shardJobs[0] as Json;
+    (firstEntry.job as Json).conclusion = "failure";
+    shardJobs.push({
+      job: identitySlowJobForTests("g6-slow-shard (0)", 9150),
+      checkRunApp: "github-actions",
+    });
+    const result = evaluate(
+      identityInputForTests({
+        metadata,
+        shard: identityShardForTests(metadata, { shardJobs }),
+      }),
+    );
+    expect(result.reasons).toContain("condition 4: shard job g6-slow-shard (0) is duplicated at attempt 1");
+    expect(result.reasons).not.toContain("condition 4: shard job g6-slow-shard (0) concluded failure, not success");
+  });
+
+  test("claimsSlowJob checks check.job, job.name, and receipt execution identity independently", async () => {
+    const claimsSlowJob = await requireClaimsSlowJob();
+    const makeItem = (checkSlow: boolean, jobSlow: boolean, receiptSlow: boolean | undefined) => ({
+      check: { job: checkSlow ? "g6-slow" : "other-check" },
+      job: { name: jobSlow ? "g6-slow" : "other-job" },
+      receipt: receiptSlow === undefined ? {} : { executionIdentity: { job: receiptSlow ? "g6-slow" : "other-job" } },
+    });
+    for (const checkSlow of [false, true]) {
+      for (const jobSlow of [false, true]) {
+        for (const receiptSlow of [false, true]) {
+          expect(
+            claimsSlowJob(makeItem(checkSlow, jobSlow, receiptSlow)),
+            `${String(checkSlow)}/${String(jobSlow)}/${String(receiptSlow)}`,
+          ).toBe(checkSlow || jobSlow || receiptSlow);
+        }
+      }
+    }
+    expect(claimsSlowJob(makeItem(false, false, undefined))).toBe(false);
+    expect(
+      claimsSlowJob({
+        check: {},
+        job: {},
+        receipt: { executionIdentity: "not-an-object" },
+      }),
+    ).toBe(false);
   });
 });
