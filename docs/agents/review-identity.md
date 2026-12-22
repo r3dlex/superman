@@ -445,7 +445,7 @@ const [pr, head] = Deno.args;
 const heading = "## Agent's choices for review";
 const isHeading = (line) => /^ {0,3}##[ \t]+agent's choices for review[ \t]*#*[ \t]*$/i.test(line);
 const labels = ["accepted", "not accepted", "standing acceptance"];
-const looksLikeRecord = (text) => /^\s*.*choice record/i.test(text) || /^[>\s]*##[ \t]+agent's choices for review[ \t]*#*[ \t]*$/im.test(text);
+const looksLikeRecord = (text) => /^\s*.*choice record/i.test(text) || /^[>\s]*#+\s+agent.s choices for review/im.test(text);
 
 function read(path) {
   const wrapper = `${Deno.env.get("HOME")}/.config/superman-reviewer/review-gh`;
@@ -497,8 +497,8 @@ function checkRecord(record, records) {
   if (!record.kind) refuse(`comment ${record.id} looks like a choice record, but does not start with a known label`);
   if (record.created_at !== record.updated_at) refuse(`record ${record.id} was edited`);
   if (record.kind === "not accepted") refuse(`record ${record.id} says that André did not accept the list`);
-  if (record.kind === "standing acceptance" && records.some((other) => other.kind === "accepted" || other.kind === "not accepted")) {
-    refuse(`record ${record.id} is a standing acceptance, but the PR also has the record of a dialog`);
+  if (record.kind === "standing acceptance" && records.some((other) => other.kind === "accepted" || other.kind === "not accepted" || (other.kind === undefined && !/standing acceptance/i.test((other.body ?? "").split(/\r?\n/, 1)[0])))) {
+    refuse(`record ${record.id} is a standing acceptance, but the PR also has another record`);
   }
   compare(listed, record.body, `record ${record.id}`, true);
 }
