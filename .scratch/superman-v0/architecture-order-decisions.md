@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-21 and 2026-12-22. **Status:** decisions AO1 to AO6, not implementation. The spec-kind PR on `spec/superman-v0-architecture-resume` records them, rewrites [ticket 72](issues/72-retire-deno-bootstrap-and-migrate-critical-cases.md), updates tickets [69](issues/69-core-kernel-and-cycle-break.md), [70](issues/70-gates-decomposition-and-mutation-engine-seam.md) and [71](issues/71-platform-policy-comments-and-cli-domains.md), and amends [architecture-restructuring.md](architecture-restructuring.md) and [spec §5.1 and §14](spec.md).
 
-This file records how André ordered the four architecture tickets, with every question and every option offered, verbatim, the facts checked on `main` at `b36bcaed`, and what the agents chose without him.
+This file records how André ordered the four architecture tickets, with every question and every option offered, verbatim, the facts checked on `main` at `b3be22a7`, and what the agents chose without him.
 
 ## Decisions
 
@@ -88,6 +88,8 @@ Selection, verbatim: "Any change (Recommended)"
 
 Selection, verbatim: "Alongside 72 (Recommended)"
 
+Note of 2026-12-22, not part of the dialog: the agents then split ticket 69 into three, 111 -> 112 -> 69, because its G6 run might not fit one PR. The question spoke of one ticket. All three run alongside 72 and merge before 70. Tickets 111 and 112 do not wait for the PR updating the WRK records, because they make no statement in one false. The split needs André's acceptance ([architecture-restructuring.md](architecture-restructuring.md) §9.1, choice 18).
+
 **AO6 (dialog "Step C", 2026-12-22), the question in full and the options as shown.** "Step C forces one full mutation refresh with a 270-minute limit. The only measured run of this size failed at about 247 minutes, during its first timeout replay. That replay problem has since been fixed, but no full run has passed yet. After #195 and 72, I estimate about 12 minutes to spare. What should Step C wait for?"
 
 - "PR sharding first (Recommended)": "Step C waits until tickets 102, 104 and 105 have merged and sharding is switched on, so the refresh is split across jobs. It's the safest for time, but Step C, 70 and 71 wait for it. 70 has to wait for 102 anyway."
@@ -95,16 +97,16 @@ Selection, verbatim: "Alongside 72 (Recommended)"
 
 Selection, verbatim: "PR sharding first (Recommended)"
 
-## Facts checked at `b36bcaed`
+## Facts checked at `b3be22a7`
 
 - **AO2.** Comment-policy tickets 15 to 20 read `Status: resolved`. Tickets 69 and 72 still share test files with the test burn-down; the PR that merges second rebases.
-- **AO3, AO4.** The twin compares the floors with fixed values. G5 (`runStageG5`, `src/gates/stageQuality.ts:1133`) only checks that `.jscpd.json` and `.superman/ci/bootstrap.json` agree. `test/gate.stageQuality.test.ts:3005-3032` runs a repository with floors 75 and 8, so the guard compares with the base commit, not with fixed values.
-- **AO5.** `src/affected/tsResolve.ts:2` imports `src/gates/effectiveConfig.ts`. Ticket 70 asks for zero imports from `src/affected/` into `src/gates/`, and ticket 69 removes this one.
+- **AO3, AO4.** The Deno twin, `.superman/deno-bootstrap/`, compares the floors with fixed values. G5 (`runStageG5`, `src/gates/stageQuality.ts:1133`) only checks that `.jscpd.json` and `.superman/ci/bootstrap.json` agree. `test/gate.stageQuality.test.ts:3005-3029` runs a repository with floors 75 and 8, so the guard compares with the base commit, not with fixed values.
+- **AO5.** `src/affected/tsResolve.ts:2` imports `src/gates/effectiveConfig.ts`. Ticket 70 asks for zero imports from `src/affected/` into `src/gates/`, and this one goes with ticket 112, the second part of what was ticket 69.
 - **AO6.** The limits are 270 minutes for Stryker and 300 for the job (`src/gates/stageMutation.ts:197-198`). The run the question refers to is 50658491704 on PR #151, with 90,766 mutants. The estimate of 12 minutes to spare scales that run's time with the size of `src/`; nobody measured it.
-- **AO1.** Before Step C, `.superman/ci/critical-campaign.json` points at the twin, so the tests that ticket 72 adds run as ordinary tests. A `ticket/*` PR may not change that file and a `spec/*` PR may not change `src/` or `test/`, so text that the campaign anchors cannot move in one PR. Tickets 70 and 71 therefore leave it in place.
+- **AO1.** Before Step C, `.superman/ci/critical-campaign.json` points at the twin, so the tests that ticket 72 adds run as ordinary tests. A `ticket/*` PR may not change that file and a `spec/*` PR may not change `src/` or `test/`, so text that the campaign anchors cannot move in one PR. Tickets 111, 112, 69, 70, 71 and 104 therefore leave it in place.
 
 ## What the agents wrote and André did not
 
-The full list is in [architecture-restructuring.md](architecture-restructuring.md) §9.1, and the PR body repeats it for André's acceptance. Among them: Step A folded into this PR; `superman.bootstrap-quality/4` leaves ticket 72, Step A and Step C, because a change of the recipe belongs to its own spec PR and ticket; the runtime manifests as flat files under `.superman/`; components for the 47 files that arrived after `515af76a`; two PRs that re-scope the workaround ADRs, one before ticket 69 and one between 70 and 71; the separate PR for the tests of the live `ci.yml`; the rule that tests under `.superman/ci/` import nothing from `src/`; the extra blockers 102 and 104 of ticket 70; and the contents of ticket 72 beyond AO3 and AO4.
+The full list is in [architecture-restructuring.md](architecture-restructuring.md) §9.1, and the PR body repeats it for André's acceptance.
 
-This order amends comment-policy C37, whose release PR was to set ticket 69 to `ready-for-agent`. It now sets ticket 72. The matching edits in `.scratch/comment-policy/` need a PR of that spec, because a `spec/superman-v0-*` branch may not change it.
+This order amends comment-policy C37. Its release PR, the one PR whose merge ends the hold on tickets 69 to 72, was to set ticket 69 to `ready-for-agent`. That PR is `spec/superman-v0-architecture-resume`, and it now sets tickets 72 and 111. The matching edits in `.scratch/comment-policy/` need their own PR, `spec/comment-policy-architecture-order`, because a `spec/superman-v0-*` branch may not change that spec. It does not exist yet.
