@@ -5555,6 +5555,8 @@ type SlowFixtureOptions = {
   expectedChanged?: string[];
   expectedAdded?: string[];
   ci?: boolean;
+  critical?: Array<{ id: string; module: string; case: string; runner: string }>;
+  sharedOverrides?: Record<string, string | null>;
 };
 
 function setupSlowFixture(options?: SlowFixtureOptions): SlowFixture {
@@ -5580,7 +5582,7 @@ function setupSlowFixture(options?: SlowFixtureOptions): SlowFixture {
     quality: {
       mutation: {
         scope: ["src/**/*.ts", "!**/*.test.ts"],
-        critical: CRITICAL_CASES,
+        critical: options?.critical ?? CRITICAL_CASES,
       },
     },
   };
@@ -5603,6 +5605,10 @@ function setupSlowFixture(options?: SlowFixtureOptions): SlowFixture {
       launchFlags: ["--no-prompt", "--no-config", "--no-lock", "--no-npm", "--no-remote"],
     }),
   };
+  for (const [rel, content] of Object.entries(options?.sharedOverrides ?? {})) {
+    if (content === null) delete sharedFiles[rel];
+    else sharedFiles[rel] = content;
+  }
   const hash = slowQualityHash({ ...sharedFiles, ...sourcesAfter }, bootstrap);
   const baseRatchet =
     scenario === "init"
@@ -5913,16 +5919,92 @@ function slowMergeArgs(fixture: SlowFixture, extras: readonly string[] = []): st
   ];
 }
 
-async function runSlowMergeCli(
-  fixture: SlowFixture,
-  options?: { extras?: readonly string[]; env?: Record<string, string | undefined> },
-): Promise<RunResult> {
+type SlowCliOptions = {
+  extras?: readonly string[];
+  env?: Record<string, string | undefined>;
+  now?: () => number;
+};
+
+async function runSlowMergeCli(fixture: SlowFixture, options?: SlowCliOptions): Promise<RunResult> {
   return run(slowMergeArgs(fixture, options?.extras), {
     cwd: fixture.cwd,
     host: nodeHost(),
     env: options?.env ?? fixture.env,
-    now: () => FIXED_NOW_MS,
+    now: options?.now ?? (() => FIXED_NOW_MS),
   });
+}
+
+async function expectSlowPass(fixture: SlowFixture, options?: SlowCliOptions): Promise<Record<string, unknown>> {
+  const result = await runSlowMergeCli(fixture, options);
+  expect(result.code, result.stderr).toBe(0);
+  expect(result.stderr).toBe("");
+  const receipt = readSlowMerged(fixture);
+  expectSchemaValid(receipt);
+  return receipt;
+}
+
+function detachHead(cwd: string): void {
+  execFileSync("git", ["checkout", "--detach"], {
+    cwd,
+    env: GIT_ENV,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+}
+
+async function withFakeDenoRuntime<T>(work: () => Promise<T>): Promise<T> {
+  const denoDir = mkdtempSync(join(tmpdir(), "superman-slow-deno-"));
+  tempDirs.push(denoDir);
+  const fakeDeno = join(denoDir, "fake-deno");
+  writeFileSync(fakeDeno, "deno-binary", "utf8");
+  const runtimeHolder = globalThis as unknown as Record<string, unknown>;
+  const previousDeno = runtimeHolder.Deno;
+  runtimeHolder.Deno = {
+    version: { deno: "2.9.9", v8: "14.2.231.9", typescript: "5.9.2" },
+    execPath: () => fakeDeno,
+    mainModule: "file:///repo/src/main.ts",
+    build: { standalone: false },
+    permissions: { querySync: () => ({ state: "prompt" }) },
+  };
+  try {
+    return await work();
+  } finally {
+    if (previousDeno === undefined) delete runtimeHolder.Deno;
+    else runtimeHolder.Deno = previousDeno;
+  }
+}
+
+type FakeGitRule = {
+  match: string;
+  stdout?: string;
+  nulItems?: readonly string[];
+  status?: number;
+  overflow?: boolean;
+};
+
+function fakeGitEnv(
+  env: Record<string, string | undefined>,
+  rules: readonly FakeGitRule[],
+): Record<string, string | undefined> {
+  const binDir = mkdtempSync(join(tmpdir(), "superman-fake-git-"));
+  tempDirs.push(binDir);
+  const realGit = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+  const quote = (value: string): string => `'${value.replaceAll("'", "'\\''")}'`;
+  const cases = rules
+    .map((rule) => {
+      let action: string;
+      if (rule.overflow === true) action = "head -c 17000000 /dev/zero; exit 0";
+      else if (rule.nulItems !== undefined) {
+        action = `printf '%s\\0' ${rule.nulItems.map(quote).join(" ")}; exit ${String(rule.status ?? 0)}`;
+      } else if (rule.stdout !== undefined)
+        action = `printf '%s' ${quote(rule.stdout)}; exit ${String(rule.status ?? 0)}`;
+      else action = `exit ${String(rule.status ?? 1)}`;
+      return `  *${quote(rule.match)}*) ${action} ;;`;
+    })
+    .join("\n");
+  const script = `#!/bin/sh\ncase "$*" in\n${cases}\n  *) exec ${quote(realGit)} "$@" ;;\nesac\n`;
+  writeFileSync(join(binDir, "git"), script, "utf8");
+  chmodSync(join(binDir, "git"), 0o755);
+  return { ...env, PATH: `${binDir}:${env.PATH ?? ""}` };
 }
 
 function slowMergedPath(fixture: SlowFixture): string {
@@ -6108,6 +6190,10 @@ describe("superman gate slow-merge D26 sharded PR g6-slow aggregation", () => {
         excluded: 0,
         criticalCaseIds: CRITICAL_CASES.map((item) => item.id),
       });
+      expect(shards[index]).not.toHaveProperty("changedLineChecked");
+      expect(shards[index]).not.toHaveProperty("changedOwnedFiles");
+      expect(shards[index]).not.toHaveProperty("newOwnedFiles");
+      expect(shards[index]).not.toHaveProperty("changedLineBlockingSurvivors");
       expect(shards[index]?.executionIdentity).toEqual(buildSlowShardExecutionIdentity(fixture, index));
       expect(shards[index]?.runtimeIdentity).toEqual(slowShardRuntimeIdentity(expected.leg));
       expect(shards[index]?.tools).toEqual({ ...SLOW_SHARD_TOOLS });
@@ -6556,7 +6642,7 @@ describe("superman gate slow-merge fail-closed shard requirements", () => {
       },
       {
         name: "job",
-        pattern: /job/i,
+        pattern: /executionIdentity\.job g6-slow-shard \(9\) must be g6-slow-shard \(1\)/,
         mutate: (r) => setNested(executionIdentityOf(r), "job", "g6-slow-shard (9)"),
       },
       {
@@ -6593,7 +6679,19 @@ describe("superman gate slow-merge fail-closed shard requirements", () => {
         return receipt;
       });
       const receipt = expectSlowRefusal(await runSlowMergeCli(fixture), fixture, { pattern: entry.pattern });
-      if (entry.name.startsWith("inputIntegrity")) {
+      if (entry.name === "inputIntegrity missing") {
+        expect(receipt.inputIntegrity).toMatchObject({
+          status: "fail",
+          scope: "whole-tree",
+          reason: "slow shard inputIntegrity is missing",
+        });
+      } else if (entry.name === "inputIntegrity fail") {
+        expect(receipt.inputIntegrity).toMatchObject({
+          status: "fail",
+          scope: "whole-tree",
+          reason: "dirty",
+        });
+      } else if (entry.name.startsWith("inputIntegrity")) {
         expect(receipt.inputIntegrity).toMatchObject({ status: "fail", scope: "whole-tree" });
       }
     }
@@ -6602,39 +6700,45 @@ describe("superman gate slow-merge fail-closed shard requirements", () => {
       mutate: (r: Record<string, unknown>) => void;
     }> = [
       {
-        pattern: /runId/,
+        pattern: /slow shard 1 missing baseSha/,
+        mutate: (r) => {
+          delete r.baseSha;
+        },
+      },
+      {
+        pattern: /slow shard 1 executionIdentity\.runId must be a positive safe integer/,
         mutate: (r) => {
           delete executionIdentityOf(r).runId;
         },
       },
       {
-        pattern: /runId/,
+        pattern: /slow shard 1 executionIdentity\.runId must be a positive safe integer/,
         mutate: (r) => setNested(executionIdentityOf(r), "runId", 0),
       },
       {
-        pattern: /runId/,
+        pattern: /slow shard 1 executionIdentity\.runId must be a positive safe integer/,
         mutate: (r) => setNested(executionIdentityOf(r), "runId", "42"),
       },
       {
-        pattern: /attempt/,
+        pattern: /slow shard 1 executionIdentity\.attempt must be a positive safe integer/,
         mutate: (r) => {
           delete executionIdentityOf(r).attempt;
         },
       },
       {
-        pattern: /attempt/,
+        pattern: /slow shard 1 executionIdentity\.attempt must be a positive safe integer/,
         mutate: (r) => setNested(executionIdentityOf(r), "attempt", 0),
       },
       {
-        pattern: /attempt/,
+        pattern: /slow shard 1 executionIdentity\.attempt must be a positive safe integer/,
         mutate: (r) => setNested(executionIdentityOf(r), "attempt", 1.5),
       },
       {
-        pattern: /repository/,
+        pattern: /slow shard 1 executionIdentity\.repository must be non-empty/,
         mutate: (r) => setNested(executionIdentityOf(r), "repository", ""),
       },
       {
-        pattern: /workflow/,
+        pattern: /slow shard 1 executionIdentity\.workflow must be non-empty/,
         mutate: (r) => setNested(executionIdentityOf(r), "workflow", ""),
       },
       {
@@ -6690,32 +6794,47 @@ describe("superman gate slow-merge fail-closed shard requirements", () => {
       {
         name: "missing runId",
         env: { ...base.env, GITHUB_RUN_ID: undefined },
-        pattern: /runId/i,
+        pattern: /executionIdentity\.runId must be a positive safe integer/,
       },
       {
         name: "non-integer runId",
         env: { ...base.env, GITHUB_RUN_ID: "abc" },
-        pattern: /runId/i,
+        pattern: /executionIdentity\.runId must be a positive safe integer/,
       },
       {
         name: "missing attempt",
         env: { ...base.env, GITHUB_RUN_ATTEMPT: undefined },
-        pattern: /attempt/i,
+        pattern: /executionIdentity\.attempt requires a positive safe integer GITHUB_RUN_ATTEMPT/,
       },
       {
         name: "zero attempt",
         env: { ...base.env, GITHUB_RUN_ATTEMPT: "0" },
-        pattern: /attempt/i,
+        pattern: /executionIdentity\.attempt requires a positive safe integer GITHUB_RUN_ATTEMPT/,
+      },
+      {
+        name: "leading zero attempt",
+        env: { ...base.env, GITHUB_RUN_ATTEMPT: "01" },
+        pattern: /executionIdentity\.attempt requires a positive safe integer GITHUB_RUN_ATTEMPT/,
+      },
+      {
+        name: "exponent attempt",
+        env: { ...base.env, GITHUB_RUN_ATTEMPT: "1e2" },
+        pattern: /executionIdentity\.attempt requires a positive safe integer GITHUB_RUN_ATTEMPT/,
+      },
+      {
+        name: "trailing space attempt",
+        env: { ...base.env, GITHUB_RUN_ATTEMPT: "1 " },
+        pattern: /executionIdentity\.attempt requires a positive safe integer GITHUB_RUN_ATTEMPT/,
       },
       {
         name: "empty repository",
         env: { ...base.env, GITHUB_REPOSITORY: undefined },
-        pattern: /repository/i,
+        pattern: /executionIdentity\.repository must be non-empty/,
       },
       {
         name: "empty workflow",
         env: { ...base.env, SUPERMAN_WORKFLOW: undefined, GITHUB_WORKFLOW: undefined },
-        pattern: /workflow/i,
+        pattern: /executionIdentity\.workflow must be non-empty/,
       },
       {
         name: "unknown runner",
@@ -7132,7 +7251,9 @@ describe("superman gate slow-merge partition, ratchet, counts, critical, tighten
       }
       return receipt;
     });
-    expectSlowRefusal(await runSlowMergeCli(fixture), fixture, { pattern: /unowned|changedOwnedFiles/i });
+    expectSlowRefusal(await runSlowMergeCli(fixture), fixture, {
+      pattern: /changedOwnedFiles contains unowned file src\/a\.ts/,
+    });
 
     writeSlowShards(fixture, (index, receipt) => {
       if (index === 1) {
@@ -7252,6 +7373,27 @@ describe("superman gate slow-merge partition, ratchet, counts, critical, tighten
       expect(rejected.receipt).toBeUndefined();
       expect(calls).toHaveLength(0);
     }
+    for (const options of [
+      { shardLegOrder: "linux-x64" as unknown as readonly string[] },
+      { shardWeights: "1,1" as unknown as readonly number[] },
+    ]) {
+      const { host, calls } = responderHost([], "/nonexistent");
+      const rejected = await runSlowMerge({
+        cwd: "/nonexistent",
+        shards: "shards",
+        expectedShards: 2,
+        receipt: ".superman-ci/merged.json",
+        host,
+        env: {},
+        ...options,
+      });
+      expect(rejected.code).toBe(2);
+      expect(rejected.stderr).toMatch(
+        /--shard-(?:leg must be a list of canonical legs|weights must be a list of positive finite numbers)/,
+      );
+      expect(rejected.receipt).toBeUndefined();
+      expect(calls).toHaveLength(0);
+    }
     for (const options of [{ shards: "" }, { receipt: "" }, { shards: "bad\u0001path" }]) {
       const { host, calls } = responderHost([], "/nonexistent");
       const rejected = await runSlowMerge({
@@ -7283,4 +7425,713 @@ describe("superman gate slow-merge partition, ratchet, counts, critical, tighten
     expect(result.receipt).toBe(slowMergedPath(fixture));
     expectSchemaValid(readSlowMerged(fixture));
   });
+});
+
+describe("superman gate slow-merge mutation coverage", () => {
+  test("validates strict slow shard filenames, index bounds, filename alignment, and entry inspection", async () => {
+    const fixture = setupSlowFixture({ k: 2 });
+    const reset = (): void => writeSlowShards(fixture);
+    reset();
+    writeFileSync(join(fixture.shardsDir, "xg6-slow-shard-0.json"), "{}", "utf8");
+    expectSlowRefusal(await runSlowMergeCli(fixture), fixture, {
+      pattern: /unexpected extra file xg6-slow-shard-0\.json/,
+    });
+    reset();
+    writeFileSync(join(fixture.shardsDir, "g6-slow-shard-2.json.bak"), JSON.stringify(fixture.receipts[0]), "utf8");
+    expectSlowRefusal(await runSlowMergeCli(fixture), fixture, {
+      pattern: /unexpected extra file g6-slow-shard-2\.json\.bak/,
+    });
+    reset();
+    writeFileSync(join(fixture.shardsDir, "g6-slow-shard-1abc.json"), "{}", "utf8");
+    expectSlowRefusal(await runSlowMergeCli(fixture), fixture, {
+      pattern: /unexpected extra file g6-slow-shard-1abc\.json/,
+    });
+    reset();
+    writeFileSync(join(fixture.shardsDir, "g6-slow-shard-2.json"), JSON.stringify(fixture.receipts[0]), "utf8");
+    expectSlowRefusal(await runSlowMergeCli(fixture), fixture, {
+      pattern: /extra shard file g6-slow-shard-2\.json with shard index 2 \(expected 0\.\.1\)/,
+    });
+    reset();
+    writeFileSync(join(fixture.shardsDir, "g6-slow-shard-0.json"), JSON.stringify(fixture.receipts[1]), "utf8");
+    writeFileSync(join(fixture.shardsDir, "g6-slow-shard-1.json"), JSON.stringify(fixture.receipts[0]), "utf8");
+    expectSlowRefusal(await runSlowMergeCli(fixture), fixture, {
+      pattern: /slow shard file g6-slow-shard-0\.json shardIndex 1 does not match filename index 0/,
+    });
+    reset();
+    chmodSync(fixture.shardsDir, 0o444);
+    try {
+      const inspected = await runSlowMergeCli(fixture);
+      expect(inspected.code).toBe(2);
+      expect(inspected.stderr).toMatch(/gate slow-merge: cannot inspect shard entry g6-slow-shard-0\.json: /);
+      expect(inspected.receipt).toBeUndefined();
+    } finally {
+      chmodSync(fixture.shardsDir, 0o755);
+    }
+  }, 180_000);
+
+  test("validates critical evidence when policy declares no critical cases or IDs are malformed, duplicated, or undeclared", async () => {
+    const ids = CRITICAL_CASES.map((item) => item.id);
+    const emptyPolicy = setupSlowFixture({ k: 2, critical: [] });
+    const resetEmpty = (mutate: (shard: Record<string, unknown>) => void): void => {
+      writeSlowShards(emptyPolicy, (_index, receipt) => {
+        mutate(qualityShard(receipt));
+        return receipt;
+      });
+    };
+    resetEmpty((shard) => {
+      delete shard.criticalCases;
+      delete shard.criticalCaseIds;
+    });
+    await expectSlowPass(emptyPolicy);
+    resetEmpty((shard) => {
+      delete shard.criticalCases;
+      shard.criticalCaseIds = [];
+    });
+    await expectSlowPass(emptyPolicy);
+    const emptyRefusals: Array<[RegExp, (shard: Record<string, unknown>) => void]> = [
+      [
+        /undeclared critical acceptance case id x/,
+        (s) => {
+          delete s.criticalCases;
+          s.criticalCaseIds = ["x"];
+        },
+      ],
+      [
+        /critical acceptance case IDs must be a string array/,
+        (s) => {
+          delete s.criticalCases;
+          s.criticalCaseIds = "bad";
+        },
+      ],
+      [
+        /critical acceptance case IDs must be a string array/,
+        (s) => {
+          delete s.criticalCases;
+          s.criticalCaseIds = [""];
+        },
+      ],
+      [
+        /critical acceptance case IDs must be a string array/,
+        (s) => {
+          delete s.criticalCases;
+          s.criticalCaseIds = [1];
+        },
+      ],
+      [
+        /critical acceptance case IDs must be a string array/,
+        (s) => {
+          delete s.criticalCases;
+          s.criticalCaseIds = [{ length: 1 }];
+        },
+      ],
+    ];
+    for (const [pattern, mutate] of emptyRefusals) {
+      resetEmpty(mutate);
+      expectSlowRefusal(await runSlowMergeCli(emptyPolicy), emptyPolicy, { pattern, kind: "critical-survivor" });
+    }
+    resetEmpty((shard) => {
+      shard.criticalCases = [];
+      delete shard.criticalCaseIds;
+    });
+    await expectSlowPass(emptyPolicy);
+    resetEmpty((shard) => {
+      shard.criticalCases = [];
+      shard.criticalCaseIds = ["x"];
+    });
+    expectSlowRefusal(await runSlowMergeCli(emptyPolicy), emptyPolicy, {
+      pattern: /undeclared critical acceptance case id x/,
+      kind: "critical-survivor",
+    });
+
+    const fixture = setupSlowFixture({ k: 2 });
+    const reset = (mutate: (shard: Record<string, unknown>) => void): void => {
+      writeSlowShards(fixture, (index, receipt) => {
+        if (index === 1) mutate(qualityShard(receipt));
+        return receipt;
+      });
+    };
+    const refusedIds: Array<[RegExp, unknown]> = [
+      [/critical acceptance case IDs must be a string array/, "bad"],
+      [/critical acceptance case IDs must be a string array/, [1]],
+      [/critical acceptance case IDs must be a string array/, [""]],
+      [/critical acceptance case IDs must be a string array/, [{ length: 1 }]],
+      [/duplicate critical acceptance case id policy-selection-and-result-completeness/, [...ids, ids[0]]],
+      [/undeclared critical acceptance case id extra/, [...ids, "extra"]],
+    ];
+    for (const [pattern, criticalCaseIds] of refusedIds) {
+      reset((shard) => {
+        shard.criticalCaseIds = criticalCaseIds;
+      });
+      expectSlowRefusal(await runSlowMergeCli(fixture), fixture, { pattern, kind: "critical-survivor" });
+    }
+  }, 180_000);
+
+  test("enforces slow shard metadata, counts, weights, deadlines, and optional fields", async () => {
+    const fixture = setupSlowFixture({ k: 2 });
+    writeSlowShards(fixture, (_index, receipt) => {
+      const shard = qualityShard(receipt);
+      shard.totalMutants = 10;
+      shard.excluded = 0;
+      delete shard.ownedBytes;
+      delete shard.wave;
+      delete receipt.exitCode;
+      const results = receipt.results as Array<Record<string, unknown>>;
+      results.push({ gate: "G8", status: "pass" });
+      return receipt;
+    });
+    await expectSlowPass(fixture);
+
+    const cases: Array<{ pattern: RegExp; mutate: (shard: Record<string, unknown>) => void }> = [
+      { pattern: /shardWeights null disagrees/, mutate: (shard) => setNested(shard, "shardWeights", null) },
+      { pattern: /shardWeights \[1\] disagrees/, mutate: (shard) => setNested(shard, "shardWeights", [1]) },
+      {
+        pattern: /totalMutants disagrees with quality\.shard counts/,
+        mutate: (shard) => setNested(shard, "totalMutants", 11),
+      },
+      { pattern: /excluded disagrees with quality\.shard counts/, mutate: (shard) => setNested(shard, "excluded", 1) },
+      {
+        pattern: /deadlineMs must be strictly below 3600000/,
+        mutate: (shard) => setNested(shard, "deadlineMs", 60 * 60_000),
+      },
+      {
+        pattern: /quality\.shard\.notMeasured must be sorted and unique/,
+        mutate: (shard) => setNested(shard, "notMeasured", ["src/z.ts", "src/a.ts"]),
+      },
+    ];
+    for (const entry of cases) {
+      writeSlowShards(fixture, (index, receipt) => {
+        if (index === 1) entry.mutate(qualityShard(receipt));
+        return receipt;
+      });
+      expectSlowRefusal(await runSlowMergeCli(fixture), fixture, { pattern: entry.pattern });
+    }
+
+    for (const pattern of [/exactly one passing G6/i]) {
+      for (const results of [
+        [{ gate: "G8", status: "pass" }],
+        [
+          { gate: "G6", status: "pass" },
+          { gate: "G6", status: "pass" },
+        ],
+        [{ gate: "G6", status: "n/a" }],
+      ]) {
+        writeSlowShards(fixture, (index, receipt) => {
+          if (index === 1) setNested(receipt, "results", results);
+          return receipt;
+        });
+        expectSlowRefusal(await runSlowMergeCli(fixture), fixture, { pattern });
+      }
+    }
+
+    const verdictCases: Array<{
+      verdict: string;
+      results: Array<Record<string, unknown>>;
+      stderr: string;
+    }> = [
+      {
+        verdict: "fail",
+        results: [
+          { gate: "G8", status: "pass", reason: "earlier pass" },
+          { gate: "G6", status: "fail", kind: "incomplete-report", reason: "shard timed out" },
+        ],
+        stderr: "G6: slow merge incomplete: slow shard 1 failed or cancelled: shard timed out\n",
+      },
+      {
+        verdict: "fail",
+        results: [{ gate: "G6", status: "deferred", reason: "waiting capacity" }],
+        stderr: "G6: slow merge incomplete: slow shard 1 failed or cancelled: waiting capacity\n",
+      },
+      {
+        verdict: "pass",
+        results: [{ gate: "G6", status: "pass" }],
+        stderr: "G6: slow merge incomplete: slow shard 1 must record verdict partial-feedback, not pass: pass\n",
+      },
+    ];
+    for (const entry of verdictCases) {
+      writeSlowShards(fixture, (index, receipt) => {
+        if (index === 1) {
+          setNested(receipt, "verdict", entry.verdict);
+          setNested(receipt, "results", entry.results);
+        }
+        return receipt;
+      });
+      const result = await runSlowMergeCli(fixture);
+      expectSlowRefusal(result, fixture, { pattern: /verdict|failed or cancelled/i });
+      expect(result.stderr).toBe(entry.stderr);
+    }
+  }, 180_000);
+});
+
+describe("superman gate slow-merge mutation coverage provenance and git behavior", () => {
+  test("enforces ownership partitions, runtime fingerprints, tightening lists, and tool consensus", async () => {
+    const fixture = setupSlowFixture({ k: 2, scenario: "tightening" });
+    const shard0Owned = (fixture.partition.shards[0] as MutationShardPartition["shards"][number]).files;
+    const shard1Owned = (fixture.partition.shards[1] as MutationShardPartition["shards"][number]).files;
+    const swapA = shard0Owned[0] as string;
+    const swapB = shard1Owned[0] as string;
+    const swapped0 = [...shard0Owned.filter((file) => file !== swapA), swapB].sort();
+    const swapped1 = [...shard1Owned.filter((file) => file !== swapB), swapA].sort();
+    writeSlowShards(fixture, (index, receipt) => {
+      const shard = qualityShard(receipt);
+      const owned = index === 0 ? swapped0 : swapped1;
+      setNested(shard, "ownedFiles", owned);
+      setNested(shard, "changedOwnedFiles", fixture.expectedChanged.filter((file) => owned.includes(file)).sort());
+      setNested(shard, "newOwnedFiles", fixture.expectedAdded.filter((file) => owned.includes(file)).sort());
+      return receipt;
+    });
+    expectSlowRefusal(await runSlowMergeCli(fixture), fixture, {
+      pattern: /ownedFiles do not match the recomputed/,
+    });
+
+    writeSlowShards(fixture, (index, receipt) => {
+      if (index !== 1) return receipt;
+      const shard = qualityShard(receipt);
+      const original = shard.notMeasured as string[];
+      const truncated = original.slice(0, -1);
+      setNested(shard, "notMeasured", truncated);
+      const results = receipt.results as Array<Record<string, unknown>>;
+      setNested(results[0] as Record<string, unknown>, "notMeasured", [...truncated]);
+      return receipt;
+    });
+    expectSlowRefusal(await runSlowMergeCli(fixture), fixture, {
+      pattern: /notMeasured does not complement ownedFiles/,
+    });
+
+    writeSlowShards(fixture, (index, receipt) => {
+      if (index === 1) setNested(runtimeIdentityOf(receipt), "typescript", "5.9.3");
+      return receipt;
+    });
+    expectSlowRefusal(await runSlowMergeCli(fixture), fixture, {
+      pattern: /runtimeIdentity profile disagrees with shard 0/,
+    });
+
+    writeSlowShards(fixture, (index, receipt) => {
+      if (index === 1) {
+        setNested(qualityShard(receipt), "changedOwnedFiles", ["src/b.ts", "src/a.ts"]);
+      }
+      return receipt;
+    });
+    expectSlowRefusal(await runSlowMergeCli(fixture), fixture, {
+      pattern: /changedOwnedFiles must be sorted and unique/,
+    });
+
+    writeSlowShards(fixture, (index, receipt) => {
+      if (index === 1) {
+        setNested(qualityShard(receipt), "newOwnedFiles", ["src/new.ts", "src/a.ts"]);
+      }
+      return receipt;
+    });
+    expectSlowRefusal(await runSlowMergeCli(fixture), fixture, {
+      pattern: /newOwnedFiles must be sorted and unique/,
+    });
+
+    const ownerNew = fixture.partition.shards.findIndex((shard) => shard.files.includes("src/new.ts"));
+    const otherOwner = ownerNew === 0 ? 1 : 0;
+    writeSlowShards(fixture, (index, receipt) => {
+      if (index === otherOwner) setNested(qualityShard(receipt), "newOwnedFiles", ["src/new.ts"]);
+      return receipt;
+    });
+    expectSlowRefusal(await runSlowMergeCli(fixture), fixture, {
+      pattern: /newOwnedFiles contains unowned file src\/new\.ts/,
+    });
+
+    const ownerOwned = (fixture.partition.shards[ownerNew] as MutationShardPartition["shards"][number]).files;
+    const ownedNotNew = ownerOwned.find((file) => file !== "src/new.ts") as string;
+    writeSlowShards(fixture, (index, receipt) => {
+      if (index === ownerNew) setNested(qualityShard(receipt), "newOwnedFiles", [ownedNotNew]);
+      return receipt;
+    });
+    expectSlowRefusal(await runSlowMergeCli(fixture), fixture, {
+      pattern: /newOwnedFiles contains unexpected new file/,
+    });
+
+    const toolsFixture = setupSlowFixture({ k: 2, scenario: "tightening" });
+    writeSlowShards(toolsFixture, (index, receipt) => {
+      const tools = receipt.tools as Record<string, unknown>;
+      if (index === 0) tools.trivy = "0.77.0";
+      if (index === 1) tools.trivy = "0.76.0";
+      return receipt;
+    });
+    await expectSlowPass(toolsFixture);
+  }, 180_000);
+
+  test("orders missing tightening provenance deterministically from repository trees", async () => {
+    const before = {
+      "src/a.ts": "export const a = 1;\n",
+      "src/b.ts": "export const b = 2;\n",
+      "src/c.ts": "export const c = 3;\n",
+    };
+    const after = {
+      "src/a.ts": "export const a = 1;\nexport const aa = 2;\n",
+      "src/b.ts": "export const b = 2;\nexport const bb = 3;\n",
+      "src/c.ts": "export const c = 3;\n",
+      "src/new-a.ts": "export const na = 4;\n",
+      "src/new-b.ts": "export const nb = 5;\n",
+    };
+    const fixture = setupSlowFixture({
+      k: 2,
+      scenario: "tightening",
+      sourcesBefore: before,
+      sourcesAfter: after,
+      expectedChanged: ["src/a.ts", "src/b.ts"],
+      expectedAdded: ["src/new-a.ts", "src/new-b.ts"],
+    });
+    const rule = (items: string[]): FakeGitRule[] => [
+      { match: `ls-tree -r --name-only -z ${fixture.sha}`, nulItems: items },
+    ];
+    writeSlowShards(fixture, (_index, receipt) => {
+      setNested(qualityShard(receipt), "changedOwnedFiles", []);
+      return receipt;
+    });
+    const changedEnv = fakeGitEnv(
+      fixture.env,
+      rule(["src/b.ts", "src/new-b.ts", "src/new-a.ts", "src/a.ts", "src/c.ts"]),
+    );
+    expectSlowRefusal(await runSlowMergeCli(fixture, { env: changedEnv }), fixture, {
+      pattern: /tightening changedOwnedFiles incomplete; missing src\/a\.ts, src\/b\.ts$/m,
+    });
+
+    writeSlowShards(fixture, (_index, receipt) => {
+      setNested(qualityShard(receipt), "newOwnedFiles", []);
+      return receipt;
+    });
+    const addedEnv = fakeGitEnv(
+      fixture.env,
+      rule(["src/new-b.ts", "src/new-a.ts", "src/a.ts", "src/b.ts", "src/c.ts"]),
+    );
+    expectSlowRefusal(await runSlowMergeCli(fixture, { env: addedEnv }), fixture, {
+      pattern: /tightening newOwnedFiles incomplete; missing src\/new-a\.ts, src\/new-b\.ts$/m,
+    });
+  }, 180_000);
+
+  test("derives the tightening base from merge-base and refuses git failures", async () => {
+    const fixture = setupSlowFixture({ k: 2, scenario: "tightening" });
+    writeSlowShards(fixture);
+    const evaluatedBase = fakeGitEnv(fixture.env, [{ match: "merge-base", stdout: `${fixture.sha}\n` }]);
+    expectSlowRefusal(await runSlowMergeCli(fixture, { env: evaluatedBase }), fixture, {
+      pattern: /contains unexpected (?:changed|new) file/,
+    });
+    const failedBase = fakeGitEnv(fixture.env, [{ match: "merge-base", stdout: "ignored\n", status: 1 }]);
+    await expectSlowPass(fixture, { env: failedBase });
+    const whitespaceBase = fakeGitEnv(fixture.env, [{ match: "merge-base", stdout: " \n" }]);
+    await expectSlowPass(fixture, { env: whitespaceBase });
+    const overflowBase = fakeGitEnv(fixture.env, [{ match: "merge-base", overflow: true }]);
+    const overflow = await runSlowMergeCli(fixture, { env: overflowBase });
+    expect(overflow.code).toBe(2);
+    expect(overflow.stderr).toMatch(/gate slow-merge: git merge-base: spawn git ENOBUFS/);
+    expect(overflow.receipt).toBeUndefined();
+  }, 180_000);
+
+  test("refuses policy load failures, tool-error inspection, and unwanted tightening derivation", async () => {
+    const missingProfiles = setupSlowFixture({
+      k: 2,
+      scenario: "proposed",
+      sharedOverrides: { ".superman/ci/execution-profiles.json": null },
+    });
+    writeSlowShards(missingProfiles);
+    const receipt = expectSlowRefusal(await runSlowMergeCli(missingProfiles), missingProfiles, {
+      pattern: /execution-profiles\.json is missing/,
+      kind: "policy-refusal",
+    });
+    expect(receipt).toMatchObject({
+      baseSha: missingProfiles.baseSha,
+      headSha: missingProfiles.sha,
+      branch: missingProfiles.branch,
+    });
+
+    const inspectionFixture = setupSlowFixture({ k: 2, scenario: "proposed" });
+    writeSlowShards(inspectionFixture);
+    const failedTreeEnv = fakeGitEnv(inspectionFixture.env, [{ match: "ls-tree -r -z", status: 1 }]);
+    const inspectionFailure = await runSlowMergeCli(inspectionFixture, { env: failedTreeEnv });
+    expect(inspectionFailure.code).toBe(2);
+    expect(inspectionFailure.stderr).toMatch(/gate slow-merge: G6: failed to read Git tree at /);
+    expect(inspectionFailure.receipt).toBeUndefined();
+
+    const proposedFixture = setupSlowFixture({ k: 2, scenario: "proposed" });
+    writeSlowShards(proposedFixture);
+    const diffEnv = fakeGitEnv(proposedFixture.env, [{ match: "diff --name-only", status: 1 }]);
+    await expectSlowPass(proposedFixture, { env: diffEnv });
+  }, 180_000);
+});
+
+describe("superman gate slow-merge mutation coverage runtime and CLI", () => {
+  test("refuses unsupported own runtime platforms while preserving process globals", async () => {
+    const fixture = setupSlowFixture({ k: 2 });
+    writeSlowShards(fixture);
+    const savedPlatform = Object.getOwnPropertyDescriptor(process, "platform");
+    const savedArch = Object.getOwnPropertyDescriptor(process, "arch");
+    try {
+      Object.defineProperty(process, "platform", { value: "aix", configurable: true });
+      Object.defineProperty(process, "arch", { value: "ppc64", configurable: true });
+      expectSlowRefusal(await runSlowMergeCli(fixture), fixture, {
+        pattern: /runtime platform aix-ppc64 is not a supported self-hosted leg/,
+        kind: "policy-refusal",
+      });
+    } finally {
+      if (savedPlatform) Object.defineProperty(process, "platform", savedPlatform);
+      if (savedArch) Object.defineProperty(process, "arch", savedArch);
+    }
+  }, 180_000);
+
+  test("refuses own deno runtime without a probed node version", async () => {
+    const fixture = setupSlowFixture({ k: 2 });
+    writeSlowShards(fixture);
+    const binDir = mkdtempSync(join(tmpdir(), "superman-slow-bad-node-"));
+    tempDirs.push(binDir);
+    const fakeNode = join(binDir, "node");
+    writeFileSync(fakeNode, "#!/bin/sh\nexit 1\n", "utf8");
+    chmodSync(fakeNode, 0o755);
+    const result = await withFakeDenoRuntime(() =>
+      runSlowMergeCli(fixture, { env: { ...fixture.env, SUPERMAN_NODE_BIN: fakeNode } }),
+    );
+    expectSlowRefusal(result, fixture, {
+      pattern: /own runtimeIdentity requires real nodeHost evidence/,
+      kind: "policy-refusal",
+    });
+  }, 180_000);
+
+  test("treats each GitHub CI signal independently and resolves the push branch without HEAD_REF", async () => {
+    const fixture = setupSlowFixture({ k: 2 });
+    writeSlowShards(fixture);
+    const signals: Array<Record<string, string | undefined>> = [
+      { GITHUB_ACTIONS: "true" },
+      { GITHUB_EVENT_PATH: "/nonexistent/event.json" },
+      { GITHUB_EVENT_NAME: "pull_request" },
+      { GITHUB_EVENT_NAME: "push" },
+    ];
+    for (const signal of signals) {
+      expectSlowRefusal(await runSlowMergeCli(fixture, { env: { ...fixture.env, ...signal } }), fixture, {
+        pattern: /missing CI pull-request identity evidence/,
+        kind: "policy-refusal",
+      });
+    }
+
+    const pushFixture = setupSlowFixture({ k: 2, branch: "main", scenario: "proposed" });
+    writeSlowShards(pushFixture);
+    detachHead(pushFixture.cwd);
+    const defaultDetachedEnv: Record<string, string | undefined> = {
+      ...pushFixture.env,
+      HEAD_REF: undefined,
+      GITHUB_HEAD_REF: undefined,
+      GITHUB_REF: "refs/heads/main",
+    };
+    const pushReceipt = expectSlowRefusal(
+      await runSlowMergeCli(pushFixture, {
+        env: {
+          ...defaultDetachedEnv,
+          GITHUB_ACTIONS: "true",
+          GITHUB_EVENT_NAME: "push",
+          GITHUB_SHA: pushFixture.sha,
+        },
+      }),
+      pushFixture,
+      { pattern: /cannot classify PR kind: branch "main"/, kind: "policy-refusal" },
+    );
+    expect(pushReceipt).toMatchObject({
+      baseSha: pushFixture.baseSha,
+      headSha: pushFixture.sha,
+      branch: "main",
+    });
+
+    const nonPushReceipt = expectSlowRefusal(
+      await runSlowMergeCli(pushFixture, {
+        env: { ...defaultDetachedEnv, GITHUB_EVENT_NAME: "workflow_dispatch" },
+      }),
+      pushFixture,
+      { pattern: /cannot classify PR kind: Unknown PR kind for branch ""/ },
+    );
+    expect(nonPushReceipt.branch).toBeUndefined();
+
+    const headRefFixture = setupSlowFixture({ k: 2, scenario: "proposed" });
+    writeSlowShards(headRefFixture);
+    detachHead(headRefFixture.cwd);
+    await expectSlowPass(headRefFixture, {
+      env: { ...headRefFixture.env, GITHUB_HEAD_REF: undefined },
+    });
+  }, 180_000);
+
+  test("reports positive elapsed durations for success and failure receipts", async () => {
+    const fixture = setupSlowFixture({ k: 2 });
+    writeSlowShards(fixture);
+    let reads = 0;
+    const receipt = await expectSlowPass(fixture, {
+      now: () => {
+        reads += 1;
+        return reads === 1 ? FIXED_NOW_MS : FIXED_NOW_MS + 2500;
+      },
+    });
+    expect(receipt.durationMs).toBe(2500);
+    expect(receipt.startedAt).toBe(new Date(FIXED_NOW_MS).toISOString());
+
+    const failing = setupSlowFixture({ k: 2 });
+    writeSlowShards(failing);
+    rmSync(join(failing.shardsDir, "g6-slow-shard-1.json"));
+    reads = 0;
+    const failure = await runSlowMergeCli(failing, {
+      now: () => {
+        reads += 1;
+        return reads === 1 ? FIXED_NOW_MS : FIXED_NOW_MS + 3500;
+      },
+    });
+    const failedReceipt = expectSlowRefusal(failure, failing, { pattern: /missing shard 1 of 2/ });
+    expect(failedReceipt.durationMs).toBe(3500);
+    expect(failedReceipt.startedAt).toBe(new Date(FIXED_NOW_MS).toISOString());
+  }, 180_000);
+
+  test("turns receipt write failures into exit code 2 for success and failure receipts", async () => {
+    const fixture = setupSlowFixture({ k: 2 });
+    writeSlowShards(fixture);
+    let successCalls = 0;
+    const successResult = await runSlowMergeCli(fixture, {
+      now: () => {
+        successCalls += 1;
+        if (successCalls === 2) mkdirSync(slowMergedPath(fixture), { recursive: true });
+        return FIXED_NOW_MS + 1000;
+      },
+    });
+    expect(successResult.code).toBe(2);
+    expect(successResult.stdout).toBe("");
+    expect(successResult.stderr).toMatch(/gate slow-merge: cannot write receipt: /);
+    expect(successResult.receipt).toBeUndefined();
+
+    const failing = setupSlowFixture({ k: 2 });
+    writeSlowShards(failing);
+    rmSync(join(failing.shardsDir, "g6-slow-shard-1.json"));
+    let failureCalls = 0;
+    const failureResult = await runSlowMergeCli(failing, {
+      now: () => {
+        failureCalls += 1;
+        if (failureCalls === 2) mkdirSync(slowMergedPath(failing), { recursive: true });
+        return FIXED_NOW_MS + 1000;
+      },
+    });
+    expect(failureResult.code).toBe(2);
+    expect(failureResult.stdout).toBe("");
+    expect(failureResult.stderr).toMatch(/gate slow-merge: cannot write receipt: /);
+    expect(failureResult.receipt).toBeUndefined();
+  }, 180_000);
+
+  test("rethrows unexpected clock and receipt-path errors to the CLI guard", async () => {
+    const fixture = setupSlowFixture({ k: 2 });
+    writeSlowShards(fixture);
+    let calls = 0;
+    const clockFailure = await runSlowMergeCli(fixture, {
+      now: () => {
+        calls += 1;
+        if (calls === 2) throw new Error("clock failure");
+        return FIXED_NOW_MS;
+      },
+    });
+    expect(clockFailure.code).toBe(2);
+    expect(clockFailure.stdout).toBe("");
+    expect(clockFailure.stderr).toBe("gate slow-merge: tool failure\n");
+    expect(clockFailure.receipt).toBeUndefined();
+
+    const lockedFixture = setupSlowFixture({ k: 2 });
+    writeSlowShards(lockedFixture);
+    const lockedDir = join(lockedFixture.cwd, "locked");
+    mkdirSync(lockedDir);
+    chmodSync(lockedDir, 0o000);
+    try {
+      const receiptFailure = await run(
+        [
+          "gate",
+          "slow-merge",
+          "--base",
+          lockedFixture.baseSha,
+          "--shards",
+          lockedFixture.shardsDir,
+          "--expected-shards",
+          "2",
+          "--receipt",
+          "locked/merged.json",
+        ],
+        { cwd: lockedFixture.cwd, host: nodeHost(), env: lockedFixture.env, now: () => FIXED_NOW_MS },
+      );
+      expect(receiptFailure.code).toBe(2);
+      expect(receiptFailure.stdout).toBe("");
+      expect(receiptFailure.stderr).toBe("gate slow-merge: tool failure\n");
+      expect(receiptFailure.receipt).toBeUndefined();
+    } finally {
+      chmodSync(lockedDir, 0o755);
+    }
+  }, 180_000);
+
+  test("accepts tightening score equal to the candidate floor", async () => {
+    const fixture = setupSlowFixture({ k: 2, scenario: "tightening", candidateRatchetScore: 80 });
+    writeSlowShards(fixture);
+    const receipt = await expectSlowPass(fixture);
+    expect(receipt.quality).toMatchObject({
+      lane: "slow",
+      mode: "tightening",
+      ratchetOk: true,
+      score: 80,
+    });
+  }, 180_000);
+});
+
+describe("superman gate slow-merge mutation coverage branch classification and dirty CI identity", () => {
+  test("classifies configured ticket templates, chores, unknown branches, and main branches", async () => {
+    const configDocument = JSON.parse(
+      configTemplate({
+        appId: 42,
+        appSlug: "acme-agent",
+        approver: "octo",
+        repo: "acme/widgets",
+        requiredChecks: [{ workflow: ".github/workflows/ci.yml", job: "g6-slow", app: "github-actions" }],
+      }),
+    ) as Record<string, unknown>;
+    configDocument.branches = { spec: "spec/{slug}", ticket: "ticket/{slug}-{nn}.x" };
+    const customTicket = setupSlowFixture({
+      k: 2,
+      scenario: "tightening",
+      branch: "ticket/slow-104.x",
+      sharedOverrides: { "superman.config.json": JSON.stringify(configDocument, null, 2) },
+    });
+    writeSlowShards(customTicket);
+    const ticketReceipt = await expectSlowPass(customTicket);
+    expect(ticketReceipt.prKind).toBe("ticket");
+
+    const chore = setupSlowFixture({ k: 2, scenario: "tightening", branch: "chore/skills-abc" });
+    writeSlowShards(chore);
+    const choreReceipt = await expectSlowPass(chore);
+    expect(choreReceipt.prKind).toBe("chore");
+
+    const unknown = setupSlowFixture({ k: 2, scenario: "tightening", branch: "feature/unknown" });
+    writeSlowShards(unknown);
+    expectSlowRefusal(await runSlowMergeCli(unknown), unknown, {
+      pattern: /cannot classify PR kind: Unknown PR kind for branch "feature\/unknown"/,
+      kind: "policy-refusal",
+    });
+
+    const main = setupSlowFixture({ k: 2, scenario: "proposed", branch: "main" });
+    writeSlowShards(main);
+    expectSlowRefusal(await runSlowMergeCli(main), main, {
+      pattern: /cannot classify PR kind: branch "main"/,
+      kind: "policy-refusal",
+    });
+  }, 180_000);
+
+  test("updates dirty-before-merge identity and PR kind from CI evidence", async () => {
+    const fixture = setupSlowFixture({ k: 2, scenario: "proposed", ci: true });
+    writeSlowShards(fixture);
+    writeFileSync(join(fixture.cwd, "dirty-before-ci.txt"), "dirty", "utf8");
+    const receipt = expectSlowRefusal(await runSlowMergeCli(fixture), fixture, {
+      pattern: /checkout dirty before merge/,
+      kind: "policy-refusal",
+    });
+    expect(receipt).toMatchObject({
+      baseSha: fixture.baseSha,
+      headSha: fixture.headSha,
+      testedMergeSha: fixture.sha,
+      evaluatedSha: fixture.sha,
+      branch: fixture.branch,
+      prKind: fixture.prKind,
+      inputIntegrity: {
+        status: "fail",
+        scope: "whole-tree",
+        reason: "whole-tree dirty before merge",
+      },
+    });
+  }, 180_000);
 });

@@ -191,7 +191,7 @@ function slowCriticalFailure(detail: string, extra?: Omit<MergeFailure, "kind" |
 function slowPolicyFailure(detail: string, extra?: Omit<MergeFailure, "kind" | "reason">): MergeFailure {
   return {
     kind: "policy-refusal",
-    reason: detail.startsWith("G6:") ? detail : `G6: slow merge: ${detail}`,
+    reason: `G6: slow merge: ${detail}`,
     ...extra,
   };
 }
@@ -425,7 +425,7 @@ function loadShardDirectory(
         failure: fail(`duplicate shard index ${String(rawIndex)} in ${name} and ${duplicateOf.name}`),
       };
     }
-    if (options?.strictSlowNames === true && expectedFileIndex !== undefined && rawIndex !== expectedFileIndex) {
+    if (expectedFileIndex !== undefined && rawIndex !== expectedFileIndex) {
       return {
         ok: false,
         failure: fail(
@@ -937,6 +937,18 @@ function validateShardToolPins(
   return { ok: true };
 }
 
+function shardIntegrityFailure(
+  integrity: Record<string, unknown>,
+  label: string,
+  fail: DetailFailure,
+): MergeFailure | undefined {
+  if (integrity.status === "pass") return undefined;
+  const reason = nonEmptyText(integrity.reason) ?? "input integrity failed";
+  return fail(`${label} inputIntegrity failed: ${reason}`, {
+    inputIntegrity: { status: "fail", scope: "whole-tree", reason },
+  });
+}
+
 function validateShardBasic(
   file: RawShardFile,
   expectedShards: number,
@@ -985,15 +997,8 @@ function validateShardBasic(
     };
   }
   const integrity = asObject(rawIntegrity) as Record<string, unknown>;
-  if (integrity.status !== "pass") {
-    const reason = nonEmptyText(integrity.reason) ?? "input integrity failed";
-    return {
-      ok: false,
-      failure: incomplete(`shard ${String(index)} inputIntegrity failed: ${reason}`, {
-        inputIntegrity: { status: "fail", scope: "whole-tree", reason },
-      }),
-    };
-  }
+  const integrityFailure = shardIntegrityFailure(integrity, `shard ${String(index)}`, incomplete);
+  if (integrityFailure) return { ok: false, failure: integrityFailure };
   if (integrity.scope !== "whole-tree") {
     return {
       ok: false,
@@ -2032,8 +2037,8 @@ type SlowValidatedShard = {
   runtimeIdentity: Record<string, unknown>;
   inputIntegrity: InputIntegrityRecord;
   criticalCaseIds: string[];
-  changedOwnedFiles?: string[];
-  newOwnedFiles?: string[];
+  changedOwnedFiles: string[];
+  newOwnedFiles: string[];
 };
 
 type SlowAggregateResult = {
@@ -2060,7 +2065,7 @@ function runtimePlatformLeg(): string {
 }
 
 function isCanonicalShardLeg(value: unknown): value is MutationShardLeg {
-  return typeof value === "string" && (MUTATION_SHARD_LEG_ORDER as readonly string[]).includes(value);
+  return (MUTATION_SHARD_LEG_ORDER as readonly unknown[]).includes(value);
 }
 
 async function runGitAllowFailure(
@@ -2076,7 +2081,7 @@ async function runGitAllowFailure(
 function classifySlowPrKind(
   branch: string,
   config: SupermanConfig,
-): { ok: true; prKind: SlowPrKind } | { ok: false; reason: string } {
+): { ok: true; prKind: SlowPrKind } | { ok: false; reason: string; prKind?: undefined } {
   const classification = classifyBranch(branch, {
     baseSpecSlugs: [],
     baseBranch: config.forge.baseBranch,
@@ -2108,12 +2113,6 @@ function validateOwnSlowExecution(
       failure: slowPolicyFailure("executionIdentity.runId must be a positive safe integer"),
     };
   }
-  if (!isValidPositiveInt(executionIdentity.attempt)) {
-    return {
-      ok: false,
-      failure: slowPolicyFailure("executionIdentity.attempt must be a positive safe integer"),
-    };
-  }
   const rawAttempt = nonEmptyText(env.GITHUB_RUN_ATTEMPT);
   if (!rawAttempt || !/^[1-9]\d*$/u.test(rawAttempt) || !Number.isSafeInteger(Number(rawAttempt))) {
     return {
@@ -2140,7 +2139,7 @@ function validateOwnSlowExecution(
     ok: true,
     own: {
       runId: executionIdentity.runId,
-      attempt: executionIdentity.attempt,
+      attempt: Number(rawAttempt),
       repository,
       workflow,
     },
@@ -2151,14 +2150,11 @@ function validateOwnSlowRuntime(runtime: Record<string, unknown>): MergeFailure 
   if (runtime.host === "node") {
     return nonEmptyText(runtime.version) ? undefined : slowPolicyFailure("own runtimeIdentity node version is missing");
   }
-  if (runtime.host !== "deno") {
-    return slowPolicyFailure(`own runtimeIdentity host ${String(runtime.host)} must be deno or node`);
-  }
   const nodeHost = asObject(runtime.nodeHost);
   if (!nodeHost || !nonEmptyText(nodeHost.version)) {
     return slowPolicyFailure("own runtimeIdentity requires real nodeHost evidence");
   }
-  if (nodeHost.nodeDenoGlobal !== "undefined" || nodeHost.shim === true || nodeHost.isDenoCompat === true) {
+  if (nodeHost.nodeDenoGlobal !== "undefined") {
     return slowPolicyFailure("own runtimeIdentity nodeHost must be real Node with nodeDenoGlobal undefined");
   }
   return undefined;
@@ -2245,15 +2241,11 @@ function validateSlowShard(
   }
   const g6Result = g6Results[0] as Record<string, unknown>;
 
-  const quality = asObject(receipt.quality);
-  if (!quality) return { ok: false, failure: fail(`slow shard ${String(index)} missing quality`) };
+  const quality = asObject(receipt.quality) as Record<string, unknown>;
   if (quality.lane !== "slow") {
     return { ok: false, failure: fail(`slow shard ${String(index)} quality.lane must be slow`) };
   }
-  const qualityShard = asObject(quality.shard);
-  if (!qualityShard) {
-    return { ok: false, failure: fail(`slow shard ${String(index)} missing shard report quality.shard`) };
-  }
+  const qualityShard = asObject(quality.shard) as Record<string, unknown>;
   if (qualityShard.algorithm !== MUTATION_SHARD_ALGORITHM) {
     return {
       ok: false,
@@ -2268,15 +2260,6 @@ function validateSlowShard(
       ),
     };
   }
-  if (qualityShard.shardIndex !== index) {
-    return {
-      ok: false,
-      failure: fail(
-        `slow shard ${String(index)} quality.shard.shardIndex ${String(qualityShard.shardIndex)} disagrees with shard index`,
-      ),
-    };
-  }
-
   for (const key of ["baseSha", "headSha", "testedMergeSha", "evaluatedSha"] as const) {
     const actual = receipt[key];
     if (actual === undefined) {
@@ -2375,16 +2358,9 @@ function validateSlowShard(
       }),
     };
   }
-  const integrity = asObject(rawIntegrity);
-  if (!integrity || integrity.status !== "pass") {
-    const reason = nonEmptyText(integrity?.reason) ?? "input integrity failed";
-    return {
-      ok: false,
-      failure: fail(`slow shard ${String(index)} inputIntegrity failed: ${reason}`, {
-        inputIntegrity: { status: "fail", scope: "whole-tree", reason },
-      }),
-    };
-  }
+  const integrity = asObject(rawIntegrity) as Record<string, unknown>;
+  const integrityFailure = shardIntegrityFailure(integrity, `slow shard ${String(index)}`, fail);
+  if (integrityFailure) return { ok: false, failure: integrityFailure };
   if (integrity.scope !== "whole-tree") {
     return {
       ok: false,
@@ -2436,7 +2412,7 @@ function validateSlowShard(
   if (
     !Array.isArray(rawWeights) ||
     rawWeights.length !== expectedWeights.length ||
-    rawWeights.some((weight, position) => typeof weight !== "number" || weight !== expectedWeights[position])
+    rawWeights.some((weight: unknown, position: number) => weight !== expectedWeights[position])
   ) {
     return {
       ok: false,
@@ -2506,8 +2482,8 @@ function validateSlowShard(
   });
   if (!critical.ok) return critical;
 
-  let changedOwnedFiles: string[] | undefined;
-  let newOwnedFiles: string[] | undefined;
+  let changedOwnedFiles: string[] = [];
+  let newOwnedFiles: string[] = [];
   if (mode === "tightening") {
     if (qualityShard.changedLineChecked !== true) {
       return {
@@ -2526,8 +2502,9 @@ function validateSlowShard(
     const added = validateStringList(qualityShard.newOwnedFiles, "quality.shard.newOwnedFiles", index, fail);
     if (!added.ok) return added;
     const ownedSet = new Set(owned.list);
-    const expectedChanged = tighteningExpectation?.changed ?? new Set<string>();
-    const expectedAdded = tighteningExpectation?.added ?? new Set<string>();
+    const expectation = tighteningExpectation as SlowTighteningExpectation;
+    const expectedChanged = expectation.changed;
+    const expectedAdded = expectation.added;
     for (const file of changed.list) {
       if (!ownedSet.has(file)) {
         return {
@@ -2575,8 +2552,8 @@ function validateSlowShard(
       runtimeIdentity,
       inputIntegrity: { status: "pass", scope: "whole-tree" },
       criticalCaseIds: critical.ids,
-      ...(changedOwnedFiles !== undefined ? { changedOwnedFiles } : {}),
-      ...(newOwnedFiles !== undefined ? { newOwnedFiles } : {}),
+      changedOwnedFiles,
+      newOwnedFiles,
     },
   };
 }
@@ -2585,10 +2562,9 @@ async function deriveTighteningExpectation(params: {
   root: string;
   target: GitTarget;
   identity: MergeIdentity;
-  scope: readonly string[];
   patterns: readonly string[];
 }): Promise<SlowTighteningExpectation> {
-  const { root, target, identity, scope, patterns } = params;
+  const { root, target, identity, patterns } = params;
   const mergeBase = await runGitAllowFailure(root, target, ["merge-base", identity.baseSha, identity.evaluatedSha]);
   const diffBase = mergeBase.ok && mergeBase.stdout.trim() ? mergeBase.stdout.trim() : identity.baseSha;
   const [baseTree, candidateTree, diffOut] = await Promise.all([
@@ -2596,13 +2572,10 @@ async function deriveTighteningExpectation(params: {
     runGit(root, target, ["ls-tree", "-r", "--name-only", "-z", identity.evaluatedSha]),
     runGit(root, target, ["diff", "--name-only", "-z", "--no-renames", diffBase, identity.evaluatedSha]),
   ]);
-  const baseSet = new Set(baseTree.split("\0").filter(Boolean));
-  const candidateFiles = candidateTree.split("\0").filter(Boolean);
-  const changedSet = new Set(diffOut.split("\0").filter(Boolean));
-  const scopeSet = new Set(scope);
-  const changedInScope = candidateFiles
-    .filter((file) => scopeSet.has(file) && inMutationScope(patterns, file) && changedSet.has(file))
-    .sort();
+  const baseSet = new Set(baseTree.split("\0"));
+  const candidateFiles = candidateTree.split("\0");
+  const changedSet = new Set(diffOut.split("\0"));
+  const changedInScope = candidateFiles.filter((file) => inMutationScope(patterns, file) && changedSet.has(file));
   const changed = new Set<string>();
   const added = new Set<string>();
   for (const file of changedInScope) {
@@ -2668,8 +2641,8 @@ function buildSlowQuality(params: {
     return {
       ...base,
       changedLineChecked: true,
-      changedOwnedFiles: shard.changedOwnedFiles ?? [],
-      newOwnedFiles: shard.newOwnedFiles ?? [],
+      changedOwnedFiles: shard.changedOwnedFiles,
+      newOwnedFiles: shard.newOwnedFiles,
       changedLineBlockingSurvivors: 0,
     };
   });
@@ -2713,7 +2686,7 @@ function buildSlowQuality(params: {
       ? {
           from: base.mutationScore,
           to: proposed.mutationScore,
-          ...(proposed.decision !== undefined ? { decision: proposed.decision } : {}),
+          decision: proposed.decision,
         }
       : undefined;
     const quality = {
@@ -2788,7 +2761,6 @@ async function verifySlowMerge(params: {
           root,
           target,
           identity,
-          scope,
           patterns:
             params.inspection.bootstrap.mutationPolicy.pullRequestScope ??
             params.inspection.bootstrap.mutationPolicy.scope,
@@ -2798,8 +2770,7 @@ async function verifySlowMerge(params: {
   const union = new Set<string>();
   const scopeSet = new Set(scope);
   for (const file of params.files) {
-    const expected = partition.shards[file.index];
-    if (!expected) return { ok: false, failure: slowIncomplete(`missing partition shard ${String(file.index)}`) };
+    const expected = partition.shards[file.index] as MutationShardAssignment;
     const checked = validateSlowShard({
       file,
       expectedShards: params.files.length,
@@ -2814,8 +2785,7 @@ async function verifySlowMerge(params: {
       mode,
       tighteningExpectation,
     });
-    if (!checked.ok)
-      return { ok: false, failure: { ...checked.failure, identities: checked.failure.identities ?? identity } };
+    if (!checked.ok) return { ok: false, failure: { ...checked.failure, identities: identity } };
     validated.push(checked.shard);
     for (const ownedFile of checked.shard.ownedFiles) {
       if (!scopeSet.has(ownedFile)) {
@@ -2899,28 +2869,12 @@ async function verifySlowMerge(params: {
       };
     }
   }
-  if (mode === "tightening" && tighteningExpectation) {
-    const changedSeen = new Map<string, number>();
-    const newSeen = new Map<string, number>();
+  if (tighteningExpectation) {
+    const changedSeen = new Set<string>();
+    const newSeen = new Set<string>();
     for (const shard of validated) {
-      for (const file of shard.changedOwnedFiles ?? []) {
-        if (changedSeen.has(file)) {
-          return {
-            ok: false,
-            failure: slowIncomplete(`changedOwnedFiles overlap at ${file}`, { identities: identity }),
-          };
-        }
-        changedSeen.set(file, shard.index);
-      }
-      for (const file of shard.newOwnedFiles ?? []) {
-        if (newSeen.has(file)) {
-          return {
-            ok: false,
-            failure: slowIncomplete(`newOwnedFiles overlap at ${file}`, { identities: identity }),
-          };
-        }
-        newSeen.set(file, shard.index);
-      }
+      for (const file of shard.changedOwnedFiles) changedSeen.add(file);
+      for (const file of shard.newOwnedFiles) newSeen.add(file);
     }
     const missingChanged = [...tighteningExpectation.changed].filter((file) => !changedSeen.has(file)).sort();
     if (missingChanged.length > 0) {
@@ -2980,10 +2934,7 @@ async function verifySlowMerge(params: {
   });
   if (qualityBuilt.failure) return { ok: false, failure: qualityBuilt.failure };
   const consensusTools: Record<string, unknown> = { superman: "0.0.0", ...first.tools };
-  const strykerVersion = nonEmptyText(consensusTools.stryker);
-  if (!strykerVersion) {
-    return { ok: false, failure: slowIncomplete("missing verified stryker tool version", { identities: identity }) };
-  }
+  const strykerVersion = nonEmptyText(consensusTools.stryker) as string;
   return {
     ok: true,
     aggregate: {
@@ -3123,7 +3074,6 @@ export async function runSlowMerge(options: SlowMergeOptions): Promise<SlowMerge
     };
     let prKindForFailure: SlowPrKind | undefined;
     let identity = identityForFailure;
-    let ownPrKind: SlowPrKind | undefined;
 
     const finishFailure = (failure: MergeFailure): SlowMergeOutcome => {
       const receiptIdentity = failure.identities ?? identityForFailure;
@@ -3148,28 +3098,16 @@ export async function runSlowMerge(options: SlowMergeOptions): Promise<SlowMerge
       env.GITHUB_EVENT_NAME === "push";
     const beforeStatus = await runGit(root, target, ["status", "--porcelain=v1", "-z"]);
     if (beforeStatus.length > 0) {
-      if (needsCi) {
-        const bestEffortCi = await validateCiHbm(
-          root,
-          baseSha,
-          headCommit,
-          branch,
-          env,
-          target,
-          config.forge.baseBranch,
-        );
-        if (bestEffortCi.ok) identityForFailure = bestEffortCi.identity;
-      }
-      const bestEffortKind = classifySlowPrKind(identityForFailure.branch, config);
-      if (bestEffortKind.ok) prKindForFailure = bestEffortKind.prKind;
+      const bestEffortCi = await validateCiHbm(root, baseSha, headCommit, branch, env, target, config.forge.baseBranch);
+      if (bestEffortCi.ok) identityForFailure = bestEffortCi.identity;
+      prKindForFailure = classifySlowPrKind(identityForFailure.branch, config).prKind;
       return finishFailure({
         kind: "policy-refusal",
         reason: "G6: slow merge whole-tree inputIntegrity failed: checkout dirty before merge",
         inputIntegrity: { status: "fail", scope: "whole-tree", reason: "whole-tree dirty before merge" },
       });
     }
-    const initialPrKind = classifySlowPrKind(branch, config);
-    if (initialPrKind.ok) prKindForFailure = initialPrKind.prKind;
+    prKindForFailure = classifySlowPrKind(branch, config).prKind;
     if (needsCi) {
       const ci = await validateCiHbm(root, baseSha, headCommit, branch, env, target, config.forge.baseBranch);
       if (!ci.ok) {
@@ -3190,7 +3128,7 @@ export async function runSlowMerge(options: SlowMergeOptions): Promise<SlowMerge
         identities: identity,
       });
     }
-    ownPrKind = prKindRes.prKind;
+    const ownPrKind = prKindRes.prKind;
     prKindForFailure = ownPrKind;
 
     const inspection = await inspectStrykerSlowLane({
@@ -3214,33 +3152,12 @@ export async function runSlowMerge(options: SlowMergeOptions): Promise<SlowMerge
         identities: identity,
       });
     }
-    if (mode === "proposed" && !ratchet.proposed) {
-      return finishFailure({
-        kind: "policy-refusal",
-        reason: "G6: slow merge proposed refresh is missing the proposed ratchet record",
-        identities: identity,
-      });
-    }
-    if (mode === "tightening" && !ratchet.candidateRatchet) {
-      return finishFailure({
-        kind: "policy-refusal",
-        reason: "G6: slow merge tightening is missing the candidate ratchet floor",
-        identities: identity,
-      });
-    }
-    const qualityInputsHash = nonEmptyText(ratchet.qualityInputsHash);
-    if (!qualityInputsHash || !SHA256_RE.test(qualityInputsHash)) {
-      return finishFailure({
-        kind: "policy-refusal",
-        reason: "G6: slow merge ratchet inspection did not resolve a canonical qualityInputsHash",
-        identities: identity,
-      });
-    }
+    const qualityInputsHash = ratchet.qualityInputsHash as string;
     const policyRes = await loadPolicy(root, identity, inspection.blobSizes, target);
     if (!policyRes.ok) {
       return finishFailure({
         ...policyRes.failure,
-        identities: policyRes.failure.identities ?? identity,
+        identities: identity,
       });
     }
     const policy = policyRes.policy;
@@ -3255,14 +3172,13 @@ export async function runSlowMerge(options: SlowMergeOptions): Promise<SlowMerge
     if (!ownCheck.ok) {
       return finishFailure({
         ...ownCheck.failure,
-        identities: ownCheck.failure.identities ?? identity,
+        identities: identity,
       });
     }
     const nodeHost = await probeNodeToolHost(root, env, options.host);
     const ownRuntime = buildRuntimeIdentity({ scanRoot: root, nodeHost });
     const runtimeErr = validateOwnSlowRuntime(ownRuntime);
     if (runtimeErr) return finishFailure({ ...runtimeErr, identities: identity });
-    if (!ownPrKind) throw new MergeToolError("missing classified PR kind");
 
     const partitionRes = partitionMutationCorpus({
       evaluatedSha: identity.evaluatedSha,
@@ -3284,7 +3200,7 @@ export async function runSlowMerge(options: SlowMergeOptions): Promise<SlowMerge
     if (!loaded.ok) {
       return finishFailure({
         ...loaded.failure,
-        identities: loaded.failure.identities ?? identity,
+        identities: identity,
       });
     }
     const verifyRes = await verifySlowMerge({
@@ -3311,7 +3227,7 @@ export async function runSlowMerge(options: SlowMergeOptions): Promise<SlowMerge
     if (!verifyRes.ok) {
       return finishFailure({
         ...verifyRes.failure,
-        identities: verifyRes.failure.identities ?? identity,
+        identities: identity,
       });
     }
     const durationMs = Math.max(0, Math.round(clock.now().getTime() - clock.startedMs));

@@ -192,15 +192,15 @@ function isSafeCliPath(value: string | undefined): boolean {
   return !value.split(/[\\/]/u).includes("..");
 }
 
-function parseExpectedShardCount(raw: string | undefined): number | undefined {
-  if (raw === undefined || !/^[1-9]\d*$/u.test(raw)) return undefined;
+function parseExpectedShardCount(raw: string): number | undefined {
+  if (!raw.match(/^[1-9]\d*$/u)) return undefined;
   const count = Number(raw);
   return count <= MAX_EXPECTED_SHARDS ? count : undefined;
 }
 
 type CommonMergeArgs = { shards?: string; expectedShards?: number; receipt?: string };
 
-function applyCommonMergeFlag(state: CommonMergeArgs, flag: string, value: string | undefined): boolean {
+function applyCommonMergeFlag(state: CommonMergeArgs, flag: string, value: string): boolean {
   if (flag === "--shards" && state.shards === undefined && isSafeCliPath(value)) {
     state.shards = value;
     return true;
@@ -221,7 +221,9 @@ function applyCommonMergeFlag(state: CommonMergeArgs, flag: string, value: strin
 function parseNightlyMergeArgs(rest: readonly string[]): NightlyMergeArgs | undefined {
   const state: CommonMergeArgs = {};
   for (let index = 0; index < rest.length; index += 1) {
-    if (applyCommonMergeFlag(state, rest[index] as string, rest[index + 1])) {
+    const value = rest[index + 1];
+    if (value === undefined) return undefined;
+    if (applyCommonMergeFlag(state, rest[index] as string, value)) {
       index += 1;
       continue;
     }

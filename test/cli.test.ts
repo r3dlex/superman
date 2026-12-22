@@ -1253,8 +1253,11 @@ describe("gate slow-merge CLI validation", () => {
       ["gate", "slow-merge", "--shards", "s", "--expected-shards", "1.5", "--receipt", "r"],
       ["gate", "slow-merge", "--shards", "s", "--expected-shards", "abc", "--receipt", "r"],
       ["gate", "slow-merge", "--shards", "s", "--expected-shards", "06", "--receipt", "r"],
+      ["gate", "slow-merge", "--shards", "s", "--expected-shards", "1a", "--receipt", "r"],
+      ["gate", "slow-merge", "--shards", "s", "--expected-shards", "1 ", "--receipt", "r"],
       ["gate", "slow-merge", "--shards", "s", "--expected-shards", "65", "--receipt", "r"],
       ["gate", "slow-merge", "--shards", "shards", "--expected-shards", "2", "--receipt"],
+      ["gate", "slow-merge", "--shards", "shards", "--expected-shards"],
       ["gate", "slow-merge", "--shards", "shards", "--receipt", "r"],
       ["gate", "slow-merge", "--shards", "s", "--expected-shards", "0", "--expected-shards", "2", "--receipt", "r"],
       ["gate", "slow-merge", "--shards", "s", "--expected-shards", "2", "--receipt", "r", "--shard-leg"],
@@ -1346,6 +1349,8 @@ describe("gate slow-merge CLI validation", () => {
       ["gate", "nightly-merge", "--expected-shards", "2", "--receipt", ".superman-ci/out.json"],
       ["gate", "nightly-merge", "--shards", "shards", "--receipt", ".superman-ci/out.json"],
       ["gate", "nightly-merge", "--shards", "shards", "--expected-shards", "2"],
+      ["gate", "nightly-merge", "--shards", "shards", "--expected-shards"],
+      ["gate", "nightly-merge", "--shards", "shards", "--expected-shards", "1a", "--receipt", ".superman-ci/out.json"],
     ]) {
       expect(await run(missing, { cwd: "/nonexistent", host: notARepoHost }), missing.join(" ")).toEqual({
         code: 2,
