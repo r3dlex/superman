@@ -436,7 +436,10 @@ function validateShardTreeAccounting(
     for (const reason of tree.reasons) reasons.push(`${prefix} ${reason}`);
     return;
   }
-  if (tree?.status !== "loaded") return;
+  if (tree?.status !== "loaded") {
+    reasons.push(`${prefix} requires loaded Forge Git-tree evidence`);
+    return;
+  }
   const partitionRes = partitionMutationBlobs({
     blobs: tree.blobs,
     temporalFiles: tree.temporalFiles,

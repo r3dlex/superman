@@ -4768,7 +4768,7 @@ function qualityAccountingReasons(
     coveragePolicy: { status: "absent" as const },
     paired: [pairedJob],
     legPlatforms: new Map([["g6-slow", "linux-x64" as const]]),
-    tree: options.tree,
+    tree: options.tree ?? slowTreeTestEvidence({ "src/b.ts": "export const y = 3;\n" }),
   };
   return qualityAccounting.evaluateQualityAccounting(context);
 }
@@ -5304,7 +5304,9 @@ describe("merge-ready Ticket 105 quality accounting mutation coverage", () => {
     const treeScenario = slowScenario({ headFilesPatch: patch });
     const tree = slowTreeTestEvidence(patch);
     expect(qualityAccountingReasons(treeScenario.metadata)).toEqual([]);
-    expect(qualityAccountingReasons(treeScenario.metadata, { tree: { status: "absent" } })).toEqual([]);
+    expect(qualityAccountingReasons(treeScenario.metadata, { tree: { status: "absent" } })).toEqual([
+      `${prefix} requires loaded Forge Git-tree evidence`,
+    ]);
     expect(qualityAccountingReasons(treeScenario.metadata, { tree })).toEqual([]);
     expect(
       qualityAccountingReasons(treeScenario.metadata, {
