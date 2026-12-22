@@ -7,6 +7,7 @@ import { runDoctor } from "./doctor.ts";
 import type { ExecHost } from "./exec.ts";
 import { type GateRunnerOptions, type GateStage, runStageGate } from "./gates/gateRunner.ts";
 import { parseMutationShardSpec } from "./gates/mutationShard.ts";
+import { MAX_EXPECTED_SHARDS, runNightlyMerge } from "./gates/mutationShardMerge.ts";
 import { preCommit } from "./gates/preCommit.ts";
 import { type Harness, parseHarness } from "./harness.ts";
 import { hookPreCommit } from "./hooks/preCommit.ts";
@@ -170,6 +171,57 @@ type StageFlags = Pick<
 
 const SHA_PATTERN = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u;
 
+type NightlyMergeArgs = { shards: string; expectedShards: number; receipt: string };
+
+function hasControlChar(value: string): boolean {
+  for (const character of value) {
+    const code = character.codePointAt(0) as number;
+    if (code < 32 || code === 127) return true;
+  }
+  return false;
+}
+
+function isSafeCliPath(value: string | undefined): boolean {
+  if (!value || value.startsWith("-") || hasControlChar(value)) return false;
+  return !value.split(/[\\/]/u).includes("..");
+}
+
+function parseExpectedShardCount(raw: string): number | undefined {
+  if (!/^[1-9]\d*$/u.test(raw)) return undefined;
+  const count = Number(raw);
+  return count <= MAX_EXPECTED_SHARDS ? count : undefined;
+}
+
+function parseNightlyMergeArgs(rest: readonly string[]): NightlyMergeArgs | undefined {
+  let shards: string | undefined;
+  let expectedShards: number | undefined;
+  let receipt: string | undefined;
+  for (let index = 0; index < rest.length; index += 1) {
+    const flag = rest[index];
+    const value = rest[index + 1];
+    if (flag === "--shards" && shards === undefined && isSafeCliPath(value)) {
+      shards = value;
+      index += 1;
+      continue;
+    }
+    if (flag === "--expected-shards" && expectedShards === undefined) {
+      const parsed = parseExpectedShardCount(value);
+      if (parsed === undefined) return undefined;
+      expectedShards = parsed;
+      index += 1;
+      continue;
+    }
+    if (flag === "--receipt" && receipt === undefined && isSafeCliPath(value)) {
+      receipt = value;
+      index += 1;
+      continue;
+    }
+    return undefined;
+  }
+  if (shards === undefined || expectedShards === undefined || receipt === undefined) return undefined;
+  return { shards, expectedShards, receipt };
+}
+
 function applyNightlyValueFlag(parsed: StageFlags, flag: string, value: string): boolean {
   if (flag === "--mutation-shard" && parsed.mutationShard === undefined) {
     const shard = parseMutationShardSpec(value);
@@ -255,6 +307,21 @@ function dispatchGate(args: readonly string[], options: RunOptions): Promise<Run
   if (args[0] === "gate" && args.length === 2 && args[1] === "pre-commit") {
     return guarded("gate pre-commit", () =>
       preCommit(options.cwd, { host: options.host, env: options.env, now: dateNow }),
+    );
+  }
+  if (args[0] === "gate" && args[1] === "nightly-merge") {
+    const parsed = parseNightlyMergeArgs(args.slice(2));
+    if (!parsed) return Promise.resolve({ code: 2, stdout: "", stderr: USAGE });
+    return guarded("gate nightly-merge", () =>
+      runNightlyMerge({
+        cwd: options.cwd,
+        shards: parsed.shards,
+        expectedShards: parsed.expectedShards,
+        receipt: parsed.receipt,
+        host: options.host,
+        env: options.env,
+        now: dateNow,
+      }),
     );
   }
   if (args[0] === "gate" && (args[1] === "pre-pr" || args[1] === "ci" || args[1] === "nightly")) {
