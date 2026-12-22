@@ -1,12 +1,12 @@
 # Architecture order: decisions record
 
-**Date:** 2026-12-21 and 2026-12-22. **Status:** decisions AO1 to AO6, not implementation. The spec-kind PR on `spec/superman-v0-architecture-resume` records them, rewrites [ticket 72](issues/72-retire-deno-bootstrap-and-migrate-critical-cases.md), updates tickets [69](issues/69-core-kernel-and-cycle-break.md), [70](issues/70-gates-decomposition-and-mutation-engine-seam.md) and [71](issues/71-platform-policy-comments-and-cli-domains.md), adds tickets [111](issues/111-core-primitives-and-policy-defaults.md), [112](issues/112-core-jsonc-and-toml-parsers.md) and [113](issues/113-stop-reading-the-deno-twins-paths.md), changes single lines in tickets 98, 99, 102, 104 and 105, and amends [architecture-restructuring.md](architecture-restructuring.md) and [spec §5.1, §5.2, §5.4, §14 and §17](spec.md).
+**Date:** 2026-12-21 and 2026-12-22. **Status:** decisions AO1 to AO7, not implementation. The spec-kind PR on `spec/superman-v0-architecture-resume` records them, rewrites [ticket 72](issues/72-retire-deno-bootstrap-and-migrate-critical-cases.md), updates tickets [69](issues/69-core-kernel-and-cycle-break.md), [70](issues/70-gates-decomposition-and-mutation-engine-seam.md) and [71](issues/71-platform-policy-comments-and-cli-domains.md), adds tickets [111](issues/111-core-primitives-and-policy-defaults.md), [112](issues/112-core-jsonc-and-toml-parsers.md) and [113](issues/113-stop-reading-the-deno-twins-paths.md), changes single lines in tickets 98, 99, 102, 104 and 105, amends [architecture-restructuring.md](architecture-restructuring.md) and [spec §5.1, §5.2, §5.4, §14 and §17](spec.md), and extends the rule for tests in `WORKFLOW.md:49` and `:303` (AO7).
 
 This file records how André ordered the four architecture tickets, with every question and every option offered, verbatim, the facts checked on `main` at `79a91790`, and what the agents chose without him.
 
 ## Decisions
 
-AO1 was not a dialog: André asked for the scenarios, an agent compared three of them in a chat answer, and he replied in the chat. AO2 to AO6 were dialogs with the options listed further down. The answer column holds what André wrote or the label he selected, verbatim.
+AO1 was not a dialog: André asked for the scenarios, an agent compared three of them in a chat answer, and he replied in the chat. AO2 to AO7 were dialogs with the options listed further down. The answer column holds what André wrote or the label he selected, verbatim.
 
 | # | Question | André's answer | Effect |
 |---|---|---|---|
@@ -16,6 +16,7 @@ AO1 was not a dialog: André asked for the scenarios, an agent compared three of
 | AO4 | What should that guard refuse? | "Any change (Recommended)" | It refuses any difference from the base commit, in either direction. This corrects AO3's question, which had the direction wrong. Repositories with their own floors keep working |
 | AO5 | Where should ticket 69 go? | "Alongside 72 (Recommended)" | Ticket 69 starts after this PR and the re-scope of the workaround ADRs, and must merge before 70 |
 | AO6 | What should Step C wait for? | "PR sharding first (Recommended)" | Step C waits for tickets 102, 104 and 105 and for `spec/superman-v0-corpus-sharding-activate` |
+| AO7 | May tickets other than burn-down tickets add a test of behavior the code already has? | "Yes, both cases (Recommended)" | Besides a burn-down ticket, a behavior ticket may add such a test if its text asks for it or if its new behavior needs a counterpart that shows what stays as it is, and a refactor ticket may add one if code it moves has a surviving mutant. The question came from ticket 72, and from tickets 111, 112, 69, 70 and 71. The test goes red once against a deliberately broken line of that code and green on the real code, the PR's description records both runs, and the broken line is never committed. For a critical case, the Stryker run of its declared fault counts as the red run. `WORKFLOW.md:49` and `:303` and spec §5.4 say so |
 
 **AO1 (chat, 2026-12-21), the answer to his question that André then replied to, in full.**
 
@@ -96,6 +97,16 @@ Note of 2026-12-22, not part of the dialog: the agents then split ticket 69 into
 - "Trial run after 72": "Run one full refresh on the merged 72 code first. If it passes with enough time left, Step C goes ahead without sharding; if not, it waits. This could be faster, but costs a runner for up to 5 hours."
 
 Selection, verbatim: "PR sharding first (Recommended)"
+
+**AO7 (dialog "Test rule", 2026-12-22), the question in full and the options as shown.** "May tickets other than burn-down tickets add a test of behavior the code already has? Today only burn-down tickets may (comment-policy C35). Case (a): a behavior ticket pins what has to stay as it is; ticket 72 does that. Case (b): a refactor ticket moves code in which a mutant survives; by a preliminary count that happens in ticket 112. The conditions of C35 would stay: the test fails once against a deliberately broken line, the PR body records both runs, and the broken line is never committed."
+
+- "Yes, both cases (Recommended)": "The rule becomes: Besides a burn-down ticket (C35), a behavior ticket may add such a test if its text asks for it or if its new behavior needs a counterpart that shows what stays as it is, and a refactor ticket may add one if code it moves has a surviving mutant. For a critical case, the Stryker run of its declared fault counts as the red run. This is wide: it opens such tests to practically every behavior ticket, and the conditions of C35 are the limit. Ticket 72 can merge with its tests, and tickets 111, 112, 69, 70 and 71 may add tests for survivors."
+- "Only behavior tickets": "The rule becomes: Besides a burn-down ticket (C35), a behavior ticket may add such a test if its text asks for it or if its new behavior needs a counterpart that shows what stays as it is. For a critical case, the Stryker run of its declared fault counts as the red run. For behavior tickets this is as wide as the first option, and ticket 72 can merge with its tests. Refactor tickets add no test and stop at a surviving mutant. If G6 confirms the count for ticket 112, it stops, and 69, Step C, 113, 70 and 71 stop with it."
+- "No, only burn-down tickets": "The rule stays as it is. Ticket 72 cannot merge as written: it becomes blocked until a new spec PR cuts it or says how its tests come in another way, and Step C, 113, 70 and 71 wait for that too. Refactor tickets stop at a surviving mutant, as in the second option. If the rule covers counterparts, this holds for every behavior ticket that adds a refusal or a command. Choice 14 of the release PR then names only ticket 111 as ready."
+
+Selection, verbatim: "Yes, both cases (Recommended)"
+
+**The count of surviving mutants behind this question, as of 2026-12-22.** It is preliminary, made on `79a91790` with a separate mutation runner and not with Stryker: today's tests leave 10 of the 1,396 mutants of tickets 111, 112 and 69 alive, all in 112. The files of tickets 70 and 71 are not measured.
 
 ## Facts checked at `79a91790`
 

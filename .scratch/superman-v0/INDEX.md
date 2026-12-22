@@ -21,7 +21,7 @@ Status meanings:
 | [`mutation-fast-lane-decisions.md`](mutation-fast-lane-decisions.md) | Decisions D15–D26 for the mutation fast-lane, nightly corpus sharding, and PR `g6-slow` whole-scope refresh sharding amendments (backing tickets 51–57, 98–99, 102, 104, 105) |
 | [`agent-merge-decisions.md`](agent-merge-decisions.md) | Decisions AM1–AM4 for the agent-merge amendment, and AM5–AM21 (2026-12-16) on André's act on a PR's list of the agent's own choices (spec §9.3, ADR 0001; no tickets) |
 | [`architecture-restructuring.md`](architecture-restructuring.md) | Architecture-restructuring amendment (spec.md §5.1, §5.4, §12.1, §14; tickets 69–72, 111, 112 and 113, milestone M7e) and `.superman/deno-bootstrap/` retirement sequence |
-| [`architecture-order-decisions.md`](architecture-order-decisions.md) | Decisions AO1–AO6 (2026-12-21 and 2026-12-22) on the order 72 -> Step C -> 70 -> 71, ticket 69 alongside 72, the clone-floor guard, and what Step C waits for |
+| [`architecture-order-decisions.md`](architecture-order-decisions.md) | Decisions AO1–AO7 (2026-12-21 and 2026-12-22) on the order 72 -> Step C -> 70 -> 71, ticket 69 alongside 72, the clone-floor guard, what Step C waits for, and tests of behavior the code already has |
 | [`harvest-findings-decisions.md`](harvest-findings-decisions.md) | Decisions HF1–HF4 (2026-12-16) for the second-harvest findings: §5.7 narrowed-typecheck rules, tickets 77–78, and dropping the Deno-twin ticket |
 | [`packaging-decisions.md`](packaging-decisions.md) | Decisions for the packaging and versioning amendment: grilling answers, Scenario A bump mechanics, and the S1–S4 seams and ticket breakdown approval (spec §5.4 G14/G15, §12, §12.2–§12.5; tickets 80–85, amended ticket 11) |
 
