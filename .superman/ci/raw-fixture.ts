@@ -3,6 +3,7 @@ import { execFileSync, type SpawnSyncOptionsWithStringEncoding, spawnSync } from
 import {
   cpSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -50,6 +51,21 @@ export function runOwned(
     }
   }
   return result;
+}
+
+export function explicitDeno(): string {
+  const binary = process.env.SUPERMAN_DENO_BIN;
+  if (!binary) throw new Error("explicit Deno path is required");
+  if (binary === process.execPath) throw new Error("Node is not a Deno launch fallback");
+  return binary;
+}
+
+export function readRegularJson<T>(filePath: string): T {
+  assert.equal(existsSync(filePath), true, `expected file to exist: ${filePath}`);
+  const stat = lstatSync(filePath);
+  assert.equal(stat.isSymbolicLink(), false, `expected non-symlink: ${filePath}`);
+  assert.equal(stat.isFile(), true, `expected regular file: ${filePath}`);
+  return JSON.parse(readFileSync(filePath, "utf8")) as T;
 }
 
 function linkSnapshotTools(root: string, path: string, binaries: Record<string, string>): void {
@@ -143,7 +159,7 @@ function writeIn(root: string, path: string, content: string): void {
   writeFileSync(join(root, path), content);
 }
 
-function runIsolatedGitIn(root: string, ...args: string[]): string {
+export function runIsolatedGitIn(root: string, ...args: string[]): string {
   const repository = join(root, ".git");
   return execFileSync(
     "git",
@@ -170,6 +186,7 @@ function runIsolatedGitIn(root: string, ...args: string[]): string {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
       shell: false,
+      timeout: 30_000,
     },
   );
 }
