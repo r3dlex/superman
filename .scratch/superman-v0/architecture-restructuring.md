@@ -378,16 +378,18 @@ The burn-down of `src/` is finished: comment-policy tickets 15 to 20 are `resolv
 
 - **`src/release-tree.ts` retirement timing.** Protected `.superman/deno-bootstrap/tests/harness-catalogs.test.ts:35` imports the file, so it stays in place until Step C deletes `.superman/deno-bootstrap/`. Ticket 71 relocates it to `test/support/releaseTree.ts` and preserves all fixture-archive assertions.
 - **Zero new prose comments (ADR 0021, C2, comment-policy spec #13).** Every new file created under `src/core/`, `src/platform/`, `src/policy/`, `src/gates/direct/`, `src/gates/coverage/`, `src/gates/mutation/`, `src/gates/comments/`, `src/admission/`, `src/workflow/`, `src/skills/`, and `src/cli/` starts at **0 prose comments**. When moving or splitting an existing file, carry zero prose comments to the new path: move any meaning into names, tests, `GLOSSARY.md`, a why ADR, or a workaround ADR (never adding prose comments).
-- **Workaround ADR scopes (C9, C12, C39).** SUP-011 refuses a `WRK-*.md` whose `files:` scope matches no file (`.archgate/adrs/SUP-011-no-prose-comments.rules.ts:90`), and a ticket PR may not edit the record. Each scope below must therefore be widened in a `spec/*` PR before its file moves. `spec/superman-v0-wrk-rescope` does this for the four ADRs that C39 names, and Ticket 69 waits for it. `WRK-001` and `WRK-003` still need it before Ticket 71:
+- **Workaround ADR scopes (C9, C12, C39).** SUP-011 refuses a `WRK-*.md` whose `files:` scope matches no file (`.archgate/adrs/SUP-011-no-prose-comments.rules.ts:90`), and it allows only one existing file or one existing folder as a scope, so a target path cannot be named before it exists. A ticket PR may not edit the record. Two `spec/*` PRs therefore change the scopes:
+  - `spec/superman-v0-wrk-rescope`, before Ticket 69, widens the four records that C39 names and corrects the lexer's path in the text of `WRK-005`, whose scope stays. The old scopes would still pass after Ticket 69 alone, and the rule first fails after Ticket 70. The PR belongs before 69 all the same, because C39 says so and because `WRK-004` would name a file that the lexer has left.
+  - `spec/superman-v0-wrk-rescope-71`, after Ticket 70 and before Ticket 71, re-scopes `WRK-001` and `WRK-003`, writes the final paths into the records that Ticket 70 made stale (`WRK-002`, `WRK-003`, `WRK-005`, `WRK-006`, `WRK-007`), and may narrow the four wide scopes again.
 
-| ADR | File in its scope | Moved by |
-|---|---|---|
-| `WRK-004` | `src/gates/mutationScope.ts` | 69 (lexer), 70 (rest) |
-| `WRK-011` | `src/gates/jscpd.ts` | 70 |
-| `WRK-012` | `src/gates/stageMutation.ts` | 70 |
-| `WRK-010` | `src/forge.ts` | 71 |
-| `WRK-001` | `src/hooks/preCommit.ts` | 71 |
-| `WRK-003` | `src/mergeReady/pathPolicy.ts` | 71 |
+| ADR | File in its scope | Moved by | Re-scoped by |
+|---|---|---|---|
+| `WRK-004` | `src/gates/mutationScope.ts` | 69 (lexer), 70 (rest) | `spec/superman-v0-wrk-rescope`: `src/**` |
+| `WRK-011` | `src/gates/jscpd.ts` | 70 | `spec/superman-v0-wrk-rescope`: `src/gates/**` |
+| `WRK-012` | `src/gates/stageMutation.ts` | 70 | `spec/superman-v0-wrk-rescope`: `src/gates/**` |
+| `WRK-010` | `src/forge.ts` | 71 | `spec/superman-v0-wrk-rescope`: `src/**` |
+| `WRK-001` | `src/hooks/preCommit.ts` | 71 | `spec/superman-v0-wrk-rescope-71` |
+| `WRK-003` | `src/mergeReady/pathPolicy.ts` | 71 | `spec/superman-v0-wrk-rescope-71` |
 
 ### 5.2 Disposition-Bound Files & Legal Handoff (`mutation-dispositions.json`)
 
@@ -420,7 +422,7 @@ At `b36bcaed`, `.superman/ci/mutation-dispositions.json` holds **88 reviewed dis
    - **(a) Restructure & live shim:** restructure any equivalent/temporal loops so the new target module achieves **100% kill under G6** (`requireAllKilled: true`) with zero unresolved survivors, while keeping a **live thin re-export shim** at the old path (and at assumption-only `src/canonicalJson.ts` and `src/receipt.ts`, each kept imported by a thin consumer/test so `knip` stays green until Step 4) so `.superman/ci/mutation-dispositions.json` never sees a missing file or assumption path.
    - **(b) Pin in place:** if any primary file carries an unavoidable equivalent or temporal mutant that cannot be restructured away to 100% kill under Stryker, keep that file **pinned in place** (just like `src/gates/scope.ts`, `src/exec.ts`, and `src/templates/runtime.ts`) and map its pinned path to its logical layer in `SUP-013`.
 3. **`spec/comment-policy-burn-src-dispositions-ticket-71` (Gate 1, zero `src/` edits; comment-policy C46):** removes the disposition and assumption entries of all shimmed old paths in one full-corpus G6 measurement.
-4. **Shim-cleanup `ticket/*` PR (before `spec/superman-v0-module-boundaries`):** deletes the obsolete thin re-export shims (`src/canonicalJson.ts`, `src/receipt.ts`, any shimmed old paths whose entries step 3 removed, and the paths that only tests under `.superman/ci/` still imported) and rewires the remaining shim imports to their canonical paths.
+4. **Shim-cleanup `ticket/*` PR (before `spec/superman-v0-module-boundaries`):** deletes the obsolete thin re-export shims (`src/canonicalJson.ts`, `src/receipt.ts`, and any shimmed old paths whose entries step 3 removed) and rewires the remaining shim imports to their canonical paths.
 
 `spec/comment-policy-burn-src-dispositions` (C34) is separate: by C46 it refreshes the stale digests now and does not wait for Ticket 71. Step C changes `bootstrap.json` and `tool-assets.json`, which 9 dispositions each name as assumptions, so those go stale again if the refresh merges first.
 
@@ -431,10 +433,10 @@ André decided the order on 2026-12-21 and 2026-12-22 ([architecture-order-decis
 | Work | Waits for | Why |
 |---|---|---|
 | 72 | `spec/superman-v0-architecture-resume` | This PR carries its description and what was Step A |
-| 69 | `spec/superman-v0-wrk-rescope`, `spec/superman-v0-architecture-resume` | It moves the lexer in `WRK-004`'s scope |
+| 69 | `spec/superman-v0-wrk-rescope`, `spec/superman-v0-architecture-resume` | It moves the lexer that `WRK-004` explains out of the file the record names (C39, §5.1) |
 | Step C | 72, `spec/superman-v0-corpus-sharding-activate`, `spec/superman-v0-ci-contract-tests` | §6.2 |
 | 70 | 69, 102, 104, Step C | 69 removes the import from `src/affected/tsResolve.ts` into `src/gates/`; 102 and 104 change the files 70 splits |
-| 71 | 69, 70, 72, Step C | It moves files that the other three change |
+| 71 | 69, 70, 72, Step C, `spec/superman-v0-wrk-rescope-71` | It moves files that the other three change, and the files in the scopes of `WRK-001` and `WRK-003` (§5.1) |
 
 Each ticket's `Blocked by:` line names these, and the diff of `spec/superman-v0-architecture-resume` sets Ticket 72 to `ready-for-agent`. Tickets 69 and 72 both change `src/gates/{mutation,ratchetPolicy,stageMutation,stageQuality}.ts`; the PR that merges second rebases.
 
@@ -451,19 +453,21 @@ Each ticket's `Blocked by:` line names these, and the diff of `spec/superman-v0-
 
 ### 6.2 Retirement Sequence (Executed Before Tickets 70 and 71)
 
-1. **Step A — folded into `spec/superman-v0-architecture-resume`.** Its remaining content was a few sentences: the live critical-case targets, the location of the runtime manifests, and the optional `deno` coverage inventory. This document and [Ticket 72](issues/72-retire-deno-bootstrap-and-migrate-critical-cases.md) now carry them, and no separate PR `spec/superman-v0-deno-bootstrap-retire` is opened. `superman.bootstrap-quality/4` is dropped: schema 3 already accepts missing twin files (`src/gates/stageMutation.ts:346-349`) and already leaves out the settings that change only speed. A change of the hash recipe belongs to its own spec PR and ticket.
+1. **Step A — folded into `spec/superman-v0-architecture-resume`.** Its remaining content was a few sentences: the live critical-case targets, the location of the runtime manifests, and the optional `deno` coverage inventory. This document and [Ticket 72](issues/72-retire-deno-bootstrap-and-migrate-critical-cases.md) now carry them, and no separate PR `spec/superman-v0-deno-bootstrap-retire` is opened. `superman.bootstrap-quality/4` leaves Ticket 72, Step A, and Step C: a change of the hash recipe belongs to its own spec PR and ticket, and none of the three waits for one.
 2. **Step B — [Ticket 72](issues/72-retire-deno-bootstrap-and-migrate-critical-cases.md) (`Kind: behavior`).** The ticket is the contract; in short:
    - `gate coverage` (`src/gates/coverage/collector.ts`) replaces `.superman/deno-bootstrap/coverage.ts`, with an optional `deno` inventory and exactly two accepted `policy.exclude` sets: today's 13 entries, and the 6 that remain after Step C.
    - The 8 critical cases move to `test/critical/`, against `src/exec.ts`, `src/gates/gateRunner.ts`, `src/gates/stageQuality.ts`, and `src/gates/coverage/collector.ts`. Every anchor sits in text that Tickets 70 and 71 leave unchanged, unique, and in its file. The ticket lists all anchors and faults.
    - G5 refuses any change of the clone floors against the base commit (AO3, AO4), because only the twin does so today.
    - G6 judges each named fault with that fault's own critical test, refuses a declared fault that matches no generated mutant, and accepts an anchored file whose changed lines hold no mutant.
    - Four live-repository tests pass both before and after Step C.
+   - Three of the twin's checks that need `src/` move to `test/`: the committed plugin manifests against their renderers, the runtime probe on the committed runtime manifests, and the committed pre-commit hook against `hookTemplate()`.
 3. **Step C — one protected-path follow-up PR (`spec/superman-v0-deno-bootstrap-retire-activate`, Gate 1).** It unblocks Tickets 70 and 71.
 
    **It opens only when all of these have merged:**
    - Ticket 72.
    - `spec/superman-v0-corpus-sharding-activate`, after Tickets 102, 104, and 105 (AO6). Step C needs one whole-scope mutation refresh. In one job that refresh has 270 minutes for Stryker and 300 for the job (`src/gates/stageMutation.ts:197-198`). The only measured attempt of this size (PR #151, run 50658491704, 90,766 mutants) failed after about 247 minutes in its first timeout replay. Ticket 106 has since fixed that replay, but no whole-scope run has passed yet.
-   - `spec/superman-v0-ci-contract-tests`. Nine tests in `.superman/deno-bootstrap/tests/transition.test.ts` (`:1140`, `:1180`, `:1196`, `:1336`, `:1354`, `:1364`, `:1378`, `:1430`, `:1562`) are almost the only checks of the live `.github/workflows/ci.yml`, and deleting the twin deletes them. That PR moves them to `.superman/ci/*.test.ts`, together with the twin's tests of other live files that have no full counterpart (license, release manifest, policy inventories, tool assets, harness catalogs). It merges before the sharding activation, which would otherwise edit the twin's copy. **Some moved tests import `src/` files that Ticket 71 moves** (`src/config.ts`, `src/harness.ts`, `src/release-tree.ts`, `src/runtime.ts`, `src/gates/{inventories,toolAssets}.ts`). `.superman/ci/**` is protected, so Ticket 71 leaves a live re-export at such a path, and `src/release-tree.ts` itself, until `spec/comment-policy-burn-src-dispositions-ticket-71` or another `spec/*` PR has repointed the tests (§5.2, step 4).
+   - `spec/superman-v0-ci-contract-tests`. Nine tests in `.superman/deno-bootstrap/tests/transition.test.ts` (`:1140`, `:1180`, `:1196`, `:1336`, `:1354`, `:1364`, `:1378`, `:1430`, `:1562`) are almost the only checks of the live `.github/workflows/ci.yml`, and deleting the twin deletes them. That PR moves them to `.superman/ci/*.test.ts`, together with the twin's tests of other live files that have no full counterpart (license, release manifest, policy inventories, tool assets, harness catalogs). It merges before the sharding activation, which would otherwise edit the twin's copy. **Tests under `.superman/ci/` read only committed files and import nothing from `src/`.** That holds for every test there at `b36bcaed`, and it keeps these protected tests from locking `src/` paths that Tickets 70 and 71 move. The moved tests keep their assertions on the JSON and drop their calls of `validatePolicyInventories` and `validateToolAssets`, which the live gates make themselves (`src/gates/gateRunner.ts:393`, `src/gates/stageQuality.ts:485`). The three checks that need `src/` go to `test/` in Ticket 72.
+   - `gate coverage` runs the tests that `.superman/ci/coverage.json` lists under `tests` (`.superman/ci/*.test.ts`) in every mode, and fails when one of them fails, as the twin's collector does (`.superman/deno-bootstrap/coverage.ts:1080-1096`). They run nowhere else in CI, because `vitest.config.ts` includes only `test/` and `src/`. Ticket 72 builds and proves this.
 
    **It changes, in one PR:**
    - **Deletions: 58 files / 35,304 lines.** 42 files under `.superman/deno-bootstrap/` (26,279L), the 15 historical probe files under `.scratch/superman-v0/` (9,019L), and `.superman/ci/critical/fixture-context.ts` (6L). Their **52** entries leave `.superman/comment-baselines.json` (**1,882** prose comments).
@@ -475,7 +479,7 @@ Each ticket's `Blocked by:` line names these, and the diff of `spec/superman-v0-
    - **Remaining readers under `.superman/ci/`.** `raw-fixture.ts` and `raw-fixture.test.ts` lose their hooks into `../deno-bootstrap/raw-gates.ts` and `replay.ts` and keep the helpers that `.superman/ci/archgate-policy.test.ts:7` imports. `archgate-policy.test.ts` and `rule-coverage.test.ts` change together with the rules they check.
    - **Rules and documents that name the twin.** `SUP-001`, `SUP-002`, `SUP-003`, `SUP-006`, and `SUP-010`; `WRK-011`, `WRK-012`, `WRK-015`, and `WRK-016`; ADRs 0019 and 0021; `WORKFLOW.md`, `README.md`, and `.superman/ci/bootstrap-evidence.md`.
    - **`.gitignore`** gets `stryker-setup-*.js`, because this PR refreshes the baseline anyway.
-   - **Baseline.** One whole-scope refresh, under the hash recipe that `main` holds then, measured in shards and recorded in `superman.ratchet.json`.
+   - **Baseline.** One whole-scope refresh, under the hash recipe that `main` holds then, measured in shards and recorded in `superman.ratchet.json`. Step C needs it if its changes alter `qualityInputsHash`. Under any recipe the reason is what it changes: the critical cases in `bootstrap.json`, `critical-campaign.json`, `coverage.json`, and `.gitignore`. Under the recipe of `b36bcaed` the deletion of `quality.ts` and `replay.ts` moves the hash as well, because `checker` and `snapshotRunner` then become `superman-cli` (`src/gates/stageMutation.ts:389-390`).
    - **Dispositions stay untouched** (comment-policy C46): `spec/comment-policy-burn-src-dispositions` refreshes the stale ones. Step C keeps `allowReopenedDispositions` (`src/gates/gateRunner.ts:605`) in effect by not editing `.superman/ci/mutation-dispositions.json`.
 
 ## 7. Testing Decisions & Seams
@@ -511,12 +515,28 @@ Per `WORKFLOW.md:50` (*The three flows* — André's three decisions) and `spec.
 
 André decided the order and the points AO1 to AO6 ([architecture-order-decisions.md](architecture-order-decisions.md)). The following are the agent's choices in `spec/superman-v0-architecture-resume` and need his acceptance on that PR:
 
-1. **Step A is folded into this PR**, and `superman.bootstrap-quality/4` is dropped (§6.2).
-2. **The runtime manifests move to `.superman/runtime-*.json`**, not to a new folder `.superman/runtime/`, so that `src/gates/effectiveConfig.ts`, which carries 44 dispositions, needs no change.
-3. **Components for the 47 new files** (§4, last table): `src/cache/` counts as `affected` and `src/wiki/` as `gates`, both in place; `src/audit/` moves into `admission`; `src/biome/` stays outside the layers.
-4. **`admission` may import `affected`** (§2). The first version allowed only L0 to L2. The audit reads the safety ledger and cache keys, which need the change model.
-5. **`src/policy/mutationEngines.ts` in Ticket 70**, and no move for the engine runner, the muex and cargo-mutants adapters, or the shard files.
-6. **`WRK-001` and `WRK-003` also need wider scopes** before Ticket 71. C39 names only `WRK-004`, `WRK-010`, `WRK-011`, and `WRK-012`.
-7. **The live `ci.yml` tests move in their own PR**, `spec/superman-v0-ci-contract-tests`, before the sharding activation and before Step C. Ticket 71 keeps re-exports for the `src/` files these tests import (§6.2).
-8. **Ticket 70 also waits for 102 and 104**, because they change the files it splits. The comparison André answered in AO1 said so, but he was not asked about it separately.
-9. **The contents of Ticket 72 beyond AO3 and AO4**: the declared campaign, the narrow rule for changed lines without a mutant, the second run for a named fault, and the refusal of a fault that matches no mutant.
+1. **Step A is folded into this PR** (§6.2). No PR `spec/superman-v0-deno-bootstrap-retire` is opened, and no ticket waits for one.
+2. **`superman.bootstrap-quality/4` leaves Ticket 72, Step A, and Step C.** A change of the hash recipe belongs to its own spec PR and ticket. Step C refreshes the baseline once, under the recipe that `main` holds then.
+3. **The runtime manifests move to `.superman/runtime-{config,capabilities,env,declaration}.json`**, not to a new folder `.superman/runtime/`, so that `src/gates/effectiveConfig.ts`, which carries 44 dispositions, needs no change.
+4. **Components for the 47 new files** (§4, last table): `src/cache/` counts as `affected` and `src/wiki/` as `gates`, both in place; `src/audit/` moves into `admission`; `src/comments.ts` moves to `src/gates/comments/record.ts`; `src/prBody.ts` and `src/runnerRouting.ts` move to `src/policy/`; the four C# files move to `src/affected/providers/csharp/`; `src/biome/` stays outside the layers.
+5. **`admission` may import `affected`** (§2). The first version allowed only L0 to L2. The audit reads the safety ledger and cache keys, which need the change model.
+6. **`src/policy/mutationEngines.ts` in Ticket 70.** The engine runner, the muex and cargo-mutants adapters, and the shard files do not move, and `src/gates/strykerEngine.ts` is absorbed by `src/gates/mutation/engines/stryker.ts`. Budget constants whose values differ today keep both values under two names.
+7. **Two PRs re-scope the workaround ADRs** (§5.1). `spec/superman-v0-wrk-rescope` covers the four records that C39 names and comes before Ticket 69. `spec/superman-v0-wrk-rescope-71` covers `WRK-001` and `WRK-003`, writes the final paths into the records that Ticket 70 makes stale, and blocks Ticket 71. C39 does not name `WRK-001` and `WRK-003`.
+8. **The live `ci.yml` tests move in their own PR**, `spec/superman-v0-ci-contract-tests`, before the sharding activation and before Step C (§6.2).
+9. **Tests under `.superman/ci/` read only committed files and import nothing from `src/`** (§6.2). Ticket 72 therefore ports three of the twin's checks to `test/`, and Ticket 71 keeps no re-export for protected tests.
+10. **`gate coverage` must run the tests listed in `.superman/ci/coverage.json` and fail when one fails** before Step C may open (§6.2). They run nowhere else in CI. Ticket 72 builds and proves this.
+11. **Ticket 70 also waits for 102 and 104**, because they change the files it splits. The comparison that André answered in AO1 said so, but he was not asked about it separately.
+12. **A follow-up PR `spec/superman-v0-gates-decomposition-docs` after Ticket 70** corrects `WORKFLOW.md:510` and `docs/adr/0015-preferred-self-hosted-ci-with-hosted-exceptions.md:54`, which name `src/gates/mutation.ts` as the home of the lane limits.
+13. **The contents of Ticket 72 beyond AO3 and AO4:**
+    - the declared campaign, with its anchors, its faults, and one critical test per fault, and the rule that Tickets 70 and 71 leave anchored text unchanged, unique, and in its file;
+    - in the changed-line lane, G6 accepts an anchored file whose changed lines hold no mutant, unless a changed line touches an anchored span;
+    - a named fault whose kill by its own test is not shown in the primary run is measured again with only that test's file, and that run decides;
+    - after a whole-file measurement, G6 refuses a declared fault that matches no generated mutant;
+    - the twin's anchor `mergeAuthority: "none"` is dropped, because `src/` holds no such field;
+    - `.superman/deno-bootstrap/` leaves `DEFAULT_BOOTSTRAP_PROCESS_PREFIXES`;
+    - the collector keeps the `deno` inventory as an option and accepts exactly two `policy.exclude` sets;
+    - the clone-floor guard refuses a malformed or unreadable base file, and continues when the base commit has no `.superman/ci/bootstrap.json`.
+14. **This PR sets Ticket 72, not Ticket 69, to `ready-for-agent`**, because AO1 puts 72 first. That changes comment-policy C37. The matching edits in `.scratch/comment-policy/` need a PR of that spec.
+15. **The limits of Step C** (§6.2): `G12` is armed by `spec/superman-v0-wiki-gate-activate`, not by Step C; `G13` joins the stage lists only if `spec/comment-policy-g13-required` has not done it; dispositions stay untouched; `.gitignore` gets `stryker-setup-*.js`.
+16. **The dispositions of the shimmed old paths are removed in `spec/comment-policy-burn-src-dispositions-ticket-71`** after Ticket 71 (C46), and a ticket PR then deletes the shims (§5.2).
+17. **A new decision record**, `architecture-order-decisions.md`, with the IDs AO1 to AO6.

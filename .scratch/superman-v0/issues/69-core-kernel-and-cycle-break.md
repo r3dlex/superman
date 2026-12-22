@@ -10,7 +10,7 @@
 
 **Kind:** refactor
 
-**Protected-path follow-up:** None after this ticket. `spec/superman-v0-wrk-rescope` comes before it: this ticket moves the lexer that `WRK-004` explains out of `src/gates/mutationScope.ts`, and a ticket PR may not edit the record (comment-policy C39).
+**Protected-path follow-up:** None after this ticket. `spec/superman-v0-wrk-rescope` comes before it (comment-policy C39): this ticket moves the lexer that `WRK-004` explains out of `src/gates/mutationScope.ts`, so the record would name a file the lexer has left, and a ticket PR may not edit the record.
 
 **Hold ended (2026-12-22):** the hold of 2026-12-16 (comment-policy C36, C37) covered only comment-policy tickets 15 to 20 ([architecture-order-decisions.md](../architecture-order-decisions.md) AO2). All six are resolved.
 

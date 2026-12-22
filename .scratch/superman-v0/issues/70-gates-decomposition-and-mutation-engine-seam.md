@@ -10,7 +10,7 @@
 
 **Kind:** refactor
 
-**Protected-path follow-up:** `spec/superman-v0-gates-decomposition-docs` updates the two documents that name `src/gates/mutation.ts` as the home of the lane limits, `WORKFLOW.md:510` and `docs/adr/0015-preferred-self-hosted-ci-with-hosted-exceptions.md:54`. Before this ticket, `spec/superman-v0-wrk-rescope` widens the scopes of `WRK-004`, `WRK-011` and `WRK-012`, whose files this ticket moves (comment-policy C39); ticket 69 already waits for it.
+**Protected-path follow-up:** `spec/superman-v0-gates-decomposition-docs` updates the two documents that name `src/gates/mutation.ts` as the home of the lane limits, `WORKFLOW.md:510` and `docs/adr/0015-preferred-self-hosted-ci-with-hosted-exceptions.md:54`. Before this ticket, `spec/superman-v0-wrk-rescope` sets `WRK-004` to `src/**` and `WRK-011` and `WRK-012` to `src/gates/**`, because this ticket moves their files (comment-policy C39); ticket 69 already waits for it. After this ticket, `spec/superman-v0-wrk-rescope-71` writes the final paths into the records.
 
 **Order (2026-12-22):** this ticket runs after ticket 72 and Step C (`spec/superman-v0-deno-bootstrap-retire-activate`), and after ticket 69, which removes the import from `src/affected/tsResolve.ts` into `src/gates/` ([architecture-order-decisions.md](../architecture-order-decisions.md) AO1, AO5). It waits for tickets 102 and 104 because they change `src/gates/{stageMutation,gateRunner,mutationShard}.ts`. The hold of 2026-12-16 has ended (AO2).
 

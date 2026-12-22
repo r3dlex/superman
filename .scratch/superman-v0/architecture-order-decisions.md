@@ -6,7 +6,7 @@ This file records how André ordered the four architecture tickets, with every q
 
 ## Decisions
 
-AO1 answers a written comparison of three scenarios. AO2 to AO6 were dialogs with the options listed further down. The answer column holds what André wrote or the label he selected, verbatim.
+AO1 was not a dialog: André asked for the scenarios, an agent compared three of them in a chat answer, and he replied in the chat. AO2 to AO6 were dialogs with the options listed further down. The answer column holds what André wrote or the label he selected, verbatim.
 
 | # | Question | André's answer | Effect |
 |---|---|---|---|
@@ -17,7 +17,7 @@ AO1 answers a written comparison of three scenarios. AO2 to AO6 were dialogs wit
 | AO5 | Where should ticket 69 go? | "Alongside 72 (Recommended)" | Ticket 69 starts after this PR and the re-scope of the workaround ADRs, and must merge before 70 |
 | AO6 | What should Step C wait for? | "PR sharding first (Recommended)" | Step C waits for tickets 102, 104 and 105 and for `spec/superman-v0-corpus-sharding-activate` |
 
-**AO1 (2026-12-21), the message André answered, in full.**
+**AO1 (chat, 2026-12-21), the answer to his question that André then replied to, in full.**
 
 > There are three realistic orders, because **Step C** can also go before or after 70. Step C is what switches G6's critical cases from the old twin to live code and deletes the twin. Until then, the tests 72 adds under `test/critical/` run only as normal tests.
 >
@@ -62,12 +62,16 @@ His answer, verbatim: "B: 72 → Step C → 70 -> 71"
 
 Selection, verbatim: "Only 15–20 (Recommended)"
 
+Note of 2026-12-22, not part of the dialog: test burn-down ticket 30 (`test/gate.stageQuality.test.ts`) overlaps with ticket 72 as well, because the clone-floor guard (AO3) needs tests in that file. The question did not list it. Ticket 72 does not wait for it either, and the PR that merges second rebases.
+
 **AO3 (dialog "Clone floor", 2026-12-21), the question in full and the options as shown.** "Critical case 5 checks that a PR can't lower the duplication floor (50 tokens, 5 lines). Only the old Deno twin enforces that; the live G5 gate accepts any floor as long as .jscpd.json and bootstrap.json agree. Step C deletes the twin. What should ticket 72 do?"
 
 - "Add a live guard (Recommended)": "Ticket 72 adds the check to stageQuality.ts and points case 5 at it, so the protection survives Step C. It has to refuse a lowered floor for superman without breaking other repositories that set their own floors, which an existing test allows."
 - "Use the weaker check": "Point case 5 at the existing check that the two files agree. No new behaviour, but a PR lowering both would only be stopped by protected-path review and the forced baseline refresh. That check is also in a file 70 moves, so 70 would need an extra spec PR."
 
 Selection, verbatim: "Add a live guard (Recommended)"
+
+**Superseded by AO4 on what the guard refuses.** This question described the direction wrongly: it is a raised floor that hides clones. The quote stays as asked. The decision to add a live guard stands.
 
 **AO4 (second dialog "Clone floor", 2026-12-22), the question in full and the options as shown.** "Correction to my earlier clone-floor question: I had the direction wrong. Raising the floor (now 50 tokens, 5 lines) is what hides clones; lowering it reports more. The old twin refuses any change in either direction, and live G5 refuses neither. What should ticket 72's new guard refuse?"
 
@@ -101,6 +105,6 @@ Selection, verbatim: "PR sharding first (Recommended)"
 
 ## What the agents wrote and André did not
 
-The list with reasons is in [architecture-restructuring.md](architecture-restructuring.md) §9.1. In short: Step A folded into this PR; `superman.bootstrap-quality/4` dropped; the runtime manifests as flat files under `.superman/`; components for the 47 files that arrived after `515af76a`, with `admission` allowed to import `affected`; the engine declarations in `src/policy/`; the extra blockers 102 and 104 of ticket 70; the separate PR for the tests of the live `ci.yml`; and the contents of ticket 72 beyond AO3 and AO4.
+The full list is in [architecture-restructuring.md](architecture-restructuring.md) §9.1, and the PR body repeats it for André's acceptance. Among them: Step A folded into this PR; `superman.bootstrap-quality/4` leaves ticket 72, Step A and Step C, because a change of the recipe belongs to its own spec PR and ticket; the runtime manifests as flat files under `.superman/`; components for the 47 files that arrived after `515af76a`; two PRs that re-scope the workaround ADRs, one before ticket 69 and one between 70 and 71; the separate PR for the tests of the live `ci.yml`; the rule that tests under `.superman/ci/` import nothing from `src/`; the extra blockers 102 and 104 of ticket 70; and the contents of ticket 72 beyond AO3 and AO4.
 
 This order amends comment-policy C37, whose release PR was to set ticket 69 to `ready-for-agent`. It now sets ticket 72. The matching edits in `.scratch/comment-policy/` need a PR of that spec, because a `spec/superman-v0-*` branch may not change it.

@@ -9,7 +9,8 @@
 3. the 8 critical cases under `test/critical/`, with anchors in text that tickets 70 and 71 leave in place;
 4. a live guard that refuses any change of the clone floors (AO3, AO4);
 5. three G6 corrections, without which the new anchors block later PRs or never count as killed;
-6. live-repository tests that pass both before and after Step C.
+6. live-repository tests that pass both before and after Step C;
+7. three of the twin's checks as product tests, because they need `src/` and tests under `.superman/ci/` import nothing from it.
 
 Citations are to `main` at `b36bcaed`.
 
@@ -229,6 +230,7 @@ Step C adds two fields to each group: `name`, the title of the group's first cri
   - treats `policy.deno` as optional. When it is absent, the collector skips the scope and collector checks (`.superman/deno-bootstrap/coverage.ts:673-689`) and the Deno measurement. When it is present, the checks stay as strict as today;
   - accepts exactly two reviewed `policy.exclude` sets: today's 13 entries (`.superman/deno-bootstrap/coverage.ts:80-94`), and the 6 that remain after Step C (`**/*.d.ts`, `**/*.test.ts`, `test/**`, `.superman/ci/raw-fixture.ts`, `vitest.config.ts`, `vitest.config.stryker.ts`). It refuses every other set;
   - keeps the reviewed-hook digest check (`.superman/deno-bootstrap/coverage.ts:99-100`);
+  - runs the tests that `.superman/ci/coverage.json` lists under `tests` (`.superman/ci/*.test.ts`) in every mode, and fails when one of them fails, as the twin does (`.superman/deno-bootstrap/coverage.ts:1080-1096`). They run nowhere else in CI, and Step C depends on this. A test with one failing listed test proves it;
   - starts every subprocess and reads every host fact through `src/exec.ts`, with no `Deno` token in its source, so that `test/exec.test.ts:234-248` stays green;
   - holds each of its two anchored conditions exactly once.
 - [ ] **Collector tests.** The 14 tests of `.superman/deno-bootstrap/tests/coverage-collector.test.ts` and the one of `hook-asset-coverage.test.ts` are ported under `test/`, with the diagnostics helpers of `run-diagnostic.test.ts` that they use. No assertion is dropped without an entry in the PR body that names the test and the reason. The test of the live policy (`.superman/deno-bootstrap/tests/coverage-collector.test.ts:1472`) requires an active `deno` inventory; its port must hold before and after Step C. A process test runs the real `gate coverage` command and shows that its receipt agrees with the twin's on the same fixture.
@@ -239,6 +241,11 @@ Step C adds two fields to each group: `name`, the title of the group's first cri
   - `test/release.manifest.test.ts:40-56`, `:376`, `:382`, `:432`, `:435`, `:724` and `:727` read the four runtime manifest paths from the same field;
   - `test/gate.coverage.test.ts:568-581` always expects `node` and `product`, and expects `deno` exactly when the live policy declares it. A fixture keeps the `deno` inventory covered;
   - `test/changeAware.gateScopes.test.ts:311-333` takes the expected Vitest configuration from each declared `case` path.
+- [ ] **Three checks move from the twin to `test/`.** Tests under `.superman/ci/` read only committed files and import nothing from `src/`, so these three cannot go there, and ticket 71 must be able to edit their imports. All three are in `test/` before Step C deletes the twin, pass on today's tree and on a tree after Step C, and keep their assertions:
+  - the committed plugin manifests and the Codex marketplace equal the rendered output (`.superman/deno-bootstrap/tests/harness-catalogs.test.ts:212`);
+  - `probeRuntime` arms with no failure and nothing unarmed on the committed runtime manifests (`.superman/deno-bootstrap/tests/launch.test.ts:605`). It takes their paths from `deno.digests` in `.superman/ci/tool-assets.json`, because Step C moves them;
+  - the committed `.superman/hooks/pre-commit` equals `hookTemplate()` (`.superman/deno-bootstrap/tests/hook-asset-coverage.test.ts:133-138`). The rest of that test moves with the collector.
+  They need no Deno child process where Vitest can import the modules directly.
 - [ ] **Critical cases.** `test/critical/` holds one `*.critical.test.ts` per group above. Each calls `src/` in process, with `nodeHost()` or `responderHost()` from `test/support/execHost.ts`, because a Stryker mutant is active only inside the Vitest worker and a spawned `src/main.ts` kills nothing. `validateCiHbm` is not exported; reach it through `runStageGate`. Each named test stands at the top level of its file, so that the test name in Stryker's report equals its title. No case uses `skip` or `todo`, and each has a passing healthy control. A case that starts a process ends it before the first assertion.
 - [ ] **Clone-floor guard (AO3, AO4).** G5 refuses any change of `quality.duplication.minTokens` or `minLines` in `.superman/ci/bootstrap.json` against the base commit, in either direction, with kind `policy-refusal`. It runs at the start of `runStageG5` (`src/gates/stageQuality.ts:1133`), before the return for an empty corpus. Both sides use one parser with the defaults 50 and 5 (`:453-454`).
   - A base commit without `.superman/ci/bootstrap.json` has approved nothing, and G5 continues. A base file that is listed but unreadable, malformed or not an object is refused.
@@ -253,10 +260,10 @@ Step C adds two fields to each group: `name`, the title of the group's first cri
 ## Not in this ticket
 
 - **Already done:** stage lists accept `G12` and `G13` (`src/gates/qualityPolicy.ts:61`, `src/gates/inventories.ts:26`), and the live-ratchet test B1 in `test/gate.ciParity.test.ts` accepts a baseline refresh (ticket 76).
-- **Dropped:** `superman.bootstrap-quality/4`. `superman.bootstrap-quality/3` already accepts missing twin files (`src/gates/stageMutation.ts:346-349`) and already leaves out the settings that change only speed. A change of the hash recipe belongs to its own spec PR and ticket.
+- **Leaves this ticket:** `superman.bootstrap-quality/4`. A change of the hash recipe belongs to its own spec PR and ticket, and this ticket does not wait for one. It makes no change to `normalizedPolicyText`, `computeCanonicalQualityInputsHash` or `runWholeScopeRatchetVerification` (`src/gates/stageMutation.ts:324`, `:335`, `:2599`).
 - **Dropped:** the twin's second anchor of `approval-and-credential-boundaries`, `mergeAuthority: "none"`. `src/` holds no such field, and G6 generates no `StringLiteral` mutant.
 - **Not needed:** a change in `src/` for the four runtime manifests. Step C moves them to `.superman/runtime-{config,capabilities,env,declaration}.json`, which `src/gates/effectiveConfig.ts:95` already recognizes, and `src/release/manifest.ts:489-496` reads their paths from the release manifest.
-- **Left in place:** the twin's paths in `src/gates/mutation.ts:27-28` and `src/gates/stageMutation.ts:346-347` serve the live campaign until Step C, and with the default path at `src/gates/stageQuality.ts:1590` they have no effect once the files are gone.
+- **Left in place:** the twin's paths in `src/gates/mutation.ts:27-28` and `src/gates/stageMutation.ts:346-347`, and the default path at `src/gates/stageQuality.ts:1590`. They serve the live campaign until Step C. Afterwards the hash of `b36bcaed` records `superman-cli` for the two missing files (`src/gates/stageMutation.ts:389-390`), so their deletion moves `qualityInputsHash`. Step C's one baseline refresh covers that.
 - **Own ticket:** the staged G5 check takes its token floor from `gates.jscpd.minTokens` in `superman.config.json` (`src/gates/preCommit.ts:586-595`) and compares it with nothing.
 
 Start with the clone-floor guard and the three G6 corrections, then the optional inventory and the live-repository tests, then the collector, and write the critical cases last.
