@@ -82,6 +82,10 @@ _Avoid_: auto-merge conditions, merge rules
 The model conversation that wrote a change, together with any fork of it. A context that reviews the change is given the diff, the decisions and standards it is judged by, the earlier findings and the answer to each; it is not given the argument for the change, or the authoring conversation.
 _Avoid_: author (the PR's author is the agent identity), same session (a session can start fresh subagents that did not author the change)
 
+**Standing acceptance**:
+An instruction in which André accepts, in advance and until a named end, the agent's own choices on a named group of PRs.
+_Avoid_: waiver (no gate, review or check is waived), blanket approval, dialog answer
+
 **Gate (G1–G15)**:
 One deterministic acceptance check within the delivery workflow, with a pass, fail or not-applicable outcome.
 _Avoid_: hook, policy, check (when the gate is meant)

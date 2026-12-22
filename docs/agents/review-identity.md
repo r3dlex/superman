@@ -154,6 +154,57 @@ without an inherited `GH_TOKEN` or `GITHUB_TOKEN`. On the PR's current head:
      it. Otherwise the PR waits for a new dialog, whatever a newer review or
      comment of his says (AM17).
 
+   **(2026-12-22, decisions AM22 to AM24)** If the PR has no record of a dialog
+   answer and nothing from André's account, a standing acceptance can take the
+   dialog's place (spec §9.3, condition 6). Its register is the conversation
+   of PR #@@PR@@. Run the reads of reviews, comments and review comments above
+   for that PR too, and read when it merged:
+
+   ```bash
+   env -u GH_TOKEN -u GITHUB_TOKEN ~/.config/superman-reviewer/review-gh api repos/r3dlex/superman/pulls/@@PR@@ --jq .merged_at
+   ```
+
+   Of everything there that is newer than the merge, only the newest entry
+   decides. The instruction is in force if that entry is a comment by
+   `br4vesirrobin` with equal `created_at` and `updated_at` that accepts the
+   lists of the agent's own choices, names this PR's ticket, branch or number,
+   and names an end that has not come. A comment by
+   `r3dlex-superman-bot[bot]` there is a stop notice. In every other case the
+   PR needs a dialog.
+
+   When you find that an instruction has ended, tell André in the session
+   before you go on: what ended it, and that every list needs a dialog until
+   André writes a new instruction there. If André asked a question there,
+   answer it there as the agent identity. The question ends the instruction
+   like any other comment, and the answer does not bring it back.
+
+   After both axes have approved the head and found the PR covered (step 3),
+   the agent identity records it on the PR in this form, without a question,
+   options or a selection:
+
+   ```markdown
+   André (@br4vesirrobin) was not shown this list in a dialog. This comment records a standing acceptance (spec §9.3, condition 6, AM22).
+
+   **Weakened gates:** <each with its old and its new value, or "none">
+
+   **Instruction**, written by André at <created_at>, <link to the comment>:
+
+   > <the comment, word for word>
+
+   **Covers this PR through:** "<the words that name it>"
+   **End:** "<the words that name it>", not reached
+   **Head:** `<head sha>`, on which both review axes found the PR covered
+
+   ## Agent's choices for review
+
+   <the section of the description, word for word>
+   ```
+
+   The record counts under the same terms as a dialog record: `mention` true,
+   equal `created_at` and `updated_at`, and the section's items as its list.
+   The section starts with the weakened gates, each as an item of its own, and
+   so does your message to André after the merge (AM24).
+
 3. A finding of medium severity or above is closed in one of three ways: fixed
    on a new head; withdrawn by the axis that raised it, or by a fresh review of
    that axis on the same head; or answered by the session that authored the
@@ -163,6 +214,11 @@ without an inherited `GH_TOKEN` or `GITHUB_TOKEN`. On the PR's current head:
    earlier findings and the answer to each; it is not given the argument for the
    change, or the authoring conversation. Each axis also reports every choice
    of the agent that the list of condition 6 omits (spec §9.3, condition 2).
+   Where a standing acceptance is to take the place of the dialog, each axis
+   also says in its verdict whether it covers the PR, with the instruction,
+   the words that cover the PR, and a finding on each exclusion (AM22). It
+   names every gate that the PR weakens, with its old and its new value, or
+   says that there is none (AM24).
 
    Once every axis of the code review of condition 2 approves the reviewed
    head, approve that head with a body that names it, every review verdict
@@ -213,7 +269,11 @@ without an inherited `GH_TOKEN` or `GITHUB_TOKEN`. On the PR's current head:
 
 5. When `merge-ready` exits 0, run the printed command's arguments unchanged in
    one command line that drops both inherited tokens, checks the wrapper's
-   login and only then merges:
+   login and only then merges.
+   For a PR that merges on a standing acceptance, repeat the reads of the
+   register and of the PR directly before this command. If the instruction is
+   no longer in force, differs from the record's quote, or the PR now holds
+   anything from André's account, do not merge; the PR needs a dialog.
 
    ```bash
    env -u GH_TOKEN -u GITHUB_TOKEN sh -c '[ "$(~/.config/superman-reviewer/review-gh api /user --jq .login)" = glenn-the-frog ] && ~/.config/superman-reviewer/review-gh pr merge <pr> --repo r3dlex/superman --squash --match-head-commit <head sha>'
