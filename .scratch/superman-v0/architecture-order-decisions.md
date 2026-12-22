@@ -104,6 +104,7 @@ Selection, verbatim: "PR sharding first (Recommended)"
 - **AO5.** `src/affected/tsResolve.ts:2` imports `src/gates/effectiveConfig.ts`. Ticket 70 asks for zero imports from `src/affected/` into `src/gates/`, and this one goes with ticket 112, the second part of what was ticket 69.
 - **AO6.** The limits are 270 minutes for Stryker and 300 for the job (`src/gates/stageMutation.ts:197-198`). The run the question refers to is 50658491704 on PR #151, with 90,766 mutants. The estimate of 12 minutes to spare scales that run's time with the size of `src/`; nobody measured it.
 - **AO1.** Before Step C, `.superman/ci/critical-campaign.json` points at the twin, so the tests that ticket 72 adds run as ordinary tests. A `ticket/*` PR may not change that file and a `spec/*` PR may not change `src/` or `test/`, so text that the campaign anchors cannot move in one PR. Tickets 111, 112, 69, 70, 71, 104 and 113 therefore leave it in place.
+- **After these checks.** Ticket 102 has merged (PR #197). At `d1cca515`, of the three PR-sharding tickets, Step C still waits for 104 and 105 (AO6), and ticket 70 for 104 (AO1).
 
 ## What the agents wrote and André did not
 
