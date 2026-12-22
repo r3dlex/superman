@@ -530,8 +530,8 @@ André decided the order and the points AO1 to AO6 ([architecture-order-decision
 13. **The contents of Ticket 72 beyond AO3 and AO4:**
     - the declared campaign, with its anchors, its faults, and one critical test per fault, and the rule that Tickets 70 and 71 leave anchored text unchanged, unique, and in its file;
     - in the changed-line lane, G6 accepts an anchored file whose changed lines hold no mutant, unless a changed line touches an anchored span;
-    - a named fault whose kill by its own test is not shown in the primary run is measured again with only that test's file, and that run decides;
-    - after a whole-file measurement, G6 refuses a declared fault that matches no generated mutant;
+    - a named fault that another test killed first, or that timed out, is measured again with only its own test's file and with bail disabled, and that run decides; a fault that survived every test, or that no test covers, is refused without a second run;
+    - after a whole-file measurement, G6 refuses a declared fault that matches no generated mutant, and the second of two identical declarations;
     - the twin's anchor `mergeAuthority: "none"` is dropped, because `src/` holds no such field;
     - `.superman/deno-bootstrap/` leaves `DEFAULT_BOOTSTRAP_PROCESS_PREFIXES`;
     - the collector keeps the `deno` inventory as an option and accepts exactly two `policy.exclude` sets;
