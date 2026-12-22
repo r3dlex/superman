@@ -47,9 +47,12 @@ Options, as shown:
 
 ## What the agent wrote and André did not
 
-- **What counts as a document.** LG2 names code and tests on one side and documents on the other. It does not say where configuration, lockfiles, policies and workflows belong. The rule treats every file that is not Markdown like code.
+- **What counts as a document.** LG2 names code and tests on one side and documents on the other. It does not say where configuration, lockfiles, policies and workflows belong. In the rule, only Markdown files count as documents, and every other file counts as code. A Markdown file counts as a document also if it holds a script, as `docs/agents/review-identity.md` does, or settings of a gate, as the records in `.archgate/adrs/` do.
+- **One gate that CI does not run in full yet.** The question named the mutation check and the coverage run as the differences between CI and the local run. There is a third: until ticket 118 is merged, G1 in CI skips rules that a change to `docs/adr/` or `.archgate/` can break. Until then the rule asks for that one gate, run locally, where a PR with only documents changes one of these folders.
 - **A rebase, and a later change.** LG2 says that a rebase needs no second run if it changes none of the PR's lines. The rule reads this for a rebase between the run and the opening too. LG2 does not say what a fix after a review needs. The rule keeps what spec §6.1, step 8, asked for before: a new run.
+- **A PR that starts as a draft.** LG2 asks for the run before a PR opens. In spec §6.1, *Draft-first handoff*, the draft opens first, because its number is needed. There the run comes before the PR is marked ready.
 - **What a missing run means.** LG1 says that no PR is merged from now on without a green run or an accepted item about it. The rule makes this part of the agent-merge conditions, so a merge without either counts toward spec §13's first trigger.
+- **Where it is written.** The two decisions have this record of their own. There is no new ADR. ADR 0017 asks for one quality standard locally and in CI, for one reason because agents then meet it before they push. It gets a dated note: the standard stays the same, but a PR that changes only documents meets it first in CI.
 
 ## Follow-up
 
