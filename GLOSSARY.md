@@ -106,6 +106,10 @@ _Avoid_: gate scheduler, gate authority
 A path protected as a whole, rather than only selected fields. A ticket PR may change it only through explicitly permitted ratchet tightening.
 _Avoid_: locked file, frozen file
 
+**Tool environment**:
+The variables a gate hands to a tool it starts: superman's list for that tool, the values superman sets itself, and, for the repository's own commands and code, the names declared in `gates.env`.
+_Avoid_: caller's environment (everything set where the gate was started), environment (without tool)
+
 **Ratchet**:
 A quality baseline that ticket work may only tighten: mutation scores may rise or hold, and duplication percentages and prose-comment counts may fall or hold. Mutation regressions are judged over equivalent source scopes of one mutation engine. A spec-kind baseline refresh passes when the measured mutation score is at or above the recorded one and the recorded one is not below the approved one; a lowering or a first baseline may record at most 0.10 points less than it measured (decision D27).
 _Avoid_: threshold (a ratchet moves); budget for the ratchet itself (`quality.mutation.budget` is the fast lane's mutant budget, which routes a selection, not a floor)
@@ -125,6 +129,10 @@ _Avoid_: corpus lane (that is the nightly/PR whole-scope product mutation scope)
 **Mutation engine**:
 The language-specific tool that generates and runs the mutants of one declared language scope for G6.
 _Avoid_: mutator (one mutation operator), mutation runner, test runner
+
+**Static mutant**:
+A mutant in code that runs outside a test, usually while its module loads. Stryker marks it `static`.
+_Avoid_: import-time mutant, uncovered mutant (a test may run the same code as well)
 
 **Compiler-rejected mutant**:
 A generated mutant that the compiler refuses to build, so no test can run against it.
