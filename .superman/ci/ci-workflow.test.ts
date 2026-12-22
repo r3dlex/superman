@@ -1351,7 +1351,7 @@ async function assertCiToolInstallPolicy(ci: ReturnType<typeof readCi>): Promise
   }
 }
 
-test("ci.yml installs pnpm and tools per-runner (SUP-010), pins Node, uses valid contexts, omits raw v8 dumps, binds source, and satisfies SUP-008", async () => {
+test("ci.yml installs pnpm and tools per runner, pins Node, uses valid contexts, omits raw v8 dumps, binds source, and runs tests only through superman", async () => {
   const ci = readCi();
   await assertCiPnpmInstallPolicy(ci);
   assertCiNodeVersionPin(ci);

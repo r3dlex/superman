@@ -1,18 +1,18 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { readRegularJson } from "./raw-fixture.ts";
 
 const repository = resolve(import.meta.dirname, "../..");
 const policyPath = join(repository, ".superman/ci/bootstrap.json");
+const campaignPath = join(repository, ".superman/ci/critical-campaign.json");
 
-test("bootstrap.json declares GC01 gate declarations, GC02 G11 delegations, and deferred broadAudit policy", () => {
-  const bootstrap = JSON.parse(readFileSync(policyPath, "utf8")) as {
+test("bootstrap.json holds the gate declarations, the G11 delegations and the deferred broadAudit policy", () => {
+  const bootstrap = readRegularJson<{
     declarations?: Array<{ gate: string; stage: string; leg: string; status: string; reason: string }>;
     delegations?: { G11?: Record<string, Record<string, { delegatedTo: string; reason: string }>> };
     broadAudit?: { status: string; until: string; reason: string };
-  };
+  }>(policyPath);
   const legs = ["darwin-arm64", "linux-x64", "linux-arm64"] as const;
   const decls = bootstrap.declarations ?? [];
   const hasDecl = (gate: string, stage: string, leg: string, status: string) =>
@@ -38,6 +38,16 @@ test("bootstrap.json declares GC01 gate declarations, GC02 G11 delegations, and 
   assert.equal(bootstrap.broadAudit?.status, "deferred");
   assert.equal(bootstrap.broadAudit?.until, "spec/superman-v0-broad-audit");
   assert.ok((bootstrap.broadAudit?.reason ?? "").includes("decision 59"));
+});
+
+test("critical-campaign.json and quality.mutation.critical in bootstrap.json name the same eight critical groups", () => {
+  const campaign = readRegularJson<{ groups: Array<{ id: string }> }>(campaignPath);
+  const policy = readRegularJson<{ quality: { mutation: { critical: Array<{ id: string }> } } }>(policyPath);
+  const campaignIds = campaign.groups.map((group) => group.id).sort();
+  const policyIds = policy.quality.mutation.critical.map((entry) => entry.id).sort();
+  assert.deepEqual(campaignIds, policyIds, "every critical case needs a campaign group with the same id");
+  assert.equal(new Set(campaignIds).size, 8, "the critical campaign must hold eight distinct groups");
+  assert.equal(campaignIds.length, 8, "the critical campaign must hold each group once");
 });
 
 test("superman.config.json protects the release assets, the harness catalogs and the package.json publishing fields", () => {

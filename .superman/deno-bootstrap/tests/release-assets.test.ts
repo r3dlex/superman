@@ -29,8 +29,6 @@ function seedPolicyFixture(root: string, branch: string, options: PolicyFixtureO
   const basePkg = readRegularJson<Record<string, unknown>>(packageJsonPath);
   if (options.omitPackageLicense) delete basePkg.license;
   runIsolatedGitIn(root, "init", "--quiet", "--initial-branch=main");
-  runIsolatedGitIn(root, "config", "user.name", "Release Assets Fixture");
-  runIsolatedGitIn(root, "config", "user.email", "fixture@example.invalid");
   writeFixtureFile(root, ".scratch/demo/spec.md", "# Approved spec\n");
   writeFixtureFile(
     root,

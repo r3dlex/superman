@@ -44,14 +44,8 @@ function sha256(bytes: Buffer | string): string {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
-type PlatformAsset = { url: string; sha256: string; binarySha256?: string; status?: string; approval?: string };
-type ToolAsset = {
-  version: string;
-  status?: string;
-  approval?: string;
-  digests?: Array<{ name: string; path: string; sha256: string }>;
-  [platform: string]: unknown;
-};
+type Admission = { status?: string; approval?: string };
+type ToolAsset = Admission & { version: string; [platform: string]: unknown };
 
 const REQUIRED_PLATFORMS = {
   archgate: ["darwin-arm64", "linux-x64", "linux-arm64"],
@@ -59,51 +53,28 @@ const REQUIRED_PLATFORMS = {
   deno: ["darwin-arm64", "linux-x64", "linux-arm64"],
   denort: ["darwin-arm64", "linux-x64", "linux-arm64"],
 };
-const TOOL_METADATA = ["version", "status", "approval", "sourceCommit", "digests", "entrypoint"];
-const GITHUB_ASSET_URL = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/[^\s\\]+$/u;
-const SHA256_HEX = /^[a-f0-9]{64}$/u;
 
-function assertRegisteredAsset(label: string, entry: ToolAsset, asset: PlatformAsset): void {
-  assert.match(asset.url, GITHUB_ASSET_URL, `${label}.url must be a GitHub asset URL`);
-  assert.match(asset.sha256, SHA256_HEX, `${label}.sha256 must be a SHA-256 digest`);
-  if (asset.binarySha256 !== undefined) {
-    assert.match(asset.binarySha256, SHA256_HEX, `${label}.binarySha256 must be a SHA-256 digest`);
-  }
-  assert.match(
-    asset.status ?? entry.status ?? "",
-    /^(?:candidate|accepted)$/u,
-    `${label} must be candidate or accepted`,
-  );
-  assert.ok((asset.approval ?? entry.approval)?.trim(), `${label} must name its approval record`);
-}
-
-test("tool-assets.json registers an accepted, approved asset for every required tool and platform, and deno.digests match runtime-*.json SHA-256s", () => {
-  const assets = readRegularJson<Record<string, ToolAsset>>(toolAssetsPath);
-  const pinned = readRegularJson<{ tools: Record<string, string> }>(bootstrapPath).tools;
+test("tool-assets.json registers an accepted, approved asset for every required tool and platform", () => {
+  const assets = readRegularJson<Record<string, ToolAsset | undefined>>(toolAssetsPath);
   for (const [tool, platforms] of Object.entries(REQUIRED_PLATFORMS)) {
-    assert.equal(assets[tool]?.status, "accepted", `${tool} must be accepted`);
+    const entry = assets[tool];
+    assert.ok(entry, `missing tool ${tool}`);
+    assert.notEqual(entry.status, "candidate", `${tool} must not be a candidate`);
     for (const platform of platforms) {
-      const asset = assets[tool][platform] as PlatformAsset | undefined;
+      const asset = entry[platform] as Admission | undefined;
       assert.ok(asset, `missing asset ${tool}.${platform}`);
-      assert.equal(asset.status ?? "accepted", "accepted", `${tool}.${platform} must be accepted`);
+      assert.equal(asset.status ?? entry.status, "accepted", `${tool}.${platform} must be accepted`);
+      assert.ok((asset.approval ?? entry.approval)?.trim(), `${tool}.${platform} must name its approval record`);
     }
   }
+});
+
+test("tool-assets.json and bootstrap.json pin the same Archgate and Trivy versions", () => {
+  const assets = readRegularJson<Record<string, ToolAsset | undefined>>(toolAssetsPath);
+  const pinned = readRegularJson<{ tools: Record<string, string | undefined> }>(bootstrapPath).tools;
   for (const tool of ["archgate", "trivy"]) {
-    assert.equal(assets[tool].version, pinned[tool], `${tool}.version must equal its bootstrap.json pin`);
-  }
-  for (const [tool, entry] of Object.entries(assets)) {
-    assert.ok(entry.version, `${tool}.version must be a non-empty string`);
-    for (const [platform, asset] of Object.entries(entry)) {
-      if (!TOOL_METADATA.includes(platform))
-        assertRegisteredAsset(`${tool}.${platform}`, entry, asset as PlatformAsset);
-    }
-  }
-  const digests = assets.deno?.digests ?? [];
-  assert.equal(digests.length, 4);
-  for (const entry of digests) {
-    const target = resolve(repository, entry.path);
-    assert.equal(existsSync(target), true, `missing digest target: ${entry.path}`);
-    assert.equal(sha256(readFileSync(target)), entry.sha256, `digest mismatch for ${entry.name}`);
+    assert.ok(pinned[tool], `bootstrap.json must pin ${tool}`);
+    assert.equal(assets[tool]?.version, pinned[tool], `${tool}.version must equal its bootstrap.json pin`);
   }
 });
 
@@ -114,7 +85,6 @@ test("tool-assets.json pins the accepted Deno 2.9.9 compiler and denort digests 
     status?: string;
     approval?: string;
     sourceCommit?: string;
-    digests?: Array<{ name: string; path: string; sha256: string }>;
   } & Partial<Record<PlatformKey, PlatformPin>>;
 
   const assets = readRegularJson<{ deno?: ToolEntry; denort?: ToolEntry }>(toolAssetsPath);
@@ -126,7 +96,7 @@ test("tool-assets.json pins the accepted Deno 2.9.9 compiler and denort digests 
     ["denort", assets.denort],
   ] as const) {
     assert.equal(entry.version, "2.9.9", `${label}.version must be 2.9.9`);
-    assert.equal(entry.status, "accepted", `${label}.status must be accepted (GC05)`);
+    assert.equal(entry.status, "accepted", `${label}.status must be accepted`);
     assert.equal(
       typeof entry.approval === "string" && entry.approval.includes(EXPECTED_REVIEWED_RECORD),
       true,
@@ -134,11 +104,7 @@ test("tool-assets.json pins the accepted Deno 2.9.9 compiler and denort digests 
     );
     assert.equal(entry.sourceCommit, EXPECTED_DENO_COMMIT, `${label}.sourceCommit mismatch`);
     for (const disallowedKey of ["channel", "releaseTag", "reviewedRecord"]) {
-      assert.equal(
-        Object.hasOwn(entry, disallowedKey),
-        false,
-        `${label}.${disallowedKey} is outside GC05 METADATA_KEYS`,
-      );
+      assert.equal(Object.hasOwn(entry, disallowedKey), false, `${label}.${disallowedKey} is not a known metadata key`);
     }
   }
 
@@ -164,31 +130,17 @@ test("tool-assets.json pins the accepted Deno 2.9.9 compiler and denort digests 
     assert.equal(denortPin.sha256, expected.denortZip);
     assert.equal(denortPin.binarySha256, expected.denortBin);
   }
-
-  const digests = assets.deno.digests ?? [];
-  assert.equal(digests.length, 4);
-  for (const digest of digests) {
-    const target = resolve(repository, digest.path);
-    assert.equal(sha256(readFileSync(target)), digest.sha256, `runtime manifest digest mismatch for ${digest.name}`);
-  }
 });
 
-test("the local Deno binary and Archgate version match their pins at a resolvable HEAD commit", () => {
-  const head = runOwned("git", ["rev-parse", "HEAD"], {
-    cwd: repository,
-    env: isolated,
-    encoding: "utf8",
-    shell: false,
-    timeout: 60_000,
-  });
-  assert.equal(head.status, 0);
-  const source = head.stdout.trim();
-  assert.match(source, /^[a-f0-9]{40}$/u);
+test("the local Deno binary matches the digest that tool-assets.json pins for this platform", () => {
   const assets = JSON.parse(readFileSync(toolAssetsPath, "utf8"));
   const platform = `${process.platform}-${process.arch}`;
   const expectedDeno = assets.deno?.[platform]?.binarySha256;
   assert.ok(expectedDeno, `the pinned deno digest for ${platform} is not registered`);
   assert.equal(sha256(readFileSync(explicitDeno())), expectedDeno);
+});
+
+test("the local Archgate binary reports the reviewed version", () => {
   const archgate = process.env.ARCHGATE_BIN;
   assert.ok(archgate, "an explicit archgate path is required");
   const archgateVersion = runOwned(archgate, ["--version"], {

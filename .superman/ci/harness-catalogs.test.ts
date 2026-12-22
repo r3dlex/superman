@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { readRegularJson } from "./raw-fixture.ts";
@@ -8,6 +9,7 @@ const claudeMarketplacePath = join(repository, ".claude-plugin/marketplace.json"
 const claudeSettingsPath = join(repository, ".claude/settings.json");
 const lockPath = join(repository, "superman.lock.json");
 const supermanConfigPath = join(repository, "superman.config.json");
+const specPath = join(repository, ".scratch/superman-v0/spec.md");
 
 const OVERLAY_DESCRIPTION = "Superman overlay skills for human-in-the-loop agent guardrails.";
 
@@ -58,4 +60,13 @@ test("Claude marketplace finalizes superman without manifest conflict and preser
   });
   assert.equal(settings.enabledPlugins["pocock@superman"], true);
   assert.equal(settings.enabledPlugins["superman@superman"], true);
+});
+
+test("spec.md records the verified harness catalog facts and names the catalog files and overlay skills", () => {
+  const specText = readFileSync(specPath, "utf8");
+  assert.match(specText, /Verified facts \(Ticket 10 `bbe3b29` and `spec\/superman-v0-harness-catalogs`/u);
+  assert.match(specText, /\.codex-plugin\/plugin\.json/u);
+  assert.match(specText, /\.agents\/plugins\/marketplace\.json/u);
+  assert.match(specText, /superman:ship/u);
+  assert.match(specText, /superman:adr-rule/u);
 });

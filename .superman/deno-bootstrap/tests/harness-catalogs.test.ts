@@ -16,7 +16,6 @@ const codexPluginPath = join(repository, ".codex-plugin/plugin.json");
 const codexMarketplacePath = join(repository, ".agents/plugins/marketplace.json");
 const lockPath = join(repository, "superman.lock.json");
 const releaseManifestPath = join(repository, ".superman/release/manifest.json");
-const specPath = join(repository, ".scratch/superman-v0/spec.md");
 const isolated = fixtureEnvironment();
 
 function denoEnv(extra: Record<string, string | undefined> = {}): Record<string, string | undefined> {
@@ -160,13 +159,4 @@ test("G7 superman skills verify --ci passes on the repository under pinned Deno"
   assert.ifError(res.error);
   assert.equal(res.status, 0, `${res.stdout}\n${res.stderr}`);
   assert.equal(res.stdout.trim(), "skills verify: ok (ci)");
-});
-
-test("spec.md §12.1 records verified Ticket 10 harness catalog facts and open VERIFY items", () => {
-  const specText = readFileSync(specPath, "utf8");
-  assert.match(specText, /Verified facts \(Ticket 10 `bbe3b29` and `spec\/superman-v0-harness-catalogs`/u);
-  assert.match(specText, /\.codex-plugin\/plugin\.json/u);
-  assert.match(specText, /\.agents\/plugins\/marketplace\.json/u);
-  assert.match(specText, /superman:ship/u);
-  assert.match(specText, /superman:adr-rule/u);
 });

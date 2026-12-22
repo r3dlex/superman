@@ -43,7 +43,7 @@ const EXPECTED_TARGETS = {
 
 type PlatformKey = keyof typeof EXPECTED_TARGETS;
 
-test("root LICENSE is a regular MIT license file and package.json keeps GC08 private non-npm metadata", () => {
+test("root LICENSE is a regular MIT license file and package.json keeps private non-npm metadata", () => {
   assert.equal(existsSync(licensePath), true, "root LICENSE is missing");
   const stat = lstatSync(licensePath);
   assert.equal(stat.isSymbolicLink(), false, "LICENSE must not be a symlink");
@@ -80,7 +80,7 @@ test("root LICENSE is a regular MIT license file and package.json keeps GC08 pri
   assert.equal(pkg.license, "MIT");
   assert.deepEqual(pkg.dependencies, {});
   for (const forbiddenField of ["publishConfig", "bin", "files", "main", "exports", "imports"]) {
-    assert.equal(Object.hasOwn(pkg, forbiddenField), false, `package.json must not declare ${forbiddenField} (GC08)`);
+    assert.equal(Object.hasOwn(pkg, forbiddenField), false, `package.json must not declare ${forbiddenField}`);
   }
   const scripts = (pkg.scripts ?? {}) as Record<string, unknown>;
   for (const forbiddenScript of ["prepublish", "prepublishOnly", "publish", "postpublish"]) {
@@ -92,7 +92,7 @@ test("root LICENSE is a regular MIT license file and package.json keeps GC08 pri
   }
 });
 
-test("release manifest binds targets, Ticket 10 allowlist, compile recipe, Q23 capabilities, Q24 startup neutralization, and provenance schema", () => {
+test("release manifest binds targets, archive allowlist, compile recipe, compile capabilities, startup neutralization, and provenance schema", () => {
   type TargetSpec = {
     platform: PlatformKey;
     denoTarget: string;
@@ -241,7 +241,7 @@ test("release manifest binds targets, Ticket 10 allowlist, compile recipe, Q23 c
   assert.equal(
     existsSync(join(repository, ".github/workflows/release.yml")),
     false,
-    "release.yml belongs to ticket 11 spec/superman-v0-release, not spec/superman-v0-release-assets",
+    "release.yml must not exist before the release workflow is approved",
   );
 
   const manifest = readRegularJson<ReleaseManifest>(releaseManifestPath);
@@ -421,7 +421,7 @@ test("release manifest binds targets, Ticket 10 allowlist, compile recipe, Q23 c
   for (const key of ["read", "write", "env", "run", "net"]) {
     assert.ok(
       typeof cap.broaderGrantReasons[key] === "string" && cap.broaderGrantReasons[key].length >= 20,
-      `missing Q23 broaderGrantReasons.${key}`,
+      `missing broaderGrantReasons.${key}`,
     );
   }
   assert.equal(cap.claimsRepositoryLeastPrivilege, false);

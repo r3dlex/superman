@@ -186,6 +186,7 @@ export function runIsolatedGitIn(root: string, ...args: string[]): string {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
       shell: false,
+      timeout: 30_000,
     },
   );
 }
