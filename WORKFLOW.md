@@ -4,7 +4,7 @@
 
 **How to read this.** The command *contract* — exact flags, exit codes, what each command must refuse — lives in [spec §5.2](.scratch/superman-v0/spec.md#52-cli-commands) and is not repeated here. This document holds the operational map: **which command answers which question, in what order, and what its result does and does not prove.** Where a row here says "contract", the spec is the authority; where it says a number or a path, the repository is the authority and the environment wins.
 
-Every command exits `0` (ok), `1` (a gate failed) or `2` (misconfigured or a tool error). Every gate command writes a [receipt](GLOSSARY.md).
+Every command exits `0` (ok), `1` (a gate failed) or `2` (misconfigured or a tool error). Every gate command writes a [receipt](GLOSSARY.md). **Exception (2026-12-22; ticket 120):** stopped by a signal, superman exits with `130`, `143` or `129`, and a gate may then write no receipt.
 
 ## Matt skills first, then superman
 
