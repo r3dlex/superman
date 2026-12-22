@@ -334,7 +334,10 @@ without an inherited `GH_TOKEN` or `GITHUB_TOKEN`. On the PR's current head:
    env -u GH_TOKEN -u GITHUB_TOKEN ~/.config/superman-reviewer/review-gh api --method POST repos/r3dlex/superman/pulls/<pr>/reviews -f commit_id=<reviewed head> -f event=APPROVE -F body=@<file>
    ```
 
-4. When conditions 1 to 4 and 6 hold, run `merge-ready` from an unmodified
+4. Where the PR needs the full local gate run, condition 4 also asks for that
+   run, or for an item in the accepted list that says it is missing
+   (2026-12-22, LG1 and LG2).
+   When conditions 1 to 4 and 6 hold, run `merge-ready` from an unmodified
    checkout of the current `main`, never from the PR's worktree. `merge-ready`
    reads its checker and `superman.config.json` from the working directory, so
    in the PR's worktree the PR's own code and config would judge the PR.

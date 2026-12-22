@@ -12,6 +12,8 @@ André [reconfirmed the existing seams and closed M01–M08 acceptance list on 2
 
 The [earlier parallel-session confirmations](../../.scratch/superman-v0/gate1-preparation.md#prior-g6-confirmations-recovered--2026-11-09) already settled the per-mutant declaration, its Node-hosted test seam and the retained measured scalar/hash. Carry that implemented slice forward at its recorded scope; the later synthesis creates no additional confirmation step for it. A confirmed policy decision and a run's source-integrity verdict answer different questions.
 
+**2026-12-22 (the full local run):** The contract stays one, locally and in CI. What changed is when the full local run is needed: once before a PR that changes code or tests opens, and not for a PR that changes only documents (spec §9.3, condition 4; [decision LG2](../../.scratch/superman-v0/local-gate-decisions.md)).
+
 ## Considered options
 
 | Choice | Reason |

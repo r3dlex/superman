@@ -48,7 +48,7 @@ When it is unclear which flow applies, run `grill-with-docs` first.
 
 - **TDD is the only way to implement.** Every change to code, tests, config, workflows or policy goes red → green → refactor through `tdd`, directly or inside `implement`, with the red at the public seam that observes the change. Prose-only changes (records, WORKFLOW/README/GLOSSARY, ADR text) and evidence-only steps carry no red step. A test of behavior the code already has goes red against a deliberately broken line of that code and green on the real code; the PR's description records both runs, and the broken line is never committed (2026-12-14, comment-policy C35). Besides a burn-down ticket (C35), a behavior ticket may add such a test if its text asks for it or if its new behavior needs a counterpart that shows what stays as it is, and a refactor ticket may add one if code it moves has a surviving mutant. For a critical case, the Stryker run of its declared fault counts as the red run (2026-12-22, v0 AO7).
 - **André decides three things:** his grilling answers, `to-spec`'s test seams and `to-tickets`' breakdown. The exact-head approval and the merge are an approver's: André, or an agent as the review identity under spec §9.3. The agent pushes and opens PRs as the App identity, so main's last-push rule always finds an approver other than the pusher. By operator decision (spec §9.3), `glenn-the-frog` is a second approver whose credentials the agents hold for the review actions §9.3 listed on 2026-12-09; its exact-head approval satisfies `merge-ready` like André's. The rule covers any PR the agent identity authored: an agent may take both acts without asking André, except for the acts the spec or this file gives him by name (spec §9.3, condition 6), and merges only when spec §9.3's agent-merge conditions hold, with the command `merge-ready` prints, run as `glenn-the-frog` ([`docs/agents/review-identity.md`](docs/agents/review-identity.md)). In each flow below, the agent-merge conditions include condition 2's code review on the pushed head, before the approval. Where a diagram below shows André approving and merging, read an approver. **(2026-12-16, decisions AM11 and AM16 in [the agent-merge decisions](.scratch/superman-v0/agent-merge-decisions.md))** Every PR description has a section titled "Agent's choices for review": the agent's own choices as a list, or "none". Spec §9.3's conditions 2 and 6 say how the list is reviewed and what André's act on it is. Until the follow-ups for `skills/ship/SKILL.md` and `superman pr open` in those decisions merge, a PR opened through them gets the section before it merges (AM18). **(2026-12-22, decisions AM22 to AM24)** For a named group of PRs, André can accept these lists in advance with a standing acceptance, under spec §9.3, condition 6. It also approves a ticket breakdown that the list names; the grilling answers, the test seams and the approval of a brought ticket stay André's. The list of a PR that merges this way starts with every gate that the PR weakens, with its old and its new value.
-- **Gates are named by stage:** `pre-commit` on every commit, `pre-pr` before the push, `ci` on the PR. [Today's bootstrap](#todays-bootstrap--what-actually-runs) holds each stage's command; with superman each becomes `superman gate <stage>`.
+- **Gates are named by stage:** `pre-commit` on every commit, `pre-pr` before a PR that changes code or tests opens, `ci` on the PR. [Today's bootstrap](#todays-bootstrap--what-actually-runs) holds each stage's command; with superman each becomes `superman gate <stage>`. **(2026-12-22, decisions LG1 and LG2 in [the local-gate decisions](.scratch/superman-v0/local-gate-decisions.md))** One green full `pre-pr` run is enough: a rebase that changes none of the PR's lines needs no second one, any later change to its own lines does. A PR that changes only Markdown files needs none. If a run that the PR needs is missing, its accepted list of the agent's choices has to say so; otherwise no agent merges it (spec §9.3, condition 4).
 - **A bugfix or a [small](#change-request) change request brings its own ticket, a brought ticket.** The branch is `ticket/<slug>-<nn>` with a `<nn>` that no ticket on main and no open PR holds, and the PR adds exactly that ticket file under `.scratch/`; G8 reads the ticket from the PR's head and G9 applies by the `Kind:` the PR declares, `behavior` or `refactor` (spec §5.4).
 - **Each superman command replaces today's steps in the PR that makes it real.** When every step of a flow runs through superman, its superman diagram becomes the flow and today's is deleted.
 
@@ -97,7 +97,7 @@ sequenceDiagram
     loop each commit
         Ag->>S: gate pre-commit
     end
-    Ag->>S: gate pre-pr
+    Ag->>S: gate pre-pr, if the PR needs it
     S-->>Ag: green receipt
     Ag->>Ag: /pr writes the body
     Ag->>GH: push and open the PR as the App
@@ -111,7 +111,7 @@ sequenceDiagram
 
 1. **Route** the change by what it touches: changes limited to the skill lock, overlay skill files, thin manifests, catalogs, or wiki log (`superman.lock.json`, `skills/**`, `plugin.json`, `package.json`, `apm.yml`, the CLI build-time version constant, `.claude-plugin/plugin.json`, `.codex-plugin/plugin.json`, `.claude-plugin/marketplace.json`, `.agents/plugins/marketplace.json`, `.github/plugin/marketplace.json`, `wiki/log.md`; the root/package/APM/CLI/native-manifest/lock fields only as the complete atomic §12.3 version-field bump attached to a shipped overlay change) go on `chore/skills-<name>`; wiki content goes on `chore/wiki-<name>`; a protected file, root document, or `superman skills lock --pocock <sha>` pin bump (which updates protected `superman.config.json` and `.claude/settings.json` alongside the lock and catalog) goes on `spec/<slug>`. Anything else takes the [change request](#change-request) flow with a `Kind: refactor` ticket. *Done when* every changed path is one the branch kind allows.
 2. **Implement** each code, config, workflow or policy change with `tdd`. *Done when* each red was seen at its seam and is green now.
-3. **Check** with `superman gate pre-commit` on each commit and `superman gate pre-pr` on the head. *Done when* both receipts are green.
+3. **Check** with `superman gate pre-commit` on each commit and, if [the PR needs it](#the-three-flows), `superman gate pre-pr` on the head. *Done when* every receipt is green.
 4. **Propose**: `pr` writes the body, and the agent pushes and opens the PR as the App. *Done when* `superman gate ci`'s required checks pass on the exact head.
 5. **An approver** approves the exact head, runs `superman merge-ready <pr>` and merges with the command it prints: André, or an agent as the review identity under [spec §9.3](.scratch/superman-v0/spec.md)'s agent-merge conditions.
 
@@ -139,7 +139,7 @@ sequenceDiagram
     loop each commit
         Ag->>S: gate pre-commit, through the hook
     end
-    Ag->>S: gate pre-pr
+    Ag->>S: gate pre-pr, if the PR needs it
     Ag->>Ag: /pr writes the body
     Ag->>GH: push and open the PR as the App
     GH->>S: gate ci
@@ -265,7 +265,7 @@ sequenceDiagram
         opt a decision is mechanically checkable
             Ag->>Ag: /adr-rule, an Archgate rule and its fixture
         end
-        Ag->>S: gate pre-pr
+        Ag->>S: gate pre-pr, if the PR needs it
         Ag->>GH: spec/SLUG PR as the App
         GH->>S: gate ci
         A->>GH: approve the exact head
@@ -299,7 +299,7 @@ sequenceDiagram
 
 1. **Grill** with `grill-with-docs`. *Done when* André confirms the shared understanding, including the size: **small** is one ticket's worth that changes no spec section, ADR, Archgate rule or protected path; anything else, and anything unsure, is **larger**.
 2. **Small**: `to-tickets` writes one brought ticket, `Kind: behavior`, or `Kind: refactor` when no behavior changes. *Done when* André approves it.
-3. **Larger**: `to-spec` amends `.scratch/<slug>/spec.md` in place, then `to-tickets` writes the tickets, and `adr-rule` turns any mechanically checkable why-ADR decision into an Archgate rule proved with red-before / green-after fixtures. *Done when* André has confirmed the test seams and approved the breakdown, and the `spec/<slug>` PR, with `superman gate pre-pr` green, pushed as the App and `superman gate ci` green, is approved on its exact head and merged with the command `superman merge-ready <pr>` prints.
+3. **Larger**: `to-spec` amends `.scratch/<slug>/spec.md` in place, then `to-tickets` writes the tickets, and `adr-rule` turns any mechanically checkable why-ADR decision into an Archgate rule proved with red-before / green-after fixtures. *Done when* André has confirmed the test seams and approved the breakdown, and the `spec/<slug>` PR, with `superman gate pre-pr` green if [the PR needs it](#the-three-flows), pushed as the App and `superman gate ci` green, is approved on its exact head and merged with the command `superman merge-ready <pr>` prints.
 4. **Ship** each ticket with `ship`: `superman doctor`, pick an eligible ticket with `superman next` and reserve it with `superman claim <ticket>` (a brought ticket skips `next`, starts at `claim`, and is taken from the PR's head), work in an isolated worktree on `ticket/<slug>-<nn>`, run `implement` (`tdd` and `code-review`), check each green commit with `superman gate pre-commit` and the head with `superman gate pre-pr`, compose the handoff/PR summary with `pr` (reporting `wiki-ingest: not installed` until ticket 29), and run `superman pr open <ticket>` to push and open the PR as the App. *Done when* every acceptance criterion has a test that went red first and is green now (a refactor needs no new assertion and keeps the suite green at every commit; a test of behavior the code already has, which only the kinds of ticket named in the TDD rule above may add, goes red against a deliberately broken line and green on the real code, the PR's description records both runs, and the broken line is never committed, 2026-12-14, comment-policy C35; 2026-12-22, v0 AO7), `implement`'s code-review has no open finding, `superman gate pre-pr` is green, and `superman gate ci` passes (G9 replays a behavior ticket's tests red on the base and green on the head, and a refactor keeps the suite green and the mutation score from dropping).
 5. **An approver** approves the exact head, runs `superman merge-ready <pr>` and merges with the command it prints (André, or an agent as the review identity under [spec §9.3](.scratch/superman-v0/spec.md)'s agent-merge conditions); then `ship` releases the shared claim with `superman claim <ticket> --release` after verifying merge.
 
