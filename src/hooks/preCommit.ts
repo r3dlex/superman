@@ -9,12 +9,7 @@ import { sorted } from "../receipt.ts";
 import { loadRepoConfig } from "../repoConfig.ts";
 import { runTool } from "../runTool.ts";
 import { readSchema, validateSchema } from "../schema.ts";
-import {
-  LEFTHOOK_VERSION,
-  lefthookEffectiveVariants,
-  lefthookTemplate,
-  lefthookVersion,
-} from "../templates/lefthook.ts";
+import { lefthookEffectiveVariants, lefthookVersion, reviewedLefthookVersion } from "../templates/lefthook.ts";
 import { DENO_VERSION, denoConfigTemplate, hookTemplate, runtimeTemplate } from "../templates/runtime.ts";
 
 export type HookOptions = {
@@ -89,18 +84,18 @@ function environmentErrors(env: Record<string, string | undefined>): string[] {
   );
 }
 
-function configErrors(cwd: string): string[] {
+function checkLefthookConfig(cwd: string): { errors: string[]; version?: string } {
   const errors: string[] = [];
   for (const name of DISCOVERED_LEFTHOOK_PATHS) {
     if (existsSync(join(cwd, name))) errors.push(`hook pre-commit: unexpected discovered config: ${name}`);
   }
   const reviewed = join(cwd, "lefthook.yml");
-  if (!existsSync(reviewed)) return [...errors, "hook pre-commit: lefthook.yml is missing"];
-  const text = readFileSync(reviewed, "utf8");
-  if (text !== lefthookTemplate()) {
+  if (!existsSync(reviewed)) return { errors: [...errors, "hook pre-commit: lefthook.yml is missing"] };
+  const version = reviewedLefthookVersion(readFileSync(reviewed, "utf8"));
+  if (version === undefined) {
     errors.push("hook pre-commit: lefthook.yml differs from the reviewed wrapper");
   }
-  return errors;
+  return { errors, version };
 }
 
 async function tool(
@@ -199,20 +194,22 @@ export async function hookPreCommit(
     return { code: 2, stdout: "", stderr };
   };
 
+  const lefthookConfig = checkLefthookConfig(root);
   const errors = [
     ...runtimeErrors(root, actualRuntime(options)),
     ...environmentErrors(options.env ?? process.env),
-    ...configErrors(root),
+    ...lefthookConfig.errors,
   ];
   if (errors.length) return refuse(`${errors.join("\n")}\n`);
+  const reviewedVersion = lefthookConfig.version as string;
 
   const version = await tool(root, ["lefthook", "version"], options);
   if (version.error || version.status !== 0) {
     return refuse(line(`hook pre-commit: cannot run Lefthook: ${version.error?.message ?? "failed"}`));
   }
   const reported = lefthookVersion(`${version.stdout}${version.stderr}`);
-  if (reported !== LEFTHOOK_VERSION) {
-    return refuse(line(`hook pre-commit: Lefthook ${String(reported)} is not the reviewed ${LEFTHOOK_VERSION}`));
+  if (reported !== reviewedVersion) {
+    return refuse(line(`hook pre-commit: Lefthook ${String(reported)} is not the reviewed ${reviewedVersion}`));
   }
 
   const dumped = await tool(root, ["lefthook", "dump", "--format", "json"], options);
@@ -226,7 +223,7 @@ export async function hookPreCommit(
     return refuse(line("hook pre-commit: the effective Lefthook config is not JSON"));
   }
   const actualEffective = canonicalJson(effective);
-  if (!lefthookEffectiveVariants().some((expected) => actualEffective === canonicalJson(expected))) {
+  if (!lefthookEffectiveVariants(reviewedVersion).some((expected) => actualEffective === canonicalJson(expected))) {
     return refuse(line("hook pre-commit: the effective Lefthook config is not the reviewed wrapper"));
   }
 
