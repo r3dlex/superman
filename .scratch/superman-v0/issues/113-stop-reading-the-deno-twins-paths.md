@@ -1,0 +1,34 @@
+# 113: Stop reading the Deno twin's paths in the gates
+
+**Milestone:** M7e (architecture restructuring)
+
+**What to build:** Remove the last code in the gates that reads files of the Deno twin, `.superman/deno-bootstrap/`. Step C (`spec/superman-v0-deno-bootstrap-retire-activate`) deletes that directory, so afterwards these branches can only run in a repository that puts files there again. Three places read it (line numbers on `main` at `b3be22a7`):
+
+1. `src/gates/mutation.ts:27-28` and `:1073-1076`: a critical case under `.superman/deno-bootstrap/critical/` runs with the twin's own Vitest configuration if that file exists. Every critical case then runs with `vitest.config.ts`.
+2. `src/gates/stageMutation.ts:346-350` and `:389-390`: the hash of the measurement inputs takes in the twin's `quality.ts` and `replay.ts` if both exist, and only then demands all seven fixed inputs (`:206-214`). The two files then no longer count, both fields always hold `superman-cli`, and only the tracked fixed inputs go into the hash, as for every repository without the twin.
+3. `src/gates/stageQuality.ts:1590`: the runtime identity reads the twin's `runtime-config.json` if `.superman/ci/tool-assets.json` names no `runtime-config`. There is then no default path, and the identity has no launch flags.
+
+**Blocked by:** spec/superman-v0-deno-bootstrap-retire-activate
+
+**Status:** blocked
+
+**Kind:** behavior
+
+**Protected-path follow-up:** None.
+
+**Why its own ticket:** ticket 72 leaves these paths in place, because the live critical campaign uses them until Step C ([ticket 72](72-retire-deno-bootstrap-and-migrate-critical-cases.md), *Not in this ticket*). Step C is a spec PR and may not change `src/`. Ticket 70, which splits the three files, is `Kind: refactor`, and removing these paths changes behavior: exported functions return something else for the same input. This ticket therefore runs between Step C and ticket 70.
+
+- [ ] **No path of the twin in the gates.** `src/gates/mutation.ts`, `src/gates/stageMutation.ts` and `src/gates/stageQuality.ts` contain no `.superman/deno-bootstrap`. The branches, constants and helpers that only served those paths are gone.
+- [ ] **Red step.** Three assertions put files at the twin's paths and expect that they do not count. All three are red on `main` and green with this change, because G9 refuses a behavior ticket whose tests already pass on the base (`src/gates/replay.ts:923`):
+  - `test/gate.mutation.test.ts:2688-2699`, changed: the critical case runs with `vitest.config.ts`.
+  - `test/gate.ciParity.test.ts:9180`, changed: `launchFlags` is `undefined`.
+  - one new assertion behind `test/gate.ciParity.test.ts:3939`: with the twin's `quality.ts` and `replay.ts` added, G6 still accepts the same hash.
+- [ ] **Two assertions change and keep what else they protect.** `test/gate.ciParity.test.ts:3939` and `:5782` lose the twin's files from their setup and expect the hash with `superman-cli` and only the tracked fixed inputs. `:3939` is the only test of the branch for an executable file (`src/gates/stageMutation.ts:384`), and `:5782` covers a default policy input that the repository does not track. Both are green on `main` as well.
+- [ ] **Four assertions are deleted**, together with the setup that only they use, because they test nothing but the removed configuration: `test/affected.gateAndMutation.test.ts:568`, `:590` and `:615`, and `test/affected.killers.test.ts:2300-2308`. The assertions at `test/affected.gateAndMutation.test.ts:569-570`, `:591-592` and `:616-617` still show that critical cases run fresh. The PR body names each deleted assertion.
+- [ ] **`qualityInputsHash` of this repository does not change.** After Step C it already records `superman-cli` for the missing files. The hash keeps both fields with that value, because a change of the recipe belongs to its own spec PR and ticket. The live-ratchet test B1 in `test/gate.ciParity.test.ts` stays green without a baseline refresh.
+- [ ] **Anchored text stays.** Every text that `.superman/ci/critical-campaign.json` anchors in `src/gates/stageQuality.ts` stays unchanged, unique and in its file.
+- [ ] No other assertion changes, no protected path changes, and no file gains a prose comment.
+
+**Not in this ticket:** `src/gates/effectiveConfig.ts:95` also accepts the twin's location of the runtime manifests. That file carries 44 reviewed dispositions, and `test/effectiveConfig.test.ts:729-753` pins the form. No ticket removes it.
+
+Start with the three red assertions, then remove the three places one by one.
