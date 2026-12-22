@@ -1028,3 +1028,79 @@ test.each<[string, Record<string, unknown>]>([
   expect(result.stderr).toContain("effective Lefthook config is not the reviewed wrapper");
   expect(fix.recorded.some((call) => call.argv[0] === "run")).toBe(false);
 });
+
+const NEXT_WRAPPER = [
+  "min_version: 2.3.3",
+  "no_auto_install: true",
+  "assert_lefthook_installed: true",
+  "pre-commit:",
+  "  commands:",
+  "    superman:",
+  "      run: superman gate pre-commit",
+  "      stage_fixed: false",
+  "",
+].join("\n");
+
+function effectiveDump(minVersion: string, superman: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    assert_lefthook_installed: true,
+    min_version: minVersion,
+    no_auto_install: true,
+    "pre-commit": { commands: { superman: { run: "superman gate pre-commit", ...superman } } },
+  };
+}
+
+test.each<[string, Record<string, unknown>]>([
+  ["omits stage_fixed", effectiveDump("2.3.3")],
+  ["keeps stage_fixed: false", effectiveDump("2.3.3", { stage_fixed: false })],
+])("the adapter runs the reviewed 2.3.3 wrapper with the 2.3.3 binary when its dump %s", async (_label, dump) => {
+  const fix = fastFixture({ wrapper: NEXT_WRAPPER, version: "2.3.3", dump });
+  const result = await fix.run();
+  expect(result.code, result.stdout + result.stderr).toBe(0);
+  expect(fix.recorded.at(-1)).toEqual({ argv: ["run", "pre-commit", "--no-auto-install", "--no-stage-fixed"] });
+});
+
+test.each<[string, FastFixtureOptions, string]>([
+  [
+    "the 2.3.3 wrapper with the 2.3.2 binary",
+    { wrapper: NEXT_WRAPPER, version: "2.3.2", dump: effectiveDump("2.3.3") },
+    "Lefthook 2.3.2 is not the reviewed 2.3.3",
+  ],
+  [
+    "the 2.3.2 wrapper with the 2.3.3 binary",
+    { version: "2.3.3", dump: effectiveDump("2.3.2") },
+    "Lefthook 2.3.3 is not the reviewed 2.3.2",
+  ],
+  [
+    "the 2.3.3 wrapper with a 2.3.2 dump",
+    { wrapper: NEXT_WRAPPER, version: "2.3.3", dump: effectiveDump("2.3.2") },
+    "the effective Lefthook config is not the reviewed wrapper",
+  ],
+  [
+    "the 2.3.2 wrapper with a 2.3.3 dump",
+    { version: "2.3.2", dump: effectiveDump("2.3.3") },
+    "the effective Lefthook config is not the reviewed wrapper",
+  ],
+])("the adapter refuses %s", async (_label, options, refusal) => {
+  const fix = fastFixture(options);
+  const result = await fix.run();
+  expect(result.code).toBe(2);
+  expect(result.stderr).toContain(refusal);
+  expect(fix.recorded.some((call) => call.argv[0] === "run")).toBe(false);
+});
+
+test.each<[string, string]>([
+  ["the 2.3.3 wrapper with an added key", `${NEXT_WRAPPER}      skip: true\n`],
+  ["the 2.3.3 wrapper with another command", NEXT_WRAPPER.replace("superman gate pre-commit", "true")],
+  ["the 2.3.3 wrapper with stage_fixed: true", NEXT_WRAPPER.replace("stage_fixed: false", "stage_fixed: true")],
+  ["the 2.3.3 wrapper without its final newline", NEXT_WRAPPER.trimEnd()],
+  ["a wrapper for the earlier 2.2.2 pin", NEXT_WRAPPER.replace("2.3.3", "2.2.2")],
+  ["a wrapper for an unreviewed version", NEXT_WRAPPER.replace("2.3.3", "2.3.4")],
+  ["an empty wrapper", ""],
+])("the adapter refuses %s before it calls Lefthook", async (_label, wrapper) => {
+  const fix = fastFixture({ wrapper, version: "2.3.3", dump: effectiveDump("2.3.3") });
+  const result = await fix.run();
+  expect(result.code).toBe(2);
+  expect(result.stderr).toContain("lefthook.yml differs from the reviewed wrapper");
+  expect(fix.recorded).toEqual([]);
+});
