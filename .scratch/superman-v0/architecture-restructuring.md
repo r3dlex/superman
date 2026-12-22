@@ -184,7 +184,7 @@ Every file present in `src/` at `b36bcaed` (189 files / 77,995 lines) is mapped 
 |---|---|---|---|
 | *(extracted from `templates/config.ts`, `codegraph.ts`)* | `src/policy/defaults.ts` | 69 | Owns `protectedList`, `normalizeAdrsDir`, `PROTECTED_PACKAGE_POINTERS`, `CODEGRAPH_PIN`. Breaks `gates -> templates` and `templates -> codegraph`. |
 | *(consolidated from `gates/{mutation,stageMutation,broadAudit,mutationShard,mutationEngineRunner,mutationEngine}.ts`)* | `src/policy/mutationBudgets.ts` | 70 | Created in Ticket 70, together with its first importers: consolidates scattered fast/slow/refresh/nightly mutation deadline & cap constants in L2 without changing live runtime values (preserving exact `LANE_LIMITS` parity in `test/gate.mutation.test.ts:492-506` and keeping two names where two values differ today), imported downward by both `policy/broadAudit.ts` and `gates/mutation/*` (zero `L2 -> L4` dependency). |
-| *(extracted from `gates/{mutationEngine,cargoMutantsEngine,muexEngine,strykerEngine}.ts`)* | `src/policy/mutationEngines.ts` | 70 | Engine names, default versions, types and validation of `gates.mutation.engines`, canonical leg, and the installed-version checks `doctor` uses. Removes the imports from `config`, `templates`, `inventories`, `qualityRecord`, `doctor`, and `commands/init` into `src/gates/`. |
+| *(extracted from `gates/{mutationEngine,cargoMutantsEngine,muexEngine,strykerEngine}.ts`)* | `src/policy/mutationEngines.ts` | 70 | Engine names, default versions, types and validation of `gates.mutation.engines`, canonical leg, the installed-version checks `doctor` uses, and the helpers `validateEngineDispositions`, `buildPolyglotMutationDelegations`, `engineWorkflowSlug`, and `isSafeRelativePath`. Removes the imports from `config`, `templates`, `inventories`, `qualityRecord`, `doctor`, and `commands/init` into `src/gates/`. |
 | `src/receipt.ts` (395) | `src/policy/receipt.ts` | 69, 71 | **Assump** (1). `sorted()` moves to `src/core/canonicalJson.ts` in Ticket 69; relocated to `L2 policy/receipt.ts` in Ticket 71 (peer to `policy/schema.ts`, importing `AffectedReceiptBlock` from `L0 core/receiptTypes.ts`; zero L0/L1 importers). Retains live thin re-export shim at `src/receipt.ts` until the shim cleanup (§5.2). |
 | `src/schema.ts` (303) | `src/policy/schema.ts` | 71 | Embedded JSON schemas & validator. |
 | `src/config.ts` (202) | `src/policy/config.ts` | 71 | **BootRef** (`.superman/deno-bootstrap/tests/harness-catalogs.test.ts:27`, `.superman/deno-bootstrap/tests/release-assets.test.ts:26`). `SupermanConfig` types & parser; imports/re-exports `AgentIdentity`/`AppIdentity` from `L1 platform/identity.ts` and `AffectedTargetKind`/`ConfiguredTypecheck` from `L0 core/receiptTypes.ts`. Moves after Step C. |
@@ -352,7 +352,7 @@ Every file present in `src/` at `b36bcaed` (189 files / 77,995 lines) is mapped 
 
 ### Files added after `515af76a` (47 files / 19,487 lines)
 
-The first mapping has no place for these files. The components and targets below are the agent's proposal and a choice for review (§9.1).
+The first mapping has no place for these files. The components and targets below are the agent's proposal and a choice for review (§9.1). Every import in `src/` at `b36bcaed` was compared with this mapping and the rules of §2. The imports that still point upward are the ones that Tickets 69, 70, and 71 remove.
 
 | Current Path (Lines) | Component and Target Path | Ticket | Reason |
 |---|---|---|---|
