@@ -3,7 +3,8 @@
 The agents hold a second GitHub identity for review actions and merges,
 distinct from the agent identity that pushes and opens PRs. This page is the
 operational contract; the spec records the decisions (`identity.approvers`,
-spec §9.3, operator decisions 2026-12-09, 2026-12-14 and 2026-12-16).
+spec §9.3, operator decisions 2026-12-09, 2026-12-14, 2026-12-16 and
+2026-12-22).
 
 ## What it is
 
@@ -164,25 +165,61 @@ without an inherited `GH_TOKEN` or `GITHUB_TOKEN`. On the PR's current head:
    env -u GH_TOKEN -u GITHUB_TOKEN ~/.config/superman-reviewer/review-gh api repos/r3dlex/superman/pulls/204 --jq .merged_at
    ```
 
-   Of everything there that is newer than the merge, only the newest entry
-   decides. The instruction is in force if that entry is a comment by
-   `br4vesirrobin` with equal `created_at` and `updated_at` that accepts the
-   lists of the agent's own choices, names this PR's ticket, branch or number,
-   and names an end that has not come. A comment by
-   `r3dlex-superman-bot[bot]` there is a stop notice. In every other case the
-   PR needs a dialog.
+   These reads do not show a deleted comment. Read the deletions on the
+   register from its timeline:
 
-   When you find that an instruction has ended, tell André in the session
-   before you go on: what ended it, and that every list needs a dialog until
-   André writes a new instruction there. If André asked a question there,
-   answer it there as the agent identity. The question ends the instruction
-   like any other comment, and the answer does not bring it back.
+   ```bash
+   env -u GH_TOKEN -u GITHUB_TOKEN ~/.config/superman-reviewer/review-gh api graphql -f query='{ repository(owner:"r3dlex",name:"superman"){ pullRequest(number:204){ timelineItems(last:100,itemTypes:[COMMENT_DELETED_EVENT]){ nodes{ ... on CommentDeletedEvent{ createdAt deletedCommentAuthor{ login } } } } } } }' --jq '.data.repository.pullRequest.timelineItems.nodes[] | @json'
+   ```
+
+   If the instruction names the merge of a PR as its end, read that PR:
+
+   ```bash
+   env -u GH_TOKEN -u GITHUB_TOKEN ~/.config/superman-reviewer/review-gh api repos/r3dlex/superman/pulls/<end pr> --jq '{state, merged_at} | @json'
+   ```
+
+   Of everything on the register that is newer than its merge, only the newest
+   entry decides. The instruction is in force if all of this holds:
+
+   - The newest entry is a comment by `br4vesirrobin` with equal `created_at`
+     and `updated_at`. An edited comment counts from its `updated_at`. A
+     comment by `r3dlex-superman-bot[bot]` is a stop notice.
+   - It accepts the lists of the agent's own choices, and names this PR's
+     branch or number, or the ticket whose own branch this PR comes from.
+   - No `CommentDeletedEvent` on the register is newer than it, unless the
+     deleted comment was written by neither of these two accounts. A deletion
+     without an author's login ends it too.
+   - Its end has not come: the date has not passed, or the PR that it names as
+     its end is open. Closed without a `merged_at` means paused, with a
+     `merged_at` ended. Whoever reopens that PR makes the instruction count
+     again.
+
+   Otherwise the PR needs a dialog.
+
+   When you find that an instruction is paused, tell André so in the session.
+   When it has ended, tell André in the session before you go on: what ended
+   it, and that every list needs a dialog until André writes a new instruction
+   there. If André asked a question there, answer it there as the agent
+   identity. The question ends the instruction like any other comment, and the
+   answer does not bring it back.
+
+   If André tells you in a session to stop, stop at once and post a comment on
+   PR #204 as the agent identity, not through this wrapper. It is the stop
+   notice that every other session reads.
 
    A new instruction replaces the one before it and adds nothing to it. If it
    drops a ticket, a branch or a PR that the earlier one still covered, tell
    André so in the session, name what is no longer covered, and offer a
    wording that contains both groups. Until André posts it, only the newest
    instruction counts.
+
+   When you propose a wording, name every PR that is meant, a spec-kind PR by
+   its branch or number, and prefer a date as the end: it does not depend on
+   what an agent does with a PR. For example:
+
+   ```text
+   I accept the lists of agent's choices for ticket/superman-v0-72 and ticket/superman-v0-111 until 2026-12-31.
+   ```
 
    After both axes have approved the head and found the PR covered (step 3),
    the agent identity records it on the PR in this form, without a question,
@@ -193,7 +230,7 @@ without an inherited `GH_TOKEN` or `GITHUB_TOKEN`. On the PR's current head:
 
    **Weakened gates:** <each with its old and its new value, or "none">
 
-   **Instruction**, written by André at <created_at>, <link to the comment>:
+   **Instruction**, written by André at <created_at>, https://github.com/r3dlex/superman/pull/204#issuecomment-<id>:
 
    > <the comment, word for word>
 
@@ -208,8 +245,13 @@ without an inherited `GH_TOKEN` or `GITHUB_TOKEN`. On the PR's current head:
 
    The record counts under the same terms as a dialog record: `mention` true,
    equal `created_at` and `updated_at`, and the section's items as its list.
+   If the list changes after the record, the PR goes back to review (step 3)
+   and gets a new record; this takes the place of André's new dialog. If André
+   replaces the instruction and the new one names this PR again, both axes give
+   a new finding on whether it is covered, and the PR gets a new record.
+
    The section starts with the weakened gates, each as an item of its own, and
-   so does your message to André after the merge (AM24).
+   so does your message to André after the merge (spec §9.3, condition 6).
 
 3. A finding of medium severity or above is closed in one of three ways: fixed
    on a new head; withdrawn by the axis that raised it, or by a fresh review of
@@ -222,9 +264,10 @@ without an inherited `GH_TOKEN` or `GITHUB_TOKEN`. On the PR's current head:
    of the agent that the list of condition 6 omits (spec §9.3, condition 2).
    Where a standing acceptance is to take the place of the dialog, each axis
    also says in its verdict whether it covers the PR, with the instruction,
-   the words that cover the PR, and a finding on each exclusion (AM22). It
-   names every gate that the PR weakens, with its old and its new value, or
-   says that there is none (AM24).
+   the words that cover the PR, and a finding on each exclusion, the three
+   *Not covered* points of spec §9.3, condition 6. It names every gate that
+   the PR weakens, with its old and its new value, or says that there is
+   none.
 
    Once every axis of the code review of condition 2 approves the reviewed
    head, approve that head with a body that names it, every review verdict
@@ -277,13 +320,23 @@ without an inherited `GH_TOKEN` or `GITHUB_TOKEN`. On the PR's current head:
    one command line that drops both inherited tokens, checks the wrapper's
    login and only then merges.
    For a PR that merges on a standing acceptance, repeat the reads of the
-   register and of the PR directly before this command. If the instruction is
-   no longer in force, differs from the record's quote, or the PR now holds
-   anything from André's account, do not merge; the PR needs a dialog.
+   register and of the PR directly before this command. If no instruction that
+   names the PR is in force, or the PR now holds anything from André's account,
+   do not merge; the PR needs a dialog. If the instruction in force is a newer
+   one than the record quotes, do not merge before both axes have given a new
+   finding and the PR has a new record (step 2).
 
    ```bash
    env -u GH_TOKEN -u GITHUB_TOKEN sh -c '[ "$(~/.config/superman-reviewer/review-gh api /user --jq .login)" = glenn-the-frog ] && ~/.config/superman-reviewer/review-gh pr merge <pr> --repo r3dlex/superman --squash --match-head-commit <head sha>'
    ```
+
+   After the merge of a PR on a standing acceptance, your next message to
+   André starts with every gate that it weakened, with the old and the new
+   value. It then names each PR merged this way, links its record, and states
+   every item that splits a ticket, changes an earlier decision or gives up a
+   protection. If André objects, open a follow-up ticket or PR, and do not use
+   the instruction again until André has said in a session that it still holds
+   (spec §9.3, condition 6, *After the merge*).
 
 When a condition fails, leave the PR unmerged. A finding raised later, or a
 head that moved (a fix, or a rebase onto a moved base), sends the PR back to
