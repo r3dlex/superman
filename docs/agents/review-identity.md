@@ -181,8 +181,12 @@ without an inherited `GH_TOKEN` or `GITHUB_TOKEN`. On the PR's current head:
    ```
 
    A record in an older form does not pass the comparison in step 5. Post it
-   again in this form as a new comment. The answer stays the same, so André is
-   not asked again (AM15).
+   again in this form as a new comment that links the one it replaces. The
+   answer stays the same, so André is not asked again (AM15). Repeat the reads
+   above directly before you post it. If anything from André's account is newer
+   than the record that you replace, do not post it again: the new record would
+   hide what André wrote, and the PR needs a new dialog (AM12, AM17). The same
+   holds for every record that you post again, whatever the reason.
 
    **(2026-12-22, decisions AM22 to AM24)** If the PR has no record of a dialog
    answer and nothing from André's account, a standing acceptance can take the
@@ -373,9 +377,11 @@ without an inherited `GH_TOKEN` or `GITHUB_TOKEN`. On the PR's current head:
    ```
 
    If the script refuses, its message says why. A missing quote needs a new
-   approval that has it, a missing or malformed record a new record. If a text
-   differs from the description, the PR goes back to review (step 3), and to
-   André if the items changed.
+   approval that has it. A missing record needs the dialog first, unless André
+   has already answered one or a standing acceptance covers the PR: never write
+   a record of a dialog that did not take place. A malformed record is posted
+   again under the condition of step 2. If a text differs from the description,
+   the PR goes back to review (step 3), and to André if the items changed.
 
    After the merge of a PR on a standing acceptance, your next message to
    André starts with every gate that it weakened, with the old and the new
@@ -406,8 +412,9 @@ this section goes.
 
 The script compares the section line by line and ignores bullets, numbering,
 quote markers and spacing. An introductory sentence is part of the section. A
-section that reads `none` needs the quote, but no record. Without a record, an
-approval of the head by `br4vesirrobin` takes its place (AM20).
+section that reads `none` needs the quote, but no record. It does not pass if
+the latest record says that André did not accept the list (AM7). Without a
+record, an approval of the head by `br4vesirrobin` takes its place (AM20).
 
 It reads only these three texts. Whether André has written something newer,
 whether a standing acceptance covers the PR and whether the list is complete
@@ -486,17 +493,17 @@ const approval = approvals.findLast((review) => review.user?.login === "glenn-th
 if (!approval) refuse("the review identity has not approved this head");
 compare(listed, approval.body, `approval ${approval.id}`);
 
-if (listed.join("\n") !== "none") {
-  const records = read(`issues/${pr}/comments?per_page=100`)
-    .filter((comment) => comment.user?.login === "r3dlex-superman-bot[bot]")
-    .map((comment) => ({ ...comment, kind: labels.find((label) => comment.body?.startsWith(`**Choice record: ${label}.**`)) }))
-    .filter((comment) => comment.kind)
-    .sort(byTime("created_at"));
-  const record = records.at(-1);
-  if (record) checkRecord(record, records);
-  else if (!approvals.some((review) => review.user?.login === "br4vesirrobin")) {
-    refuse("no comment of the agent identity starts as a choice record");
-  }
+const records = read(`issues/${pr}/comments?per_page=100`)
+  .filter((comment) => comment.user?.login === "r3dlex-superman-bot[bot]")
+  .map((comment) => ({ ...comment, kind: labels.find((label) => comment.body?.startsWith(`**Choice record: ${label}.**`)) }))
+  .filter((comment) => comment.kind)
+  .sort(byTime("created_at"));
+const record = records.at(-1);
+if (listed.join("\n") === "none") {
+  if (record?.kind === "not accepted") refuse(`the list reads "none" after record ${record.id}, which says that André did not accept it`);
+} else if (record) checkRecord(record, records);
+else if (!approvals.some((review) => review.user?.login === "br4vesirrobin")) {
+  refuse("no comment of the agent identity starts as a choice record");
 }
 console.log(`choices agree: PR ${pr}, head ${head}`);
 ```
