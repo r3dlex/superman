@@ -434,8 +434,7 @@ André's answer needs a new dialog (AM11, AM19). Without a record, an approval o
 comment of the agent identity looks like a record if its first line contains
 "choice record" or if it has the heading of the list. If the latest such
 comment does not start with one of the three labels, the script refuses, so
-that a mistyped refusal is not skipped. A mistyped record of a standing
-acceptance cannot be corrected by a new one: the PR then needs a dialog.
+that a mistyped refusal is not skipped.
 
 It reads only these three texts. Whether André has written something newer,
 whether the rest of the record is right, whether a standing acceptance covers
@@ -446,7 +445,7 @@ const [pr, head] = Deno.args;
 const heading = "## Agent's choices for review";
 const isHeading = (line) => /^ {0,3}##[ \t]+agent's choices for review[ \t]*#*[ \t]*$/i.test(line);
 const labels = ["accepted", "not accepted", "standing acceptance"];
-const looksLikeRecord = (text) => /^\s*.*choice record/i.test(text) || /^[>\s]*#+\s+agent.s choices for review/im.test(text);
+const looksLikeRecord = (text) => /^\s*.*choice record/i.test(text) || /^[>\s]*##[ \t]+agent's choices for review[ \t]*#*[ \t]*$/im.test(text);
 
 function read(path) {
   const wrapper = `${Deno.env.get("HOME")}/.config/superman-reviewer/review-gh`;
@@ -461,7 +460,7 @@ function refuse(reason) {
   Deno.exit(1);
 }
 
-function section(text, where) {
+function section(text, where, last = false) {
   const lines = (text ?? "").replaceAll("\r\n", "\n").split("\n");
   const starts = [];
   const ends = [];
@@ -478,6 +477,7 @@ function section(text, where) {
   });
   if (starts.length !== 1) refuse(`${where} has the heading "${heading}" ${starts.length} times, not once`);
   const end = ends.find((index) => index > starts[0]) ?? lines.length;
+  if (last && end !== lines.length) refuse(`${where} has a section after "${heading}"`);
   const items = lines
     .slice(starts[0] + 1, end)
     .map((line) => line.replace(/^\s*(?:>\s*)*(?:(?:[-*+]|\d+[.)])\s+)?/, "").replace(/\s+/g, " ").trim())
@@ -485,9 +485,8 @@ function section(text, where) {
   if (items.length === 0) refuse(`the section in ${where} is empty`);
   return items;
 }
-
-function compare(listed, text, where) {
-  const there = section(text, where);
+function compare(listed, text, where, last = false) {
+  const there = section(text, where, last);
   const at = Array.from({ length: Math.max(listed.length, there.length) }, (_, index) => index).find(
     (index) => listed[index] !== there[index],
   );
@@ -498,10 +497,10 @@ function checkRecord(record, records) {
   if (!record.kind) refuse(`comment ${record.id} looks like a choice record, but does not start with a known label`);
   if (record.created_at !== record.updated_at) refuse(`record ${record.id} was edited`);
   if (record.kind === "not accepted") refuse(`record ${record.id} says that André did not accept the list`);
-  if (record.kind === "standing acceptance" && records.some((other) => other.kind !== record.kind)) {
+  if (record.kind === "standing acceptance" && records.some((other) => other.kind === "accepted" || other.kind === "not accepted")) {
     refuse(`record ${record.id} is a standing acceptance, but the PR also has the record of a dialog`);
   }
-  compare(listed, record.body, `record ${record.id}`);
+  compare(listed, record.body, `record ${record.id}`, true);
 }
 
 const byTime = (field) => (left, right) => Date.parse(left[field]) - Date.parse(right[field]) || left.id - right.id;
@@ -515,7 +514,7 @@ const approvals = read(`pulls/${pr}/reviews?per_page=100`)
   .sort(byTime("submitted_at"));
 const approval = approvals.findLast((review) => review.user?.login === "glenn-the-frog");
 if (!approval) refuse("the review identity has not approved this head");
-compare(listed, approval.body, `approval ${approval.id}`);
+compare(listed, approval.body, `approval ${approval.id}`, true);
 
 const records = read(`issues/${pr}/comments?per_page=100`)
   .filter((comment) => comment.user?.login === "r3dlex-superman-bot[bot]" && looksLikeRecord(comment.body ?? ""))
