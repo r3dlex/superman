@@ -1,0 +1,106 @@
+# Architecture order: decisions record
+
+**Date:** 2026-12-21 and 2026-12-22. **Status:** decisions AO1 to AO6, not implementation. The spec-kind PR on `spec/superman-v0-architecture-resume` records them, rewrites [ticket 72](issues/72-retire-deno-bootstrap-and-migrate-critical-cases.md), updates tickets [69](issues/69-core-kernel-and-cycle-break.md), [70](issues/70-gates-decomposition-and-mutation-engine-seam.md) and [71](issues/71-platform-policy-comments-and-cli-domains.md), and amends [architecture-restructuring.md](architecture-restructuring.md) and [spec §5.1 and §14](spec.md).
+
+This file records how André ordered the four architecture tickets, with every question and every option offered, verbatim, the facts checked on `main` at `b36bcaed`, and what the agents chose without him.
+
+## Decisions
+
+AO1 answers a written comparison of three scenarios. AO2 to AO6 were dialogs with the options listed further down. The answer column holds what André wrote or the label he selected, verbatim.
+
+| # | Question | André's answer | Effect |
+|---|---|---|---|
+| AO1 | "what are the secarios for 72 before 70 and vice-versa" | "B: 72 → Step C → 70 -> 71" | Ticket 72 runs first, then Step C, then 70, then 71. This replaces 69 -> 70 -> 72 -> Step C -> 71 |
+| AO2 | What should ticket 72 wait for? | "Only 15–20 (Recommended)" | The hold of 2026-12-16 (comment-policy C36, C37) covers only comment-policy tickets 15 to 20, which are resolved. Tickets 69 to 72 do not wait for the test burn-down tickets 24 to 33 |
+| AO3 | What should ticket 72 do about critical case 5? | "Add a live guard (Recommended)" | Ticket 72 adds a check of the clone floors to `src/gates/stageQuality.ts` and points case 5 at it |
+| AO4 | What should that guard refuse? | "Any change (Recommended)" | It refuses any difference from the base commit, in either direction. This corrects AO3's question, which had the direction wrong. Repositories with their own floors keep working |
+| AO5 | Where should ticket 69 go? | "Alongside 72 (Recommended)" | Ticket 69 starts after this PR and the re-scope of the workaround ADRs, and must merge before 70 |
+| AO6 | What should Step C wait for? | "PR sharding first (Recommended)" | Step C waits for tickets 102, 104 and 105 and for `spec/superman-v0-corpus-sharding-activate` |
+
+**AO1 (2026-12-21), the message André answered, in full.**
+
+> There are three realistic orders, because **Step C** can also go before or after 70. Step C is what switches G6's critical cases from the old twin to live code and deletes the twin. Until then, the tests 72 adds under `test/critical/` run only as normal tests.
+>
+> These hold in every order:
+> - 70 waits for tickets 102 and 104, because they edit the same files.
+> - 72 → Step C → 71 is fixed.
+> - Only Step C forces a full mutation refresh.
+>
+> ## Scenarios
+>
+> | | A: 72 → 70 → Step C → 71 | B: 72 → Step C → 70 → 71 | C: 70 → 72 → Step C → 71 (current plan) |
+> |---|---|---|---|
+> | **When 72 can start** | After #195, its spec PRs and a rewrite | Same as A | After 102, 104, the ADR re-scope and every slice of 70 |
+> | **Safety net while 70 splits the G6 code** | New critical tests, run as normal tests | Full G6 critical cases on live code | Existing tests only; critical cases still check the twin |
+> | **How long the twin lives** | Medium | Shortest | Longest |
+> | **Limits on 70** | Must keep the code the critical cases anchor to in place | Same, and already enforced | None |
+> | **Main risk** | 72 may overlap with 102 in `cli.ts` and `stageQuality.ts` | 70 waits for PR sharding, or Step C has to fit in one tight job | The biggest refactor runs with the weakest protection |
+>
+> ## What 72 first costs
+> - **A smaller ticket:** it can only point critical cases at files 70 won't move, such as `gateRunner.ts`, `stageQuality.ts` and `exec.ts`. Seven of the eight cases can do that.
+> - **One new guard:** case 5 (lowered clone floor) has no live check to test. Adding one to `stageQuality.ts` also closes that gap, and 72 is allowed to change behaviour.
+> - **Paperwork:** remove `Blocked by: 70`, fix the stale line references, and open the Step A spec PR, which doesn't exist yet.
+>
+> ## What 70 first gains
+> - The ticket's planned paths would exist, so the critical cases go straight to their final locations.
+> - 72 needs less rewriting, though its stale items still need fixing.
+>
+> ## Recommendation
+> **Start with 72, then choose between A and B when 104 lands:**
+> - If PR sharding is active by then, take **B**. It's the safest, because 70 would run with live critical cases.
+> - If not, take **A**, so 70 isn't stuck waiting for Step C.
+>
+> I'd only pick C if you want 72 to stay as written and don't mind the twin living longer. Its main cost is that 72 sits idle behind 102, 104 and 70, when most of it doesn't depend on them.
+
+His answer, verbatim: "B: 72 → Step C → 70 -> 71"
+
+**AO2 (dialog "Hold on 72", 2026-12-21), the question in full and the options as shown.** "You chose 72 → Step C → 70 → 71. Tickets 69–72 are on hold until the comment burn-down is done. Decision C37 names only burn-down tickets 15–20, which are all merged. Decision C36 says "the burn-down tickets for the files they touch", which could also cover the newer test burn-downs 24–33 (all still unmerged). Ticket 72 edits test files owned by burn-downs 24, 26, 28, 31 and 33. What should 72 wait for?"
+
+- "Only 15–20 (Recommended)": "The hold is over once the release PR merges, so 72 can start without waiting for the test burn-downs. Whichever merges second on a shared test file has to rebase. This fits your order best, because Step C and 70 both wait on 72."
+- "Also its own test files": "72 also waits for burn-downs 24, 26, 28, 31 and 33. That avoids conflicts, but delays 72, Step C, 70 and 71 until those five have merged. 70 and 71 would wait for theirs too."
+- "All of 24–33": "The whole test burn-down finishes before any of 69–72 starts. Cleanest history, longest delay."
+
+Selection, verbatim: "Only 15–20 (Recommended)"
+
+**AO3 (dialog "Clone floor", 2026-12-21), the question in full and the options as shown.** "Critical case 5 checks that a PR can't lower the duplication floor (50 tokens, 5 lines). Only the old Deno twin enforces that; the live G5 gate accepts any floor as long as .jscpd.json and bootstrap.json agree. Step C deletes the twin. What should ticket 72 do?"
+
+- "Add a live guard (Recommended)": "Ticket 72 adds the check to stageQuality.ts and points case 5 at it, so the protection survives Step C. It has to refuse a lowered floor for superman without breaking other repositories that set their own floors, which an existing test allows."
+- "Use the weaker check": "Point case 5 at the existing check that the two files agree. No new behaviour, but a PR lowering both would only be stopped by protected-path review and the forced baseline refresh. That check is also in a file 70 moves, so 70 would need an extra spec PR."
+
+Selection, verbatim: "Add a live guard (Recommended)"
+
+**AO4 (second dialog "Clone floor", 2026-12-22), the question in full and the options as shown.** "Correction to my earlier clone-floor question: I had the direction wrong. Raising the floor (now 50 tokens, 5 lines) is what hides clones; lowering it reports more. The old twin refuses any change in either direction, and live G5 refuses neither. What should ticket 72's new guard refuse?"
+
+- "Any change (Recommended)": "Compares the PR's floors with its base commit and refuses any difference, as strict as the twin. Repositories with their own floors keep working as long as they don't change them. The floors then stay fixed until you add a rule for approved changes."
+- "Only a raised floor": "Blocks the direction that hides clones and still allows a stricter floor. This is looser than the twin, and critical case 5 would need new wording, because it currently tests a lowered floor."
+- "Only a lowered floor": "What my earlier question described. It keeps case 5's wording but lets through the change that actually weakens the gate."
+
+Selection, verbatim: "Any change (Recommended)"
+
+**AO5 (dialog "Ticket 69", 2026-12-22), the question in full and the options as shown.** "Your order (72 → Step C → 70 → 71) leaves out ticket 69, the core kernel extraction. Ticket 70 can't finish without it, because only 69 removes the import from src/affected/tsResolve.ts into src/gates. Where should 69 go?"
+
+- "Alongside 72 (Recommended)": "69 starts once the release PR and the PR updating the WRK records have merged, and runs while Step C waits. It overlaps little with 72, and 70 can start sooner. It still may not move the six files the twin's tests use, which the ticket already says."
+- "After Step C, before 70": "One ticket at a time: 72 → Step C → 69 → 70 → 71. The limits on the six files are gone by then, but all of 69's work is added to the wait before 70."
+
+Selection, verbatim: "Alongside 72 (Recommended)"
+
+**AO6 (dialog "Step C", 2026-12-22), the question in full and the options as shown.** "Step C forces one full mutation refresh with a 270-minute limit. The only measured run of this size failed at about 247 minutes, during its first timeout replay. That replay problem has since been fixed, but no full run has passed yet. After #195 and 72, I estimate about 12 minutes to spare. What should Step C wait for?"
+
+- "PR sharding first (Recommended)": "Step C waits until tickets 102, 104 and 105 have merged and sharding is switched on, so the refresh is split across jobs. It's the safest for time, but Step C, 70 and 71 wait for it. 70 has to wait for 102 anyway."
+- "Trial run after 72": "Run one full refresh on the merged 72 code first. If it passes with enough time left, Step C goes ahead without sharding; if not, it waits. This could be faster, but costs a runner for up to 5 hours."
+
+Selection, verbatim: "PR sharding first (Recommended)"
+
+## Facts checked at `b36bcaed`
+
+- **AO2.** Comment-policy tickets 15 to 20 read `Status: resolved`. Tickets 69 and 72 still share test files with the test burn-down; the PR that merges second rebases.
+- **AO3, AO4.** The twin compares the floors with fixed values. G5 (`runStageG5`, `src/gates/stageQuality.ts:1133`) only checks that `.jscpd.json` and `.superman/ci/bootstrap.json` agree. `test/gate.stageQuality.test.ts:3005-3032` runs a repository with floors 75 and 8, so the guard compares with the base commit, not with fixed values.
+- **AO5.** `src/affected/tsResolve.ts:2` imports `src/gates/effectiveConfig.ts`. Ticket 70 asks for zero imports from `src/affected/` into `src/gates/`, and ticket 69 removes this one.
+- **AO6.** The limits are 270 minutes for Stryker and 300 for the job (`src/gates/stageMutation.ts:197-198`). The run the question refers to is 50658491704 on PR #151, with 90,766 mutants. The estimate of 12 minutes to spare scales that run's time with the size of `src/`; nobody measured it.
+- **AO1.** Before Step C, `.superman/ci/critical-campaign.json` points at the twin, so the tests that ticket 72 adds run as ordinary tests. A `ticket/*` PR may not change that file and a `spec/*` PR may not change `src/` or `test/`, so text that the campaign anchors cannot move in one PR. Tickets 70 and 71 therefore leave it in place.
+
+## What the agents wrote and André did not
+
+The list with reasons is in [architecture-restructuring.md](architecture-restructuring.md) §9.1. In short: Step A folded into this PR; `superman.bootstrap-quality/4` dropped; the runtime manifests as flat files under `.superman/`; components for the 47 files that arrived after `515af76a`, with `admission` allowed to import `affected`; the engine declarations in `src/policy/`; the extra blockers 102 and 104 of ticket 70; the separate PR for the tests of the live `ci.yml`; and the contents of ticket 72 beyond AO3 and AO4.
+
+This order amends comment-policy C37, whose release PR was to set ticket 69 to `ready-for-agent`. It now sets ticket 72. The matching edits in `.scratch/comment-policy/` need a PR of that spec, because a `spec/superman-v0-*` branch may not change it.

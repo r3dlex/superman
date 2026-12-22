@@ -1,31 +1,262 @@
-# 72: Migrate Deno coverage collector, runtime manifests, 8 critical cases, and `bootstrap-quality/4` onto live `src/`
+# 72: Migrate the coverage collector and the 8 critical cases onto live `src/`, and make G6 judge named faults correctly
 
 **Milestone:** M7e (architecture restructuring & bootstrap retirement)
 
-**What to build:** Eliminate every live runtime and product-test dependency on `.superman/deno-bootstrap/` per [architecture-restructuring.md](../architecture-restructuring.md) §6 so Step C (`spec/superman-v0-deno-bootstrap-retire-activate`) can delete 41 superseded `.superman/deno-bootstrap/` files (26,085L — including the 4 protected tests importing 6 `src/` files; relocating the 4 `runtime-*.json` manifests / 83L to `.superman/runtime/`), `.superman/ci/critical/fixture-context.ts` (7L), and the 15 historical `.scratch/superman-v0/` probes (9,019L) — **57 files / 35,111L net deleted** (+ 4 relocated / 83L = 61 files / 35,194L retired from legacy paths) — enable `G13` (once pending `spec/comment-policy-g13-arm` [C32] lands or `gates.comments` is armed atomically) and `G12` (once ticket 28 lands) in `.superman/ci/bootstrap.json`, add `stryker-setup-*.js` to `.gitignore`, record a single `superman.bootstrap-quality/4` baseline refresh, and unblock Ticket 71's file relocations. Runs on the post-Ticket-70 tree: migrate `.superman/deno-bootstrap/coverage.ts` into `src/gates/coverage/collector.ts` wired via `gate coverage` in `src/cli.ts` (`src/main.ts gate coverage --mode full|incremental|nightly`, leaving `USAGE` at `src/cli.ts:27-28` untouched like `hook pre-commit`, treating `policy.deno` as optional, accepting both pre- and post-Step-C reviewed `policy.exclude` sets, and avoiding all `/\bDeno\b/u` tokens per `test/exec.test.ts:232-246`), guard `validateDenoCoverage` on `doc.deno !== undefined` in `src/gates/inventories.ts:536-576`, add `.superman/runtime/*.json` fallback resolution to `src/gates/effectiveConfig.ts:113` and `src/gates/stageQuality.ts:1366` (note `src/release/manifest.ts:493-500` already reads `toolchain.runtimeManifests` dynamically), decouple all five live-repo test suites (`test/effectiveConfig.test.ts:1505`, `test/release.manifest.test.ts:40-56`, `test/gate.coverage.test.ts:568-581`, `test/changeAware.gateScopes.test.ts:311-333`, `test/gate.ciParity.test.ts:2075-2313`), port all 8 critical mutation cases under `test/critical/` anchored on post-Ticket-70 stable `src/` modules, and implement `superman.bootstrap-quality/4` in `src/gates/mutation/qualityInputsHash.ts` dropping `.superman/deno-bootstrap/{quality,replay}.ts` and structurally omitting throughput-only perf knobs (`quality.mutation.concurrency`, `timeoutFactor`) on parsed canonical JSON.
+**What to build:** Remove every live dependency of `src/` and `test/` on `.superman/deno-bootstrap/`, so that Step C (`spec/superman-v0-deno-bootstrap-retire-activate`) can delete that directory without a change under `src/` or `test/`, which a `spec/*` PR may not make (`src/gates/pathPolicy.ts:406-411`). This ticket runs first in the order **72 -> Step C -> 70 -> 71** (André, 2026-12-21; [architecture-order-decisions.md](../architecture-order-decisions.md) AO1). It therefore names only paths that exist on `main` before ticket 70, plus the files it creates itself. It delivers:
 
-**Blocked by:** 70, spec/superman-v0-deno-bootstrap-retire, spec/superman-v0-architecture-resume
+1. the coverage collector as a product command, `gate coverage`;
+2. an optional `deno` coverage inventory;
+3. the 8 critical cases under `test/critical/`, with anchors in text that tickets 70 and 71 leave in place;
+4. a live guard that refuses any change of the clone floors (AO3, AO4);
+5. three G6 corrections, without which the new anchors block later PRs or never count as killed;
+6. live-repository tests that pass both before and after Step C.
 
-**Status:** blocked
+Citations are to `main` at `b36bcaed`.
+
+**Blocked by:** spec/superman-v0-architecture-resume
+
+**Status:** ready-for-agent
 
 **Kind:** behavior
 
-**Protected-path follow-up:** `spec/superman-v0-deno-bootstrap-retire-activate` (Step C, blocking Ticket 71) — net deletes **57 files / 35,111L** (41 `.superman/deno-bootstrap/` files / 26,085L, `.superman/ci/critical/fixture-context.ts` / 7L removing `.superman/ci/coverage.json:42` and `.superman/comment-baselines.json:38`, and 15 historical `.scratch/superman-v0/` probes / 9,019L); updates `.superman/ci/raw-fixture.ts` & `.superman/ci/raw-fixture.test.ts` (preserving helpers imported by `.superman/ci/archgate-policy.test.ts:8`) and `.superman/ci/{archgate-policy,rule-coverage}.test.ts` atomically with narrowing `SUP-{001,002,003,006}`; relocates the 4 `runtime-*.json` manifests (83L) to `.superman/runtime/`, rewrites `.superman/runtime/declaration.json`'s internal paths (`surface`, `root`, `manifests.{config,capabilities,env}`, followed by `src/gates/effectiveConfig.ts:572-579`), recomputes its SHA-256 digest in `.superman/ci/tool-assets.json`, and updates `.superman/release/manifest.json` at `:42-45` (`toolchain.runtimeManifests`), `:242` (`sourceLaunch.startupNeutralization.runtimeEnvManifestRef`), and `:204` (`forbiddenExclusions`); switches `.github/workflows/ci.yml:270` and `package.json:33` from `.superman/deno-bootstrap/coverage.ts` to `src/main.ts gate coverage` (`--mode "$COVERAGE_MODE"` in CI), updates `knip.json:4-10,13` and `.superman/ci/{bootstrap,coverage,critical-campaign,tool-assets}.json`; adds `G13` to `bootstrap.json` only once pending `spec/comment-policy-g13-arm` (C32) has landed (or arming `gates.comments` in `superman.config.json:191-224` atomically, avoiding `src/gates/commentGate.ts:482-489` fail-closed refusal) and `G12` once ticket 28 lands; removes all 53 deleted-file entries (1,883 prose comments) from `.superman/comment-baselines.json`; adds `stryker-setup-*.js` to `.gitignore`; leaves `.superman/ci/mutation-dispositions.json` untouched (preserving `allowReopenedDispositions` at `src/gates/gateRunner.ts:600` and deferring assumption-digest refreshes to pending C34); and records the single `superman.bootstrap-quality/4` baseline refresh in `superman.ratchet.json`.
+**Protected-path follow-up:** `spec/superman-v0-deno-bootstrap-retire-activate` (Step C, [architecture-restructuring.md](../architecture-restructuring.md) §6.2). It declares the campaign below in `.superman/ci/critical-campaign.json` and `.superman/ci/bootstrap.json`, switches CI and `package.json` to `gate coverage`, deletes the twin, and records one full mutation baseline. It blocks tickets 70 and 71.
 
-**Hold (2026-12-16):** this ticket waits until the comment-policy burn-down tickets for the files it touches have merged, through its blocker `spec/superman-v0-architecture-resume` (André, 2026-12-16; comment-policy C36, C37; [architecture-restructuring.md](../architecture-restructuring.md) §5.3).
+## The campaign this ticket prepares
 
-- [ ] `.superman/deno-bootstrap/coverage.ts` is migrated into `src/gates/coverage/collector.ts` and wired in `src/cli.ts` as `gate coverage` (`src/main.ts gate coverage --mode full|incremental|nightly`, leaving `USAGE` at `src/cli.ts:27-28` untouched like `hook pre-commit` so Ticket 71's byte-identical `USAGE` invariant holds), producing schema-valid coverage receipts that enforce independent 90% floors (100% target) per declared inventory and fail closed on unmodeled source files, while keeping the `coverage-deno-*` receipt directory prefix (or updating `src/gates/stageQuality.ts:713` to accept both `coverage-deno-*` and `coverage-*` across Step C). Specifically, `src/gates/coverage/collector.ts`: (a) treats `policy.deno` as optional (skipping `.superman/deno-bootstrap/coverage.ts:663-679` `denoScope` validation, `collectorFile !== denoScope.collector`, and Deno coverage collection when `policy.deno === undefined`, matching `src/gates/coverage.ts:166` and `src/gates/inventories.ts:575`); (b) accepts both the pre-Step-C and post-Step-C reviewed `policy.exclude` sets across the transition window (superseding the exact-equality 13-element `REVIEWED_EXCLUSIONS` list at `.superman/deno-bootstrap/coverage.ts:80-94` and `.superman/deno-bootstrap/coverage.ts:705-709` across the 7 deleted exclusions within `.superman/ci/coverage.json:37-44`, while still failing closed on any unreviewed exclusion); and (c) routes all subprocesses and runtime/host introspection through `src/exec.ts` / `process.*` with zero `/\bDeno\b/u` tokens so `test/exec.test.ts:232-246` passes. A real-process test proves parity with the existing collector (red against `origin/main` before migration, green on candidate).
-- [ ] `validateCoverage()` in `src/gates/inventories.ts:536-576` (`src/gates/inventories.ts:575`) invokes `validateDenoCoverage` only when `doc.deno !== undefined` (while still rejecting explicit `null` or malformed objects so `test/gate.inventories.test.ts:998` stays green), matching `src/gates/coverage.ts:166`'s `Object.hasOwn(root, "deno")` guard so Step C can remove `deno` from `.superman/ci/coverage.json` without deadlocking G4/G2 (proved red-first against base and green on candidate).
-- [ ] `src/gates/effectiveConfig.ts:113` (outside dispositioned lines) and `src/gates/stageQuality.ts:1366` resolve the 4 runtime manifests (`config`, `capabilities`, `env`, `declaration`) at `.superman/runtime/{config,capabilities,env,declaration}.json` while preserving fallback to `.superman/deno-bootstrap/runtime-*.json` during the pre-deletion transition window, covered by unit tests that fail on base and pass on candidate (`src/release/manifest.ts:493-500` already resolves `toolchain.runtimeManifests` dynamically from `.superman/release/manifest.json`).
-- [ ] All five live-repo test suites under `test/` (which Step C cannot edit under G4 `src/gates/pathPolicy.ts:418-423`) are decoupled from `.superman/deno-bootstrap/`, the `deno` coverage inventory, and v3-only baseline equality so Step C stays G2-green:
-  - `test/effectiveConfig.test.ts:1505` dynamically resolves `.superman/runtime/declaration.json` or `.superman/deno-bootstrap/runtime-declaration.json` based on whichever exists in `HEAD`.
-  - `test/release.manifest.test.ts:40-56` (plus `:376`, `:382`, `:432`, `:435`, `:724`, `:727`) reads `toolchain.runtimeManifests` from `.superman/release/manifest.json` in `clonePolicyFixture()` and its assertions.
-  - `test/gate.coverage.test.ts:568-581` (`:569`, `:576`, `:578`) always asserts `["node", "product"]` on live `.superman/ci/coverage.json` and asserts `deno` conditionally when `Object.hasOwn(repoJson, "deno")`, while keeping a synthetic fixture test covering the `deno` inventory.
-  - `test/changeAware.gateScopes.test.ts:311-333` (`:312`, `:318`, `:329-332`) derives the expected `--config` flag from each declared `entry.case` (or matches both `vitest.config.ts` and `.superman/deno-bootstrap/critical/vitest.config.mjs`).
-  - `test/gate.ciParity.test.ts:2075-2313` (`:2142-2171`, `:2167`, `:2204-2255`, `:2283-2309`) updates `runLiveRepoG6()` so B1 stays green across a `spec/*` baseline-refresh PR (evaluating `HEAD` self-consistency against `baseSha: repoSha` when `HEAD`'s `superman.ratchet.json` intentionally differs from `liveBaseSha`, while preserving `BASE_SHA` / `merge-base` revision-plumbing tests independently of baseline equality).
-- [ ] All 8 critical mutation cases are ported under `test/critical/` anchored on post-Ticket-70 stable `src/` paths (`policy-selection-and-result-completeness` -> `src/gates/gateRunner.ts`; `hbm-artifact-identity-and-receipt-safety` -> `src/gates/gateRunner.ts:101-163` & `src/gates/gateRunner.ts:243`; `policy-preflight-and-tool-routing` -> `src/gates/stageQuality.ts:447-453`, `src/gates/stageQuality.ts:1694` & `src/gates/direct/*`; `coverage-inventory-and-floor-safety` -> `src/gates/coverage/collector.ts`; `duplication-and-mutation-evidence` -> `src/gates/duplication/jscpd.ts` & `src/gates/mutation/stage.ts`; `protected-path-and-traceability-policy` -> `src/gates/gateRunner.ts`; `approval-and-credential-boundaries` -> `src/exec.ts` & `src/gates/stageQuality.ts`; `path-and-process-safety` -> `src/exec.ts` — so Step C's `bootstrap.json` and `critical-campaign.json` anchors remain valid across Ticket 71's moves), and `src/gates/mutation/criticalCases.ts` resolves critical cases under `test/critical/` without requiring `.superman/deno-bootstrap/critical/vitest.config.mjs`. Each case is verified red when its targeted guard in `src/` is faulted and green against live `src/`.
-- [ ] `src/gates/mutation/qualityInputsHash.ts` implements `superman.bootstrap-quality/4`: drops `.superman/deno-bootstrap/{quality,replay}.ts` from the hashed inputs, structurally omits throughput-only perf knobs (`quality.mutation.concurrency` in `.superman/ci/bootstrap.json` and `timeoutFactor` in `stryker.config.json`) via canonical JSON projection (superseding Ticket 68's fixed-constant regex canonicalization of `4` and `2`), still hashes all other declared policy inputs and `.gitignore`/`.ignore` fail-closed, and retains backwards-compatible `superman.bootstrap-quality/3` verification while `superman.ratchet.json` on `main` holds a v3 hash (proved red-first in `test/gate.ciParity.test.ts` with negative controls confirming `.jscpd.json` or sibling-key changes still trigger `qualityInputsHash mismatch`).
-- [ ] Stage gate-list validation in `src/gates/qualityPolicy.ts`, `src/gates/inventories.ts`, `src/gates/stageQuality.ts`, and `src/mergeReady/qualityAccounting.ts` cleanly accepts `G12` and `G13` in `.superman/ci/bootstrap.json` stage lists without requiring the legacy Deno twin, covered by unit tests.
-- [ ] Every new and modified file carries **0 prose comments** (ADR 0021, SUP-011 / G13); G9 behavior red–green replay passes on all new behavior tests; G2 coverage meets 90%+ floors; `tsrs --noEmit`, `archgate check --strict`, `knip`, and G6 Stryker changed-hunk + new-file mutation checks pass with 100% kill.
+The campaign files are protected, so this PR cannot declare the campaign. It writes the tests and proves the faults; Step C copies this declaration. `root` and `module` are joined (`src/gates/mutation.ts:227`), and `case` paths are relative to the repository. A fault's `case` is the title of its critical test. If a title changes during the work, the PR body carries the final declaration.
 
-Start with `superman.bootstrap-quality/4` in `src/gates/mutation/qualityInputsHash.ts`, `src/gates/inventories.ts:575` optional-`deno` validation, and `.superman/runtime/*.json` manifest resolution + live-repo test decoupling, then migrate `coverage.ts` into `src/gates/coverage/collector.ts`, and port the 8 critical cases under `test/critical/` last.
+```json
+{
+  "version": 1,
+  "root": "src",
+  "groups": [
+    {
+      "id": "policy-selection-and-result-completeness",
+      "case": "test/critical/policy-selection-and-result-completeness.critical.test.ts",
+      "spans": [
+        {
+          "module": "gates/gateRunner.ts",
+          "anchor": "options.gate || options.mutationShard ? \"partial\" : \"full\"",
+          "faults": [
+            {
+              "replaced": "options.gate || options.mutationShard",
+              "mutatorName": "ConditionalExpression",
+              "replacement": "false",
+              "case": "a run of a single gate reports partial feedback"
+            }
+          ]
+        },
+        {
+          "module": "gates/stageQuality.ts",
+          "anchor": "!meta.scoped && !meta.sharded && verdict === \"pass\"",
+          "faults": [
+            {
+              "replaced": "!meta.scoped && !meta.sharded && verdict === \"pass\"",
+              "mutatorName": "ConditionalExpression",
+              "replacement": "true",
+              "case": "a stage that does not pass never satisfies the full bar"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "hbm-artifact-identity-and-receipt-safety",
+      "case": "test/critical/hbm-artifact-identity-and-receipt-safety.critical.test.ts",
+      "spans": [
+        {
+          "module": "gates/gateRunner.ts",
+          "anchor": "parents.length !== 2 || parents[0] !== baseSha || parents[1] !== headSha",
+          "faults": [
+            {
+              "replaced": "parents.length !== 2 || parents[0] !== baseSha || parents[1] !== headSha",
+              "mutatorName": "ConditionalExpression",
+              "replacement": "false",
+              "case": "a tested merge whose parents are not the recorded base and head is refused"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "policy-preflight-and-tool-routing",
+      "case": "test/critical/policy-preflight-and-tool-routing.critical.test.ts",
+      "spans": [
+        {
+          "module": "gates/stageQuality.ts",
+          "anchor": "if (!loadedPolicy.ok) {",
+          "faults": [
+            {
+              "replaced": "!loadedPolicy.ok",
+              "mutatorName": "ConditionalExpression",
+              "replacement": "false",
+              "case": "an invalid bootstrap policy refuses the stage before any gate runs"
+            }
+          ]
+        },
+        {
+          "module": "gates/stageQuality.ts",
+          "anchor": "if (!toolAssetsCheck.ok) {",
+          "faults": [
+            {
+              "replaced": "!toolAssetsCheck.ok",
+              "mutatorName": "ConditionalExpression",
+              "replacement": "false",
+              "case": "an unverified tool asset refuses the stage before any gate runs"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "coverage-inventory-and-floor-safety",
+      "case": "test/critical/coverage-inventory-and-floor-safety.critical.test.ts",
+      "spans": [
+        {
+          "module": "gates/coverage/collector.ts",
+          "anchor": "counts.covered * 100 < policy.minimum[metric] * counts.total",
+          "faults": [
+            {
+              "replaced": "counts.covered * 100 < policy.minimum[metric] * counts.total",
+              "mutatorName": "ConditionalExpression",
+              "replacement": "false",
+              "case": "an inventory below its floor fails the collection"
+            }
+          ]
+        },
+        {
+          "module": "gates/coverage/collector.ts",
+          "anchor": "if (/\\.[cm]?[jt]sx?$/u.test(file))",
+          "faults": [
+            {
+              "replaced": "/\\.[cm]?[jt]sx?$/u.test(file)",
+              "mutatorName": "ConditionalExpression",
+              "replacement": "false",
+              "case": "a source file outside every inventory is refused by name"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "duplication-and-mutation-evidence",
+      "case": "test/critical/duplication-and-mutation-evidence.critical.test.ts",
+      "spans": [
+        {
+          "module": "gates/stageQuality.ts",
+          "anchor": "declared.minTokens !== approved.minTokens || declared.minLines !== approved.minLines",
+          "faults": [
+            {
+              "replaced": "declared.minTokens !== approved.minTokens || declared.minLines !== approved.minLines",
+              "mutatorName": "ConditionalExpression",
+              "replacement": "false",
+              "case": "a clone floor that differs from the base commit is refused"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "protected-path-and-traceability-policy",
+      "case": "test/critical/protected-path-and-traceability-policy.critical.test.ts",
+      "spans": [
+        {
+          "module": "gates/gateRunner.ts",
+          "anchor": "if (policy.status === \"fail\") {",
+          "faults": [
+            {
+              "replaced": "policy.status === \"fail\"",
+              "mutatorName": "ConditionalExpression",
+              "replacement": "false",
+              "case": "a ticket PR that changes a protected path is refused"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "approval-and-credential-boundaries",
+      "case": "test/critical/approval-and-credential-boundaries.critical.test.ts",
+      "spans": [
+        {
+          "module": "exec.ts",
+          "anchor": "!PRESERVED_CHILD_ENV_KEYS.has(key) &&\n      (STRIPPED_CHILD_ENV_PREFIX.test(key) || STRIPPED_CHILD_ENV_KEYS.has(key))",
+          "faults": [
+            {
+              "replaced": "!PRESERVED_CHILD_ENV_KEYS.has(key) &&\n      (STRIPPED_CHILD_ENV_PREFIX.test(key) || STRIPPED_CHILD_ENV_KEYS.has(key))",
+              "mutatorName": "ConditionalExpression",
+              "replacement": "false",
+              "case": "no caller credential reaches a gate's tool"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "path-and-process-safety",
+      "case": "test/critical/path-and-process-safety.critical.test.ts",
+      "spans": [
+        {
+          "module": "exec.ts",
+          "anchor": "{\n      host.kill(-pid, \"SIGKILL\");\n    }",
+          "faults": [
+            {
+              "replaced": "{\n      host.kill(-pid, \"SIGKILL\");\n    }",
+              "mutatorName": "BlockStatement",
+              "replacement": "{}",
+              "case": "an owned child's process group is killed with it"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
+```
+
+Step C adds two fields to each group: `name`, the title of the group's first critical test, and `platform`, taken from the live campaign. On `main` the anchored text stands at `src/gates/gateRunner.ts:246`, `:373` and `:618`, at `src/gates/stageQuality.ts:1872`, `:1931` and `:1944`, and at `src/exec.ts:122-123` and `:334-336`. This ticket creates the anchors in `collector.ts` and the one for the clone floors.
+
+**Anchor rule.** Every anchor sits in text that tickets 70 and 71 leave unchanged, unique and in its file. `src/exec.ts` is pinned, and `gateRunner.ts` and `stageQuality.ts` stay in place ([architecture-restructuring.md](../architecture-restructuring.md) §2, §4). Do not anchor in:
+
+- `loadBootstrapPolicy` or another bootstrap reader (ticket 71 replaces all of them);
+- `buildExecutionIdentity` (ticket 70 may move it to `src/gates/runtimeIdentity.ts`);
+- `src/gates/{coverage,directGates,inventories,jscpd,mutation,qualityPolicy,stageMutation}.ts` (tickets 70 and 71 move or split them).
+
+## Acceptance
+
+- [ ] **Collector.** `src/gates/coverage/collector.ts` replaces `.superman/deno-bootstrap/coverage.ts` (1,271 lines), reached as `src/main.ts gate coverage --mode full|incremental|nightly`. `USAGE` (`src/cli.ts:29-30`) stays byte-identical, as it does for `hook pre-commit`. The collector:
+  - writes a `superman.coverage/1` receipt into a directory with the prefix `coverage-deno-`, which `src/gates/stageQuality.ts:799` reads, and applies the 90% floor and 100% target to each declared inventory by itself;
+  - treats `policy.deno` as optional. When it is absent, the collector skips the scope and collector checks (`.superman/deno-bootstrap/coverage.ts:673-689`) and the Deno measurement. When it is present, the checks stay as strict as today;
+  - accepts exactly two reviewed `policy.exclude` sets: today's 13 entries (`.superman/deno-bootstrap/coverage.ts:80-94`), and the 6 that remain after Step C (`**/*.d.ts`, `**/*.test.ts`, `test/**`, `.superman/ci/raw-fixture.ts`, `vitest.config.ts`, `vitest.config.stryker.ts`). It refuses every other set;
+  - keeps the reviewed-hook digest check (`.superman/deno-bootstrap/coverage.ts:99-100`);
+  - starts every subprocess and reads every host fact through `src/exec.ts`, with no `Deno` token in its source, so that `test/exec.test.ts:234-248` stays green;
+  - holds each of its two anchored conditions exactly once.
+- [ ] **Collector tests.** The 14 tests of `.superman/deno-bootstrap/tests/coverage-collector.test.ts` and the one of `hook-asset-coverage.test.ts` are ported under `test/`, with the diagnostics helpers of `run-diagnostic.test.ts` that they use. No assertion is dropped without an entry in the PR body that names the test and the reason. The test of the live policy (`.superman/deno-bootstrap/tests/coverage-collector.test.ts:1472`) requires an active `deno` inventory; its port must hold before and after Step C. A process test runs the real `gate coverage` command and shows that its receipt agrees with the twin's on the same fixture.
+- [ ] **Optional `deno` inventory.** `validateCoverage()` (`src/gates/inventories.ts:578-600`) calls `validateDenoCoverage` only when the policy has a `deno` key. An explicit `null` and a malformed object stay refused (`test/gate.inventories.test.ts:1007-1011`). `src/gates/coverage.ts:162` already works this way.
+- [ ] **Default process sources.** `.superman/deno-bootstrap/` leaves `DEFAULT_BOOTSTRAP_PROCESS_PREFIXES` (`src/affected/tsRules.ts:28-33`). The test that pins the four defaults (`test/affected.tsProvider.unit.test.ts:2653`) then expects three and lists the twin's file among the paths that do not select the rule. An unclaimed path still forces the full selection (`src/affected/model.ts:382`), so no change goes untested.
+- [ ] **Live-repository tests.** These four pass on today's tree and on a tree after Step C, and keep their other assertions:
+  - `test/effectiveConfig.test.ts:1505` reads the path of the runtime declaration from `toolchain.runtimeManifests` in `.superman/release/manifest.json` at `HEAD`;
+  - `test/release.manifest.test.ts:40-56`, `:376`, `:382`, `:432`, `:435`, `:724` and `:727` read the four runtime manifest paths from the same field;
+  - `test/gate.coverage.test.ts:568-581` always expects `node` and `product`, and expects `deno` exactly when the live policy declares it. A fixture keeps the `deno` inventory covered;
+  - `test/changeAware.gateScopes.test.ts:311-333` takes the expected Vitest configuration from each declared `case` path.
+- [ ] **Critical cases.** `test/critical/` holds one `*.critical.test.ts` per group above. Each calls `src/` in process, with `nodeHost()` or `responderHost()` from `test/support/execHost.ts`, because a Stryker mutant is active only inside the Vitest worker and a spawned `src/main.ts` kills nothing. `validateCiHbm` is not exported; reach it through `runStageGate`. Each named test stands at the top level of its file, so that the test name in Stryker's report equals its title. No case uses `skip` or `todo`, and each has a passing healthy control. A case that starts a process ends it before the first assertion.
+- [ ] **Clone-floor guard (AO3, AO4).** G5 refuses any change of `quality.duplication.minTokens` or `minLines` in `.superman/ci/bootstrap.json` against the base commit, in either direction, with kind `policy-refusal`. It runs at the start of `runStageG5` (`src/gates/stageQuality.ts:1133`), before the return for an empty corpus. Both sides use one parser with the defaults 50 and 5 (`:453-454`).
+  - A base commit without `.superman/ci/bootstrap.json` has approved nothing, and G5 continues. A base file that is listed but unreadable, malformed or not an object is refused.
+  - A repository whose base and candidate declare the same other floors keeps working (`test/gate.stageQuality.test.ts:3005-3032`).
+  - Critical case 5 puts 50 and 5 in the base and other values in the candidate.
+- [ ] **G6, changed lines without a mutant.** In the changed-line lane G6 no longer refuses an anchored file whose changed lines hold no mutant, as long as no changed line touches an anchored span. Today `validateOmittedReportFile` (`src/gates/mutation.ts:784-794`) refuses every such file, so tickets 70 and 71 could not change an import in one. G6 still refuses an anchored file with no mutant when the whole file was measured, and when a changed line lies in an anchored span. The two tests of the refusal stay unchanged: `test/gate.mutation.test.ts:2923` measures the whole file, and in `test/gate.ciParity.test.ts:8935` the changed line is the anchored line.
+- [ ] **G6, each named fault judged by its own test.** Stryker's Vitest runner stops at the first failing test, so `killedBy` names one test, and a fault that another test kills first counts as unresolved (`src/gates/mutation.ts:531-555`, `:956-962`; `src/gates/stageMutation.ts:2374-2401`). A named fault whose primary run does not already show the kill by its own critical test is measured again with only that test's file (`testFiles`, the mechanism of ticket 106), and that run decides. If the fault survives there, G6 fails, even when another test killed it in the primary run. The extra runs count against the lane's deadline, each has the cap of a timeout replay, and the primary report is restored afterwards.
+- [ ] **G6, every declared fault exists.** When G6 has measured an anchored file whole, it refuses with `policy-refusal` a declared fault that matches no generated mutant, and names group, file and fault. Today such a fault passes unnoticed, because `findMatchedFault` (`src/gates/mutation.ts:517`) only looks from the mutant to the fault. The changed-line lane does not make this check, because it does not generate every mutant.
+- [ ] **Proof for the new declaration.** The PR body shows, for each fault in the declaration above, one Stryker run over the anchored lines with only the fault's own test file. The report contains the mutant with exactly the declared `mutatorName`, `replacement` and replaced text, killed by the declared test. It also shows that every anchor occurs exactly once in its file.
+- [ ] Every new or changed file holds no new prose comment (ADR 0021). The G9 replay is red on the base and green on the candidate. G2, G3 and G6 pass, with every mutant on changed lines and in new files killed.
+
+## Not in this ticket
+
+- **Already done:** stage lists accept `G12` and `G13` (`src/gates/qualityPolicy.ts:61`, `src/gates/inventories.ts:26`), and the live-ratchet test B1 in `test/gate.ciParity.test.ts` accepts a baseline refresh (ticket 76).
+- **Dropped:** `superman.bootstrap-quality/4`. `superman.bootstrap-quality/3` already accepts missing twin files (`src/gates/stageMutation.ts:346-349`) and already leaves out the settings that change only speed. A change of the hash recipe belongs to its own spec PR and ticket.
+- **Dropped:** the twin's second anchor of `approval-and-credential-boundaries`, `mergeAuthority: "none"`. `src/` holds no such field, and G6 generates no `StringLiteral` mutant.
+- **Not needed:** a change in `src/` for the four runtime manifests. Step C moves them to `.superman/runtime-{config,capabilities,env,declaration}.json`, which `src/gates/effectiveConfig.ts:95` already recognizes, and `src/release/manifest.ts:489-496` reads their paths from the release manifest.
+- **Left in place:** the twin's paths in `src/gates/mutation.ts:27-28` and `src/gates/stageMutation.ts:346-347` serve the live campaign until Step C, and with the default path at `src/gates/stageQuality.ts:1590` they have no effect once the files are gone.
+- **Own ticket:** the staged G5 check takes its token floor from `gates.jscpd.minTokens` in `superman.config.json` (`src/gates/preCommit.ts:586-595`) and compares it with nothing.
+
+Start with the clone-floor guard and the three G6 corrections, then the optional inventory and the live-repository tests, then the collector, and write the critical cases last.
