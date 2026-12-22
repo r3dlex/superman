@@ -1,4 +1,4 @@
-min_version: 2.3.2
+min_version: 2.3.3
 no_auto_install: true
 assert_lefthook_installed: true
 pre-commit:
