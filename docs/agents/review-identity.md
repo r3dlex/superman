@@ -178,6 +178,12 @@ without an inherited `GH_TOKEN` or `GITHUB_TOKEN`. On the PR's current head:
    answer it there as the agent identity. The question ends the instruction
    like any other comment, and the answer does not bring it back.
 
+   A new instruction replaces the one before it and adds nothing to it. If it
+   drops a ticket, a branch or a PR that the earlier one still covered, tell
+   André so in the session, name what is no longer covered, and offer a
+   wording that contains both groups. Until André posts it, only the newest
+   instruction counts.
+
    After both axes have approved the head and found the PR covered (step 3),
    the agent identity records it on the PR in this form, without a question,
    options or a selection:
