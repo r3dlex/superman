@@ -26,7 +26,7 @@
 
 **Kind:** behavior
 
-**Protected-path follow-up:** `spec/superman-v0-nightly-corpus-activation` — adds the `nightly-corpus-merge` job consuming shard artifacts from `nightly-g6-shard` in `.github/workflows/ci.yml`, matching `.superman/ci/execution-profiles.json` entries with recomputed `profileHash`, and `WORKFLOW.md`, landing after tickets 98 and 99 merge.
+**Protected-path follow-up:** `spec/superman-v0-nightly-corpus-activation` — adds the `nightly-corpus-merge` job consuming shard artifacts from `nightly-g6-shard` in `.github/workflows/ci.yml`, matching `.superman/ci/execution-profiles.json` entries with recomputed `profileHash`, and `WORKFLOW.md`, landing after tickets 98 and 99 and `spec/superman-v0-ci-contract-tests` merge (the last since 2026-12-22, because that PR moves the test of all `ci.yml` jobs that this one then edits).
 
 - [ ] Red-first tests in `test/gate.mutationShardMerge.test.ts` cover: complete `K`-shard pass with exact summed integer counts and conservative `mutationScore`; refusal of missing, duplicate, extra, cancelled, and failed shards; wrong `evaluatedSha`, `executionIdentity.runId`, `headSha`/`baseSha`/`testedMergeSha`, execution/runtime profile or tool-pin, `partitionDigest`, and `inputIntegrity`; `ownedFiles` overlap, omission, or extra file; invalidating `CompileError`/`RuntimeError`/missing-or-stale-report/truncation outcomes and unresolved critical survivor/failure; below-ratchet aggregate; strict CLI argument validation and exit codes; and valid `gate.nightly` aggregate receipt schema write.
 - [ ] Tests in `test/receipt.ci.test.ts` validate the emitted `gate.nightly` aggregate receipt against the receipt schema contract.
