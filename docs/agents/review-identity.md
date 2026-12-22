@@ -157,11 +157,11 @@ without an inherited `GH_TOKEN` or `GITHUB_TOKEN`. On the PR's current head:
    **(2026-12-22, decisions AM22 to AM24)** If the PR has no record of a dialog
    answer and nothing from André's account, a standing acceptance can take the
    dialog's place (spec §9.3, condition 6). Its register is the conversation
-   of PR #@@PR@@. Run the reads of reviews, comments and review comments above
+   of PR #204. Run the reads of reviews, comments and review comments above
    for that PR too, and read when it merged:
 
    ```bash
-   env -u GH_TOKEN -u GITHUB_TOKEN ~/.config/superman-reviewer/review-gh api repos/r3dlex/superman/pulls/@@PR@@ --jq .merged_at
+   env -u GH_TOKEN -u GITHUB_TOKEN ~/.config/superman-reviewer/review-gh api repos/r3dlex/superman/pulls/204 --jq .merged_at
    ```
 
    Of everything there that is newer than the merge, only the newest entry
