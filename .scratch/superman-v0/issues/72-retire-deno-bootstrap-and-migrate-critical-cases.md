@@ -12,7 +12,7 @@
 6. live-repository tests that pass both before and after Step C;
 7. three of the twin's checks as product tests, because they need `src/` and tests under `.superman/ci/` import nothing from it.
 
-Citations are to `main` at `79a91790` and name that commit, because in this ticket's own PR G8 checks a citation without a commit against the changed tree (`79a91790:src/gates/gateRunner.ts:427`, `:628`).
+Citations are to `main` at `79a91790` and name that commit, because in this ticket's own PR G8 checks a citation without a commit against the changed tree (`79a91790:src/gates/gateRunner.ts:427`, `:628`). Later merges shift the lines. For the campaign the anchored text counts, not its line number.
 
 **Blocked by:** spec/superman-v0-architecture-resume
 
@@ -21,6 +21,8 @@ Citations are to `main` at `79a91790` and name that commit, because in this tick
 **Kind:** behavior
 
 **Time of the G6 run (2026-12-22):** G6 measures the new collector whole and stops after 60 minutes. The file it replaces, `.superman/deno-bootstrap/coverage.ts`, has 1,032 mutants that G6 would run, about 12 to 45 minutes at the rates in [architecture-restructuring.md](../architecture-restructuring.md) §5.3. That is an estimate. The other lines this ticket changes and the extra runs for named faults come on top. If the run does not fit, the ticket stops and reports it, so that a spec PR can split the ticket.
+
+**Open question (2026-12-22):** part of this ticket's tests pin behavior the code already has: the critical cases, the checks taken over from the twin, and the counterparts of the new refusals. Today only a burn-down ticket may add such a test (comment-policy C35, `79a91790:WORKFLOW.md:49`). Work on this ticket may go on. Each such test goes red once against a deliberately broken line, and the PR body records both runs. The ticket does not merge until André has answered whether it may add these tests ([architecture-restructuring.md](../architecture-restructuring.md) §9.1).
 
 **Protected-path follow-up:** `spec/superman-v0-deno-bootstrap-retire-activate` (Step C, [architecture-restructuring.md](../architecture-restructuring.md) §6.2). It declares the campaign below in `.superman/ci/critical-campaign.json` and `.superman/ci/bootstrap.json`, switches CI and `package.json` to `gate coverage`, deletes the twin, and records one full mutation baseline. It blocks tickets 70 and 71.
 

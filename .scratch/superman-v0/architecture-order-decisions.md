@@ -99,6 +99,8 @@ Selection, verbatim: "PR sharding first (Recommended)"
 
 ## Facts checked at `79a91790`
 
+Line numbers in this section are those of that commit. Later merges shift them.
+
 - **AO2.** Comment-policy tickets 15 to 20 read `Status: resolved`. Tickets 69 and 72 still share test files with the test burn-down; the PR that merges second rebases.
 - **AO3, AO4.** The Deno twin, `.superman/deno-bootstrap/`, compares the floors with fixed values. G5 (`runStageG5`, `src/gates/stageQuality.ts:1133`) only checks that `.jscpd.json` and `.superman/ci/bootstrap.json` agree. `test/gate.stageQuality.test.ts:3005-3029` runs a repository with floors 75 and 8, so the guard compares with the base commit, not with fixed values.
 - **AO5.** `src/affected/tsResolve.ts:2` imports `src/gates/effectiveConfig.ts`. Ticket 70 asks for zero imports from `src/affected/` into `src/gates/`, and this one goes with ticket 112, the second part of what was ticket 69.
