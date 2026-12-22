@@ -66,9 +66,9 @@ import { applyProfileIdentity, loadExecutionProfiles } from "./executionProfiles
 import { buildG2UnitsFromScopes } from "./g2Units.ts";
 import { type CachedPassLookup, type G2Scopes, type GateScopePlan, planGateScopes, withScope } from "./gateScopes.ts";
 import { evaluateFullCorpusDuplication } from "./jscpd.ts";
-import { type CriticalCaseSpec, criticalCaseArgv } from "./mutation.ts";
+import { criticalCaseArgv } from "./mutation.ts";
 import type { MutationEngineAdapter } from "./mutationEngine.ts";
-import type { MutationShardSpec } from "./mutationShard.ts";
+import type { MutationShardControls } from "./mutationShard.ts";
 import {
   assertCompleteAccounting,
   evaluateGateStatus,
@@ -88,6 +88,8 @@ import {
 import {
   executeStageG6,
   inspectQualityRatchet,
+  type ParsedBootstrapMutationPolicy,
+  parseBootstrapMutationPolicy,
   readOptionalJsonObject,
   sweepStrykerInPlaceResidue,
 } from "./stageMutation.ts";
@@ -106,18 +108,11 @@ type ParsedBootstrapPolicy = {
   ruleDeclarations: RuleUnarmedDeclaration[];
   g11Delegations: G11DelegationDeclaration[];
   duplication: { corpus: string; minTokens: number; minLines: number };
-  mutation: {
-    scope: string[];
-    pullRequestScope?: string[];
-    pullRequestSelection?: "changed-hunks" | "risk-affected";
-    budget?: number;
-    concurrency?: number;
-    critical: CriticalCaseSpec[];
-  };
+  mutation: ParsedBootstrapMutationPolicy;
   broadAudit?: { status: "deferred"; until: string; reason: string };
 };
 
-export type StageQualityOptions = {
+export type StageQualityOptions = MutationShardControls & {
   root: string;
   stage: QualityStage;
   baseSha: string;
@@ -129,7 +124,6 @@ export type StageQualityOptions = {
   gate?: string;
   mutationLane?: "fast" | "slow";
   mutationEngine?: string;
-  mutationShard?: MutationShardSpec;
   mutationAdapters?: readonly MutationEngineAdapter[];
   incremental?: boolean;
   broadAudit?: boolean;
@@ -334,24 +328,6 @@ function parseDelegationsMap(raw: unknown): G11DelegationDeclaration[] {
   return list;
 }
 
-function parseCriticalCases(raw: unknown): { ok: true; cases: CriticalCaseSpec[] } | { ok: false; reason: string } {
-  if (raw === undefined) return { ok: true, cases: [] };
-  if (!Array.isArray(raw)) return { ok: false, reason: "policy-refusal: quality.mutation.critical must be an array" };
-  const out: CriticalCaseSpec[] = [];
-  for (const item of raw) {
-    const obj = asObject(item);
-    const id = nonEmptyText(obj?.id);
-    const mod = nonEmptyText(obj?.module);
-    const testCase = nonEmptyText(obj?.case);
-    const runner = obj?.runner;
-    if (!id || !mod || !testCase || (runner !== "vitest" && runner !== "node-test")) {
-      return { ok: false, reason: "policy-refusal: malformed quality.mutation.critical entry" };
-    }
-    out.push({ id, module: mod, case: testCase, runner });
-  }
-  return { ok: true, cases: out };
-}
-
 function buildStageMap(rawStages: Record<string, unknown> | undefined): {
   stageGates: Record<QualityStage, string[]>;
   stageMap: StageInventoryMap;
@@ -402,10 +378,6 @@ function parseBroadAuditPolicy(
   return { ok: true, policy: { status: "deferred", until, reason } };
 }
 
-function parsePullRequestSelection(raw: unknown): "changed-hunks" | "risk-affected" | undefined {
-  return raw === "changed-hunks" || raw === "risk-affected" ? raw : undefined;
-}
-
 function loadBootstrapPolicy(
   root: string,
   leg: string,
@@ -434,9 +406,8 @@ function loadBootstrapPolicy(
     : [...DEFAULT_POLICY_INPUTS];
   const quality = asObject(raw?.quality);
   const dup = asObject(quality?.duplication);
-  const mut = asObject(quality?.mutation);
-  const critRes = parseCriticalCases(mut?.critical);
-  if (!critRes.ok) return critRes;
+  const mutationRes = parseBootstrapMutationPolicy(quality?.mutation);
+  if (!mutationRes.ok) return mutationRes;
   return {
     ok: true,
     policy: {
@@ -453,17 +424,7 @@ function loadBootstrapPolicy(
         minTokens: typeof dup?.minTokens === "number" ? dup.minTokens : 50,
         minLines: typeof dup?.minLines === "number" ? dup.minLines : 5,
       },
-      mutation: {
-        scope: Array.isArray(mut?.scope) ? (mut.scope as string[]) : ["src/**/*.ts", "!**/*.test.ts"],
-        pullRequestScope: Array.isArray(mut?.pullRequestScope) ? (mut.pullRequestScope as string[]) : undefined,
-        pullRequestSelection: parsePullRequestSelection(mut?.pullRequestSelection),
-        budget: typeof mut?.budget === "number" ? mut.budget : undefined,
-        concurrency:
-          Number.isSafeInteger(mut?.concurrency) && (mut?.concurrency as number) > 0
-            ? (mut?.concurrency as number)
-            : undefined,
-        critical: critRes.cases,
-      },
+      mutation: mutationRes.policy,
       broadAudit: broadAuditRes.policy,
     },
   };
@@ -1246,6 +1207,8 @@ async function runStageG6Wrapper(d: GateDispatchContext): Promise<ReceiptResultI
     mutationLane: d.options.mutationLane,
     mutationEngine: d.options.mutationEngine ?? nonEmptyText(d.env.SUPERMAN_MUTATION_ENGINE),
     mutationShard: d.options.mutationShard,
+    shardLegOrder: d.options.shardLegOrder ?? d.options.shardLeg ?? d.options.legOrder,
+    shardWeights: d.options.shardWeights,
     mutationEngines: d.options.config?.gates.mutation?.engines,
     mutationAdapters: d.options.mutationAdapters,
     affectedProviders: d.options.affectedModel?.providers.map((entry) => entry.id),
@@ -2140,7 +2103,10 @@ async function executePreparedStage(params: {
 export async function evaluateFullStageQuality(options: StageQualityOptions): Promise<StageQualityOutcome> {
   const env = options.env ?? process.env;
   const now = options.now ?? (() => new Date());
-  const leg = options.leg ?? resolveCurrentLeg(env);
+  const leg =
+    options.stage === "ci" && options.mutationShard
+      ? `${process.platform}-${process.arch}`
+      : (options.leg ?? resolveCurrentLeg(env));
   const integrityScope: "gate-inputs" | "whole-tree" = options.stage === "pre-pr" ? "gate-inputs" : "whole-tree";
   const meta = buildStageMeta(options, env, leg);
   const stageGate = options.gate ?? options.stage;

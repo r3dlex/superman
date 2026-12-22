@@ -22,9 +22,62 @@ import { afterAll, expect, test, vi } from "vitest";
 import { mutantIdentity, sourceShape } from "../src/gates/mutationScope.ts";
 import type { GateStatusDeclaration } from "../src/gates/qualityPolicy.ts";
 import { computeSourceDigest, type QualityProfileRecord, sha256Hex } from "../src/gates/qualityRecord.ts";
-import { executeStageG6, type StageMutationContext } from "../src/gates/stageMutation.ts";
+import { executeStageG6, inspectQualityRatchet, type StageMutationContext } from "../src/gates/stageMutation.ts";
 import { evaluateFullStageQuality } from "../src/gates/stageQuality.ts";
-import { type Call, type Row, responderHost } from "./support/execHost.ts";
+import { configTemplate } from "../src/templates/config.ts";
+import { type Call, nodeHost, type Row, responderHost } from "./support/execHost.ts";
+
+async function loadStageMutationModule(): Promise<Record<string, unknown>> {
+  return (await import("../src/gates/stageMutation.ts")) as unknown as Record<string, unknown>;
+}
+
+type SlowLaneInspection =
+  | {
+      ok: true;
+      ratchet: { tightening: boolean; proposed?: Record<string, unknown> };
+      scope: string[];
+    }
+  | { ok: false; kind: string; reason: string };
+
+type SlowLaneInspectionParams = {
+  root: string;
+  baseSha: string;
+  evaluatedSha: string;
+  branch: string;
+  host?: StageMutationContext["host"];
+  env: Record<string, string | undefined>;
+  allowDiskBootstrapFallback?: boolean;
+};
+
+type InspectStrykerSlowLane = (params: SlowLaneInspectionParams) => Promise<SlowLaneInspection>;
+
+async function inspectStrykerSlowLane(params: SlowLaneInspectionParams): Promise<SlowLaneInspection> {
+  const mod = await loadStageMutationModule();
+  expect(typeof mod.inspectStrykerSlowLane).toBe("function");
+  const inspect = mod.inspectStrykerSlowLane as InspectStrykerSlowLane;
+  return inspect(params);
+}
+
+type BootstrapMutationPolicyShape = {
+  scope: string[];
+  pullRequestScope?: string[];
+  pullRequestSelection?: "changed-hunks" | "risk-affected";
+  concurrency?: number;
+  budget?: number;
+  critical: unknown[];
+};
+
+type BootstrapMutationPolicyParseResult =
+  { ok: true; policy: BootstrapMutationPolicyShape } | { ok: false; reason: string };
+
+type ParseBootstrapMutationPolicy = (raw: unknown) => BootstrapMutationPolicyParseResult;
+
+async function parseBootstrapMutationPolicy(raw: unknown): Promise<BootstrapMutationPolicyParseResult> {
+  const mod = await loadStageMutationModule();
+  expect(typeof mod.parseBootstrapMutationPolicy).toBe("function");
+  const parse = mod.parseBootstrapMutationPolicy as ParseBootstrapMutationPolicy;
+  return parse(raw);
+}
 
 const SRC_A = "export function add(a: number, b: number): number {\n  return a + b;\n}\n";
 const SRC_B = "export function mul(a: number, b: number): number {\n  return a * b;\n}\n";
@@ -6208,5 +6261,2718 @@ test("ticket 98: nightly shard caps critical survivor summary at 20", async () =
     file: "src/f0.ts",
     status: "Survived",
     line: 2,
+  });
+});
+
+const RUNTIME_SHARD_LEG = `${process.platform}-${process.arch}`;
+
+function runtimeShardLegOrder(): readonly string[] {
+  if (
+    RUNTIME_SHARD_LEG === "darwin-arm64" ||
+    RUNTIME_SHARD_LEG === "linux-x64" ||
+    RUNTIME_SHARD_LEG === "linux-arm64"
+  ) {
+    return [RUNTIME_SHARD_LEG];
+  }
+  return ["linux-x64"];
+}
+
+function wrongCanonicalLeg(): "darwin-arm64" | "linux-x64" | "linux-arm64" {
+  return RUNTIME_SHARD_LEG === "linux-x64" ? "darwin-arm64" : "linux-x64";
+}
+
+function proposedSlowRatchet(critical: StageMutationContext["mutationPolicy"]["critical"] = []) {
+  const hash = computeTestRatchetHash({ critical });
+  return {
+    hash,
+    base: { jscpdPct: 0, mutationScore: 50, qualityInputsHash: "1".repeat(64) },
+    candidate: { jscpdPct: 0, mutationScore: 99, qualityInputsHash: hash, decision: "gate1#1" },
+  };
+}
+
+function tighteningSlowRatchet() {
+  const hash = computeTestRatchetHash();
+  return {
+    hash,
+    base: { jscpdPct: 0, mutationScore: 50, qualityInputsHash: hash },
+    candidate: { jscpdPct: 0, mutationScore: 95, qualityInputsHash: hash },
+  };
+}
+
+test("ticket 102: sharded g6-slow whole-scope refresh runs only ownedFiles, skips dryRun, records full quality.shard, runs 8 critical cases, and ignores SUPERMAN_LEG", async () => {
+  const { dir, files, sizes } = setupMultiFileShardRepo();
+  const eightCases = makeEightCriticalCases();
+  const ratchet = proposedSlowRatchet(eightCases);
+  const { host, calls } = makeHost(dir);
+  const shardSpec = { shardIndex: 0, shardCount: 3 };
+  const shardWeights = [2, 1, 1];
+  const outcome = await executeStageG6({
+    ...makeCtx(dir, host, {
+      stage: "ci",
+      mutationLane: "slow",
+      branch: "spec/demo-102",
+      policyInputs: [],
+      baseFiles: [...files, "superman.ratchet.json"],
+      candidateFiles: [...files, "superman.ratchet.json"],
+      changedFiles: ["superman.ratchet.json"],
+      mutationPolicy: { scope: ["src/**/*.ts", "!**/*.test.ts"], budget: 1, critical: eightCases },
+      readGitBlob: ratchetBlobReader(ratchet.base, ratchet.candidate),
+      readTreeBlobSizes: async () => ({ ok: true, sizes }),
+      env: { SUPERMAN_LEG: "linux-x64" },
+    }),
+    mutationShard: shardSpec,
+    shardLegOrder: runtimeShardLegOrder(),
+    shardWeights,
+  } as unknown as StageMutationContext);
+  expect(outcome.result.status, outcome.result.reason).toBe("pass");
+  const dryRuns = calls.filter((call) => call.args.includes("stryker") && call.args.includes("--dryRunOnly"));
+  const measuredRuns = calls.filter((call) => call.args.includes("stryker") && !call.args.includes("--dryRunOnly"));
+  expect(dryRuns).toHaveLength(0);
+  expect(measuredRuns).toHaveLength(1);
+  const shard = outcome.quality?.shard as Record<string, unknown> | undefined;
+  const ownedFiles = (shard?.ownedFiles as string[] | undefined) ?? [];
+  const notMeasured = (shard?.notMeasured as string[] | undefined) ?? [];
+  expect(ownedFiles).toEqual([...ownedFiles].sort());
+  expect(notMeasured).toEqual([...notMeasured].sort());
+  expect([...ownedFiles, ...notMeasured].sort()).toEqual(files);
+  expect(parseSelectors(measuredRuns[0].args).files).toEqual(ownedFiles);
+  expect(outcome.result.notMeasured).toEqual(notMeasured);
+  expect(outcome.quality).toMatchObject({
+    lane: "slow",
+    controls: { discoveryPassed: true, activationPassed: true, attributionPassed: true },
+  });
+  expect(shard).toMatchObject({
+    algorithm: "lpt-blob-bytes/1",
+    shardIndex: 0,
+    shardCount: 3,
+    leg: RUNTIME_SHARD_LEG,
+    shardWeights,
+    qualityInputsHash: ratchet.hash,
+    deadlineMs: 2_700_000,
+    jobCapMs: 3_600_000,
+    dryRunSkipped: true,
+    notMeasured,
+  });
+  expect(String(shard?.partitionDigest)).toMatch(/^[a-f0-9]{64}$/u);
+  expect(shard?.counts).toEqual({
+    Killed: ownedFiles.length,
+    Survived: 0,
+    NoCoverage: 0,
+    Timeout: 0,
+    CompileError: 0,
+    RuntimeError: 0,
+    Ignored: 0,
+    Pending: 0,
+    excluded: 0,
+    totalMutants: ownedFiles.length,
+  });
+  expect(outcome.result.rawCounts).toEqual(shard?.counts);
+  expect(shard?.criticalCaseIds).toEqual(eightCases.map((entry) => entry.id));
+  const vitestCalls = calls.filter((call) => call.args.includes("vitest"));
+  expect(vitestCalls).toHaveLength(8);
+  for (const spec of eightCases) {
+    expect(vitestCalls.some((call) => call.args.includes(spec.case))).toBe(true);
+  }
+  expect(outcome.result.status).not.toBe("n/a");
+});
+
+test("ticket 102: sharded g6-slow derives discovery and healthy controls from measured report so NoCoverage and confirmed Timeout shards pass controls", async () => {
+  const { dir, files, sizes } = setupMultiFileShardRepo();
+  const ratchet = proposedSlowRatchet();
+  const noCoverageHost = makeHost(dir, {
+    onRun: (_call, parsed) => ({
+      mutantsByFile: Object.fromEntries(
+        parsed.files.map((file, index) => [file, [makeMutant(index + 1, { status: "NoCoverage" })]]),
+      ),
+    }),
+  });
+  const noCoverage = await executeStageG6({
+    ...makeCtx(dir, noCoverageHost.host, {
+      stage: "ci",
+      mutationLane: "slow",
+      branch: "spec/demo-102",
+      policyInputs: [],
+      baseFiles: [...files, "superman.ratchet.json"],
+      candidateFiles: [...files, "superman.ratchet.json"],
+      changedFiles: ["superman.ratchet.json"],
+      readGitBlob: ratchetBlobReader(ratchet.base, ratchet.candidate),
+      readTreeBlobSizes: async () => ({ ok: true, sizes }),
+    }),
+    mutationShard: { shardIndex: 0, shardCount: 2 },
+    shardLegOrder: runtimeShardLegOrder(),
+  } as unknown as StageMutationContext);
+  expect(noCoverage.result.status, noCoverage.result.reason).toBe("pass");
+  expect(noCoverage.quality?.controls).toEqual({
+    discoveryPassed: true,
+    activationPassed: true,
+    attributionPassed: true,
+  });
+  expect(
+    (noCoverage.quality?.shard as { counts?: { NoCoverage?: number } } | undefined)?.counts?.NoCoverage,
+  ).toBeGreaterThan(0);
+
+  const timeoutHost = makeHost(dir, {
+    onRun: (call, parsed): RunHookResult => ({
+      mutantsByFile: Object.fromEntries(
+        parsed.files.map((file, index) => [
+          file,
+          [
+            makeMutant(index + 1, {
+              status: "Timeout",
+              statusReason: isTimeoutReplay(call) ? "Hit limit reached (500/500)" : "Timed out",
+            }),
+          ],
+        ]),
+      ),
+    }),
+  });
+  const timeout = await executeStageG6({
+    ...makeCtx(dir, timeoutHost.host, {
+      stage: "ci",
+      mutationLane: "slow",
+      branch: "spec/demo-102",
+      policyInputs: [],
+      baseFiles: [...files, "superman.ratchet.json"],
+      candidateFiles: [...files, "superman.ratchet.json"],
+      changedFiles: ["superman.ratchet.json"],
+      readGitBlob: ratchetBlobReader(ratchet.base, ratchet.candidate),
+      readTreeBlobSizes: async () => ({ ok: true, sizes }),
+    }),
+    mutationShard: { shardIndex: 0, shardCount: 2 },
+    shardLegOrder: runtimeShardLegOrder(),
+  } as unknown as StageMutationContext);
+  expect(timeout.result.status, timeout.result.reason).toBe("pass");
+  expect(timeoutHost.calls.filter(isTimeoutReplay).length).toBeGreaterThan(0);
+  expect(timeout.quality?.controls).toEqual({
+    discoveryPassed: true,
+    activationPassed: true,
+    attributionPassed: true,
+  });
+  expect((timeout.quality?.shard as { counts?: { Timeout?: number } } | undefined)?.counts?.Timeout).toBeGreaterThan(0);
+});
+
+test("ticket 102: sharded g6-slow enforces the 45m deadline and replays inside the shard budget, flushing quality.shard and failing closed", async () => {
+  const { dir, files, sizes } = setupMultiFileShardRepo();
+  const ratchet = proposedSlowRatchet();
+  let clock = Date.parse(FIXED_TIME);
+  const overDeadlineHost = makeHost(dir, {
+    onRun: () => {
+      clock += 50 * 60_000;
+      return {};
+    },
+  });
+  const exceeded = await executeStageG6({
+    ...makeCtx(dir, overDeadlineHost.host, {
+      stage: "ci",
+      mutationLane: "slow",
+      branch: "spec/demo-102",
+      policyInputs: [],
+      baseFiles: [...files, "superman.ratchet.json"],
+      candidateFiles: [...files, "superman.ratchet.json"],
+      changedFiles: ["superman.ratchet.json"],
+      readGitBlob: ratchetBlobReader(ratchet.base, ratchet.candidate),
+      readTreeBlobSizes: async () => ({ ok: true, sizes }),
+      now: () => new Date(clock),
+    }),
+    mutationShard: { shardIndex: 0, shardCount: 2 },
+    shardLegOrder: runtimeShardLegOrder(),
+  } as unknown as StageMutationContext);
+  expect(exceeded.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
+  expect(exceeded.result.reason).toContain("exceeded aggregate mutation deadline");
+  expect(exceeded.quality?.shard).toMatchObject({
+    shardIndex: 0,
+    shardCount: 2,
+    leg: RUNTIME_SHARD_LEG,
+    shardWeights: [1, 1],
+    qualityInputsHash: ratchet.hash,
+    deadlineMs: 2_700_000,
+    jobCapMs: 3_600_000,
+    dryRunSkipped: true,
+  });
+  expect(exceeded.result.notMeasured).toBeDefined();
+
+  clock = Date.parse(FIXED_TIME);
+  const replayHost = makeHost(dir, {
+    onRun: (call, parsed): RunHookResult => {
+      if (isTimeoutReplay(call)) clock += 46 * 60_000;
+      return {
+        mutantsByFile: Object.fromEntries(
+          parsed.files.map((file, index) => [
+            file,
+            [
+              makeMutant(index + 1, {
+                status: "Timeout",
+                statusReason: isTimeoutReplay(call) ? "Hit limit reached (500/500)" : "Timed out",
+              }),
+            ],
+          ]),
+        ),
+      };
+    },
+  });
+  const replayExceeded = await executeStageG6({
+    ...makeCtx(dir, replayHost.host, {
+      stage: "ci",
+      mutationLane: "slow",
+      branch: "spec/demo-102",
+      policyInputs: [],
+      baseFiles: [...files, "superman.ratchet.json"],
+      candidateFiles: [...files, "superman.ratchet.json"],
+      changedFiles: ["superman.ratchet.json"],
+      readGitBlob: ratchetBlobReader(ratchet.base, ratchet.candidate),
+      readTreeBlobSizes: async () => ({ ok: true, sizes }),
+      now: () => new Date(clock),
+    }),
+    mutationShard: { shardIndex: 0, shardCount: 2 },
+    shardLegOrder: runtimeShardLegOrder(),
+  } as unknown as StageMutationContext);
+  expect(replayHost.calls.filter(isTimeoutReplay)).toHaveLength(1);
+  expect(replayExceeded.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
+  expect(replayExceeded.result.reason).toContain("exceeded aggregate mutation deadline");
+  expect(replayExceeded.quality?.shard).toMatchObject({
+    shardIndex: 0,
+    shardCount: 2,
+    deadlineMs: 2_700_000,
+    jobCapMs: 3_600_000,
+  });
+  expect(
+    (replayExceeded.quality?.shard as { counts?: { Timeout?: number } } | undefined)?.counts?.Timeout,
+  ).toBeGreaterThan(0);
+});
+
+test("ticket 102: sharded g6-slow tightening enforces changed-line/new-file blocking kills on owned files and records provenance", async () => {
+  const dir = setupRepo();
+  writeFile(
+    dir,
+    "src/a.ts",
+    [
+      "export function add(a: number, b: number): number {",
+      "  const a = 1;",
+      "  const b = 2;",
+      "  return a + b;",
+      "}",
+      "",
+    ].join("\n"),
+  );
+  writeFile(dir, "src/b.ts", SRC_B);
+  writeFile(dir, "src/delete.ts", "export const d = 1;\n");
+  writeFile(dir, "src/other.ts", "export const o = 1;\n");
+  writeFile(dir, "src/new.ts", "export const n = 1;\n");
+  const sources: Record<string, string> = {
+    "src/a.ts": readFileSync(join(dir, "src/a.ts"), "utf8"),
+    "src/b.ts": readFileSync(join(dir, "src/b.ts"), "utf8"),
+    "src/delete.ts": readFileSync(join(dir, "src/delete.ts"), "utf8"),
+    "src/other.ts": readFileSync(join(dir, "src/other.ts"), "utf8"),
+    "src/new.ts": readFileSync(join(dir, "src/new.ts"), "utf8"),
+  };
+  const sizes = new Map(Object.entries(sources).map(([file, content]) => [file, Buffer.byteLength(content)]));
+  const ratchet = tighteningSlowRatchet();
+  const baseFiles = ["src/a.ts", "src/b.ts", "src/delete.ts", "src/other.ts", "superman.ratchet.json"];
+  const candidateFiles = [...baseFiles, "src/new.ts"];
+  const changedFiles = ["src/a.ts", "src/b.ts", "src/delete.ts", "src/new.ts", "superman.ratchet.json"];
+  const readUnifiedDiff = async (file: string) => {
+    if (file === "src/a.ts") return "@@ -1,0 +2,1 @@\n+  const a = 1;\n";
+    if (file === "src/b.ts" || file === "src/delete.ts") return "@@ -1,1 +0,0 @@\n-export const d = 1;\n";
+    return undefined;
+  };
+  const baseOverrides: Partial<StageMutationContext> = {
+    stage: "ci",
+    mutationLane: "slow",
+    branch: "ticket/demo-102",
+    policyInputs: [],
+    baseFiles,
+    candidateFiles,
+    changedFiles,
+    readGitBlob: ratchetBlobReader(ratchet.base, ratchet.candidate),
+    readTreeBlobSizes: async () => ({ ok: true, sizes }),
+    readUnifiedDiff,
+  };
+  const passHost = makeHost(dir, {
+    onRun: (_call, parsed) => ({
+      mutantsByFile: Object.fromEntries(
+        parsed.files.map((file, index) => [
+          file,
+          [
+            makeMutant(index + 1, {
+              status: "Killed",
+              location: { start: { line: 1, column: 1 }, end: { line: 1, column: 10 } },
+            }),
+          ],
+        ]),
+      ),
+    }),
+  });
+  const passed = await executeStageG6({
+    ...makeCtx(dir, passHost.host, baseOverrides),
+    mutationShard: { shardIndex: 0, shardCount: 1 },
+    shardLegOrder: runtimeShardLegOrder(),
+  } as unknown as StageMutationContext);
+  expect(passed.result.status, passed.result.reason).toBe("pass");
+  expect(passed.quality?.shard).toMatchObject({
+    shardIndex: 0,
+    shardCount: 1,
+    changedLineChecked: true,
+    changedOwnedFiles: ["src/a.ts"],
+    newOwnedFiles: ["src/new.ts"],
+    changedLineBlockingSurvivors: 0,
+  });
+
+  const nonBlockingHost = makeHost(dir, {
+    onRun: (_call, parsed): RunHookResult => ({
+      mutantsByFile: Object.fromEntries(
+        parsed.files.map((file, index) => [
+          file,
+          [
+            makeMutant(index + 1, {
+              status: file === "src/a.ts" || file === "src/b.ts" || file === "src/delete.ts" ? "Survived" : "Killed",
+              location:
+                file === "src/a.ts"
+                  ? { start: { line: 4, column: 3 }, end: { line: 4, column: 10 } }
+                  : { start: { line: 1, column: 1 }, end: { line: 1, column: 10 } },
+            }),
+          ],
+        ]),
+      ),
+    }),
+  });
+  const nonBlocking = await executeStageG6({
+    ...makeCtx(dir, nonBlockingHost.host, baseOverrides),
+    mutationShard: { shardIndex: 0, shardCount: 1 },
+    shardLegOrder: runtimeShardLegOrder(),
+  } as unknown as StageMutationContext);
+  expect(nonBlocking.result.status, nonBlocking.result.reason).toBe("pass");
+  expect(nonBlocking.quality?.shard).toMatchObject({
+    changedLineChecked: true,
+    changedOwnedFiles: ["src/a.ts"],
+    newOwnedFiles: ["src/new.ts"],
+    changedLineBlockingSurvivors: 0,
+  });
+
+  const changedLineBlockHost = makeHost(dir, {
+    onRun: (_call, parsed): RunHookResult => ({
+      mutantsByFile: Object.fromEntries(
+        parsed.files.map((file, index) => [
+          file,
+          [
+            makeMutant(index + 1, {
+              status: file === "src/a.ts" ? "Survived" : "Killed",
+              location:
+                file === "src/a.ts"
+                  ? { start: { line: 2, column: 3 }, end: { line: 2, column: 8 } }
+                  : { start: { line: 1, column: 1 }, end: { line: 1, column: 10 } },
+            }),
+          ],
+        ]),
+      ),
+    }),
+  });
+  const changedLineBlocked = await executeStageG6({
+    ...makeCtx(dir, changedLineBlockHost.host, baseOverrides),
+    mutationShard: { shardIndex: 0, shardCount: 1 },
+    shardLegOrder: runtimeShardLegOrder(),
+  } as unknown as StageMutationContext);
+  expect(changedLineBlocked.result).toMatchObject({ gate: "G6", status: "fail", kind: "mutation-survivor" });
+  expect(changedLineBlocked.result.reason).toContain("changed-line/new-file");
+  expect(changedLineBlocked.quality?.shard).toMatchObject({
+    changedLineChecked: true,
+    changedOwnedFiles: ["src/a.ts"],
+    newOwnedFiles: ["src/new.ts"],
+    changedLineBlockingSurvivors: 1,
+  });
+
+  const newFileBlockHost = makeHost(dir, {
+    onRun: (_call, parsed): RunHookResult => ({
+      mutantsByFile: Object.fromEntries(
+        parsed.files.map((file, index) => [
+          file,
+          [
+            makeMutant(index + 1, {
+              status: file === "src/new.ts" ? "Survived" : "Killed",
+              location:
+                file === "src/new.ts"
+                  ? { start: { line: 1, column: 1 }, end: { line: 1, column: 10 } }
+                  : { start: { line: 1, column: 1 }, end: { line: 1, column: 10 } },
+            }),
+          ],
+        ]),
+      ),
+    }),
+  });
+  const newFileBlocked = await executeStageG6({
+    ...makeCtx(dir, newFileBlockHost.host, baseOverrides),
+    mutationShard: { shardIndex: 0, shardCount: 1 },
+    shardLegOrder: runtimeShardLegOrder(),
+  } as unknown as StageMutationContext);
+  expect(newFileBlocked.result).toMatchObject({ gate: "G6", status: "fail", kind: "mutation-survivor" });
+  expect(newFileBlocked.quality?.shard).toMatchObject({
+    changedLineChecked: true,
+    newOwnedFiles: ["src/new.ts"],
+    changedLineBlockingSurvivors: 1,
+  });
+});
+
+test("ticket 102: sharded g6-slow verifies the assigned canonical leg strictly against runtime and never env.SUPERMAN_LEG", async () => {
+  const { dir, files, sizes } = setupMultiFileShardRepo();
+  const ratchet = proposedSlowRatchet();
+  const host = makeHost(dir);
+  const wrongLeg = wrongCanonicalLeg();
+  const outcome = await executeStageG6({
+    ...makeCtx(dir, host.host, {
+      stage: "ci",
+      mutationLane: "slow",
+      branch: "spec/demo-102",
+      policyInputs: [],
+      baseFiles: [...files, "superman.ratchet.json"],
+      candidateFiles: [...files, "superman.ratchet.json"],
+      changedFiles: ["superman.ratchet.json"],
+      readGitBlob: ratchetBlobReader(ratchet.base, ratchet.candidate),
+      readTreeBlobSizes: async () => ({ ok: true, sizes }),
+      env: { SUPERMAN_LEG: RUNTIME_SHARD_LEG },
+    }),
+    mutationShard: { shardIndex: 0, shardCount: 2 },
+    shardLegOrder: [wrongLeg],
+  } as unknown as StageMutationContext);
+  expect(outcome.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+  expect(outcome.result.reason).toContain(wrongLeg);
+  expect(outcome.result.reason).toContain(RUNTIME_SHARD_LEG);
+  expect(outcome.quality?.shard).toMatchObject({ leg: wrongLeg, shardIndex: 0, shardCount: 2, dryRunSkipped: true });
+  expect(host.calls.some((call) => call.args.includes("stryker"))).toBe(false);
+});
+
+test("ticket 102: sharded g6-slow refuses non-Stryker engines and ordinary changed-line PRs in stage execution", async () => {
+  const { dir, files, sizes } = setupMultiFileShardRepo();
+  const ratchet = proposedSlowRatchet();
+  const baseOverrides: Partial<StageMutationContext> = {
+    stage: "ci",
+    mutationLane: "slow",
+    branch: "spec/demo-102",
+    policyInputs: [],
+    baseFiles: [...files, "superman.ratchet.json"],
+    candidateFiles: [...files, "superman.ratchet.json"],
+    changedFiles: ["superman.ratchet.json"],
+    readGitBlob: ratchetBlobReader(ratchet.base, ratchet.candidate),
+    readTreeBlobSizes: async () => ({ ok: true, sizes }),
+  };
+  const nonStryker = await executeStageG6({
+    ...makeCtx(dir, makeHost(dir).host, { ...baseOverrides, mutationEngine: "muex" }),
+    mutationShard: { shardIndex: 0, shardCount: 2 },
+    shardLegOrder: runtimeShardLegOrder(),
+  } as unknown as StageMutationContext);
+  expect(nonStryker.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+  expect(nonStryker.result.reason).toContain("Stryker");
+
+  const envEngine = await executeStageG6({
+    ...makeCtx(dir, makeHost(dir).host, { ...baseOverrides, env: { SUPERMAN_MUTATION_ENGINE: "cargo-mutants" } }),
+    mutationShard: { shardIndex: 0, shardCount: 2 },
+    shardLegOrder: runtimeShardLegOrder(),
+  } as unknown as StageMutationContext);
+  expect(envEngine.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+  expect(envEngine.result.reason).toContain("Stryker");
+
+  const configuredEngine = await executeStageG6({
+    ...makeCtx(dir, makeHost(dir).host, {
+      ...baseOverrides,
+      mutationEngines: [{ language: "ts", tool: "muex", scope: ["src/**/*.ts"], options: [] }],
+    }),
+    mutationShard: { shardIndex: 0, shardCount: 2 },
+    shardLegOrder: runtimeShardLegOrder(),
+  } as unknown as StageMutationContext);
+  expect(configuredEngine.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+  expect(configuredEngine.result.reason).toContain("muex");
+
+  const changedLineHash = computeTestRatchetHash();
+  const changedLine = await executeStageG6({
+    ...makeCtx(dir, makeHost(dir).host, {
+      ...baseOverrides,
+      readGitBlob: ratchetBlobReader(
+        { jscpdPct: 0, mutationScore: 50, qualityInputsHash: changedLineHash },
+        { jscpdPct: 0, mutationScore: 50, qualityInputsHash: changedLineHash },
+      ),
+    }),
+    mutationShard: { shardIndex: 0, shardCount: 2 },
+    shardLegOrder: runtimeShardLegOrder(),
+  } as unknown as StageMutationContext);
+  expect(changedLine.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+  expect(changedLine.result.reason).toContain("whole-scope");
+  expect(makeHost(dir).calls.some((call) => call.args.includes("stryker"))).toBe(false);
+});
+
+test("ticket 102: evaluateFullStageQuality binds sharded g6-slow meta/executionIdentity leg to runtime and emits partial-feedback or fail", async () => {
+  const dir = makeDir("superman-g6-slow-stage-");
+  writeFile(
+    dir,
+    "superman.config.json",
+    configTemplate({
+      appId: 42,
+      appSlug: "acme-agent",
+      approver: "octo",
+      repo: "acme/widgets",
+      requiredChecks: [{ workflow: ".github/workflows/ci.yml", job: "g6-slow", app: "github-actions" }],
+    }),
+  );
+  const srcA = "export function add(a: number, b: number): number {\n  return a + b;\n}\n";
+  const srcB = "export function mul(a: number, b: number): number {\n  return a * b;\n}\n";
+  const strykerCfg = JSON.stringify({
+    testRunner: "vitest",
+    incremental: false,
+    mutator: { excludedMutations: ["StringLiteral"] },
+  });
+  const bootstrap = JSON.stringify({
+    version: 1,
+    tools: { stryker: "10.1.1", typescript: "5.9.3" },
+    policyInputs: [],
+    quality: { mutation: { scope: ["src/**/*.ts", "!**/*.test.ts"], critical: [] } },
+  });
+  const toolAssets = JSON.stringify({
+    deno: {
+      version: "2.9.9",
+      status: "accepted",
+      approval: "gate1#1",
+      "linux-x64": {
+        url: "https://github.com/denoland/deno/releases/download/v2.9.9/deno.zip",
+        sha256: "a".repeat(64),
+      },
+      "linux-arm64": {
+        url: "https://github.com/denoland/deno/releases/download/v2.9.9/deno.zip",
+        sha256: "a".repeat(64),
+      },
+      "darwin-arm64": {
+        url: "https://github.com/denoland/deno/releases/download/v2.9.9/deno.zip",
+        sha256: "a".repeat(64),
+      },
+    },
+  });
+  writeFile(dir, ".superman/ci/tool-assets.json", toolAssets);
+  writeFile(dir, ".superman/ci/bootstrap.json", bootstrap);
+  writeFile(dir, "stryker.config.json", strykerCfg);
+  writeFile(dir, "src/a.ts", srcA);
+  writeFile(dir, "src/b.ts", srcB);
+  const hash = computeTestRatchetHash();
+  const baseRatchet = JSON.stringify({ jscpdPct: 0, mutationScore: 50, qualityInputsHash: "1".repeat(64) });
+  const candRatchet = JSON.stringify({
+    jscpdPct: 0,
+    mutationScore: 50,
+    qualityInputsHash: hash,
+    decision: "gate1#1",
+  });
+  writeFile(dir, "superman.ratchet.json", candRatchet);
+  const lsTreeLong = [
+    `100644 blob ${MERGE_SHA} ${String(Buffer.byteLength(srcA)).padStart(7, " ")}\tsrc/a.ts`,
+    `100644 blob ${MERGE_SHA} ${String(Buffer.byteLength(srcB)).padStart(7, " ")}\tsrc/b.ts`,
+    `100644 blob ${MERGE_SHA} ${String(Buffer.byteLength(candRatchet)).padStart(7, " ")}\tsuperman.ratchet.json`,
+    "",
+  ].join("\0");
+  const rows: Row[] = [
+    [
+      ({ program, args }) =>
+        program === "git" && args[0] === "ls-tree" && args.includes("--name-only") && args.at(-1) === BASE_SHA,
+      { stdout: "src/a.ts\0src/b.ts\0superman.ratchet.json\0" },
+    ],
+    [
+      ({ program, args }) =>
+        program === "git" && args[0] === "ls-tree" && args.includes("--name-only") && args.at(-1) === MERGE_SHA,
+      { stdout: "src/a.ts\0src/b.ts\0superman.ratchet.json\0" },
+    ],
+    [({ program, args }) => program === "git" && args[0] === "ls-tree" && args.includes("-l"), { stdout: lsTreeLong }],
+    [
+      ({ program, args }) => program === "git" && args[0] === "diff" && args.includes("--name-only"),
+      { stdout: "superman.ratchet.json\0" },
+    ],
+    [({ program, args }) => program === "git" && args[0] === "status", { stdout: "" }],
+    [
+      ({ program, args }) => program === "git" && args[0] === "show",
+      ({ args }) => {
+        const spec = String(args[1] ?? "");
+        if (spec === `${BASE_SHA}:superman.ratchet.json`) return { stdout: baseRatchet };
+        if (spec === `${MERGE_SHA}:superman.ratchet.json`) return { stdout: candRatchet };
+        return { status: 128, stderr: "missing" };
+      },
+    ],
+    [
+      ({ args }) => args.includes("stryker") && !args.includes("--dryRunOnly"),
+      (call) => {
+        const idx = call.args.indexOf("--mutate");
+        const selectors = idx >= 0 ? call.args[idx + 1].split(",") : [];
+        const filesMap: Record<string, unknown> = {};
+        for (const file of selectors) {
+          filesMap[file] = {
+            language: "typescript",
+            source: readFileSync(join(dir, file), "utf8"),
+            mutants: [makeMutant(1, { status: "Killed", id: `m-${file}` })],
+          };
+        }
+        writeFile(
+          dir,
+          ".superman-ci/mutation.json",
+          JSON.stringify({
+            schemaVersion: "1.0",
+            framework: { name: "StrykerJS", version: "10.1.1", dependencies: { typescript: "5.9.3" } },
+            projectRoot: realpathSync(dir),
+            thresholds: { high: 80, low: 60, break: null },
+            config: {
+              inPlace: true,
+              force: true,
+              incremental: false,
+              dryRunOnly: false,
+              testRunner: "vitest",
+              mutate: selectors,
+              mutator: { excludedMutations: ["StringLiteral"] },
+            },
+            testFiles: { "test/a.test.ts": { tests: [{ id: "t1", name: "works" }] } },
+            files: filesMap,
+          }),
+        );
+        return { status: 0, stdout: "", stderr: "" };
+      },
+    ],
+  ];
+  const spoofLeg = wrongCanonicalLeg();
+  const { host } = responderHost(rows, dir);
+  const success = await evaluateFullStageQuality({
+    root: dir,
+    stage: "ci",
+    baseSha: BASE_SHA,
+    headSha: HEAD_SHA,
+    testedMergeSha: MERGE_SHA,
+    evaluatedSha: MERGE_SHA,
+    branch: "spec/demo-102",
+    gate: "G6",
+    mutationLane: "slow",
+    mutationShard: { shardIndex: 0, shardCount: 2 },
+    shardLegOrder: runtimeShardLegOrder(),
+    host,
+    env: { SUPERMAN_LEG: spoofLeg },
+    now: () => new Date(FIXED_TIME),
+  } as unknown as Parameters<typeof evaluateFullStageQuality>[0]);
+  expect(success.code, success.stderr).toBe(0);
+  expect(success.verdict).toBe("partial-feedback");
+  expect(success.satisfiesFullBar).toBe(false);
+  expect(success.executionIdentity.leg).toBe(RUNTIME_SHARD_LEG);
+  expect(success.quality?.lane).toBe("slow");
+  expect(success.quality?.shard).toMatchObject({
+    shardIndex: 0,
+    shardCount: 2,
+    leg: RUNTIME_SHARD_LEG,
+    shardWeights: [1, 1],
+    qualityInputsHash: hash,
+    deadlineMs: 2_700_000,
+    jobCapMs: 3_600_000,
+  });
+
+  const { host: mismatchHost } = responderHost(rows, dir);
+  const mismatch = await evaluateFullStageQuality({
+    root: dir,
+    stage: "ci",
+    baseSha: BASE_SHA,
+    headSha: HEAD_SHA,
+    testedMergeSha: MERGE_SHA,
+    evaluatedSha: MERGE_SHA,
+    branch: "spec/demo-102",
+    gate: "G6",
+    mutationLane: "slow",
+    mutationShard: { shardIndex: 0, shardCount: 2 },
+    shardLegOrder: [spoofLeg],
+    host: mismatchHost,
+    env: { SUPERMAN_LEG: RUNTIME_SHARD_LEG },
+    now: () => new Date(FIXED_TIME),
+  } as unknown as Parameters<typeof evaluateFullStageQuality>[0]);
+  expect(mismatch.code).toBe(1);
+  expect(mismatch.verdict).toBe("fail");
+  expect(mismatch.satisfiesFullBar).toBe(false);
+  expect(mismatch.executionIdentity.leg).toBe(RUNTIME_SHARD_LEG);
+  expect(mismatch.results[0]).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+  expect(mismatch.quality?.shard).toMatchObject({ leg: spoofLeg, shardIndex: 0, shardCount: 2 });
+});
+
+test("ticket 102: slow-lane inspection reads ratchet/policy/scope from Git trees only and rejects scope or policy symlinks", async () => {
+  const dir = makeDir("superman-slow-inspect-");
+  const gitEnv = {
+    PATH: process.env.PATH,
+    GIT_AUTHOR_NAME: "tester",
+    GIT_AUTHOR_EMAIL: "tester@example.com",
+    GIT_COMMITTER_NAME: "tester",
+    GIT_COMMITTER_EMAIL: "tester@example.com",
+    GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_CONFIG_SYSTEM: "/dev/null",
+    GIT_CONFIG_NOSYSTEM: "1",
+  };
+  const git = (...args: string[]) =>
+    execFileSync("git", args, { cwd: dir, encoding: "utf8", env: gitEnv, stdio: ["ignore", "pipe", "pipe"] }).trim();
+  const bootstrap = JSON.stringify({
+    version: 1,
+    tools: { stryker: "10.1.1", typescript: "5.9.3" },
+    policyInputs: [],
+    quality: { mutation: { scope: ["src/**/*.ts", "!**/*.test.ts"], critical: [] } },
+  });
+  const strykerCfg = JSON.stringify({
+    testRunner: "vitest",
+    incremental: false,
+    mutator: { excludedMutations: ["StringLiteral"] },
+  });
+  const baseFiles = {
+    "superman.config.json": "{}",
+    ".superman/ci/bootstrap.json": bootstrap,
+    "stryker.config.json": strykerCfg,
+    "superman.ratchet.json": JSON.stringify({ jscpdPct: 0, mutationScore: 90, qualityInputsHash: "0".repeat(64) }),
+    "src/a.ts": SRC_A,
+  };
+  for (const [rel, content] of Object.entries(baseFiles)) writeFile(dir, rel, content);
+  git("init", "-b", "main");
+  git("add", ".");
+  git("commit", "-m", "base");
+  const baseSha = git("rev-parse", "HEAD");
+  const identity = (path: string, text: string): [string, string] => {
+    const bytes = Buffer.from(text, "utf8");
+    const oid = createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
+    return [path, `100644 blob ${oid}\t${path}\0`];
+  };
+  const hash = createHash("sha256")
+    .update(
+      JSON.stringify({
+        schema: "superman.bootstrap-quality/3",
+        tools: { stryker: "10.1.1", typescript: "5.9.3" },
+        policies: [identity(".superman/ci/bootstrap.json", bootstrap), identity("stryker.config.json", strykerCfg)],
+        scopes: {
+          duplication: ["src/**/*.ts"],
+          mutation: ["src/**/*.ts", "!**/*.test.ts"],
+          pullRequest: ["src/**/*.ts", "!**/*.test.ts"],
+          pullRequestSelection: "changed-files",
+        },
+        execution: { duplication: "jscpd explicit full corpus", mutation: "stryker inPlace force explicit files" },
+        critical: [],
+        checker: "superman-cli",
+        snapshotRunner: "superman-cli",
+      }),
+    )
+    .digest("hex");
+  writeFile(
+    dir,
+    "superman.ratchet.json",
+    JSON.stringify({
+      jscpdPct: 0,
+      mutationScore: 90,
+      qualityInputsHash: hash,
+      decision: "gate1#1",
+    }),
+  );
+  git("add", "superman.ratchet.json");
+  git("commit", "-m", "refresh");
+  const evaluatedSha = git("rev-parse", "HEAD");
+  writeFile(dir, "superman.ratchet.json", "{corrupt disk ratchet");
+  const inspection = await inspectStrykerSlowLane({
+    root: dir,
+    baseSha,
+    evaluatedSha,
+    branch: "spec/demo-102",
+    host: nodeHost(),
+    env: { PATH: process.env.PATH ?? "" },
+  });
+  expect(inspection.ok, inspection.ok ? "" : inspection.reason).toBe(true);
+  if (inspection.ok) {
+    expect(inspection.scope).toEqual(["src/a.ts"]);
+    expect(inspection.ratchet.proposed).toBeDefined();
+  }
+  symlinkSync("a.ts", join(dir, "src", "link.ts"));
+  git("add", "src/link.ts");
+  git("commit", "-m", "symlink");
+  const symlinkSha = git("rev-parse", "HEAD");
+  const symlinkInspection = await inspectStrykerSlowLane({
+    root: dir,
+    baseSha,
+    evaluatedSha: symlinkSha,
+    branch: "spec/demo-102",
+    host: nodeHost(),
+    env: { PATH: process.env.PATH ?? "" },
+  });
+  expect(symlinkInspection.ok).toBe(false);
+  if (!symlinkInspection.ok) {
+    expect(symlinkInspection.kind).toBe("policy-refusal");
+    expect(symlinkInspection.reason).toContain("symlink");
+  }
+});
+
+test("ticket 102: sharded whole-scope scope excludes negated test paths from ownedFiles and notMeasured", async () => {
+  const { dir, files, sizes } = setupMultiFileShardRepo();
+  const extra = "src/ignored.test.ts";
+  const sized = new Map(sizes);
+  sized.set(extra, 64);
+  const candidates = [...files, extra, "superman.ratchet.json"];
+  const eightCases = makeEightCriticalCases();
+  const ratchet = proposedSlowRatchet(eightCases);
+  const { host, calls } = makeHost(dir);
+  const outcome = await executeStageG6({
+    ...makeCtx(dir, host, {
+      stage: "ci",
+      mutationLane: "slow",
+      branch: "spec/demo-102",
+      policyInputs: [],
+      baseFiles: candidates,
+      candidateFiles: candidates,
+      changedFiles: ["superman.ratchet.json"],
+      mutationPolicy: { scope: ["src/**/*.ts", "!**/*.test.ts"], budget: 1, critical: eightCases },
+      readGitBlob: ratchetBlobReader(ratchet.base, ratchet.candidate),
+      readTreeBlobSizes: async () => ({ ok: true, sizes: sized }),
+      env: {},
+    }),
+    mutationShard: { shardIndex: 0, shardCount: 2 },
+    shardLegOrder: runtimeShardLegOrder(),
+  } as unknown as StageMutationContext);
+  expect(outcome.result.status, outcome.result.reason).toBe("pass");
+  const shard = outcome.quality?.shard as Record<string, unknown>;
+  const ownedFiles = shard.ownedFiles as string[];
+  const notMeasured = shard.notMeasured as string[];
+  expect([...ownedFiles, ...notMeasured].sort()).toEqual(files);
+  expect(ownedFiles).not.toContain(extra);
+  expect(notMeasured).not.toContain(extra);
+  const measuredRuns = calls.filter((call) => call.args.includes("stryker") && !call.args.includes("--dryRunOnly"));
+  expect(parseSelectors(measuredRuns[0].args).files).toEqual(ownedFiles);
+});
+
+type SlowGitEntry = { mode?: string; content?: string; size?: number; type?: string; oid?: string };
+type SlowGitTree = Record<string, SlowGitEntry>;
+type SlowReply = { stdout?: string; stderr?: string; status?: number; throwNotFound?: boolean };
+
+function slowGitRecord(path: string, entry: SlowGitEntry, long: boolean): string {
+  const mode = entry.mode ?? "100644";
+  const type = entry.type ?? "blob";
+  const oid = entry.oid ?? "a".repeat(40);
+  if (!long) return `${mode} ${type} ${oid}\t${path}`;
+  const regular = (mode === "100644" || mode === "100755") && type === "blob";
+  const size =
+    entry.size !== undefined
+      ? String(entry.size)
+      : regular && entry.content !== undefined
+        ? String(Buffer.byteLength(entry.content))
+        : "-";
+  return `${mode} ${type} ${oid} ${size}\t${path}`;
+}
+
+function slowGitTreeOutput(tree: SlowGitTree, long: boolean): string {
+  return Object.entries(tree)
+    .map(([path, entry]) => slowGitRecord(path, entry, long))
+    .join("\0");
+}
+
+function makeSlowLaneHost(opts: {
+  base: SlowGitTree;
+  candidate: SlowGitTree;
+  baseSha?: string;
+  evaluatedSha?: string;
+  baseTreeReply?: SlowReply;
+  candidateTreeReply?: SlowReply;
+  sizesReply?: SlowReply;
+  show?: (sha: string, path: string, index: number) => SlowReply | undefined;
+}) {
+  const baseSha = opts.baseSha ?? BASE_SHA;
+  const evaluatedSha = opts.evaluatedSha ?? MERGE_SHA;
+  const trees: Record<string, SlowGitTree> = { [baseSha]: opts.base, [evaluatedSha]: opts.candidate };
+  let showIndex = 0;
+  const { host, calls } = responderHost(
+    [
+      [
+        ({ program, args }) => program === "git" && args[0] === "ls-tree" && args.includes("-l"),
+        (call) => {
+          if (opts.sizesReply) return opts.sizesReply;
+          const sha = call.args[call.args.length - 1] ?? "";
+          const tree = trees[sha];
+          return tree ? { stdout: slowGitTreeOutput(tree, true) } : { status: 128, stderr: "missing" };
+        },
+      ],
+      [
+        ({ program, args }) => program === "git" && args[0] === "ls-tree" && !args.includes("-l"),
+        (call) => {
+          const sha = call.args[call.args.length - 1] ?? "";
+          const isBase = sha === baseSha && sha !== evaluatedSha;
+          const override = isBase ? opts.baseTreeReply : opts.candidateTreeReply;
+          if (override) return override;
+          const tree = isBase ? opts.base : opts.candidate;
+          return { stdout: slowGitTreeOutput(tree, false) };
+        },
+      ],
+      [
+        ({ program, args }) => program === "git" && args[0] === "show",
+        (call) => {
+          const spec = call.args[1] ?? "";
+          const sep = spec.indexOf(":");
+          const sha = spec.slice(0, sep);
+          const path = spec.slice(sep + 1);
+          const index = showIndex++;
+          const override = opts.show?.(sha, path, index);
+          if (override) return override;
+          const entry = trees[sha]?.[path];
+          if (!entry || entry.content === undefined) return { status: 128, stderr: "missing" };
+          return { stdout: entry.content };
+        },
+      ],
+    ],
+    "",
+  );
+  return { host, calls };
+}
+
+function slowBlobIdentity(path: string, text: string, mode = "100644"): string {
+  const bytes = Buffer.from(text, "utf8");
+  const oid = createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
+  return `${mode} blob ${oid}\t${path}\0`;
+}
+
+function slowLaneHash(opts: {
+  tools?: Record<string, string>;
+  policies?: Record<string, string>;
+  policyModes?: Record<string, string>;
+  duplicationCorpus?: string;
+  mutationScope?: string[];
+  pullRequestScope?: string[];
+  pullRequestSelection?: "changed-hunks" | "risk-affected";
+  critical?: unknown[];
+  checker?: string;
+  snapshotRunner?: string;
+}): string {
+  const policies = Object.keys(opts.policies ?? {})
+    .sort()
+    .map((path) => [path, slowBlobIdentity(path, (opts.policies ?? {})[path], opts.policyModes?.[path] ?? "100644")]);
+  const scope = opts.mutationScope ?? ["src/**/*.ts", "!**/*.test.ts"];
+  return createHash("sha256")
+    .update(
+      JSON.stringify({
+        schema: "superman.bootstrap-quality/3",
+        tools: opts.tools ?? {},
+        policies,
+        scopes: {
+          duplication: [opts.duplicationCorpus ?? "src/**/*.ts"],
+          mutation: scope,
+          pullRequest: opts.pullRequestScope ?? scope,
+          pullRequestSelection: opts.pullRequestSelection ?? "changed-files",
+        },
+        execution: { duplication: "jscpd explicit full corpus", mutation: "stryker inPlace force explicit files" },
+        critical: opts.critical ?? [],
+        checker: opts.checker ?? "superman-cli",
+        snapshotRunner: opts.snapshotRunner ?? "superman-cli",
+      }),
+    )
+    .digest("hex");
+}
+
+function slowBootstrapJson(overrides: Record<string, unknown> = {}): string {
+  return JSON.stringify({
+    version: 1,
+    tools: { stryker: "10.1.1", typescript: "5.9.3" },
+    policyInputs: [],
+    quality: { mutation: { scope: ["src/**/*.ts", "!**/*.test.ts"], critical: [] } },
+    ...overrides,
+  });
+}
+
+function slowRatchetJson(hash: string, extra: Record<string, unknown> = {}): string {
+  return JSON.stringify({ jscpdPct: 0, mutationScore: 90, qualityInputsHash: hash, ...extra });
+}
+
+function slowFixedPolicyTexts(): Record<string, string> {
+  return {
+    ".superman/ci/bootstrap.json": slowBootstrapJson(),
+    "pnpm-lock.yaml": "lockfileVersion: '9.0'\n",
+    ".npmrc": "registry=https://registry.npmjs.org/\n",
+    ".jscpd.json": '{"minTokens":50}',
+    "stryker.config.json": '{"testRunner":"vitest"}',
+    "vitest.config.ts": "export default {};\n",
+    "tsconfig.json": '{"compilerOptions":{}}',
+  };
+}
+
+function slowValidCase(
+  opts: {
+    bootstrap?: string;
+    bootstrapEntry?: SlowGitEntry;
+    sourceFiles?: string[];
+    baseExtra?: SlowGitTree;
+    candidateExtra?: SlowGitTree;
+    hashPolicies?: Record<string, string>;
+    hashPolicyModes?: Record<string, string>;
+    hashTools?: Record<string, string>;
+    hashMutationScope?: string[];
+    hashCritical?: unknown[];
+    hashDuplicationCorpus?: string;
+    hashOverride?: string;
+    omitRatchet?: boolean;
+    ratchetMode?: string;
+    ratchetHash?: string;
+  } = {},
+) {
+  const bootstrap = opts.bootstrap ?? slowBootstrapJson();
+  const policies = { ".superman/ci/bootstrap.json": bootstrap, ...(opts.hashPolicies ?? {}) };
+  const hash =
+    opts.hashOverride ??
+    opts.ratchetHash ??
+    slowLaneHash({
+      tools: opts.hashTools ?? { stryker: "10.1.1", typescript: "5.9.3" },
+      policies,
+      policyModes: opts.hashPolicyModes,
+      mutationScope: opts.hashMutationScope,
+      critical: opts.hashCritical,
+      duplicationCorpus: opts.hashDuplicationCorpus,
+    });
+  const candidate: SlowGitTree = {
+    ".superman/ci/bootstrap.json": opts.bootstrapEntry ?? { content: bootstrap },
+  };
+  for (const file of opts.sourceFiles ?? ["src/a.ts"]) candidate[file] = { content: SRC_A };
+  if (!opts.omitRatchet) {
+    candidate["superman.ratchet.json"] =
+      opts.ratchetMode === undefined
+        ? { content: slowRatchetJson(hash) }
+        : { mode: opts.ratchetMode, content: slowRatchetJson(hash) };
+  }
+  Object.assign(candidate, opts.candidateExtra ?? {});
+  return { base: { ...(opts.baseExtra ?? {}) }, candidate, bootstrap, hash };
+}
+
+async function inspectSlow(opts: {
+  base?: SlowGitTree;
+  candidate: SlowGitTree;
+  baseSha?: string;
+  evaluatedSha?: string;
+  branch?: string;
+  root?: string;
+  allowDiskBootstrapFallback?: boolean;
+  baseTreeReply?: SlowReply;
+  candidateTreeReply?: SlowReply;
+  sizesReply?: SlowReply;
+  show?: (sha: string, path: string, index: number) => SlowReply | undefined;
+}) {
+  const baseSha = opts.baseSha ?? BASE_SHA;
+  const evaluatedSha = opts.evaluatedSha ?? MERGE_SHA;
+  const root = opts.root ?? makeDir("superman-slow-inspect-");
+  const { host, calls } = makeSlowLaneHost({
+    base: opts.base ?? {},
+    candidate: opts.candidate,
+    baseSha,
+    evaluatedSha,
+    baseTreeReply: opts.baseTreeReply,
+    candidateTreeReply: opts.candidateTreeReply,
+    sizesReply: opts.sizesReply,
+    show: opts.show,
+  });
+  const inspection = await inspectStrykerSlowLane({
+    root,
+    baseSha,
+    evaluatedSha,
+    branch: opts.branch ?? "spec/demo-102",
+    host,
+    env: {},
+    ...(opts.allowDiskBootstrapFallback !== undefined
+      ? { allowDiskBootstrapFallback: opts.allowDiskBootstrapFallback }
+      : {}),
+  });
+  return { inspection, calls, root };
+}
+
+test("G6 slow-lane inspection rejects malformed bootstrap, non-object bootstrap, and invalid mutation policy", async () => {
+  const candidate = {
+    ".superman/ci/bootstrap.json": { content: "{bad" },
+    "src/a.ts": { content: SRC_A },
+  };
+  const malformed = await inspectSlow({ candidate });
+  expect(malformed.inspection).toEqual({
+    ok: false,
+    kind: "policy-refusal",
+    reason: "G6: malformed .superman/ci/bootstrap.json",
+  });
+
+  const nonObject = await inspectSlow({
+    candidate: { ...candidate, ".superman/ci/bootstrap.json": { content: "[]" } },
+  });
+  expect(nonObject.inspection).toEqual({
+    ok: false,
+    kind: "policy-refusal",
+    reason: "G6: malformed .superman/ci/bootstrap.json",
+  });
+
+  const badMutation = await inspectSlow({
+    candidate: {
+      ...candidate,
+      ".superman/ci/bootstrap.json": {
+        content: slowBootstrapJson({
+          quality: { mutation: { scope: ["src/**/*.ts"], critical: "not-an-array" } },
+        }),
+      },
+    },
+  });
+  expect(badMutation.inspection).toEqual({
+    ok: false,
+    kind: "policy-refusal",
+    reason: "policy-refusal: quality.mutation.critical must be an array",
+  });
+});
+
+test("G6 slow-lane inspection handles missing and disk-fallback bootstrap files", async () => {
+  const sourceTree: SlowGitTree = { "src/a.ts": { content: SRC_A } };
+  const missing = await inspectSlow({ candidate: sourceTree });
+  expect(missing.inspection).toEqual({
+    ok: false,
+    kind: "policy-refusal",
+    reason: `G6: missing .superman/ci/bootstrap.json at ${MERGE_SHA}`,
+  });
+
+  const diskBootstrap = slowBootstrapJson();
+  const disabledRoot = makeDir("superman-slow-fallback-");
+  writeFile(disabledRoot, ".superman/ci/bootstrap.json", diskBootstrap);
+  const disabled = await inspectSlow({ candidate: sourceTree, root: disabledRoot });
+  expect(disabled.inspection).toEqual({
+    ok: false,
+    kind: "policy-refusal",
+    reason: `G6: missing .superman/ci/bootstrap.json at ${MERGE_SHA}`,
+  });
+
+  const enabledRoot = makeDir("superman-slow-fallback-");
+  writeFile(enabledRoot, ".superman/ci/bootstrap.json", diskBootstrap);
+  const diskHash = slowLaneHash({
+    tools: { stryker: "10.1.1", typescript: "5.9.3" },
+    policies: {},
+  });
+  const enabled = await inspectSlow({
+    candidate: {
+      "src/a.ts": { content: SRC_A },
+      "superman.ratchet.json": { content: slowRatchetJson(diskHash) },
+    },
+    root: enabledRoot,
+    allowDiskBootstrapFallback: true,
+  });
+  expect(enabled.inspection.ok, enabled.inspection.ok ? "" : enabled.inspection.reason).toBe(true);
+  if (enabled.inspection.ok) {
+    expect(enabled.inspection.scope).toEqual(["src/a.ts"]);
+    expect(enabled.inspection.ratchet.proposed).toBeDefined();
+  }
+
+  const invalidRoot = makeDir("superman-slow-fallback-");
+  writeFile(invalidRoot, ".superman/ci/bootstrap.json", "{broken");
+  const invalid = await inspectSlow({
+    candidate: sourceTree,
+    root: invalidRoot,
+    allowDiskBootstrapFallback: true,
+  });
+  expect(invalid.inspection).toEqual({
+    ok: false,
+    kind: "policy-refusal",
+    reason: "G6: malformed .superman/ci/bootstrap.json",
+  });
+
+  const absentRoot = makeDir("superman-slow-fallback-");
+  const absent = await inspectSlow({
+    candidate: sourceTree,
+    root: absentRoot,
+    allowDiskBootstrapFallback: true,
+  });
+  expect(absent.inspection).toEqual({
+    ok: false,
+    kind: "policy-refusal",
+    reason: `G6: missing .superman/ci/bootstrap.json at ${MERGE_SHA}`,
+  });
+});
+
+test("G6 slow-lane inspection reports Git tree errors and validates bootstrap and ratchet entry modes", async () => {
+  const valid = slowValidCase();
+  const baseError = await inspectSlow({
+    base: {},
+    candidate: valid.candidate,
+    baseTreeReply: { status: 128, stderr: "fatal" },
+  });
+  expect(baseError.inspection).toEqual({
+    ok: false,
+    kind: "tool-error",
+    reason: `G6: failed to read Git tree at ${BASE_SHA}`,
+  });
+
+  const candidateError = await inspectSlow({
+    base: {},
+    candidate: valid.candidate,
+    candidateTreeReply: { status: 128, stderr: "fatal" },
+  });
+  expect(candidateError.inspection).toEqual({
+    ok: false,
+    kind: "tool-error",
+    reason: `G6: failed to read Git tree at ${MERGE_SHA}`,
+  });
+
+  const bootstrapSymlink = await inspectSlow({
+    candidate: {
+      ".superman/ci/bootstrap.json": { mode: "120000" },
+      "src/a.ts": { content: SRC_A },
+    },
+  });
+  expect(bootstrapSymlink.inspection).toEqual({
+    ok: false,
+    kind: "policy-refusal",
+    reason: "G6: .superman/ci/bootstrap.json must be a regular file, not a symlink",
+  });
+
+  const bootstrapNonRegular = await inspectSlow({
+    candidate: {
+      ".superman/ci/bootstrap.json": { mode: "100600", content: slowBootstrapJson() },
+      "src/a.ts": { content: SRC_A },
+    },
+  });
+  expect(bootstrapNonRegular.inspection).toEqual({
+    ok: false,
+    kind: "policy-refusal",
+    reason: "G6: .superman/ci/bootstrap.json must be a regular file (mode 100600)",
+  });
+
+  const bootstrapReadFailure = await inspectSlow({
+    base: {},
+    candidate: slowValidCase().candidate,
+    show: (sha, path) =>
+      sha === MERGE_SHA && path === ".superman/ci/bootstrap.json" ? { status: 128, stderr: "missing" } : undefined,
+  });
+  expect(bootstrapReadFailure.inspection).toEqual({
+    ok: false,
+    kind: "tool-error",
+    reason: `G6: failed to read .superman/ci/bootstrap.json at ${MERGE_SHA}`,
+  });
+
+  const baseRatchetSymlink = await inspectSlow({
+    base: { "superman.ratchet.json": { mode: "120000" } },
+    candidate: slowValidCase().candidate,
+  });
+  expect(baseRatchetSymlink.inspection).toEqual({
+    ok: false,
+    kind: "policy-refusal",
+    reason: `G6: base superman.ratchet.json must be a regular file, not a symlink: ${BASE_SHA}`,
+  });
+
+  const candidateRatchetSymlink = await inspectSlow({
+    base: {},
+    candidate: {
+      ".superman/ci/bootstrap.json": { content: slowBootstrapJson() },
+      "src/a.ts": { content: SRC_A },
+      "superman.ratchet.json": { mode: "120000" },
+    },
+  });
+  expect(candidateRatchetSymlink.inspection).toEqual({
+    ok: false,
+    kind: "policy-refusal",
+    reason: `G6: candidate superman.ratchet.json must be a regular file, not a symlink: ${MERGE_SHA}`,
+  });
+
+  const candidateRatchetNonRegular = await inspectSlow({
+    base: {},
+    candidate: {
+      ".superman/ci/bootstrap.json": { content: slowBootstrapJson() },
+      "src/a.ts": { content: SRC_A },
+      "superman.ratchet.json": { mode: "100600", content: slowRatchetJson("0".repeat(64)) },
+    },
+  });
+  expect(candidateRatchetNonRegular.inspection).toEqual({
+    ok: false,
+    kind: "policy-refusal",
+    reason: `G6: candidate superman.ratchet.json must be a regular file: ${MERGE_SHA} (mode 100600)`,
+  });
+
+  const missingRatchet = await inspectSlow({
+    base: {},
+    candidate: {
+      ".superman/ci/bootstrap.json": { content: slowBootstrapJson() },
+      "src/a.ts": { content: SRC_A },
+    },
+  });
+  expect(missingRatchet.inspection.ok).toBe(true);
+  if (missingRatchet.inspection.ok) {
+    expect(missingRatchet.inspection.ratchet.tightening).toBe(false);
+    expect(missingRatchet.inspection.ratchet.proposed).toBeUndefined();
+  }
+});
+
+test("G6 slow-lane inspection detects policy input trees, modes, and Git blob read failures", async () => {
+  const source = slowValidCase();
+  const missingPolicy = await inspectSlow({
+    base: { ".npmrc": { content: "registry=https://example.invalid\n" } },
+    candidate: {
+      ...slowValidCase({ hashPolicies: {} }).candidate,
+      "superman.ratchet.json": {
+        content: slowRatchetJson(slowValidCase({ hashPolicies: {} }).hash),
+      },
+    },
+  });
+  expect(missingPolicy.inspection).toEqual({
+    ok: false,
+    kind: "policy-refusal",
+    reason: `G6: quality policy input is missing from the candidate: .npmrc; Gate 1 baseline refresh required`,
+  });
+
+  const candidateOnlyPolicy = slowValidCase({
+    candidateExtra: { ".npmrc": { content: "registry=https://example.invalid\n" } },
+    hashPolicies: { ".npmrc": "registry=https://example.invalid\n" },
+  });
+  const candidateOnly = await inspectSlow({
+    base: {},
+    candidate: candidateOnlyPolicy.candidate,
+  });
+  expect(candidateOnly.inspection.ok, candidateOnly.inspection.ok ? "" : candidateOnly.inspection.reason).toBe(true);
+
+  const executablePolicy = slowValidCase({
+    candidateExtra: { "stryker.config.json": { mode: "100755", content: '{"testRunner":"vitest"}' } },
+    hashPolicies: { "stryker.config.json": '{"testRunner":"vitest"}' },
+    hashPolicyModes: { "stryker.config.json": "100755" },
+  });
+  const executable = await inspectSlow({
+    base: {},
+    candidate: executablePolicy.candidate,
+  });
+  expect(executable.inspection.ok, executable.inspection.ok ? "" : executable.inspection.reason).toBe(true);
+
+  const symlinkPolicy = await inspectSlow({
+    base: {},
+    candidate: {
+      ".superman/ci/bootstrap.json": { content: slowBootstrapJson() },
+      ".npmrc": { mode: "120000" },
+      "src/a.ts": { content: SRC_A },
+      "superman.ratchet.json": { content: slowRatchetJson("0".repeat(64)) },
+    },
+  });
+  expect(symlinkPolicy.inspection).toEqual({
+    ok: false,
+    kind: "policy-refusal",
+    reason: "G6: quality policy input must be a regular file, not a symlink: .npmrc",
+  });
+
+  const nonRegularPolicy = await inspectSlow({
+    base: {},
+    candidate: {
+      ".superman/ci/bootstrap.json": { content: slowBootstrapJson() },
+      ".npmrc": { mode: "100600" },
+      "src/a.ts": { content: SRC_A },
+      "superman.ratchet.json": { content: slowRatchetJson("0".repeat(64)) },
+    },
+  });
+  expect(nonRegularPolicy.inspection).toEqual({
+    ok: false,
+    kind: "policy-refusal",
+    reason: "G6: quality policy input must be a regular file: .npmrc (mode 100600)",
+  });
+
+  const readFailure = await inspectSlow({
+    base: {},
+    candidate: slowValidCase({
+      candidateExtra: { "stryker.config.json": { content: '{"testRunner":"vitest"}' } },
+    }).candidate,
+    show: (sha, path) =>
+      sha === MERGE_SHA && path === "stryker.config.json" ? { status: 128, stderr: "missing" } : undefined,
+  });
+  expect(readFailure.inspection).toEqual({
+    ok: false,
+    kind: "tool-error",
+    reason: `G6: failed to read Git blob ${MERGE_SHA}:stryker.config.json`,
+  });
+
+  const baseRatchetFailure = await inspectSlow({
+    base: {
+      "superman.ratchet.json": {
+        content: slowRatchetJson("a".repeat(64)),
+      },
+    },
+    candidate: {
+      ".superman/ci/bootstrap.json": { content: slowBootstrapJson() },
+      "src/a.ts": { content: SRC_A },
+    },
+    show: (sha, path) =>
+      sha === BASE_SHA && path === "superman.ratchet.json" ? { status: 128, stderr: "missing" } : undefined,
+  });
+  expect(baseRatchetFailure.inspection).toEqual({
+    ok: false,
+    kind: "tool-error",
+    reason: `G6: failed to read Git blob ${BASE_SHA}:superman.ratchet.json`,
+  });
+
+  const deletedRatchet = await inspectSlow({
+    base: { "superman.ratchet.json": { content: slowRatchetJson("a".repeat(64)) } },
+    candidate: {
+      ".superman/ci/bootstrap.json": { content: slowBootstrapJson() },
+      "src/a.ts": { content: SRC_A },
+    },
+  });
+  expect(deletedRatchet.inspection).toEqual({
+    ok: false,
+    kind: "policy-refusal",
+    reason: "G6: superman.ratchet.json cannot be deleted once recorded",
+  });
+  expect(source.hash).toMatch(/^[a-f0-9]{64}$/u);
+});
+
+test("G6 slow-lane inspection caches repeated blobs and stays Git-tree-only over disk bootstrap files", async () => {
+  const bootstrap = slowBootstrapJson({
+    policyInputs: [".superman/deno-bootstrap/quality.ts"],
+  });
+  const qualityText = "export const qualityChecker = true;\n";
+  const cachedCase = slowValidCase({
+    bootstrap,
+    candidateExtra: { ".superman/deno-bootstrap/quality.ts": { content: qualityText } },
+    hashPolicies: {
+      ".superman/deno-bootstrap/quality.ts": qualityText,
+    },
+  });
+  let qualityShows = 0;
+  const cached = await inspectSlow({
+    base: {},
+    candidate: cachedCase.candidate,
+    show: (sha, path) => {
+      if (sha === MERGE_SHA && path === ".superman/deno-bootstrap/quality.ts") {
+        qualityShows += 1;
+        return qualityShows === 1 ? { stdout: qualityText } : { status: 128, stderr: "missing" };
+      }
+      return undefined;
+    },
+  });
+  expect(cached.inspection.ok, cached.inspection.ok ? "" : cached.inspection.reason).toBe(true);
+  expect(qualityShows).toBe(1);
+
+  const diskRoot = makeDir("superman-slow-git-only-");
+  writeFile(diskRoot, ".superman/deno-bootstrap/quality.ts", "disk quality checker\n");
+  writeFile(diskRoot, ".superman/deno-bootstrap/replay.ts", "disk replay runner\n");
+  const gitOnlyCase = slowValidCase();
+  const gitOnly = await inspectSlow({
+    base: {},
+    candidate: gitOnlyCase.candidate,
+    root: diskRoot,
+  });
+  expect(gitOnly.inspection.ok, gitOnly.inspection.ok ? "" : gitOnly.inspection.reason).toBe(true);
+
+  const direct = await inspectQualityRatchet("G6", {
+    root: diskRoot,
+    scanRoot: diskRoot,
+    evaluatedSha: MERGE_SHA,
+    baseSha: BASE_SHA,
+    branch: "spec/demo-102",
+    baseFiles: ["superman.ratchet.json"],
+    candidateFiles: ["superman.ratchet.json"],
+    policyInputs: [],
+    tools: {},
+    mutationPolicy: { scope: ["src/**/*.ts"], critical: [] },
+    readGitBlob: async (_sha: string, path: string) =>
+      path === "superman.ratchet.json"
+        ? slowRatchetJson(slowLaneHash({ tools: {}, policies: {}, mutationScope: ["src/**/*.ts"] }))
+        : undefined,
+    gitOnly: true,
+  } as unknown as Parameters<typeof inspectQualityRatchet>[1]);
+  expect(direct.ok, direct.ok ? "" : direct.result.reason).toBe(true);
+});
+
+test("G6 slow-lane inspection extracts tools/policy inputs and defaults quality policy", async () => {
+  const missingToolsBootstrap = JSON.stringify({
+    version: 1,
+    policyInputs: [],
+    quality: { mutation: { scope: ["src/**/*.ts", "!**/*.test.ts"], critical: [] } },
+  });
+  const missingToolsCase = slowValidCase({
+    bootstrap: missingToolsBootstrap,
+    hashTools: {},
+  });
+  const missingTools = await inspectSlow({
+    base: {},
+    candidate: missingToolsCase.candidate,
+  });
+  expect(missingTools.inspection.ok, missingTools.inspection.ok ? "" : missingTools.inspection.reason).toBe(true);
+
+  const mixedToolsBootstrap = slowBootstrapJson({
+    tools: { stryker: "10.1.1", typescript: 5 },
+  });
+  const mixedToolsCase = slowValidCase({
+    bootstrap: mixedToolsBootstrap,
+    hashTools: { stryker: "10.1.1" },
+  });
+  const mixedTools = await inspectSlow({
+    base: {},
+    candidate: mixedToolsCase.candidate,
+  });
+  expect(mixedTools.inspection.ok, mixedTools.inspection.ok ? "" : mixedTools.inspection.reason).toBe(true);
+
+  const customPolicyText = '{"custom":true}';
+  const filteredBootstrap = slowBootstrapJson({
+    policyInputs: ["custom-policy.json", 7, null, true],
+  });
+  const filteredCase = slowValidCase({
+    bootstrap: filteredBootstrap,
+    candidateExtra: { "custom-policy.json": { content: customPolicyText } },
+    hashPolicies: { "custom-policy.json": customPolicyText },
+  });
+  const filtered = await inspectSlow({
+    base: {},
+    candidate: filteredCase.candidate,
+  });
+  expect(filtered.inspection.ok, filtered.inspection.ok ? "" : filtered.inspection.reason).toBe(true);
+
+  const defaultPolicyBootstrap = slowBootstrapJson({ policyInputs: undefined });
+  const defaultPolicyCase = slowValidCase({
+    bootstrap: defaultPolicyBootstrap,
+    candidateExtra: { "stryker.config.json": { content: '{"testRunner":"vitest"}' } },
+    hashPolicies: { "stryker.config.json": '{"testRunner":"vitest"}' },
+  });
+  const defaultPolicy = await inspectSlow({
+    base: {},
+    candidate: defaultPolicyCase.candidate,
+  });
+  expect(defaultPolicy.inspection.ok, defaultPolicy.inspection.ok ? "" : defaultPolicy.inspection.reason).toBe(true);
+
+  const noQualityBootstrap = slowBootstrapJson({ quality: undefined });
+  const noQualityCase = slowValidCase({
+    bootstrap: noQualityBootstrap,
+    sourceFiles: ["src/a.ts", "src/a.test.ts"],
+  });
+  const noQuality = await inspectSlow({
+    base: {},
+    candidate: noQualityCase.candidate,
+  });
+  expect(noQuality.inspection.ok, noQuality.inspection.ok ? "" : noQuality.inspection.reason).toBe(true);
+  if (noQuality.inspection.ok) expect(noQuality.inspection.scope).toEqual(["src/a.ts"]);
+
+  const customCorpus = slowBootstrapJson({
+    quality: {
+      duplication: { corpus: "lib/**/*.ts" },
+      mutation: { scope: ["src/**/*.ts", "!**/*.test.ts"], critical: [] },
+    },
+  });
+  const customCorpusCase = slowValidCase({
+    bootstrap: customCorpus,
+    hashDuplicationCorpus: "lib/**/*.ts",
+  });
+  const corpus = await inspectSlow({
+    base: {},
+    candidate: customCorpusCase.candidate,
+  });
+  expect(corpus.inspection.ok, corpus.inspection.ok ? "" : corpus.inspection.reason).toBe(true);
+
+  const badCorpus = slowBootstrapJson({
+    quality: {
+      duplication: { corpus: 42 },
+      mutation: { scope: ["src/**/*.ts", "!**/*.test.ts"], critical: [] },
+    },
+  });
+  const badCorpusCase = slowValidCase({ bootstrap: badCorpus });
+  const badCorpusResult = await inspectSlow({
+    base: {},
+    candidate: badCorpusCase.candidate,
+  });
+  expect(badCorpusResult.inspection.ok, badCorpusResult.inspection.ok ? "" : badCorpusResult.inspection.reason).toBe(
+    true,
+  );
+});
+
+test("G6 slow-lane inspection implements declared scope matching and rejects non-regular scope entries", async () => {
+  const runScope = async (patterns: string[], paths: string[]) => {
+    const bootstrap = slowBootstrapJson({
+      quality: { mutation: { scope: patterns, critical: [] } },
+    });
+    const hash = slowLaneHash({
+      tools: { stryker: "10.1.1", typescript: "5.9.3" },
+      policies: { ".superman/ci/bootstrap.json": bootstrap },
+      mutationScope: patterns,
+    });
+    const candidate: SlowGitTree = {
+      ".superman/ci/bootstrap.json": { content: bootstrap },
+      "superman.ratchet.json": { content: slowRatchetJson(hash) },
+    };
+    for (const path of paths) candidate[path] = { content: "export const x = 1;\n" };
+    const result = await inspectSlow({ base: {}, candidate });
+    expect(result.inspection.ok, result.inspection.ok ? "" : result.inspection.reason).toBe(true);
+    return result.inspection.ok ? result.inspection.scope : [];
+  };
+
+  expect(await runScope(["src/**/*.ts"], ["src/z.ts", "src/a.ts", "src/m.ts", "src/c.js", "lib/d.ts"])).toEqual([
+    "src/a.ts",
+    "src/m.ts",
+    "src/z.ts",
+  ]);
+  expect(
+    await runScope(
+      ["src/**/*.ts", "!**/*.test.ts"],
+      ["src/a.ts", "src/b.test.ts", "src/deep/c.test.ts", "src/deep/d.ts"],
+    ),
+  ).toEqual(["src/a.ts", "src/deep/d.ts"]);
+  expect(
+    await runScope(
+      ["src/**/*.ts", "lib/**/*.ts", "!**/*.test.ts"],
+      ["src/a.ts", "lib/b.ts", "src/c.test.ts", "lib/d.test.ts", "other/e.ts"],
+    ),
+  ).toEqual(["lib/b.ts", "src/a.ts"]);
+  expect(await runScope(["!src/a.ts"], ["src/a.ts", "src/b.ts"])).toEqual([]);
+  expect(await runScope(["src/weird.ts!"], ["src/weird.ts!"])).toEqual(["src/weird.ts!"]);
+
+  const nonRegularScope = await inspectSlow({
+    base: {},
+    candidate: {
+      ".superman/ci/bootstrap.json": { content: slowBootstrapJson() },
+      "src/a.ts": { mode: "100600", content: SRC_A },
+    },
+  });
+  expect(nonRegularScope.inspection).toEqual({
+    ok: false,
+    kind: "policy-refusal",
+    reason: "G6: declared mutation scope entry must be a regular file: src/a.ts (mode 100600)",
+  });
+});
+
+test("G6 slow-lane inspection enforces blob size failures and missing scope sizes", async () => {
+  const valid = slowValidCase();
+  const sizeFailure = await inspectSlow({
+    base: {},
+    candidate: valid.candidate,
+    sizesReply: { status: 128, stderr: "boom" },
+  });
+  expect(sizeFailure.inspection).toEqual({
+    ok: false,
+    kind: "tool-error",
+    reason: `G6: failed to read Git blob sizes at ${MERGE_SHA}: boom`,
+  });
+
+  const malformedSizes = await inspectSlow({
+    base: {},
+    candidate: valid.candidate,
+    sizesReply: { stdout: "not-a-tree-record" },
+  });
+  expect(malformedSizes.inspection).toEqual({
+    ok: false,
+    kind: "tool-error",
+    reason: `G6: malformed git ls-tree output for ${MERGE_SHA}`,
+  });
+
+  const missingSizeTree: SlowGitTree = {
+    ".superman/ci/bootstrap.json": { content: slowBootstrapJson() },
+  };
+  const missingScopeSize = await inspectSlow({
+    base: {},
+    candidate: {
+      ...valid.candidate,
+      "src/a.ts": { content: SRC_A, size: 0 },
+    },
+    sizesReply: { stdout: slowGitTreeOutput(missingSizeTree, true) },
+  });
+  expect(missingScopeSize.inspection).toEqual({
+    ok: false,
+    kind: "tool-error",
+    reason: "G6: missing or invalid Git blob size for src/a.ts",
+  });
+});
+
+function slowRefreshCtx(
+  dir: string,
+  host: StageMutationContext["host"],
+  ratchet: { base: Record<string, unknown>; candidate: Record<string, unknown> },
+  files: string[],
+  sizes: ReadonlyMap<string, number>,
+  overrides: Partial<StageMutationContext> = {},
+): StageMutationContext {
+  return makeCtx(dir, host, {
+    stage: "ci",
+    mutationLane: "slow",
+    branch: "spec/demo-102",
+    policyInputs: [],
+    baseFiles: [...files, "superman.ratchet.json"],
+    candidateFiles: [...files, "superman.ratchet.json"],
+    changedFiles: ["superman.ratchet.json"],
+    mutationPolicy: { scope: ["src/**/*.ts", "!**/*.test.ts"], budget: 1, critical: [] },
+    readGitBlob: ratchetBlobReader(ratchet.base, ratchet.candidate),
+    readTreeBlobSizes: async () => ({ ok: true, sizes }),
+    ...overrides,
+  });
+}
+
+function slowShardRun(
+  ctx: StageMutationContext,
+  controls: {
+    mutationShard: { shardIndex: number; shardCount: number };
+    shardLegOrder: readonly string[];
+  },
+) {
+  return executeStageG6({ ...ctx, ...controls });
+}
+
+test("G6 slow-lane tightening fails closed on unreadable diffs and filters changed/new files to owned shards", async () => {
+  const failedDir = setupRepo();
+  const failedRatchet = tighteningSlowRatchet();
+  const { host: failedHost, calls: failedCalls } = makeHost(failedDir);
+  const failed = await slowShardRun(
+    {
+      ...slowRefreshCtx(failedDir, failedHost, failedRatchet, ["src/a.ts"], new Map([["src/a.ts", 100]]), {
+        changedFiles: ["src/a.ts"],
+        readUnifiedDiff: async () => undefined,
+      }),
+    },
+    {
+      mutationShard: { shardIndex: 0, shardCount: 1 },
+      shardLegOrder: runtimeShardLegOrder(),
+    },
+  );
+  expect(failed.result).toMatchObject({
+    gate: "G6",
+    status: "fail",
+    kind: "incomplete-report",
+    reason: "G6: cannot read the unified diff of changed file src/a.ts",
+  });
+  expect(failed.quality?.shard).toMatchObject({
+    shardIndex: 0,
+    shardCount: 1,
+    changedLineChecked: true,
+    changedOwnedFiles: [],
+    newOwnedFiles: [],
+    changedLineBlockingSurvivors: 0,
+  });
+  expect(failedCalls.some((call) => call.args.includes("stryker"))).toBe(false);
+
+  const dir = setupRepo();
+  writeFile(dir, "src/b.ts", SRC_B);
+  writeFile(dir, "src/new.ts", "export const generated = 1;\n");
+  const ratchet = tighteningSlowRatchet();
+  const { host } = makeHost(dir);
+  const sizes = new Map([
+    ["src/a.ts", 100],
+    ["src/b.ts", 1],
+    ["src/new.ts", 10],
+  ]);
+  const filtered = await slowShardRun(
+    slowRefreshCtx(dir, host, ratchet, ["src/a.ts", "src/b.ts", "src/new.ts"], sizes, {
+      baseFiles: ["src/a.ts", "src/b.ts", "superman.ratchet.json"],
+      candidateFiles: ["src/a.ts", "src/b.ts", "src/new.ts", "superman.ratchet.json"],
+      changedFiles: ["src/a.ts", "src/b.ts", "src/new.ts"],
+      readUnifiedDiff: async (file) =>
+        file === "src/a.ts" || file === "src/b.ts" ? "@@ -1,0 +2,1 @@\n+  const added = 1;\n" : undefined,
+    }),
+    {
+      mutationShard: { shardIndex: 0, shardCount: 2 },
+      shardLegOrder: runtimeShardLegOrder(),
+    },
+  );
+  expect(filtered.result.status, filtered.result.reason).toBe("pass");
+  expect(filtered.quality?.shard).toMatchObject({
+    shardIndex: 0,
+    shardCount: 2,
+    changedLineChecked: true,
+    changedOwnedFiles: ["src/a.ts"],
+    newOwnedFiles: [],
+    changedLineBlockingSurvivors: 0,
+  });
+});
+
+test("G6 slow-lane tightening treats named-fault mutants according to intendedKill", async () => {
+  const campaign = (faultCase: string) =>
+    JSON.stringify({
+      version: 1,
+      root: "src",
+      groups: [
+        {
+          id: "grp-a",
+          case: "test/a.test.ts",
+          name: "add",
+          platform: "all",
+          spans: [
+            {
+              module: "a.ts",
+              anchor: "return a + b;",
+              faults: [
+                {
+                  replaced: "a + b",
+                  mutatorName: "ArithmeticOperator",
+                  replacement: "a - b",
+                  case: faultCase,
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+  const run = async (faultCase: string) => {
+    const dir = setupRepo();
+    writeFile(dir, ".superman/ci/critical-campaign.json", campaign(faultCase));
+    const ratchet = tighteningSlowRatchet();
+    const { host } = makeHost(dir);
+    return slowShardRun(
+      slowRefreshCtx(dir, host, ratchet, ["src/a.ts"], new Map([["src/a.ts", 100]]), {
+        changedFiles: ["src/a.ts"],
+        readUnifiedDiff: async () => "@@ -1,0 +2,1 @@\n+  const added = 1;\n",
+      }),
+      {
+        mutationShard: { shardIndex: 0, shardCount: 1 },
+        shardLegOrder: runtimeShardLegOrder(),
+      },
+    );
+  };
+
+  const intended = await run("adds numbers");
+  expect(intended.result.status, intended.result.reason).toBe("pass");
+  expect(intended.quality?.shard).toMatchObject({ changedLineBlockingSurvivors: 0 });
+
+  const unintended = await run("other case");
+  expect(unintended.result).toMatchObject({
+    gate: "G6",
+    status: "fail",
+    kind: "critical-survivor",
+    reason: "G6: 1 unresolved critical or named-fault mutant(s) during slow shard verification",
+  });
+  expect(unintended.quality?.shard).toMatchObject({ changedLineBlockingSurvivors: 1 });
+});
+
+test("G6 slow-lane tightening caps blocking survivor summaries at 20", async () => {
+  const dir = setupRepo();
+  writeFile(dir, "src/new.ts", "export const generatedValue = 1;\n");
+  const ratchet = tighteningSlowRatchet();
+  const { host } = makeHost(dir, {
+    onRun: (_call, parsed): RunHookResult => ({
+      mutantsByFile: Object.fromEntries(
+        parsed.files.map((file) =>
+          file === "src/new.ts"
+            ? [
+                file,
+                Array.from({ length: 22 }, (_, index) =>
+                  makeMutant(index + 1, {
+                    id: `survivor-${index}`,
+                    replacement: `a - b${index}`,
+                    status: "Survived",
+                    location: { start: { line: 1, column: 1 }, end: { line: 1, column: 10 } },
+                  }),
+                ),
+              ]
+            : [file, [makeMutant(100, { status: "Killed" })]],
+        ),
+      ),
+    }),
+  });
+  const outcome = await slowShardRun(
+    slowRefreshCtx(
+      dir,
+      host,
+      ratchet,
+      ["src/a.ts", "src/new.ts"],
+      new Map([
+        ["src/a.ts", 10],
+        ["src/new.ts", 100],
+      ]),
+      {
+        baseFiles: ["src/a.ts", "superman.ratchet.json"],
+        candidateFiles: ["src/a.ts", "src/new.ts", "superman.ratchet.json"],
+        changedFiles: ["src/new.ts"],
+      },
+    ),
+    {
+      mutationShard: { shardIndex: 0, shardCount: 1 },
+      shardLegOrder: runtimeShardLegOrder(),
+    },
+  );
+  expect(outcome.result.status, outcome.result.reason).toBe("fail");
+  expect(outcome.result.kind, outcome.result.reason).toBe("mutation-survivor");
+  expect(outcome.result.reason).toBe("G6: 22 unresolved changed-line/new-file mutation survivor(s) in slow shard");
+  expect(outcome.result.survivors).toHaveLength(20);
+  expect(outcome.quality?.shard).toMatchObject({ changedLineBlockingSurvivors: 22 });
+});
+
+test("G6 slow-lane shard handles zero, excluded-only, activation-false, and measurement-failure cases", async () => {
+  const zeroSetup = setupMultiFileShardRepo();
+  const zeroRatchet = proposedSlowRatchet();
+  const zeroHost = makeHost(zeroSetup.dir, {
+    onRun: (_call, parsed) => ({
+      mutantsByFile: Object.fromEntries(parsed.files.map((file) => [file, []])),
+    }),
+  });
+  const zero = await slowShardRun(
+    slowRefreshCtx(zeroSetup.dir, zeroHost.host, zeroRatchet, zeroSetup.files, zeroSetup.sizes),
+    {
+      mutationShard: { shardIndex: 0, shardCount: 2 },
+      shardLegOrder: runtimeShardLegOrder(),
+    },
+  );
+  expect(zero.result).toMatchObject({
+    gate: "G6",
+    status: "fail",
+    kind: "incomplete-report",
+    reason: "G6: slow shard measured report discovered 0 mutants for owned files",
+  });
+  expect(zero.quality?.shard).toMatchObject({
+    counts: { Killed: 0, Survived: 0, Timeout: 0, totalMutants: 0, excluded: 0 },
+    mutationScore: 100,
+  });
+
+  const excludedSetup = setupMultiFileShardRepo();
+  const excludedRatchet = proposedSlowRatchet();
+  const excludedHost = makeHost(excludedSetup.dir, {
+    onRun: (_call, parsed): RunHookResult => ({
+      mutantsByFile: Object.fromEntries(
+        parsed.files.map((file) => [
+          file,
+          [
+            {
+              id: `excluded-${file}`,
+              mutatorName: "StringLiteral",
+              replacement: '""',
+              location: { start: { line: 2, column: 10 }, end: { line: 2, column: 15 } },
+              status: "Ignored",
+              statusReason: 'Ignored because of excluded mutation "StringLiteral"',
+            },
+          ],
+        ]),
+      ),
+    }),
+  });
+  const excluded = await slowShardRun(
+    slowRefreshCtx(excludedSetup.dir, excludedHost.host, excludedRatchet, excludedSetup.files, excludedSetup.sizes),
+    {
+      mutationShard: { shardIndex: 0, shardCount: 2 },
+      shardLegOrder: runtimeShardLegOrder(),
+    },
+  );
+  expect(excluded.result.status, excluded.result.reason).toBe("pass");
+  expect(excluded.quality?.shard).toMatchObject({
+    counts: { Killed: 0, Survived: 0, Timeout: 0, totalMutants: 0, excluded: expect.any(Number) },
+    mutationScore: 100,
+  });
+  expect(excluded.quality?.controls).toEqual({
+    discoveryPassed: true,
+    activationPassed: true,
+    attributionPassed: true,
+  });
+  expect(excluded.result.rawCounts).toMatchObject({ excluded: expect.any(Number), totalMutants: 0 });
+
+  const activationSetup = setupMultiFileShardRepo();
+  writeCampaign(activationSetup.dir, "grp-missing", "missing.ts");
+  const activationRatchet = proposedSlowRatchet();
+  const activationHost = makeHost(activationSetup.dir);
+  const activation = await slowShardRun(
+    slowRefreshCtx(
+      activationSetup.dir,
+      activationHost.host,
+      activationRatchet,
+      activationSetup.files,
+      activationSetup.sizes,
+    ),
+    {
+      mutationShard: { shardIndex: 0, shardCount: 2 },
+      shardLegOrder: runtimeShardLegOrder(),
+    },
+  );
+  expect(activation.result.status, activation.result.reason).toBe("pass");
+  expect(activation.quality?.controls).toEqual({
+    discoveryPassed: true,
+    activationPassed: false,
+    attributionPassed: false,
+  });
+
+  const failureSetup = setupMultiFileShardRepo();
+  const failureRatchet = proposedSlowRatchet();
+  const failureHost = makeHost(failureSetup.dir, {
+    onRun: () => ({ status: 1, stderr: "slow shard crashed\n" }),
+  });
+  const failure = await slowShardRun(
+    slowRefreshCtx(failureSetup.dir, failureHost.host, failureRatchet, failureSetup.files, failureSetup.sizes),
+    {
+      mutationShard: { shardIndex: 0, shardCount: 2 },
+      shardLegOrder: runtimeShardLegOrder(),
+    },
+  );
+  expect(failure.result).toMatchObject({
+    gate: "G6",
+    status: "fail",
+    kind: "failed-command",
+    reason: "G6: Stryker run failed: slow shard crashed",
+  });
+  expect(failure.quality?.shard).toMatchObject({ shardIndex: 0, shardCount: 2 });
+});
+
+test("G6 slow-lane shard handles unconfirmed timeout replay, critical survivors, and empty owned shards", async () => {
+  const timeoutSetup = setupMultiFileShardRepo();
+  const timeoutRatchet = proposedSlowRatchet();
+  const timeoutHost = makeHost(timeoutSetup.dir, {
+    onRun: (_call, parsed): RunHookResult => ({
+      mutantsByFile: Object.fromEntries(
+        parsed.files.map((file, index) => [
+          file,
+          [
+            makeMutant(index + 1, {
+              id: `timeout-${file}`,
+              status: "Timeout",
+              statusReason: "Timed out",
+            }),
+          ],
+        ]),
+      ),
+    }),
+  });
+  const timeout = await slowShardRun(
+    slowRefreshCtx(timeoutSetup.dir, timeoutHost.host, timeoutRatchet, timeoutSetup.files, timeoutSetup.sizes),
+    {
+      mutationShard: { shardIndex: 0, shardCount: 2 },
+      shardLegOrder: runtimeShardLegOrder(),
+    },
+  );
+  expect(timeout.result).toMatchObject({
+    gate: "G6",
+    status: "fail",
+    kind: "incomplete-report",
+  });
+  expect(timeout.result.reason).toContain("unexplained mutant timeout");
+  expect(timeout.quality?.shard).toMatchObject({ shardIndex: 0, shardCount: 2 });
+  expect((timeout.quality?.shard as { counts?: { Timeout?: number } } | undefined)?.counts?.Timeout).toBeGreaterThan(0);
+
+  const critSetup = setupMultiFileShardRepo();
+  writeCampaign(critSetup.dir, "grp-f0", "f0.ts");
+  const critRatchet = proposedSlowRatchet();
+  const critHost = makeHost(critSetup.dir, {
+    onRun: (_call, parsed) => ({
+      mutantsByFile: Object.fromEntries(
+        parsed.files.map((file, index) => [
+          file,
+          [makeMutant(index + 1, { status: file === "src/f0.ts" ? "Survived" : "Killed" })],
+        ]),
+      ),
+    }),
+  });
+  const crit = await slowShardRun(
+    slowRefreshCtx(critSetup.dir, critHost.host, critRatchet, critSetup.files, critSetup.sizes),
+    {
+      mutationShard: { shardIndex: 0, shardCount: 1 },
+      shardLegOrder: runtimeShardLegOrder(),
+    },
+  );
+  expect(crit.result).toMatchObject({
+    gate: "G6",
+    status: "fail",
+    kind: "critical-survivor",
+    reason: "G6: 1 unresolved critical or named-fault mutant(s) during slow shard verification",
+  });
+  expect(crit.quality?.shard).toMatchObject({ shardIndex: 0, shardCount: 1 });
+
+  const emptySetup = setupMultiFileShardRepo();
+  const emptyRatchet = proposedSlowRatchet();
+  const emptyHost = makeHost(emptySetup.dir);
+  const zeroSizes = new Map(emptySetup.files.map((file) => [file, 0]));
+  const empty = await slowShardRun(
+    slowRefreshCtx(emptySetup.dir, emptyHost.host, emptyRatchet, emptySetup.files, zeroSizes),
+    {
+      mutationShard: { shardIndex: 1, shardCount: 2 },
+      shardLegOrder: runtimeShardLegOrder(),
+    },
+  );
+  expect(empty.result).toMatchObject({
+    gate: "G6",
+    status: "fail",
+    kind: "policy-refusal",
+    reason: "G6: slow shard ownedFiles cannot be empty",
+  });
+  expect(empty.quality?.shard).toMatchObject({ shardIndex: 1, shardCount: 2, ownedFiles: [] });
+});
+
+test("G6 slow-lane refresh without tightening omits changed-line provenance fields", async () => {
+  const setup = setupMultiFileShardRepo();
+  const ratchet = proposedSlowRatchet();
+  const host = makeHost(setup.dir);
+  const outcome = await slowShardRun(slowRefreshCtx(setup.dir, host.host, ratchet, setup.files, setup.sizes), {
+    mutationShard: { shardIndex: 0, shardCount: 2 },
+    shardLegOrder: runtimeShardLegOrder(),
+  });
+  expect(outcome.result.status, outcome.result.reason).toBe("pass");
+  const shard = outcome.quality?.shard as Record<string, unknown> | undefined;
+  expect(shard).not.toHaveProperty("changedLineChecked");
+  expect(shard).not.toHaveProperty("changedOwnedFiles");
+  expect(shard).not.toHaveProperty("newOwnedFiles");
+  expect(shard).not.toHaveProperty("changedLineBlockingSurvivors");
+});
+
+test("G6 shard arguments require mutation-shard, reject nightly parameters, and gate ci to the slow lane", async () => {
+  const dir = setupRepo();
+  const rejected = [
+    { shardLegOrder: ["linux-x64"] },
+    { shardLeg: ["linux-x64"] },
+    { legOrder: ["linux-x64"] },
+    { shardWeights: [1] },
+  ] as unknown as Partial<StageMutationContext>[];
+  for (const params of rejected) {
+    const outcome = await executeStageG6(makeCtx(dir, makeHost(dir).host, params));
+    expect(outcome.result).toEqual({
+      gate: "G6",
+      status: "fail",
+      kind: "policy-refusal",
+      reason: "G6: --shard-leg and --shard-weights require --mutation-shard",
+    });
+  }
+
+  const nightlyParams = await slowShardRun(
+    makeCtx(dir, makeHost(dir).host, {
+      stage: "nightly",
+      branch: "main",
+      shardWeights: [1, 1],
+    } as unknown as Partial<StageMutationContext>),
+    { mutationShard: { shardIndex: 0, shardCount: 2 }, shardLegOrder: runtimeShardLegOrder() },
+  );
+  expect(nightlyParams.result).toEqual({
+    gate: "G6",
+    status: "fail",
+    kind: "policy-refusal",
+    reason: "G6: --shard-leg and --shard-weights are not permitted on gate nightly",
+  });
+
+  const ciFast = await slowShardRun(makeCtx(dir, makeHost(dir).host, { stage: "ci", mutationLane: "fast" }), {
+    mutationShard: { shardIndex: 0, shardCount: 2 },
+    shardLegOrder: runtimeShardLegOrder(),
+  });
+  expect(ciFast.result).toEqual({
+    gate: "G6",
+    status: "fail",
+    kind: "policy-refusal",
+    reason: "G6: --mutation-shard on gate ci requires --mutation-lane slow",
+  });
+
+  const prePr = await slowShardRun(makeCtx(dir, makeHost(dir).host, { stage: "pre-pr", mutationLane: "slow" }), {
+    mutationShard: { shardIndex: 0, shardCount: 2 },
+    shardLegOrder: runtimeShardLegOrder(),
+  });
+  expect(prePr.result).toEqual({
+    gate: "G6",
+    status: "fail",
+    kind: "policy-refusal",
+    reason: "G6: --mutation-shard is only permitted on the nightly stage or gate ci --gate G6 --mutation-lane slow",
+  });
+
+  const invalidSpec = await slowShardRun(makeCtx(dir, makeHost(dir).host, { stage: "ci", mutationLane: "slow" }), {
+    mutationShard: { shardIndex: 2, shardCount: 2 },
+    shardLegOrder: runtimeShardLegOrder(),
+  });
+  expect(invalidSpec.result).toEqual({
+    gate: "G6",
+    status: "fail",
+    kind: "policy-refusal",
+    reason: "G6: invalid --mutation-shard specification",
+  });
+});
+
+test("G6 slow-lane engine validation accepts Stryker declarations and refuses missing or non-Stryker engines", async () => {
+  const runSlow = async (overrides: Partial<StageMutationContext>, expectPass: boolean) => {
+    const setup = setupMultiFileShardRepo();
+    const ratchet = proposedSlowRatchet();
+    const { host } = makeHost(setup.dir);
+    return slowShardRun(slowRefreshCtx(setup.dir, host, ratchet, setup.files, setup.sizes, overrides), {
+      mutationShard: { shardIndex: 0, shardCount: 2 },
+      shardLegOrder: runtimeShardLegOrder(),
+    }).then((outcome) => {
+      if (expectPass) expect(outcome.result.status, outcome.result.reason).toBe("pass");
+      return outcome;
+    });
+  };
+
+  await runSlow({ mutationEngine: "stryker", env: { SUPERMAN_MUTATION_ENGINE: "stryker" } }, true);
+  await runSlow(
+    {
+      mutationEngine: "stryker",
+      mutationEngines: [{ language: "ts", tool: "stryker", scope: ["src/**/*.ts"], options: [] }],
+    },
+    true,
+  );
+  await runSlow(
+    {
+      mutationEngines: [
+        { language: "ts", tool: "stryker", scope: ["src/**/*.ts"], options: [] },
+        { language: "rust", tool: "muex", scope: ["src/**/*.rs"], options: [] },
+      ],
+    },
+    true,
+  );
+
+  const declarationRefusal = await runSlow(
+    {
+      mutationEngine: "stryker",
+      mutationEngines: [{ language: "ts", tool: "muex", scope: ["src/**/*.ts"], options: [] }],
+    },
+    false,
+  );
+  expect(declarationRefusal.result).toEqual({
+    gate: "G6",
+    status: "fail",
+    kind: "policy-refusal",
+    reason: "G6: --mutation-shard requires a Stryker declaration in gates.mutation.engines",
+  });
+
+  const missingEngine = await runSlow(
+    { mutationEngines: [{ language: "ts", status: "n/a", reason: "deferred" }] },
+    false,
+  );
+  expect(missingEngine.result).toEqual({
+    gate: "G6",
+    status: "fail",
+    kind: "policy-refusal",
+    reason: "G6: --mutation-shard requires an effective Stryker mutation engine",
+  });
+
+  const multipleNonStryker = await runSlow(
+    {
+      mutationEngines: [
+        { language: "ts", tool: "muex", scope: ["src/**/*.ts"], options: [] },
+        { language: "rust", tool: "cargo-mutants", scope: ["src/**/*.rs"], options: [] },
+      ],
+    },
+    false,
+  );
+  expect(multipleNonStryker.result).toEqual({
+    gate: "G6",
+    status: "fail",
+    kind: "policy-refusal",
+    reason: "G6: --mutation-shard requires an effective Stryker mutation engine",
+  });
+
+  const invalidWeightsSetup = setupMultiFileShardRepo();
+  const invalidWeightsRatchet = proposedSlowRatchet();
+  const invalidWeightsHost = makeHost(invalidWeightsSetup.dir);
+  const invalidWeights = await executeStageG6({
+    ...slowRefreshCtx(
+      invalidWeightsSetup.dir,
+      invalidWeightsHost.host,
+      invalidWeightsRatchet,
+      invalidWeightsSetup.files,
+      invalidWeightsSetup.sizes,
+    ),
+    mutationShard: { shardIndex: 0, shardCount: 2 },
+    shardLegOrder: runtimeShardLegOrder(),
+    shardWeights: [1],
+  } as unknown as StageMutationContext);
+  expect(invalidWeights.result).toMatchObject({
+    gate: "G6",
+    status: "fail",
+    kind: "policy-refusal",
+    reason: "G6: mutation shard weight count 1 does not match shard count 2",
+  });
+});
+
+test("G6 nightly shard keeps the nightly deadline and routes mutation engines through the seam", async () => {
+  const setup = setupMultiFileShardRepo();
+  const { host } = makeHost(setup.dir);
+  const nightly = await executeStageG6({
+    ...makeCtx(setup.dir, host, {
+      stage: "nightly",
+      branch: "main",
+      baseFiles: setup.files,
+      candidateFiles: setup.files,
+      changedFiles: [],
+      readTreeBlobSizes: async () => ({ ok: true, sizes: setup.sizes }),
+    }),
+    mutationShard: { shardIndex: 0, shardCount: 3 },
+  });
+  expect(nightly.result.status, nightly.result.reason).toBe("pass");
+  expect(nightly.quality?.shard).toMatchObject({
+    deadlineMs: 3_000_000,
+    jobCapMs: 3_600_000,
+    dryRunSkipped: true,
+  });
+
+  const seamDir = setupRepo();
+  const seamHost = makeHost(seamDir);
+  const seam = await executeStageG6({
+    ...makeCtx(seamDir, seamHost.host, {
+      stage: "nightly",
+      branch: "main",
+      detectedLanguages: ["ts"],
+      mutationEngines: [{ language: "ts", status: "n/a", reason: "deferred" }],
+    }),
+    mutationShard: { shardIndex: 0, shardCount: 2 },
+  });
+  expect(seam.result).toMatchObject({ gate: "G6", status: "n/a" });
+  expect(seam.result.reason).toContain("deferred");
+});
+
+test("ticket 102: evaluateFullStageQuality uses an explicit leg when a sharded stage is not gate ci", async () => {
+  const dir = makeDir("superman-g6s-stage-quality-");
+  const runtimeLeg = `${process.platform}-${process.arch}`;
+  const explicitLeg = runtimeLeg === "linux-x64" ? "darwin-arm64" : "linux-x64";
+  const outcome = await evaluateFullStageQuality({
+    root: dir,
+    stage: "nightly",
+    baseSha: BASE_SHA,
+    evaluatedSha: MERGE_SHA,
+    branch: "feature",
+    leg: explicitLeg,
+    mutationShard: { shardIndex: 0, shardCount: 2 },
+    env: {},
+    now: () => new Date(FIXED_TIME),
+  });
+  expect(outcome.code).toBe(1);
+  expect(outcome.executionIdentity.leg).toBe(explicitLeg);
+});
+
+test("G6 parseBootstrapMutationPolicy validates critical entries, selection, concurrency, and budget", async () => {
+  const critical = [
+    { id: "c1", module: "src/a.ts", case: "test/a.test.ts", runner: "vitest" },
+    { id: "c2", module: "src/b.ts", case: "test/b.test.ts", runner: "node-test" },
+  ];
+  const valid = await parseBootstrapMutationPolicy({
+    critical,
+    pullRequestScope: ["src/**/*.ts"],
+    pullRequestSelection: "changed-hunks",
+    concurrency: 4,
+    budget: 300,
+  });
+  expect(valid.ok).toBe(true);
+  if (valid.ok) {
+    expect(valid.policy).toMatchObject({
+      scope: ["src/**/*.ts", "!**/*.test.ts"],
+      pullRequestScope: ["src/**/*.ts"],
+      pullRequestSelection: "changed-hunks",
+      concurrency: 4,
+      budget: 300,
+      critical,
+    });
+  }
+
+  const malformedEntries: unknown[] = [
+    null,
+    {},
+    { id: "", module: "src/a.ts", case: "test/a.test.ts", runner: "vitest" },
+    { id: "c1", module: "", case: "test/a.test.ts", runner: "vitest" },
+    { id: "c1", module: "src/a.ts", case: "", runner: "vitest" },
+    { id: "c1", module: "src/a.ts", case: "test/a.test.ts", runner: "other" },
+  ];
+  for (const entry of malformedEntries) {
+    expect(await parseBootstrapMutationPolicy({ critical: [entry] })).toEqual({
+      ok: false,
+      reason: "policy-refusal: malformed quality.mutation.critical entry",
+    });
+  }
+
+  const selectionOf = async (value: unknown) => {
+    const result = await parseBootstrapMutationPolicy({ pullRequestSelection: value });
+    return result.ok ? result.policy.pullRequestSelection : "unexpected-failure";
+  };
+  expect(await selectionOf("changed-hunks")).toBe("changed-hunks");
+  expect(await selectionOf("risk-affected")).toBe("risk-affected");
+  expect(await selectionOf("changed-files")).toBeUndefined();
+  expect(await selectionOf("bogus")).toBeUndefined();
+  expect(await selectionOf(undefined)).toBeUndefined();
+
+  const concurrencyOf = async (value: unknown) => {
+    const result = await parseBootstrapMutationPolicy({ concurrency: value });
+    return result.ok ? result.policy.concurrency : "unexpected-failure";
+  };
+  expect(await concurrencyOf(4)).toBe(4);
+  expect(await concurrencyOf(0)).toBeUndefined();
+  expect(await concurrencyOf(-1)).toBeUndefined();
+  expect(await concurrencyOf(1.5)).toBeUndefined();
+  expect(await concurrencyOf("4")).toBeUndefined();
+
+  const budgetOf = async (value: unknown) => {
+    const result = await parseBootstrapMutationPolicy({ budget: value });
+    return result.ok ? result.policy.budget : "unexpected-failure";
+  };
+  expect(await budgetOf(300)).toBe(300);
+  expect(await budgetOf("300")).toBeUndefined();
+  expect(await budgetOf(undefined)).toBeUndefined();
+});
+
+test("G6 inspectQualityRatchet reads policy inputs from disk when not git-only and rejects symlinks", async () => {
+  const inspectDisk = async (dir: string, ratchetJson: string, candidateFiles: string[]) =>
+    inspectQualityRatchet("G6", {
+      root: dir,
+      scanRoot: dir,
+      evaluatedSha: MERGE_SHA,
+      baseSha: BASE_SHA,
+      branch: "spec/demo-102",
+      baseFiles: candidateFiles,
+      candidateFiles,
+      policyInputs: [],
+      tools: { stryker: "10.1.1", typescript: "5.9.3" },
+      mutationPolicy: { scope: ["src/**/*.ts", "!**/*.test.ts"], critical: [] },
+      readGitBlob: async (_sha, path) => (path === "superman.ratchet.json" ? ratchetJson : undefined),
+    });
+
+  const regularDir = makeDir("superman-ratchet-disk-");
+  const policyText = '{"minTokens":50}';
+  writeFile(regularDir, ".jscpd.json", policyText);
+  const regularHash = slowLaneHash({
+    tools: { stryker: "10.1.1", typescript: "5.9.3" },
+    policies: { ".jscpd.json": policyText },
+    policyModes: { ".jscpd.json": "100644" },
+  });
+  const regularFiles = [".jscpd.json", "superman.ratchet.json"];
+  const regular = await inspectDisk(regularDir, slowRatchetJson(regularHash), regularFiles);
+  expect(regular.ok, regular.ok ? "" : regular.result.reason).toBe(true);
+
+  const executableDir = makeDir("superman-ratchet-disk-");
+  writeFile(executableDir, ".jscpd.json", policyText);
+  chmodSync(join(executableDir, ".jscpd.json"), 0o755);
+  const executableHash = slowLaneHash({
+    tools: { stryker: "10.1.1", typescript: "5.9.3" },
+    policies: { ".jscpd.json": policyText },
+    policyModes: { ".jscpd.json": "100755" },
+  });
+  const executable = await inspectDisk(executableDir, slowRatchetJson(executableHash), regularFiles);
+  expect(executable.ok, executable.ok ? "" : executable.result.reason).toBe(true);
+
+  const symlinkDir = makeDir("superman-ratchet-disk-");
+  writeFile(symlinkDir, ".jscpd-target.json", policyText);
+  symlinkSync(".jscpd-target.json", join(symlinkDir, ".jscpd.json"));
+  const symlink = await inspectDisk(symlinkDir, slowRatchetJson("0".repeat(64)), regularFiles);
+  expect(symlink).toEqual({
+    ok: false,
+    result: {
+      gate: "G6",
+      status: "fail",
+      kind: "policy-refusal",
+      reason: "G6: quality policy input must be a regular file, not a symlink: .jscpd.json",
+    },
+  });
+
+  const missingDir = makeDir("superman-ratchet-disk-");
+  const missing = await inspectDisk(missingDir, slowRatchetJson("0".repeat(64)), regularFiles);
+  expect(missing).toMatchObject({
+    ok: false,
+    result: {
+      gate: "G6",
+      status: "fail",
+      kind: "policy-refusal",
+      reason: "G6: quality policy input is missing from the candidate: .jscpd.json; Gate 1 baseline refresh required",
+    },
+  });
+
+  const checkerDir = makeDir("superman-ratchet-disk-");
+  const checkerText = "export const checker = 1;\n";
+  const replayText = "export const replay = 1;\n";
+  const fixedTexts = slowFixedPolicyTexts();
+  writeFile(checkerDir, ".superman/deno-bootstrap/quality.ts", checkerText);
+  writeFile(checkerDir, ".superman/deno-bootstrap/replay.ts", replayText);
+  for (const [path, text] of Object.entries(fixedTexts)) writeFile(checkerDir, path, text);
+  const checkerHex = createHash("sha256").update(checkerText).digest("hex");
+  const replayHex = createHash("sha256").update(replayText).digest("hex");
+  const checkerHash = slowLaneHash({
+    tools: { stryker: "10.1.1", typescript: "5.9.3" },
+    policies: fixedTexts,
+    checker: checkerHex,
+    snapshotRunner: replayHex,
+  });
+  const checker = await inspectDisk(checkerDir, slowRatchetJson(checkerHash), ["superman.ratchet.json"]);
+  expect(checker.ok, checker.ok ? "" : checker.result.reason).toBe(true);
+});
+
+test("G6 inspectQualityRatchet reads Git-only checker blobs, handles missing readGitBlobInfo, and falls back to disk ratchet", async () => {
+  const dir = makeDir("superman-ratchet-git-");
+  const qualityText = "export const qualityChecker = 1;\n";
+  const replayText = "export const replayRunner = 1;\n";
+  const fixedTexts = slowFixedPolicyTexts();
+  const checkerHex = createHash("sha256").update(qualityText).digest("hex");
+  const replayHex = createHash("sha256").update(replayText).digest("hex");
+  const gitHash = slowLaneHash({
+    tools: { stryker: "10.1.1", typescript: "5.9.3" },
+    policies: fixedTexts,
+    checker: checkerHex,
+    snapshotRunner: replayHex,
+  });
+  const gitRatchet = slowRatchetJson(gitHash);
+  const gitOnly = await inspectQualityRatchet("G6", {
+    root: dir,
+    scanRoot: dir,
+    evaluatedSha: MERGE_SHA,
+    baseSha: BASE_SHA,
+    branch: "spec/demo-102",
+    baseFiles: ["superman.ratchet.json"],
+    candidateFiles: ["superman.ratchet.json"],
+    policyInputs: [],
+    tools: { stryker: "10.1.1", typescript: "5.9.3" },
+    mutationPolicy: { scope: ["src/**/*.ts", "!**/*.test.ts"], critical: [] },
+    readGitBlob: async (_sha: string, path: string) => (path === "superman.ratchet.json" ? gitRatchet : undefined),
+    readGitBlobInfo: async (_sha: string, path: string) => {
+      if (path === ".superman/deno-bootstrap/quality.ts") return { content: qualityText, mode: "100644" };
+      if (path === ".superman/deno-bootstrap/replay.ts") return { content: replayText, mode: "100644" };
+      if (Object.hasOwn(fixedTexts, path)) return { content: fixedTexts[path], mode: "100644" };
+      return undefined;
+    },
+    gitOnly: true,
+  } as unknown as Parameters<typeof inspectQualityRatchet>[1]);
+  expect(gitOnly.ok, gitOnly.ok ? "" : gitOnly.result.reason).toBe(true);
+
+  const policyMissing = await inspectQualityRatchet("G6", {
+    root: dir,
+    scanRoot: dir,
+    evaluatedSha: MERGE_SHA,
+    baseSha: BASE_SHA,
+    branch: "spec/demo-102",
+    baseFiles: ["stryker.config.json", "superman.ratchet.json"],
+    candidateFiles: ["stryker.config.json", "superman.ratchet.json"],
+    policyInputs: [],
+    tools: { stryker: "10.1.1", typescript: "5.9.3" },
+    mutationPolicy: { scope: ["src/**/*.ts", "!**/*.test.ts"], critical: [] },
+    readGitBlob: async (_sha: string, path: string) =>
+      path === "superman.ratchet.json" ? slowRatchetJson("0".repeat(64)) : '{"testRunner":"vitest"}',
+    gitOnly: true,
+  } as unknown as Parameters<typeof inspectQualityRatchet>[1]);
+  expect(policyMissing).toMatchObject({
+    ok: false,
+    result: {
+      gate: "G6",
+      status: "fail",
+      kind: "policy-refusal",
+      reason:
+        "G6: quality policy input is missing from the candidate: stryker.config.json; Gate 1 baseline refresh required",
+    },
+  });
+
+  const diskHash = slowLaneHash({
+    tools: { stryker: "10.1.1", typescript: "5.9.3" },
+    policies: {},
+  });
+  const diskDir = makeDir("superman-ratchet-disk-fallback-");
+  writeFile(diskDir, "superman.ratchet.json", slowRatchetJson(diskHash));
+  const diskFallback = await inspectQualityRatchet("G6", {
+    root: diskDir,
+    scanRoot: diskDir,
+    evaluatedSha: MERGE_SHA,
+    baseSha: BASE_SHA,
+    branch: "spec/demo-102",
+    baseFiles: ["superman.ratchet.json"],
+    candidateFiles: ["superman.ratchet.json"],
+    policyInputs: [],
+    tools: { stryker: "10.1.1", typescript: "5.9.3" },
+    mutationPolicy: { scope: ["src/**/*.ts", "!**/*.test.ts"], critical: [] },
+    readGitBlob: async () => undefined,
+  });
+  expect(diskFallback.ok, diskFallback.ok ? "" : diskFallback.result.reason).toBe(true);
+  expect(diskFallback.ok ? diskFallback.ratchet.proposed : undefined).toBeDefined();
+
+  const notCandidate = await inspectQualityRatchet("G6", {
+    root: diskDir,
+    scanRoot: diskDir,
+    evaluatedSha: MERGE_SHA,
+    baseSha: BASE_SHA,
+    branch: "spec/demo-102",
+    baseFiles: ["src/a.ts"],
+    candidateFiles: ["src/a.ts"],
+    policyInputs: [],
+    tools: { stryker: "10.1.1", typescript: "5.9.3" },
+    mutationPolicy: { scope: ["src/**/*.ts", "!**/*.test.ts"], critical: [] },
+    readGitBlob: async () => undefined,
+  });
+  expect(notCandidate.ok).toBe(true);
+  expect(notCandidate.ok ? notCandidate.ratchet.proposed : "unexpected").toBeUndefined();
+});
+
+test("G6 slow-lane tightened files are sorted and whole-scope selection sorts candidate files", async () => {
+  const dir = setupRepo();
+  writeFile(dir, "src/b.ts", SRC_B);
+  const ratchet = tighteningSlowRatchet();
+  const { host } = makeHost(dir);
+  const sortedTightening = await slowShardRun(
+    slowRefreshCtx(
+      dir,
+      host,
+      ratchet,
+      ["src/a.ts", "src/b.ts"],
+      new Map([
+        ["src/a.ts", 1],
+        ["src/b.ts", 2],
+      ]),
+      {
+        baseFiles: ["src/b.ts", "src/a.ts", "superman.ratchet.json"],
+        candidateFiles: ["src/b.ts", "src/a.ts", "superman.ratchet.json"],
+        changedFiles: ["src/b.ts", "src/a.ts"],
+        readUnifiedDiff: async (file) =>
+          file === "src/a.ts" || file === "src/b.ts" ? "@@ -1,0 +2,1 @@\n+  const added = 1;\n" : undefined,
+      },
+    ),
+    { mutationShard: { shardIndex: 0, shardCount: 1 }, shardLegOrder: runtimeShardLegOrder() },
+  );
+  expect(sortedTightening.result.status, sortedTightening.result.reason).toBe("pass");
+  expect(sortedTightening.quality?.shard).toMatchObject({
+    changedOwnedFiles: ["src/a.ts", "src/b.ts"],
+    newOwnedFiles: [],
+  });
+
+  const hash = computeTestRatchetHash();
+  const proposed = {
+    base: { jscpdPct: 0, mutationScore: 50, qualityInputsHash: "1".repeat(64) },
+    candidate: { jscpdPct: 0, mutationScore: 100, qualityInputsHash: hash, decision: "gate1#1" },
+  };
+  const { host: proposedHost, calls } = makeHost(dir);
+  const wholeScope = await executeStageG6(
+    makeCtx(dir, proposedHost, {
+      branch: "spec/demo-102",
+      policyInputs: [],
+      baseFiles: ["src/b.ts", "src/a.ts", "superman.ratchet.json"],
+      candidateFiles: ["src/b.ts", "src/a.ts", "superman.ratchet.json"],
+      changedFiles: ["superman.ratchet.json"],
+      readGitBlob: ratchetBlobReader(proposed.base, proposed.candidate),
+    }),
+  );
+  expect(wholeScope.result.status, wholeScope.result.reason).toBe("pass");
+  expect(wholeScope.quality).toMatchObject({
+    existingFiles: ["src/a.ts", "src/b.ts"],
+    existingSelectors: ["src/a.ts", "src/b.ts"],
+  });
+  expect(
+    parseSelectors(
+      calls.find((call) => call.args.includes("stryker") && !call.args.includes("--dryRunOnly"))?.args ?? [],
+    ).files,
+  ).toEqual(["src/a.ts", "src/b.ts"]);
+});
+
+test("G6 ci seam routing applies when no mutation shard is requested", async () => {
+  const dir = setupRepo();
+  const { host } = makeHost(dir);
+  const seam = await executeStageG6(
+    makeCtx(dir, host, {
+      stage: "ci",
+      branch: "main",
+      detectedLanguages: ["ts"],
+      mutationEngines: [{ language: "ts", status: "n/a", reason: "deferred" }],
+    }),
+  );
+  expect(seam.result).toMatchObject({ gate: "G6", status: "n/a" });
+  expect(seam.result.reason).toContain("deferred");
+});
+
+test("ticket 102: evaluateFullStageQuality rejects malformed bootstrap mutation policy in preflight", async () => {
+  const dir = makeDir("superman-g6s-invalid-policy-");
+  const toolAssets = JSON.stringify({
+    deno: {
+      version: "2.9.9",
+      status: "accepted",
+      approval: "gate1#1",
+      "linux-x64": {
+        url: "https://github.com/denoland/deno/releases/download/v2.9.9/deno.zip",
+        sha256: "a".repeat(64),
+      },
+      "linux-arm64": {
+        url: "https://github.com/denoland/deno/releases/download/v2.9.9/deno.zip",
+        sha256: "a".repeat(64),
+      },
+      "darwin-arm64": {
+        url: "https://github.com/denoland/deno/releases/download/v2.9.9/deno.zip",
+        sha256: "a".repeat(64),
+      },
+    },
+  });
+  writeFile(
+    dir,
+    ".superman/ci/bootstrap.json",
+    JSON.stringify({
+      version: 1,
+      tools: { stryker: "10.1.1", typescript: "5.9.3" },
+      quality: { mutation: { legacyInputs: [], critical: "not-an-array" } },
+    }),
+  );
+  writeFile(dir, ".superman/ci/tool-assets.json", toolAssets);
+  const { host } = responderHost(
+    [
+      [
+        ({ program, args }) => program === "git" && args[0] === "ls-tree" && args.includes("--name-only"),
+        { stdout: ".superman/ci/bootstrap.json\0.superman/ci/tool-assets.json\0" },
+      ],
+      [({ program, args }) => program === "git" && args[0] === "diff" && args.includes("--name-only"), { stdout: "" }],
+    ],
+    dir,
+  );
+  const outcome = await evaluateFullStageQuality({
+    root: dir,
+    stage: "ci",
+    baseSha: BASE_SHA,
+    evaluatedSha: MERGE_SHA,
+    branch: "spec/demo-102",
+    leg: "linux-x64",
+    host,
+    env: {},
+    now: () => new Date(FIXED_TIME),
+  });
+  expect(outcome.code).toBe(1);
+  expect(outcome.results[0]).toMatchObject({
+    gate: "ci",
+    status: "fail",
+    kind: "policy-refusal",
+    reason: "policy-refusal: quality.mutation.critical must be an array",
   });
 });

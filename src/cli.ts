@@ -5,8 +5,12 @@ import { init } from "./commands/init.ts";
 import { runCommentsRecord } from "./comments.ts";
 import { runDoctor } from "./doctor.ts";
 import type { ExecHost } from "./exec.ts";
-import { type GateRunnerOptions, type GateStage, runStageGate } from "./gates/gateRunner.ts";
-import { parseMutationShardSpec } from "./gates/mutationShard.ts";
+import { type GateRunnerOptions, type GateStage, runSlowPlan, runStageGate } from "./gates/gateRunner.ts";
+import {
+  parseMutationShardLegOrder,
+  parseMutationShardSpec,
+  parseMutationShardWeights,
+} from "./gates/mutationShard.ts";
 import { MAX_EXPECTED_SHARDS, runNightlyMerge } from "./gates/mutationShardMerge.ts";
 import { preCommit } from "./gates/preCommit.ts";
 import { type Harness, parseHarness } from "./harness.ts";
@@ -163,6 +167,8 @@ type StageFlags = Pick<
   | "mutationLane"
   | "mutationEngine"
   | "mutationShard"
+  | "shardLegOrder"
+  | "shardWeights"
   | "incremental"
   | "affected"
   | "broadAudit"
@@ -222,6 +228,21 @@ function parseNightlyMergeArgs(rest: readonly string[]): NightlyMergeArgs | unde
   return { shards, expectedShards, receipt };
 }
 
+type SlowPlanArgs = { base?: string };
+
+function parseSlowPlanArgs(rest: readonly string[]): SlowPlanArgs | undefined {
+  let base: string | undefined;
+  for (let index = 0; index < rest.length; index += 1) {
+    const flag = rest[index];
+    if (flag !== "--base" || base !== undefined) return undefined;
+    const value = rest[index + 1];
+    if (!value || value.startsWith("-")) return undefined;
+    base = value;
+    index += 1;
+  }
+  return { base };
+}
+
 function applyNightlyValueFlag(parsed: StageFlags, flag: string, value: string): boolean {
   if (flag === "--mutation-shard" && parsed.mutationShard === undefined) {
     const shard = parseMutationShardSpec(value);
@@ -263,6 +284,24 @@ function applyValueFlag(stage: GateStage, parsed: StageFlags, flag: string, valu
     parsed.mutationEngine = value;
     return true;
   }
+  if (flag === "--mutation-shard" && stage !== "pre-pr" && parsed.mutationShard === undefined) {
+    const shard = parseMutationShardSpec(value);
+    if (!shard) return false;
+    parsed.mutationShard = shard;
+    return true;
+  }
+  if (flag === "--shard-leg" && stage === "ci" && parsed.shardLegOrder === undefined) {
+    const legs = parseMutationShardLegOrder(value);
+    if (!legs) return false;
+    parsed.shardLegOrder = legs;
+    return true;
+  }
+  if (flag === "--shard-weights" && stage === "ci" && parsed.shardWeights === undefined) {
+    const weights = parseMutationShardWeights(value);
+    if (!weights) return false;
+    parsed.shardWeights = weights;
+    return true;
+  }
   return stage === "nightly" ? applyNightlyValueFlag(parsed, flag, value) : false;
 }
 
@@ -271,7 +310,17 @@ function parseStageFlags(stage: GateStage, rest: readonly string[]): StageFlags 
   let pendingFlag: string | undefined;
   for (const token of rest) {
     if (pendingFlag !== undefined) {
-      if (!applyValueFlag(stage, parsed, pendingFlag, token)) return undefined;
+      if (!applyValueFlag(stage, parsed, pendingFlag, token)) {
+        if (pendingFlag === "--shard-leg" || pendingFlag === "--shard-weights") {
+          return {
+            error:
+              stage === "ci"
+                ? `gate ci: invalid ${pendingFlag} value ${token}\n`
+                : `gate ${stage}: ${pendingFlag} is not permitted on gate ${stage}\n`,
+          };
+        }
+        return undefined;
+      }
       pendingFlag = undefined;
       continue;
     }
@@ -298,6 +347,28 @@ function parseStageFlags(stage: GateStage, rest: readonly string[]): StageFlags 
   }
   if (pendingFlag !== undefined) return undefined;
   if (parsed.mutationShard && (parsed.broadAudit || parsed.releaseRevision !== undefined)) return undefined;
+  if (stage === "ci") {
+    if (
+      parsed.mutationShard === undefined &&
+      (parsed.shardLegOrder !== undefined || parsed.shardWeights !== undefined)
+    ) {
+      return { error: "gate ci: --shard-leg and --shard-weights require --mutation-shard\n" };
+    }
+    if (parsed.mutationShard !== undefined) {
+      if (parsed.gate === undefined && parsed.mutationLane === undefined) return undefined;
+      if (parsed.gate !== "G6") return { error: "gate ci: --mutation-shard requires --gate G6\n" };
+      if (parsed.mutationLane !== "slow") return { error: "gate ci: --mutation-shard requires --mutation-lane slow\n" };
+      if (parsed.affected || parsed.incremental) {
+        return { error: "gate ci: --mutation-shard cannot be combined with --affected or --incremental\n" };
+      }
+      if (parsed.shardLegOrder !== undefined && parsed.shardLegOrder.length > parsed.mutationShard.shardCount) {
+        return { error: "gate ci: --shard-leg order cannot exceed shard count\n" };
+      }
+      if (parsed.shardWeights !== undefined && parsed.shardWeights.length !== parsed.mutationShard.shardCount) {
+        return { error: "gate ci: --shard-weights count must equal shard count\n" };
+      }
+    }
+  }
   return parsed;
 }
 
@@ -307,6 +378,18 @@ function dispatchGate(args: readonly string[], options: RunOptions): Promise<Run
   if (args[0] === "gate" && args.length === 2 && args[1] === "pre-commit") {
     return guarded("gate pre-commit", () =>
       preCommit(options.cwd, { host: options.host, env: options.env, now: dateNow }),
+    );
+  }
+  if (args[0] === "gate" && args[1] === "slow-plan") {
+    const parsed = parseSlowPlanArgs(args.slice(2));
+    if (!parsed) return Promise.resolve({ code: 2, stdout: "", stderr: USAGE });
+    return guarded("gate slow-plan", () =>
+      runSlowPlan({
+        cwd: options.cwd,
+        base: parsed.base,
+        host: options.host,
+        env: options.env,
+      }),
     );
   }
   if (args[0] === "gate" && args[1] === "nightly-merge") {
@@ -339,6 +422,8 @@ function dispatchGate(args: readonly string[], options: RunOptions): Promise<Run
         mutationLane: parsed.mutationLane,
         mutationEngine: parsed.mutationEngine,
         mutationShard: parsed.mutationShard,
+        shardLegOrder: parsed.shardLegOrder,
+        shardWeights: parsed.shardWeights,
         incremental: parsed.incremental,
         affected: parsed.affected,
         broadAudit: parsed.broadAudit,

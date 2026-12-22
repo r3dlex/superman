@@ -116,6 +116,7 @@ test.each<[readonly string[]]>([
   [["gate", "other"]],
   [["gate", "pre-commit", "extra"]],
   [["other", "pre-commit"]],
+  [["other", "slow-plan"]],
   [["hook"]],
   [["hook", "other"]],
 ])("arguments %j fall through to the usage", async (args) => {
@@ -802,5 +803,377 @@ describe("gate --mutation-shard CLI flag", () => {
       notMeasured: ["src/a.ts"],
     });
     expect(receipt.results[0]).toMatchObject({ gate: "G6", status: "pass", notMeasured: ["src/a.ts"] });
+  });
+});
+
+describe("gate slow-plan and D26 --mutation-shard flags CLI parsing", () => {
+  test("dispatches gate slow-plan with optional --base and rejects malformed slow-plan arguments with exit 2", async () => {
+    for (const args of [
+      ["gate", "slow-plan"],
+      ["gate", "slow-plan", "--base", "origin/main"],
+    ]) {
+      const res = await run(args, { cwd: "/nonexistent", host: notARepoHost });
+      expect(res, args.join(" ")).toEqual({
+        code: 2,
+        stdout: "",
+        stderr: "gate slow-plan: not a Git repository\n",
+      });
+    }
+    for (const bad of [
+      ["gate", "slow-plan", "--base"],
+      ["gate", "slow-plan", "--base", ""],
+      ["gate", "slow-plan", "--base", "-x"],
+      ["gate", "slow-plan", "--base", "a", "--base", "b"],
+      ["gate", "slow-plan", "extra"],
+      ["gate", "slow-plan", "--other"],
+      ["gate", "slow-plan", "--other", "x"],
+    ]) {
+      expect(await run(bad, { cwd: "/nonexistent", host: notARepoHost }), bad.join(" ")).toEqual({
+        code: 2,
+        stdout: "",
+        stderr: USAGE,
+      });
+    }
+  });
+
+  test("accepts --shard-leg and --shard-weights only with gate ci --gate G6 --mutation-lane slow --mutation-shard", async () => {
+    const valid = [
+      "gate",
+      "ci",
+      "--gate",
+      "G6",
+      "--mutation-lane",
+      "slow",
+      "--mutation-shard",
+      "0/2",
+      "--shard-leg",
+      "linux-x64",
+      "--shard-weights",
+      "1,2",
+    ];
+    const res = await run(valid, { cwd: "/nonexistent", host: notARepoHost });
+    expect(res).toEqual({ code: 2, stdout: "", stderr: "gate ci: not a Git repository\n" });
+
+    const refused: Array<{ args: string[]; match: string | RegExp }> = [
+      {
+        args: ["gate", "ci", "--gate", "G4", "--mutation-lane", "slow", "--mutation-shard", "0/2"],
+        match: "--gate G6",
+      },
+      {
+        args: ["gate", "ci", "--gate", "G6", "--mutation-lane", "fast", "--mutation-shard", "0/2"],
+        match: "--mutation-lane slow",
+      },
+      {
+        args: ["gate", "ci", "--gate", "G6", "--mutation-lane", "slow", "--mutation-shard", "0/2", "--affected"],
+        match: "--affected",
+      },
+      {
+        args: ["gate", "ci", "--gate", "G6", "--mutation-lane", "slow", "--mutation-shard", "0/2", "--incremental"],
+        match: "--incremental",
+      },
+      {
+        args: ["gate", "ci", "--gate", "G6", "--mutation-lane", "slow", "--mutation-shard", "0/2", "--shard-leg"],
+        match: "usage:",
+      },
+      {
+        args: [
+          "gate",
+          "ci",
+          "--gate",
+          "G6",
+          "--mutation-lane",
+          "slow",
+          "--mutation-shard",
+          "0/2",
+          "--shard-leg",
+          "macos-arm64",
+        ],
+        match: "--shard-leg",
+      },
+      {
+        args: [
+          "gate",
+          "ci",
+          "--gate",
+          "G6",
+          "--mutation-lane",
+          "slow",
+          "--mutation-shard",
+          "0/2",
+          "--shard-leg",
+          "linux-x64,",
+        ],
+        match: "--shard-leg",
+      },
+      {
+        args: [
+          "gate",
+          "ci",
+          "--gate",
+          "G6",
+          "--mutation-lane",
+          "slow",
+          "--mutation-shard",
+          "0/2",
+          "--shard-weights",
+          "1,,2",
+        ],
+        match: "--shard-weights",
+      },
+      {
+        args: [
+          "gate",
+          "ci",
+          "--gate",
+          "G6",
+          "--mutation-lane",
+          "slow",
+          "--mutation-shard",
+          "0/2",
+          "--shard-weights",
+          "1,0",
+        ],
+        match: "--shard-weights",
+      },
+      {
+        args: [
+          "gate",
+          "ci",
+          "--gate",
+          "G6",
+          "--mutation-lane",
+          "slow",
+          "--mutation-shard",
+          "0/2",
+          "--shard-leg",
+          "darwin-arm64,linux-x64,linux-arm64",
+        ],
+        match: "--shard-leg",
+      },
+      {
+        args: [
+          "gate",
+          "ci",
+          "--gate",
+          "G6",
+          "--mutation-lane",
+          "slow",
+          "--mutation-shard",
+          "0/2",
+          "--shard-weights",
+          "1",
+        ],
+        match: "--shard-weights",
+      },
+      {
+        args: ["gate", "ci", "--gate", "G6", "--mutation-lane", "slow", "--shard-leg", "linux-x64"],
+        match: "--shard-leg",
+      },
+      {
+        args: ["gate", "ci", "--gate", "G6", "--mutation-lane", "slow", "--shard-weights", "1,2"],
+        match: "--shard-weights",
+      },
+      {
+        args: [
+          "gate",
+          "ci",
+          "--gate",
+          "G6",
+          "--mutation-lane",
+          "slow",
+          "--mutation-shard",
+          "0/2",
+          "--mutation-engine",
+          "muex",
+        ],
+        match: "Stryker",
+      },
+      {
+        args: ["gate", "pre-pr", "--shard-leg", "linux-x64"],
+        match: "--shard-leg",
+      },
+      {
+        args: ["gate", "pre-commit", "--shard-leg", "linux-x64"],
+        match: "usage:",
+      },
+      {
+        args: ["gate", "nightly", "--mutation-shard", "0/6", "--shard-leg", "linux-x64"],
+        match: "--shard-leg",
+      },
+      {
+        args: ["gate", "nightly", "--mutation-shard", "0/6", "--shard-weights", "1,1,1,1,1,1"],
+        match: "--shard-weights",
+      },
+      {
+        args: [
+          "gate",
+          "nightly-merge",
+          "--shards",
+          "shards",
+          "--expected-shards",
+          "2",
+          "--receipt",
+          ".superman-ci/out.json",
+          "--shard-leg",
+          "linux-x64",
+        ],
+        match: "usage:",
+      },
+      {
+        args: [
+          "gate",
+          "nightly-merge",
+          "--shards",
+          "shards",
+          "--expected-shards",
+          "2",
+          "--receipt",
+          ".superman-ci/out.json",
+          "--shard-weights",
+          "1,2",
+        ],
+        match: "usage:",
+      },
+    ];
+    for (const { args, match } of refused) {
+      const res = await run(args, { cwd: "/nonexistent", host: notARepoHost });
+      expect(res.code, args.join(" ")).toBe(2);
+      if (typeof match === "string") expect(res.stderr, args.join(" ")).toContain(match);
+      else expect(res.stderr, args.join(" ")).toMatch(match);
+    }
+  });
+
+  test("rejects unknown, duplicate, and out-of-stage shard flags with exact CLI errors", async () => {
+    for (const [args, stderr] of [
+      [["gate", "ci", "--bogus", "linux-x64"], USAGE],
+      [["gate", "ci", "--bogus", "1,2"], USAGE],
+      [["gate", "pre-pr", "--shard-weights", "1,2"], "gate pre-pr: --shard-weights is not permitted on gate pre-pr\n"],
+      [
+        ["gate", "nightly", "--shard-weights", "1,1,1,1,1,1"],
+        "gate nightly: --shard-weights is not permitted on gate nightly\n",
+      ],
+      [["gate", "ci", "--shard-leg", "macos-arm64"], "gate ci: invalid --shard-leg value macos-arm64\n"],
+      [["gate", "ci", "--shard-weights", "1,,2"], "gate ci: invalid --shard-weights value 1,,2\n"],
+      [["gate", "pre-pr", "--shard-leg", "linux-x64"], "gate pre-pr: --shard-leg is not permitted on gate pre-pr\n"],
+      [
+        [
+          "gate",
+          "ci",
+          "--gate",
+          "G6",
+          "--mutation-lane",
+          "slow",
+          "--mutation-shard",
+          "0/2",
+          "--shard-leg",
+          "linux-x64",
+          "--shard-leg",
+          "darwin-arm64",
+        ],
+        "gate ci: invalid --shard-leg value darwin-arm64\n",
+      ],
+      [
+        [
+          "gate",
+          "ci",
+          "--gate",
+          "G6",
+          "--mutation-lane",
+          "slow",
+          "--mutation-shard",
+          "0/2",
+          "--shard-weights",
+          "1,2",
+          "--shard-weights",
+          "1,1",
+        ],
+        "gate ci: invalid --shard-weights value 1,1\n",
+      ],
+    ] as const) {
+      expect(await run(args, { cwd: "/nonexistent", host: notARepoHost }), args.join(" ")).toEqual({
+        code: 2,
+        stdout: "",
+        stderr,
+      });
+    }
+  });
+
+  test("gate ci --mutation-shard reports exact missing and conflicting option errors", async () => {
+    for (const [args, stderr] of [
+      [
+        ["gate", "ci", "--gate", "G6", "--mutation-shard", "0/2"],
+        "gate ci: --mutation-shard requires --mutation-lane slow\n",
+      ],
+      [
+        ["gate", "ci", "--mutation-lane", "slow", "--mutation-shard", "0/2"],
+        "gate ci: --mutation-shard requires --gate G6\n",
+      ],
+      [
+        ["gate", "ci", "--gate", "G4", "--mutation-lane", "slow", "--mutation-shard", "0/2"],
+        "gate ci: --mutation-shard requires --gate G6\n",
+      ],
+      [
+        ["gate", "ci", "--gate", "G6", "--mutation-lane", "fast", "--mutation-shard", "0/2"],
+        "gate ci: --mutation-shard requires --mutation-lane slow\n",
+      ],
+      [
+        ["gate", "ci", "--gate", "G6", "--mutation-lane", "slow", "--mutation-shard", "0/2", "--affected"],
+        "gate ci: --mutation-shard cannot be combined with --affected or --incremental\n",
+      ],
+      [
+        ["gate", "ci", "--gate", "G6", "--mutation-lane", "slow", "--mutation-shard", "0/2", "--incremental"],
+        "gate ci: --mutation-shard cannot be combined with --affected or --incremental\n",
+      ],
+    ] as const) {
+      expect(await run(args, { cwd: "/nonexistent", host: notARepoHost }), args.join(" ")).toEqual({
+        code: 2,
+        stdout: "",
+        stderr,
+      });
+    }
+  });
+
+  test("gate ci rejects shard controls without --mutation-shard before invoking now", async () => {
+    for (const args of [
+      ["gate", "ci", "--gate", "G6", "--mutation-lane", "slow", "--shard-leg", "linux-x64"],
+      ["gate", "ci", "--gate", "G6", "--mutation-lane", "slow", "--shard-weights", "1,2"],
+    ]) {
+      let nowCalls = 0;
+      const res = await run(args, {
+        cwd: "/nonexistent",
+        host: notARepoHost,
+        now: () => {
+          nowCalls += 1;
+          return 0;
+        },
+      });
+      expect(res, args.join(" ")).toEqual({
+        code: 2,
+        stdout: "",
+        stderr: "gate ci: --shard-leg and --shard-weights require --mutation-shard\n",
+      });
+      expect(nowCalls, args.join(" ")).toBe(0);
+    }
+  });
+
+  test("gate ci accepts a shard leg order equal to the shard count", async () => {
+    const res = await run(
+      [
+        "gate",
+        "ci",
+        "--gate",
+        "G6",
+        "--mutation-lane",
+        "slow",
+        "--mutation-shard",
+        "0/2",
+        "--shard-leg",
+        "darwin-arm64,linux-x64",
+        "--shard-weights",
+        "1,2",
+      ],
+      { cwd: "/nonexistent", host: notARepoHost },
+    );
+    expect(res).toEqual({ code: 2, stdout: "", stderr: "gate ci: not a Git repository\n" });
   });
 });
