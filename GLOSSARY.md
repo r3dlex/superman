@@ -86,6 +86,10 @@ _Avoid_: author (the PR's author is the agent identity), same session (a session
 An instruction in which André accepts, in advance and until a named end, the agent's own choices on a named group of PRs.
 _Avoid_: waiver (no gate, review or check is waived), blanket approval, dialog answer
 
+**Choice record**:
+The agent identity's comment on a PR that records André's act on the agent's own choices: the answer in a dialog, or a standing acceptance.
+_Avoid_: decision record (it lives in the repository), acceptance (a record can also hold a refusal)
+
 **Gate (G1–G15)**:
 One deterministic acceptance check within the delivery workflow, with a pass, fail or not-applicable outcome.
 _Avoid_: hook, policy, check (when the gate is meant)
