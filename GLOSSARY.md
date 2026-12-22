@@ -103,8 +103,12 @@ A path protected as a whole, rather than only selected fields. A ticket PR may c
 _Avoid_: locked file, frozen file
 
 **Ratchet**:
-A quality baseline that ticket work may only tighten: mutation scores may rise or hold, and duplication percentages and prose-comment counts may fall or hold. Mutation regressions are judged over equivalent source scopes of one mutation engine.
+A quality baseline that ticket work may only tighten: mutation scores may rise or hold, and duplication percentages and prose-comment counts may fall or hold. Mutation regressions are judged over equivalent source scopes of one mutation engine. A spec-kind baseline refresh passes when the measured mutation score is at or above the recorded one and the recorded one is not below the approved one; a lowering or a first baseline may record at most 0.10 points less than it measured (decision D27).
 _Avoid_: threshold (a ratchet moves); budget for the ratchet itself (`quality.mutation.budget` is the fast lane's mutant budget, which routes a selection, not a floor)
+
+**Re-key**:
+A spec-kind change that rewrites the recorded `qualityInputsHash` under a newer recipe while every measured input and both metrics stay the same, so it needs no whole-scope run (decision D28).
+_Avoid_: baseline refresh (that follows a changed measurement input and measures the whole scope)
 
 **Corpus lane**:
 The whole declared product `src/` mutation measurement: the nightly run, a spec-kind baseline refresh, and D26 PR `g6-slow` whole-scope refreshes and whole-scope ratchet tightenings. It is not the weekly broad audit.
