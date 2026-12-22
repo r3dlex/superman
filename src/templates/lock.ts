@@ -8,7 +8,7 @@ export function lockTemplate(options?: { codegraph?: boolean; cargoMutantsVersio
     tsrs: "7.1.0-rc.4",
     biome: "2.6.11",
     trivy: "0.77.0",
-    lefthook: "2.3.2",
+    lefthook: "2.3.3",
     ...(options?.codegraph ? { codegraph: CODEGRAPH_PIN.version } : {}),
     ...(options?.cargoMutantsVersion ? { "cargo-mutants": options.cargoMutantsVersion } : {}),
     node: "26",

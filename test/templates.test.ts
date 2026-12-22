@@ -254,7 +254,7 @@ test("lockTemplate includes deno and aligns with the repository lock pins", () =
       tsrs: "7.1.0-rc.4",
       biome: "2.6.11",
       trivy: "0.77.0",
-      lefthook: "2.3.2",
+      lefthook: "2.3.3",
       node: "26",
       pnpm: "12.29.0",
     },
