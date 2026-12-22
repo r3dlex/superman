@@ -48,7 +48,7 @@ Options, as shown:
 ## What the agent wrote and André did not
 
 - **What counts as a document.** LG2 names code and tests on one side and documents on the other. It does not say where configuration, lockfiles, policies and workflows belong. The rule treats every file that is not Markdown like code.
-- **A change after the PR has opened.** LG2 says that a rebase needs no second run if it changes none of the PR's lines. It does not say what a fix after a review needs. The rule keeps what spec §6.1, step 8, asked for before: a new run.
+- **A rebase, and a later change.** LG2 says that a rebase needs no second run if it changes none of the PR's lines. The rule reads this for a rebase between the run and the opening too. LG2 does not say what a fix after a review needs. The rule keeps what spec §6.1, step 8, asked for before: a new run.
 - **What a missing run means.** LG1 says that no PR is merged from now on without a green run or an accepted item about it. The rule makes this part of the agent-merge conditions, so a merge without either counts toward spec §13's first trigger.
 
 ## Follow-up
