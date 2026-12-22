@@ -219,7 +219,7 @@ Each question was a dialog with the options listed below it. The answer column h
 - PR #190, merged on 2026-12-22 at 01:26Z as `b3be22a7`: an earlier approval of the same head quotes the list (review 6431229616), the last one does not (review 6451476026). Whether the dialog that the record describes took place could not be checked.
 - PRs #204 and #205, merged on 2026-12-22 at 16:24Z as `fd9f5480` and at 16:44Z as `075557f2`: the approvals (reviews 6463734359 and 6464136436) do not quote the list. One of them says that the list was checked.
 
-On all four, the merged list is the one in the record, on PR #183 the one in the later record. `merge-ready` reads none of these texts. The question below names a fifth merge, that of PR #197 (AM22). PR #209 (`d86acb90`) was the first agent merge after the answer.
+On all four, the merged list is the one in the record, on PR #183 the one in the later record. `merge-ready` reads none of these texts. The question below names a fifth merge, that of PR #197 (AM22). Its last approval (review 6452677149) has no quote either. This was found after the answer, so the question does not mention it. PR #209 (`d86acb90`) was the first agent merge after the answer.
 
 **AM25, the question in full and the options as shown.** André answered it on 2026-12-22 at 17:09Z, in one dialog with two questions on other matters, without a note. The agent identity posted it on PR #209 (issuecomment-7960199256).
 
@@ -282,7 +282,7 @@ On all four, the merged list is the one in the record, on PR #183 the one in the
   - that the script stands in `docs/agents/review-identity.md`, where every session finds it, and runs in the same command line as the merge;
   - that `merge-ready` makes the comparison only where `identity.reviewer` is set. No existing setting tells the review identity from André, and André's own merges need no quote. The setting is protected, so a spec-kind PR sets it after ticket 122;
   - what neither the script nor ticket 122 checks (spec §9.3, *Residual risk*).
-- **A survey of the agent merges (AM25).** On 2026-12-22 the agent read again all 64 PRs that the review identity merged from #135 to #209. The last approval before the merge lacks the quote, in whole or in part, on the four PRs above and on #197, which counts already; the question to André did not name the missing quote on #197. Every other list is quoted in full. The records hold the merged list too, apart from #183's first one and from #207's, which leaves out the introductory sentence but no item. Six PRs with a list have no record: #132, #135, #152, #165, #177 and #184. On each of them an approving review of André's on the head takes its place (AM20).
+- **A survey of the agent merges (AM25).** On 2026-12-22 the agent read again all 64 PRs that the review identity merged from #135 to #209. The last approval before the merge lacks the quote, in whole or in part, on the four PRs above and on #197, which counts already. Every other list is quoted in full. The records hold the merged list too, apart from #183's first one and from #207's, which leaves out the introductory sentence but no item. Six PRs with a list have no record: #132, #135, #152, #165, #177 and #184. On each of them an approving review of André's on the head takes its place (AM20).
 
 ## Follow-up
 
