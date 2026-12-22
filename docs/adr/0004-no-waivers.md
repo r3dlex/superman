@@ -16,6 +16,8 @@ On 2026-10-30 André confirmed that effective policy includes compiler/test-runn
 
 **2026-12-14 (agent merge):** A spec-kind PR is reviewed by an approver: André, or an agent as the review identity under spec §9.3's agent-merge conditions (ADR 0001, amended on 2026-12-14). A gate, rule, protected policy input or ticket `Kind:` still changes only in a spec-kind PR. André chose no exception by kind or by path, so a spec-kind PR that changes this ADR is covered ([decisions](../../.scratch/superman-v0/agent-merge-decisions.md)).
 
+**2026-12-22 (standing acceptance):** A spec-kind PR that weakens a gate can merge before any human has seen the change, if an instruction that André wrote in advance covers it (spec §9.3, condition 6, decision AM24). This is no waiver: every PR still has to pass the gates, and a gate's change still needs a spec-kind PR, both review axes, the checks and an approver's approval. The PR's list, its record and the message to André after the merge start with each weakened gate. Such an instruction does not cover a PR that changes this ADR.
+
 ## Consequences
 
 - Adopt SUP-005 before ticket 01: reject effective `archgate-ignore`, `biome-ignore` and `trivy:ignore` directives in ticket PRs. Inert fixture/example strings are not suppressions; a violation is fixed or its governing rule changes through Gate 1. The Gate 1 bootstrap adds the executable rule; [bootstrap evidence](../../.superman/ci/bootstrap-evidence.md) records its verified scope and the remaining readiness blockers.
