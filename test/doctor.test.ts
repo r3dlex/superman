@@ -294,6 +294,7 @@ test("app mode passes with a verified installation, minted token and a doctor re
     repo: "r3dlex/superman",
     verdict: "pass",
     tools: {
+      superman: "0.1.0",
       deno: "2.9.8",
       node: "v26.0.0",
       trivy: "0.76.1",

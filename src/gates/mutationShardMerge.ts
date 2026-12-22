@@ -9,6 +9,7 @@ import { asObject, nonEmptyText } from "../json.ts";
 import { type InputIntegrityRecord, type ReceiptInput, type ReceiptResultInput, writeReceipt } from "../receipt.ts";
 import { loadRepoConfig } from "../repoConfig.ts";
 import { readSchema, validateSchema } from "../schema.ts";
+import { RELEASE_VERSION } from "../version.ts";
 import { applyProfileIdentity, type ExecutionProfile, parseExecutionProfiles } from "./executionProfiles.ts";
 import { validateCiHbm } from "./gateRunner.ts";
 import { parseAddedLinesFromUnifiedDiff } from "./mutationScope.ts";
@@ -1720,7 +1721,7 @@ function buildSuccessReceiptInput(params: {
   const leg = nonEmptyText(env.SUPERMAN_LEG) ?? `${process.platform}-${process.arch}`;
   const executionIdentity = buildExecutionIdentity("nightly", identity.evaluatedSha, leg, env);
   applyProfileIdentity(executionIdentity, policy.profiles, env);
-  const tools: Record<string, unknown> = { superman: "0.0.0", ...aggregate.tools };
+  const tools: Record<string, unknown> = { superman: RELEASE_VERSION, ...aggregate.tools };
   const strykerVersion = nonEmptyText(tools.stryker);
   const result: ReceiptResultInput = {
     gate: "G6",
@@ -1920,7 +1921,7 @@ function buildFailureReceiptInput(params: {
     failure,
     identity,
     branch: identity.branch || nonEmptyText(env.HEAD_REF) || undefined,
-    tools: { superman: "0.0.0" },
+    tools: { superman: RELEASE_VERSION },
     startedAt,
     durationMs,
   });
@@ -2957,7 +2958,7 @@ async function verifySlowMerge(params: {
     shards: validated,
   });
   if (qualityBuilt.failure) return { ok: false, failure: qualityBuilt.failure };
-  const consensusTools: Record<string, unknown> = { superman: "0.0.0", ...first.tools };
+  const consensusTools: Record<string, unknown> = { superman: RELEASE_VERSION, ...first.tools };
   const strykerVersion = nonEmptyText(consensusTools.stryker) as string;
   return {
     ok: true,
@@ -2996,7 +2997,7 @@ function buildSlowFailureReceiptInput(params: {
     identity,
     branch: identity.branch || undefined,
     ...(prKind ? { prKind } : {}),
-    tools: { superman: "0.0.0" },
+    tools: { superman: RELEASE_VERSION },
     startedAt,
     durationMs,
   });

@@ -64,7 +64,7 @@ const SLOW_TOOL_PINS: Record<string, string> = {
 };
 
 const SLOW_SHARD_TOOLS: Record<string, string> = {
-  superman: "0.0.0",
+  superman: "0.1.0",
   deno: "2.9.9",
   node: "v26.14.0",
   pnpm: SLOW_TOOL_PINS.pnpm as string,
@@ -802,7 +802,7 @@ describe("superman gate slow-merge D26 sharded PR g6-slow aggregation", () => {
       inputIntegrity: { status: "pass", scope: "whole-tree" },
     });
     expect(receipt.tools).toMatchObject({
-      superman: "0.0.0",
+      superman: "0.1.0",
       deno: "2.9.9",
       node: "v26.14.0",
       pnpm: "12.29.0",

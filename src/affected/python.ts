@@ -1,5 +1,6 @@
 import type { SupermanConfig } from "../config.ts";
 import { matchesAny } from "../glob.ts";
+import { RELEASE_VERSION } from "../version.ts";
 import { compareText, expandChangedPaths, normalizeRepoPath, type PathTouch } from "./forceFull.ts";
 import {
   checkAddoptsTokens,
@@ -10,7 +11,7 @@ import {
 import { type PythonImportSpec, parsePythonSource } from "./pythonParser.ts";
 import type { AffectedProvider, AffectedProviderInput, ProviderOutput, ProviderTarget, RepoContext } from "./types.ts";
 
-const PROVIDER_VERSION = "superman 0.0.0";
+const PROVIDER_VERSION = `superman ${RELEASE_VERSION}`;
 const PYTHON_MARKER_FILES = new Set([
   "pyproject.toml",
   "setup.cfg",

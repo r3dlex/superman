@@ -14,6 +14,7 @@ import type { Harness } from "./harness.ts";
 import { asObject } from "./json.ts";
 import type { Lock } from "./lock.ts";
 import { findSymlinkSegment } from "./vault.ts";
+import { RELEASE_VERSION } from "./version.ts";
 
 const DEFAULT_PROBE_TIMEOUT_MS = 10_000;
 const DEFAULT_PROBE_MAX_BYTES = 262_144;
@@ -43,7 +44,7 @@ const MCP_INITIALIZE_REQUEST = `${JSON.stringify({
   params: {
     protocolVersion: "2024-11-05",
     capabilities: {},
-    clientInfo: { name: "superman-doctor", version: "0.0.0" },
+    clientInfo: { name: "superman-doctor", version: RELEASE_VERSION },
   },
 })}\n`;
 

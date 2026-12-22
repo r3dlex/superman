@@ -38,6 +38,7 @@ import {
   normalizeGovernedPath,
   targetsGovernedRoot,
 } from "../vault.ts";
+import { RELEASE_VERSION } from "../version.ts";
 import { evaluateWikiCheck } from "../wiki/check.ts";
 import { evaluatePreCommitComments, isCommentGateEnabled } from "./commentGate.ts";
 import { effectiveProtectedPaths } from "./effectiveConfig.ts";
@@ -245,7 +246,7 @@ async function write(
       headSha: head,
       branch,
       prKind: prKind(branch, config),
-      tools: { superman: "0.0.0" },
+      tools: { superman: RELEASE_VERSION },
       results: checks.map(record),
       affected: run.affected,
       feedback: "partial",

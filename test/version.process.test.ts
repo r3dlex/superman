@@ -46,7 +46,7 @@ test("superman --version exits 0 under the pinned Deno", () => {
     }
     expect({ status: result.status, stdout: result.stdout }, result.stderr.trim()).toEqual({
       status: 0,
-      stdout: "superman 0.0.0\n",
+      stdout: "superman 0.1.0\n",
     });
   } finally {
     rmSync(owned, { recursive: true, force: true });

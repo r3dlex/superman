@@ -6,6 +6,7 @@ import {
   typecheckArgvs,
 } from "../config.ts";
 import { matchesAny } from "../glob.ts";
+import { RELEASE_VERSION } from "../version.ts";
 import { expandChangedPaths, type PathTouch, repositoryFiles, tagSuffix } from "./changedPaths.ts";
 import { projectEdgeRefusal, verifyCompilerProjects } from "./compilerProjects.ts";
 import { createCsharpProvider } from "./csharp.ts";
@@ -22,7 +23,7 @@ import type { AffectedProvider, AffectedProviderInput, ProviderOutput, ProviderT
 
 export { expandChangedPaths } from "./changedPaths.ts";
 
-const PROVIDER_VERSION = "superman 0.0.0";
+const PROVIDER_VERSION = `superman ${RELEASE_VERSION}`;
 
 type TargetDraft = {
   id: string;

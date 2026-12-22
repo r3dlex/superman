@@ -1,5 +1,6 @@
 import type { SupermanConfig } from "../config.ts";
 import { matchesAny } from "../glob.ts";
+import { RELEASE_VERSION } from "../version.ts";
 import { compareText, expandChangedPaths, type PathTouch } from "./forceFull.ts";
 import { type ParsedTsSource, parseTsSource } from "./tsParser.ts";
 import { evaluateTsCompilerProjects } from "./tsProjects.ts";
@@ -26,7 +27,7 @@ import {
 } from "./tsRules.ts";
 import type { AffectedProvider, AffectedProviderInput, ProviderOutput, RepoContext } from "./types.ts";
 
-const PROVIDER_VERSION = "superman 0.0.0";
+const PROVIDER_VERSION = `superman ${RELEASE_VERSION}`;
 
 type SnapshotGraph = {
   env: TsResolutionEnv;

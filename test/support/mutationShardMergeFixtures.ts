@@ -66,7 +66,7 @@ export function toolAssetsDocument(): Record<string, unknown> {
     ["darwin-arm64", "linux-x64", "linux-arm64"].map((platform) => [
       platform,
       {
-        url: `https://github.com/r3dlex/superman/releases/download/v0.0.0/superman-${platform}.zip`,
+        url: `https://github.com/r3dlex/superman/releases/download/v0.1.0/superman-${platform}.zip`,
         sha256: ARCHIVE_SHA,
         binarySha256: SUPERMAN_BINARY_SHA,
         buildRecipeSha256: SUPERMAN_RECIPE_SHA,
@@ -98,7 +98,7 @@ export function toolAssetsDocument(): Record<string, unknown> {
       ),
     },
     denort: { version: "2.9.9", status: "accepted", approval: "gate1#1", ...denortEntries },
-    superman: { version: "0.0.0", status: "accepted", approval: "gate1#1", ...supermanEntries },
+    superman: { version: "0.1.0", status: "accepted", approval: "gate1#1", ...supermanEntries },
   };
 }
 
@@ -468,7 +468,7 @@ export function buildShardReceipt(
     evaluatedSha: fixture.sha,
     branch: "main",
     tools: {
-      superman: "0.0.0",
+      superman: "0.1.0",
       deno: "2.9.9",
       node: "v26.14.0",
       stryker: "10.1.1",

@@ -93,7 +93,7 @@ function makeSharedTempDir(prefix: string): string {
   return dir;
 }
 
-function makeMinimalReleaseSource(root = makeTempDir("superman-min-src-")): string {
+function makeMinimalReleaseSource(root = makeTempDir("superman-min-src-"), version = "0.1.0"): string {
   mkdirSync(join(root, "src", "biome"), { recursive: true });
   mkdirSync(join(root, "schema"), { recursive: true });
   mkdirSync(join(root, "skills", "ship"), { recursive: true });
@@ -107,6 +107,24 @@ function makeMinimalReleaseSource(root = makeTempDir("superman-min-src-")): stri
   cpSync(join(REPO_ROOT, "skills", "ship", "SKILL.md"), join(root, "skills", "ship", "SKILL.md"));
   cpSync(join(REPO_ROOT, "README.md"), join(root, "README.md"));
   cpSync(join(REPO_ROOT, "LICENSE"), join(root, "LICENSE"));
+  writeFileSync(
+    join(root, "plugin.json"),
+    `${JSON.stringify(
+      {
+        $schema: "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json",
+        name: "superman",
+        version,
+        description: "Superman minimal release source fixture.",
+        author: { name: "r3dlex" },
+        homepage: "https://github.com/r3dlex/superman#readme",
+        repository: "https://github.com/r3dlex/superman",
+        license: "MIT",
+        keywords: ["superman"],
+      },
+      null,
+      2,
+    )}\n`,
+  );
   cpSync(join(REPO_ROOT, ".superman", "runtime.json"), join(root, ".superman", "runtime.json"));
   cpSync(join(REPO_ROOT, ".superman", "deno.json"), join(root, ".superman", "deno.json"));
   return root;
@@ -631,7 +649,12 @@ test("assembleSourceBundle and assemblePlatformBundle reject invalid versions, d
     assembleSourceBundle({ policy, version: "0.1.0-bad!", sourceRoot: minSrc, overlaySkills: ["ship"] }),
   ).toThrow("invalid release version");
   expect(
-    assembleSourceBundle({ policy, version: "12.34.56-rc.1", sourceRoot: minSrc, overlaySkills: ["ship"] }).version,
+    assembleSourceBundle({
+      policy,
+      version: "12.34.56-rc.1",
+      sourceRoot: makeMinimalReleaseSource(undefined, "12.34.56-rc.1"),
+      overlaySkills: ["ship"],
+    }).version,
   ).toBe("12.34.56-rc.1");
   expect(() => assembleSourceBundle({ policy, version: "0.1.0", sourceRoot: minSrc, overlaySkills: [] })).toThrow(
     "non-empty",

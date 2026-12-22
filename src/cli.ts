@@ -22,6 +22,7 @@ import { runMergeReady } from "./merge-ready.ts";
 import { runNext } from "./next.ts";
 import { runPrOpen } from "./pr.ts";
 import { runSkillsLock, runSkillsSync, runSkillsVerify } from "./skills.ts";
+import { RELEASE_VERSION_LINE } from "./version.ts";
 import { runWikiCheckCommand } from "./wiki/cli.ts";
 
 export type RunOptions = {
@@ -581,7 +582,7 @@ function dispatchAuxCommand(args: readonly string[], options: RunOptions): Promi
 
 export async function run(args: readonly string[], options: RunOptions = { cwd: process.cwd() }): Promise<RunResult> {
   const command = args[0];
-  if (args.length === 1 && command === "--version") return { code: 0, stdout: "superman 0.0.0\n", stderr: "" };
+  if (args.length === 1 && command === "--version") return { code: 0, stdout: RELEASE_VERSION_LINE, stderr: "" };
   if (args.length === 1 && command === "doctor") return guarded("doctor", () => runDoctor(options));
   if (args.length === 1 && command === "next") return guarded("next", () => runNext(options));
   if (command === "init") {
