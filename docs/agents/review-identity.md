@@ -186,9 +186,10 @@ without an inherited `GH_TOKEN` or `GITHUB_TOKEN`. On the PR's current head:
      comment by `r3dlex-superman-bot[bot]` is a stop notice.
    - It accepts the lists of the agent's own choices, and names this PR's
      branch or number, or the ticket whose own branch this PR comes from.
-   - No `CommentDeletedEvent` on the register is newer than it, unless the
-     deleted comment was written by neither of these two accounts. A deletion
-     without an author's login ends it too.
+   - No `CommentDeletedEvent` for a comment by `br4vesirrobin` or by the agent
+     identity is newer than it. This read shows the agent identity as
+     `r3dlex-superman-bot`, without the `[bot]` that the other reads show. A
+     deletion without an author's login ends the instruction too.
    - Its end has not come: the date has not passed, or the PR that it names as
      its end is open. Closed without a `merged_at` means paused, with a
      `merged_at` ended. Whoever reopens that PR makes the instruction count
