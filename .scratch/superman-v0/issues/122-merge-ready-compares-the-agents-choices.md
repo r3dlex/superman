@@ -11,7 +11,7 @@
 1. **When it applies.** The reviewer's latest review is `APPROVED` on the head. If it is not, condition 9 is `n/a`. Either condition 3 then refuses, or another approver has approved the head, and one output line says that only that approver may merge.
 2. **The description** has the section `## Agent's choices for review` once, and it is not empty.
 3. **The quote.** That latest approval has the same section, once. An earlier approval of the same head does not count.
-4. **`none`.** If the section reads `none`, no record is needed.
+4. **`none`.** If the section reads `none`, no record is needed. If the latest choice record is `not accepted`, `none` does not pass, because a changed list then needs a new dialog (AM7).
 5. **The record.** Otherwise the latest choice record counts. A choice record is a comment by the agent identity that starts with `**Choice record: accepted.**`, `**Choice record: not accepted.**` or `**Choice record: standing acceptance.**`. No other wording is interpreted. It was never edited, its label is not `not accepted`, and it has the same section, once.
 6. **Standing acceptance.** A record of a standing acceptance passes the same comparison. It does not count if the PR also has a record of a dialog (spec §9.3, condition 6, *Not covered: anything from André*).
 7. **No record.** An approval of the head by another approver takes its place (AM20). PR #184 and five others were merged this way.
@@ -32,7 +32,8 @@ Each refusal is one reason that starts with `condition 9:`. It names the review 
 - Ticket 116 changes `src/merge-ready.ts` too. Step C waits for 116, so 116 goes first if both are ready; the PR that merges second rebases.
 - Ticket 117 changes `src/mergeReady/pathPolicy.ts`, and ticket 72 the gates and the coverage collector. Neither shares a source file with this ticket.
 - Ticket 81 also has `merge-ready` read the description, for condition 8. The PR that merges second rebases.
-- Ticket 71 later moves `src/mergeReady/`, `src/merge-ready.ts`, `src/prBody.ts` and `src/forge.ts`, the new module included.
+- Ticket 111 changes imports in the same files. The PR that merges second rebases.
+- Ticket 71 later moves `src/mergeReady/`, `src/merge-ready.ts`, `src/prBody.ts`, `src/forge.ts` and `src/config.ts`, the new module included.
 
 - [ ] **The setting first.** Tests show that a config with a valid `identity.reviewer` loads, and that one with a login outside `identity.approvers` is refused as an invalid config (exit 2).
 - [ ] **Red step.** With the setting there, one test at the seam of `runMergeReady` is red before the check and green with it: all other conditions hold, the approval has no quote, and `merge-ready` exits 1 with a `condition 9:` reason. Before the check it exits 0 and prints the merge command.
@@ -45,7 +46,7 @@ Each refusal is one reason that starts with `condition 9:`. It names the review 
   | #204 | Review 6463734359 has no quote; the record is complete | the approval |
   | #205 | Review 6464136436 says that the section with its 20 items was checked, and does not quote it | the approval |
 
-- [ ] **Each rule has its own refusal test,** which differs from an accepted case in that one point: no section; an empty one; two of them; a quote with one item more, fewer or in another order; no record; a record by another account; a label that is not at the very start; an edited record; `not accepted`; a standing acceptance after a dialog record; a newer record that differs, although an older one agrees; a sentence right after the list.
+- [ ] **Each rule has its own refusal test,** which differs from an accepted case in that one point: no section; an empty one; two of them; a quote with one item more, fewer or in another order; no record; a record by another account; a label that is not at the very start; an edited record; `not accepted`; `none` after `not accepted`; a standing acceptance after a dialog record; a newer record that differs, although an older one agrees; a sentence right after the list.
 - [ ] **Accepted, each with its own test:** other bullets or numbers; quote markers and other spacing; `none` without a record; a record of a standing acceptance; no record, but another approver's approval of the head.
 - [ ] **One parser.** A heading in a code block or an HTML comment opens no section, as `validatePrBody` reads it today (`d86acb90:src/prBody.ts:129`). Both use the same function.
 - [ ] **Without the setting** `merge-ready` makes the same forge calls and gives the same output and receipt as before.
