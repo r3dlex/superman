@@ -11,7 +11,7 @@ import {
   parseMutationShardSpec,
   parseMutationShardWeights,
 } from "./gates/mutationShard.ts";
-import { MAX_EXPECTED_SHARDS, runNightlyMerge } from "./gates/mutationShardMerge.ts";
+import { MAX_EXPECTED_SHARDS, runNightlyMerge, runSlowMerge } from "./gates/mutationShardMerge.ts";
 import { preCommit } from "./gates/preCommit.ts";
 import { type Harness, parseHarness } from "./harness.ts";
 import { hookPreCommit } from "./hooks/preCommit.ts";
@@ -193,42 +193,114 @@ function isSafeCliPath(value: string | undefined): boolean {
 }
 
 function parseExpectedShardCount(raw: string): number | undefined {
-  if (!/^[1-9]\d*$/u.test(raw)) return undefined;
+  if (!raw.match(/^[1-9]\d*$/u)) return undefined;
   const count = Number(raw);
   return count <= MAX_EXPECTED_SHARDS ? count : undefined;
 }
 
+type CommonMergeArgs = { shards?: string; expectedShards?: number; receipt?: string };
+
+function applyCommonMergeFlag(state: CommonMergeArgs, flag: string, value: string): boolean {
+  if (flag === "--shards" && state.shards === undefined && isSafeCliPath(value)) {
+    state.shards = value;
+    return true;
+  }
+  if (flag === "--expected-shards" && state.expectedShards === undefined) {
+    const parsed = parseExpectedShardCount(value);
+    if (parsed === undefined) return false;
+    state.expectedShards = parsed;
+    return true;
+  }
+  if (flag === "--receipt" && state.receipt === undefined && isSafeCliPath(value)) {
+    state.receipt = value;
+    return true;
+  }
+  return false;
+}
+
 function parseNightlyMergeArgs(rest: readonly string[]): NightlyMergeArgs | undefined {
-  let shards: string | undefined;
-  let expectedShards: number | undefined;
-  let receipt: string | undefined;
+  const state: CommonMergeArgs = {};
   for (let index = 0; index < rest.length; index += 1) {
-    const flag = rest[index];
     const value = rest[index + 1];
-    if (flag === "--shards" && shards === undefined && isSafeCliPath(value)) {
-      shards = value;
-      index += 1;
-      continue;
-    }
-    if (flag === "--expected-shards" && expectedShards === undefined) {
-      const parsed = parseExpectedShardCount(value);
-      if (parsed === undefined) return undefined;
-      expectedShards = parsed;
-      index += 1;
-      continue;
-    }
-    if (flag === "--receipt" && receipt === undefined && isSafeCliPath(value)) {
-      receipt = value;
+    if (value === undefined) return undefined;
+    if (applyCommonMergeFlag(state, rest[index] as string, value)) {
       index += 1;
       continue;
     }
     return undefined;
   }
-  if (shards === undefined || expectedShards === undefined || receipt === undefined) return undefined;
-  return { shards, expectedShards, receipt };
+  if (state.shards === undefined || state.expectedShards === undefined || state.receipt === undefined) {
+    return undefined;
+  }
+  return { shards: state.shards, expectedShards: state.expectedShards, receipt: state.receipt };
 }
 
 type SlowPlanArgs = { base?: string };
+
+type SlowMergeArgs = {
+  base?: string;
+  shards: string;
+  expectedShards: number;
+  shardLegOrder?: string[];
+  shardWeights?: number[];
+  receipt: string;
+};
+
+type ParsedSlowMerge = SlowMergeArgs | { error: string };
+
+function parseSlowMergeArgs(rest: readonly string[]): ParsedSlowMerge | undefined {
+  let base: string | undefined;
+  let shardLegOrder: string[] | undefined;
+  let shardWeights: number[] | undefined;
+  const state: CommonMergeArgs = {};
+  for (let index = 0; index < rest.length; index += 1) {
+    const flag = rest[index] as string;
+    const value = rest[index + 1];
+    if (value === undefined) return undefined;
+    if (applyCommonMergeFlag(state, flag, value)) {
+      index += 1;
+      continue;
+    }
+    if (flag === "--base" && base === undefined) {
+      if (!value || value.startsWith("-") || hasControlChar(value)) return undefined;
+      base = value;
+      index += 1;
+      continue;
+    }
+    if (flag === "--shard-leg" && shardLegOrder === undefined) {
+      const legs = parseMutationShardLegOrder(value);
+      if (!legs) return { error: `gate slow-merge: invalid --shard-leg value ${value}\n` };
+      shardLegOrder = legs;
+      index += 1;
+      continue;
+    }
+    if (flag === "--shard-weights" && shardWeights === undefined) {
+      const weights = parseMutationShardWeights(value);
+      if (!weights) return { error: `gate slow-merge: invalid --shard-weights value ${value}\n` };
+      shardWeights = weights;
+      index += 1;
+      continue;
+    }
+    return undefined;
+  }
+  if (state.shards === undefined || state.expectedShards === undefined || state.receipt === undefined) {
+    return undefined;
+  }
+  if (shardLegOrder !== undefined && shardLegOrder.length > state.expectedShards) {
+    return { error: "gate slow-merge: --shard-leg order cannot exceed shard count\n" };
+  }
+  if (shardWeights !== undefined && shardWeights.length !== state.expectedShards) {
+    return { error: "gate slow-merge: --shard-weights count must equal shard count\n" };
+  }
+  return {
+    base,
+    shards: state.shards,
+    expectedShards: state.expectedShards,
+    shardLegOrder,
+    shardWeights,
+    receipt: state.receipt,
+  };
+}
 
 function parseSlowPlanArgs(rest: readonly string[]): SlowPlanArgs | undefined {
   let base: string | undefined;
@@ -389,6 +461,25 @@ function dispatchGate(args: readonly string[], options: RunOptions): Promise<Run
         base: parsed.base,
         host: options.host,
         env: options.env,
+      }),
+    );
+  }
+  if (args[0] === "gate" && args[1] === "slow-merge") {
+    const parsed = parseSlowMergeArgs(args.slice(2));
+    if (!parsed) return Promise.resolve({ code: 2, stdout: "", stderr: USAGE });
+    if ("error" in parsed) return Promise.resolve({ code: 2, stdout: "", stderr: parsed.error });
+    return guarded("gate slow-merge", () =>
+      runSlowMerge({
+        cwd: options.cwd,
+        base: parsed.base,
+        shards: parsed.shards,
+        expectedShards: parsed.expectedShards,
+        shardLegOrder: parsed.shardLegOrder,
+        shardWeights: parsed.shardWeights,
+        receipt: parsed.receipt,
+        host: options.host,
+        env: options.env,
+        now: dateNow,
       }),
     );
   }

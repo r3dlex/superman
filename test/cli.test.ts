@@ -1177,3 +1177,215 @@ describe("gate slow-plan and D26 --mutation-shard flags CLI parsing", () => {
     expect(res).toEqual({ code: 2, stdout: "", stderr: "gate ci: not a Git repository\n" });
   });
 });
+
+describe("gate slow-merge CLI validation", () => {
+  const validArgs = [
+    "gate",
+    "slow-merge",
+    "--shards",
+    "shards-dir",
+    "--expected-shards",
+    "2",
+    "--receipt",
+    ".superman-ci/merged.json",
+  ];
+
+  test("dispatches valid slow-merge flags in any order with optional base/leg/weights to the gate", async () => {
+    for (const args of [
+      validArgs,
+      ["gate", "slow-merge", "--base", "origin/main", ...validArgs.slice(2)],
+      [
+        "gate",
+        "slow-merge",
+        "--receipt",
+        ".superman-ci/merged.json",
+        "--shard-weights",
+        "1,2.5",
+        "--expected-shards",
+        "2",
+        "--shard-leg",
+        "linux-x64,linux-arm64",
+        "--shards",
+        "shards-dir",
+        "--base",
+        "main",
+      ],
+      [
+        "gate",
+        "slow-merge",
+        "--shards",
+        "shards with space",
+        "--expected-shards",
+        "1",
+        "--receipt",
+        "receipt-",
+        "--shard-leg",
+        "darwin-arm64",
+      ],
+    ]) {
+      const res = await run(args, { cwd: "/nonexistent", host: notARepoHost });
+      expect(res, args.join(" ")).toEqual({
+        code: 2,
+        stdout: "",
+        stderr: "gate slow-merge: not a Git repository\n",
+      });
+    }
+  });
+
+  test("rejects missing, duplicate, unknown, malformed, and unsafe arguments with exit 2 and usage", async () => {
+    const badCases: string[][] = [
+      ["gate", "slow-merge"],
+      ["gate", "slow-merge", "--shards", "shards", "--expected-shards", "2"],
+      validArgs.filter((_, index) => index !== 2 && index !== 3),
+      validArgs.filter((_, index) => index !== 6 && index !== 7),
+      [...validArgs, "--unknown"],
+      [...validArgs, "--shards", "other"],
+      [...validArgs, "--expected-shards", "2"],
+      [...validArgs, "--receipt", "other.json"],
+      ["gate", "slow-merge", "--base"],
+      ["gate", "slow-merge", "--base", "", "--shards", "s", "--expected-shards", "2", "--receipt", "r"],
+      ["gate", "slow-merge", "--base", "-x", "--shards", "s", "--expected-shards", "2", "--receipt", "r"],
+      ["gate", "slow-merge", "--base", "a", "--base", "b", ...validArgs.slice(2)],
+      ["gate", "slow-merge", "--shards", "", "--expected-shards", "2", "--receipt", "r"],
+      ["gate", "slow-merge", "--shards"],
+      ["gate", "slow-merge", "--shards", "s", "--expected-shards", "0", "--receipt", "r"],
+      ["gate", "slow-merge", "--shards", "s", "--expected-shards", "-1", "--receipt", "r"],
+      ["gate", "slow-merge", "--shards", "s", "--expected-shards", "1.5", "--receipt", "r"],
+      ["gate", "slow-merge", "--shards", "s", "--expected-shards", "abc", "--receipt", "r"],
+      ["gate", "slow-merge", "--shards", "s", "--expected-shards", "06", "--receipt", "r"],
+      ["gate", "slow-merge", "--shards", "s", "--expected-shards", "1a", "--receipt", "r"],
+      ["gate", "slow-merge", "--shards", "s", "--expected-shards", "1 ", "--receipt", "r"],
+      ["gate", "slow-merge", "--shards", "s", "--expected-shards", "65", "--receipt", "r"],
+      ["gate", "slow-merge", "--shards", "shards", "--expected-shards", "2", "--receipt"],
+      ["gate", "slow-merge", "--shards", "shards", "--expected-shards"],
+      ["gate", "slow-merge", "--shards", "shards", "--receipt", "r"],
+      ["gate", "slow-merge", "--shards", "s", "--expected-shards", "0", "--expected-shards", "2", "--receipt", "r"],
+      ["gate", "slow-merge", "--shards", "s", "--expected-shards", "2", "--receipt", "r", "--shard-leg"],
+      [
+        "gate",
+        "slow-merge",
+        "--shards",
+        "s",
+        "--expected-shards",
+        "2",
+        "--receipt",
+        "r",
+        "--shard-leg",
+        "linux-x64",
+        "--shard-leg",
+        "darwin-arm64",
+      ],
+      [
+        "gate",
+        "slow-merge",
+        "--shards",
+        "s",
+        "--expected-shards",
+        "2",
+        "--receipt",
+        "r",
+        "--shard-weights",
+        "1,2",
+        "--shard-weights",
+        "2,1",
+      ],
+      ["other", "slow-merge", ...validArgs.slice(2)],
+      ["gate", "slow-merge", "--shards", "../shards", "--expected-shards", "2", "--receipt", "r"],
+      ["gate", "slow-merge", "--shards", "shards", "--expected-shards", "2", "--receipt", "../merged.json"],
+      ["gate", "slow-merge", "--shards", "shards", "--expected-shards", "2", "--receipt", ".superman-ci/../m"],
+      ["gate", "slow-merge", "--shards", "bad\u0001path", "--expected-shards", "2", "--receipt", "r"],
+      ["gate", "slow-merge", "--shards", "shards", "--expected-shards", "2", "--receipt", "bad\npath"],
+      ["gate", "slow-merge", "positional"],
+    ];
+    for (const args of badCases) {
+      expect(await run(args, { cwd: "/nonexistent" }), args.join(" ")).toEqual({
+        code: 2,
+        stdout: "",
+        stderr: USAGE,
+      });
+    }
+  });
+
+  test("rejects invalid --shard-leg and --shard-weights values and cardinalities with exit 2", async () => {
+    const base = ["gate", "slow-merge", "--shards", "s", "--expected-shards", "2", "--receipt", "r"];
+    const invalidLegs = ["macos-arm64", "linux-x64,", ",linux-x64", "linux-x64,unknown", "linux-x64,,linux-arm64"];
+    for (const leg of invalidLegs) {
+      const res = await run([...base, "--shard-leg", leg], { cwd: "/nonexistent", host: notARepoHost });
+      expect(res.code, leg).toBe(2);
+      expect(res.stderr, leg).toContain("--shard-leg");
+      expect(res.stderr, leg).not.toBe(USAGE);
+    }
+    const tooManyLegs = await run([...base, "--shard-leg", "darwin-arm64,linux-x64,linux-arm64"], {
+      cwd: "/nonexistent",
+      host: notARepoHost,
+    });
+    expect(tooManyLegs.code).toBe(2);
+    expect(tooManyLegs.stderr).toContain("--shard-leg");
+    for (const weights of ["1,,2", "1,0", "1,-2", "1,2,3", "1", "nan,2", "1,2,"]) {
+      const res = await run([...base, "--shard-weights", weights], { cwd: "/nonexistent", host: notARepoHost });
+      expect(res.code, weights).toBe(2);
+      expect(res.stderr, weights).toContain("--shard-weights");
+      expect(res.stderr, weights).not.toBe(USAGE);
+    }
+  });
+
+  test("nightly-merge accepts valid flags and rejects missing required flags with usage", async () => {
+    const valid = [
+      "gate",
+      "nightly-merge",
+      "--shards",
+      "shards",
+      "--expected-shards",
+      "2",
+      "--receipt",
+      ".superman-ci/out.json",
+    ];
+    expect(await run(valid, { cwd: "/nonexistent", host: notARepoHost })).toEqual({
+      code: 2,
+      stdout: "",
+      stderr: "gate nightly-merge: not a Git repository\n",
+    });
+    for (const missing of [
+      ["gate", "nightly-merge", "--expected-shards", "2", "--receipt", ".superman-ci/out.json"],
+      ["gate", "nightly-merge", "--shards", "shards", "--receipt", ".superman-ci/out.json"],
+      ["gate", "nightly-merge", "--shards", "shards", "--expected-shards", "2"],
+      ["gate", "nightly-merge", "--shards", "shards", "--expected-shards"],
+      ["gate", "nightly-merge", "--shards", "shards", "--expected-shards", "1a", "--receipt", ".superman-ci/out.json"],
+    ]) {
+      expect(await run(missing, { cwd: "/nonexistent", host: notARepoHost }), missing.join(" ")).toEqual({
+        code: 2,
+        stdout: "",
+        stderr: USAGE,
+      });
+    }
+  });
+
+  test("nightly-merge refuses --base, --shard-leg, and --shard-weights with exit 2 usage", async () => {
+    const base = [
+      "gate",
+      "nightly-merge",
+      "--shards",
+      "shards",
+      "--expected-shards",
+      "2",
+      "--receipt",
+      ".superman-ci/out.json",
+    ];
+    for (const extra of [
+      ["--base", "origin/main"],
+      ["--shard-leg", "linux-x64"],
+      ["--shard-weights", "1,2"],
+    ]) {
+      expect(await run([...base, ...extra], { cwd: "/nonexistent" }), extra.join(" ")).toEqual({
+        code: 2,
+        stdout: "",
+        stderr: USAGE,
+      });
+      expect(await run([...base.slice(0, 2), ...extra, ...base.slice(2)], { cwd: "/nonexistent" })).toEqual({
+        code: 2,
+        stdout: "",
+        stderr: USAGE,
+      });
+    }
+  });
+});
