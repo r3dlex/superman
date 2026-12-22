@@ -181,7 +181,7 @@ Actors: **André** (an approver, `br4vesirrobin` **(2026-12-09: the review ident
 | Biome **(M1 amendment)** | Lint + format for TS/JS/JSON, replaces ESLint and Prettier (G10, ADR 0009) | devDependency `@biomejs/biome@2.6.11` (exact pin), config `biome.json` (protected) |
 | Mutation engines **(2026-12-01)** | G6's per-language engines: Stryker for TS/JS, muex for Elixir and cargo-mutants for Rust (§5.4, ADR 0020); muex and cargo-mutants measure adopting repositories and run in superman's own real-tool tests | Stryker as a devDependency; muex as an exact hex dependency; cargo-mutants built with `cargo install --locked` at its exact pin |
 | Trivy **(M1 amendment)** | `trivy fs` scan: vulnerable deps, secrets, misconfig; HIGH/CRITICAL fail (G11, ADR 0009) | CI: release tarball `v0.77.0` downloaded from `github.com/aquasecurity/trivy/releases` and checked against the sha256 pinned in `.superman/ci/tool-assets.json`; locally a PATH tool. Never `trivy-action`/`setup-trivy` |
-| Lefthook **(M1 amendment 4)** | Language-agnostic hook wrapper; one static Superman job, not gate selection/scheduling | External exact pin `lefthook@2.3.2` (MIT); lifecycle-suppressed provisioning, planned controlled Deno adapter (§5.6, ADRs 0003/0016) |
+| Lefthook **(M1 amendment 4)** | Language-agnostic hook wrapper; one static Superman job, not gate selection/scheduling | External exact pin `lefthook@2.3.3` (MIT); lifecycle-suppressed provisioning, planned controlled Deno adapter (§5.6, ADRs 0003/0016) |
 | Governed knowledge **(M1 amendment 4)** | Protected vault policy/raw sources, writable candidates and agent-owned OKF wiki; G12 | `.superman/vault/` and `wiki/`; §5.8, ADR 0012, tickets 27–30/32 |
 | CodeGraph **(M1 amendment 4)** | Optional agent-only stdio MCP context, never acceptance evidence | External `@colbymchenry/codegraph@1.6.7` (MIT verified from LICENSE); no product dependency or redistributed bundles (§5.9, ADR 0013) |
 | Forge | PRs, reviews, check runs | GitHub in v0 (via `gh`); GitLab/ADO later |
@@ -342,7 +342,7 @@ Stored config is strict JSON, validated by a hand-written TS validator (no zod),
               "files": { "skills/engineering/tdd/SKILL.md": "sha256-…" } },
   "overlay": { "repo": "r3dlex/superman", "version": "0.1.0", "files": { "…": "sha256-…" } },
   "tools": { "archgate": "0.63.0", "tsrs": "7.1.0-rc.4", "biome": "2.6.11", "trivy": "0.77.0",
-             "lefthook": "2.3.2", "codegraph": "1.6.7",
+             "lefthook": "2.3.3", "codegraph": "1.6.7",
              "node": "26", "pnpm": "12.29.0" } }
 ```
 
@@ -656,7 +656,7 @@ These rules refine the earlier measurement/equivalence option: first-measurement
   - **Harness smoke blockers:** all four Harnesses (Claude Code, OpenAI Codex, OpenCode and GitHub Copilot CLI) are already required by §12.1; what remains open are the `VERIFY` manifest, discovery, `disable-model-invocation: true` and explicit `ship` → `wiki-ingest` handoff smokes for Codex, OpenCode and GitHub Copilot CLI verified through extracted source/assets tree and harness smoke fixtures (ADR 0016, §16).
 - **No harness hooks in v0.** Claude/Codex/Copilot hooks remain later work. Git's planned pre-commit entry is a protected Deno adapter; Lefthook supplies the language-agnostic wrapper, not a second gate pipeline (ADRs 0003/0016).
 
-**Lefthook delivery (M1 amendment 4).** Pin `lefthook@2.3.2` (MIT), commit `c6277ef9b2ad6fcff511940792047e7003652f6a`. Provision externally or as an exact development tool using lifecycle suppression (`pnpm install --frozen-lockfile --ignore-scripts`); never add a runtime dependency or invoke native `lefthook install`, bare installer/postinstall, `--force` or `--reset-hooks-path`. `LEFTHOOK=0` alone does not suppress installation outside CI. Superman's explicit init writes only its reviewed adapter/config and safe repo-local hooksPath; conflicts with existing managers/global configuration stop with a diff, not a replacement, backup chain or global reset. Shared-worktree ownership/concurrency must be fixture-proven in ticket 04.
+**Lefthook delivery (M1 amendment 4).** Pin `lefthook@2.3.3` (MIT), commit `087c9b2fba261e3fb9ec5611ec436119a14daeea`. Provision externally or as an exact development tool using lifecycle suppression (`pnpm install --frozen-lockfile --ignore-scripts`); never add a runtime dependency or invoke native `lefthook install`, bare installer/postinstall, `--force` or `--reset-hooks-path`. `LEFTHOOK=0` alone does not suppress installation outside CI. Superman's explicit init writes only its reviewed adapter/config and safe repo-local hooksPath; conflicts with existing managers/global configuration stop with a diff, not a replacement, backup chain or global reset. Shared-worktree ownership/concurrency must be fixture-proven in ticket 04.
 
 The adapter checks the pinned executable/effective config and fails closed on missing tools or bypass settings. Refuse unexpected discovered/local configs, includes/remotes, skip/exclude controls or `LEFTHOOK_CONFIG` overrides unless they are part of the reviewed effective policy; no remote config fetch at hook time. There is one static job, no file placeholders, interpolated arguments, `files` command, fix/staging step, auto-stash or auto-sync. Superman still owns staged selection/snapshot semantics and gate receipts; direct and hook-mediated invocation must agree for partial staging, deletions and unusual filenames. CLI 1/2 distinctions survive in Superman receipts/output; Lefthook collapses nonzero status to 1.
 
@@ -664,7 +664,7 @@ The former Node-shebang adapter example is superseded in the plan, not replaced 
 
 Protected `lefthook.yml` template (the resolved Superman launcher must be available on the controlled PATH):
 ```yaml
-min_version: 2.3.2
+min_version: 2.3.3
 no_auto_install: true
 assert_lefthook_installed: true
 pre-commit:
