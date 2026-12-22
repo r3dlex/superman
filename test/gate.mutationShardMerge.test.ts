@@ -5558,6 +5558,7 @@ type SlowFixtureOptions = {
   critical?: Array<{ id: string; module: string; case: string; runner: string }>;
   sharedOverrides?: Record<string, string | null>;
   scopePatterns?: string[];
+  pullRequestScopePatterns?: string[];
 };
 
 function setupSlowFixture(options?: SlowFixtureOptions): SlowFixture {
@@ -5583,6 +5584,7 @@ function setupSlowFixture(options?: SlowFixtureOptions): SlowFixture {
     quality: {
       mutation: {
         scope: options?.scopePatterns ?? ["src/**/*.ts", "!**/*.test.ts"],
+        ...(options?.pullRequestScopePatterns ? { pullRequestScope: options.pullRequestScopePatterns } : {}),
         critical: options?.critical ?? CRITICAL_CASES,
       },
     },
@@ -6263,6 +6265,27 @@ describe("superman gate slow-merge D26 sharded PR g6-slow aggregation", () => {
       k: 2,
       scenario: "tightening",
       scopePatterns: ["**/*", "!**/*.json", "!**/*.test.ts"],
+    });
+    writeSlowShards(fixture);
+    const result = await runSlowMergeCli(fixture);
+    expect(result.code, result.stderr).toBe(0);
+    const receipt = readSlowMerged(fixture);
+    expectSchemaValid(receipt);
+    const quality = receipt.quality as Record<string, unknown>;
+    expect(quality).toMatchObject({ lane: "slow", mode: "tightening", ratchetOk: true });
+    const shardMerge = quality.shardMerge as Record<string, unknown>;
+    const shards = shardMerge.shards as Array<Record<string, unknown>>;
+    expect(shards.flatMap((entry) => entry.changedOwnedFiles as string[]).sort()).toEqual(["src/a.ts"]);
+    expect(shards.flatMap((entry) => entry.newOwnedFiles as string[]).sort()).toEqual(["src/new.ts"]);
+  });
+
+  test("intersects tightening expectations with declared scope when pullRequestScope is broader", async () => {
+    const fixture = setupSlowFixture({
+      k: 2,
+      scenario: "tightening",
+      pullRequestScopePatterns: ["**/*", "!**/*.json", "!**/*.test.ts"],
+      sourcesBefore: { ...SLOW_TIGHTENING_BEFORE, "docs/note.md": "old\n" },
+      sourcesAfter: { ...SLOW_TIGHTENING_AFTER, "docs/note.md": "new\n" },
     });
     writeSlowShards(fixture);
     const result = await runSlowMergeCli(fixture);
@@ -7487,7 +7510,7 @@ describe("superman gate slow-merge mutation coverage", () => {
     } finally {
       chmodSync(fixture.shardsDir, 0o755);
     }
-  }, 180_000);
+  });
 
   test("validates critical evidence when policy declares no critical cases or IDs are malformed, duplicated, or undeclared", async () => {
     const ids = CRITICAL_CASES.map((item) => item.id);
@@ -7584,7 +7607,7 @@ describe("superman gate slow-merge mutation coverage", () => {
       });
       expectSlowRefusal(await runSlowMergeCli(fixture), fixture, { pattern, kind: "critical-survivor" });
     }
-  }, 180_000);
+  });
 
   test("enforces slow shard metadata, counts, weights, deadlines, and optional fields", async () => {
     const fixture = setupSlowFixture({ k: 2 });
@@ -7679,7 +7702,7 @@ describe("superman gate slow-merge mutation coverage", () => {
       expectSlowRefusal(result, fixture, { pattern: /verdict|failed or cancelled/i });
       expect(result.stderr).toBe(entry.stderr);
     }
-  }, 180_000);
+  });
 });
 
 describe("superman gate slow-merge mutation coverage provenance and git behavior", () => {
@@ -7773,7 +7796,7 @@ describe("superman gate slow-merge mutation coverage provenance and git behavior
       return receipt;
     });
     await expectSlowPass(toolsFixture);
-  }, 180_000);
+  });
 
   test("orders missing tightening provenance deterministically from repository trees", async () => {
     const before = {
@@ -7822,7 +7845,7 @@ describe("superman gate slow-merge mutation coverage provenance and git behavior
     expectSlowRefusal(await runSlowMergeCli(fixture, { env: addedEnv }), fixture, {
       pattern: /tightening newOwnedFiles incomplete; missing src\/new-a\.ts, src\/new-b\.ts$/m,
     });
-  }, 180_000);
+  });
 
   test("derives the tightening base from merge-base and refuses git failures", async () => {
     const fixture = setupSlowFixture({ k: 2, scenario: "tightening" });
@@ -7832,15 +7855,21 @@ describe("superman gate slow-merge mutation coverage provenance and git behavior
       pattern: /contains unexpected (?:changed|new) file/,
     });
     const failedBase = fakeGitEnv(fixture.env, [{ match: "merge-base", stdout: "ignored\n", status: 1 }]);
-    await expectSlowPass(fixture, { env: failedBase });
+    expectSlowRefusal(await runSlowMergeCli(fixture, { env: failedBase }), fixture, {
+      pattern: /merge-base could not be resolved/,
+      kind: "incomplete-report",
+    });
     const whitespaceBase = fakeGitEnv(fixture.env, [{ match: "merge-base", stdout: " \n" }]);
-    await expectSlowPass(fixture, { env: whitespaceBase });
+    expectSlowRefusal(await runSlowMergeCli(fixture, { env: whitespaceBase }), fixture, {
+      pattern: /merge-base could not be resolved/,
+      kind: "incomplete-report",
+    });
     const overflowBase = fakeGitEnv(fixture.env, [{ match: "merge-base", overflow: true }]);
     const overflow = await runSlowMergeCli(fixture, { env: overflowBase });
     expect(overflow.code).toBe(2);
     expect(overflow.stderr).toMatch(/gate slow-merge: git merge-base: spawn git ENOBUFS/);
     expect(overflow.receipt).toBeUndefined();
-  }, 180_000);
+  });
 
   test("refuses policy load failures, tool-error inspection, and unwanted tightening derivation", async () => {
     const missingProfiles = setupSlowFixture({
@@ -7871,7 +7900,7 @@ describe("superman gate slow-merge mutation coverage provenance and git behavior
     writeSlowShards(proposedFixture);
     const diffEnv = fakeGitEnv(proposedFixture.env, [{ match: "diff --name-only", status: 1 }]);
     await expectSlowPass(proposedFixture, { env: diffEnv });
-  }, 180_000);
+  });
 });
 
 describe("superman gate slow-merge mutation coverage runtime and CLI", () => {
@@ -7891,7 +7920,7 @@ describe("superman gate slow-merge mutation coverage runtime and CLI", () => {
       if (savedPlatform) Object.defineProperty(process, "platform", savedPlatform);
       if (savedArch) Object.defineProperty(process, "arch", savedArch);
     }
-  }, 180_000);
+  });
 
   test("refuses own deno runtime without a probed node version", async () => {
     const fixture = setupSlowFixture({ k: 2 });
@@ -7908,7 +7937,7 @@ describe("superman gate slow-merge mutation coverage runtime and CLI", () => {
       pattern: /own runtimeIdentity requires real nodeHost evidence/,
       kind: "policy-refusal",
     });
-  }, 180_000);
+  });
 
   test("treats each GitHub CI signal independently and resolves the push branch without HEAD_REF", async () => {
     const fixture = setupSlowFixture({ k: 2 });
@@ -7968,7 +7997,7 @@ describe("superman gate slow-merge mutation coverage runtime and CLI", () => {
     await expectSlowPass(headRefFixture, {
       env: { ...headRefFixture.env, GITHUB_HEAD_REF: undefined },
     });
-  }, 180_000);
+  });
 
   test("reports positive elapsed durations for success and failure receipts", async () => {
     const fixture = setupSlowFixture({ k: 2 });
@@ -7996,7 +8025,7 @@ describe("superman gate slow-merge mutation coverage runtime and CLI", () => {
     const failedReceipt = expectSlowRefusal(failure, failing, { pattern: /missing shard 1 of 2/ });
     expect(failedReceipt.durationMs).toBe(3500);
     expect(failedReceipt.startedAt).toBe(new Date(FIXED_NOW_MS).toISOString());
-  }, 180_000);
+  });
 
   test("turns receipt write failures into exit code 2 for success and failure receipts", async () => {
     const fixture = setupSlowFixture({ k: 2 });
@@ -8029,7 +8058,7 @@ describe("superman gate slow-merge mutation coverage runtime and CLI", () => {
     expect(failureResult.stdout).toBe("");
     expect(failureResult.stderr).toMatch(/gate slow-merge: cannot write receipt: /);
     expect(failureResult.receipt).toBeUndefined();
-  }, 180_000);
+  });
 
   test("rethrows unexpected clock and receipt-path errors to the CLI guard", async () => {
     const fixture = setupSlowFixture({ k: 2 });
@@ -8075,7 +8104,7 @@ describe("superman gate slow-merge mutation coverage runtime and CLI", () => {
     } finally {
       chmodSync(lockedDir, 0o755);
     }
-  }, 180_000);
+  });
 
   test("accepts tightening score equal to the candidate floor", async () => {
     const fixture = setupSlowFixture({ k: 2, scenario: "tightening", candidateRatchetScore: 80 });
@@ -8087,7 +8116,7 @@ describe("superman gate slow-merge mutation coverage runtime and CLI", () => {
       ratchetOk: true,
       score: 80,
     });
-  }, 180_000);
+  });
 });
 
 describe("superman gate slow-merge mutation coverage branch classification and dirty CI identity", () => {
@@ -8130,7 +8159,7 @@ describe("superman gate slow-merge mutation coverage branch classification and d
       pattern: /cannot classify PR kind: branch "main"/,
       kind: "policy-refusal",
     });
-  }, 180_000);
+  });
 
   test("updates dirty-before-merge identity and PR kind from CI evidence", async () => {
     const fixture = setupSlowFixture({ k: 2, scenario: "proposed", ci: true });
@@ -8153,5 +8182,5 @@ describe("superman gate slow-merge mutation coverage branch classification and d
         reason: "whole-tree dirty before merge",
       },
     });
-  }, 180_000);
+  });
 });

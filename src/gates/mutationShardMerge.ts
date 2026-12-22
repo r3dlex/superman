@@ -2564,28 +2564,31 @@ function validateSlowShard(
   };
 }
 
-function nulSeparatedPaths(raw: string): string[] {
-  return raw.split("\0").filter(Boolean);
-}
-
 async function deriveTighteningExpectation(params: {
   root: string;
   target: GitTarget;
   identity: MergeIdentity;
   patterns: readonly string[];
-}): Promise<SlowTighteningExpectation> {
-  const { root, target, identity, patterns } = params;
+  scope: readonly string[];
+}): Promise<{ ok: true; expectation: SlowTighteningExpectation } | { ok: false; failure: MergeFailure }> {
+  const { root, target, identity, patterns, scope } = params;
   const mergeBase = await runGitAllowFailure(root, target, ["merge-base", identity.baseSha, identity.evaluatedSha]);
-  const diffBase = mergeBase.ok && mergeBase.stdout.trim() ? mergeBase.stdout.trim() : identity.baseSha;
+  const diffBase = mergeBase.ok ? mergeBase.stdout.trim() : "";
+  if (!diffBase) {
+    return { ok: false, failure: slowIncomplete("tightening merge-base could not be resolved") };
+  }
   const [baseTree, candidateTree, diffOut] = await Promise.all([
     runGit(root, target, ["ls-tree", "-r", "--name-only", "-z", identity.baseSha]),
     runGit(root, target, ["ls-tree", "-r", "--name-only", "-z", identity.evaluatedSha]),
     runGit(root, target, ["diff", "--name-only", "-z", "--no-renames", diffBase, identity.evaluatedSha]),
   ]);
-  const baseSet = new Set(nulSeparatedPaths(baseTree));
-  const candidateFiles = nulSeparatedPaths(candidateTree);
-  const changedSet = new Set(nulSeparatedPaths(diffOut));
-  const changedInScope = candidateFiles.filter((file) => inMutationScope(patterns, file) && changedSet.has(file));
+  const baseSet = new Set(baseTree.split("\0"));
+  const candidateFiles = candidateTree.split("\0");
+  const changedSet = new Set(diffOut.split("\0"));
+  const scopeSet = new Set(scope);
+  const changedInScope = candidateFiles.filter(
+    (file) => scopeSet.has(file) && inMutationScope(patterns, file) && changedSet.has(file),
+  );
   const changed = new Set<string>();
   const added = new Set<string>();
   for (const file of changedInScope) {
@@ -2604,7 +2607,7 @@ async function deriveTighteningExpectation(params: {
     ]);
     if (addedLineRanges(parseAddedLinesFromUnifiedDiff(diff)).length > 0) changed.add(file);
   }
-  return { changed, added };
+  return { ok: true, expectation: { changed, added } };
 }
 
 function buildSlowQuality(params: {
@@ -2765,17 +2768,19 @@ async function verifySlowMerge(params: {
   files: readonly RawShardFile[];
 }): Promise<{ ok: true; aggregate: SlowAggregateResult } | { ok: false; failure: MergeFailure }> {
   const { root, target, identity, ownPrKind, own, policy, scope, partition, legOrder, shardWeights, mode } = params;
-  const tighteningExpectation =
-    mode === "tightening"
-      ? await deriveTighteningExpectation({
-          root,
-          target,
-          identity,
-          patterns:
-            params.inspection.bootstrap.mutationPolicy.pullRequestScope ??
-            params.inspection.bootstrap.mutationPolicy.scope,
-        })
-      : undefined;
+  let tighteningExpectation: SlowTighteningExpectation | undefined;
+  if (mode === "tightening") {
+    const derived = await deriveTighteningExpectation({
+      root,
+      target,
+      identity,
+      scope,
+      patterns:
+        params.inspection.bootstrap.mutationPolicy.pullRequestScope ?? params.inspection.bootstrap.mutationPolicy.scope,
+    });
+    if (!derived.ok) return { ok: false, failure: { ...derived.failure, identities: identity } };
+    tighteningExpectation = derived.expectation;
+  }
   const validated: SlowValidatedShard[] = [];
   const union = new Set<string>();
   const scopeSet = new Set(scope);
