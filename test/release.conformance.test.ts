@@ -12,7 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, expect, test, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, expect, test, vi } from "vitest";
 import type { ExecHost } from "../src/exec.ts";
 import {
   assemblePlatformBundle,
@@ -35,14 +35,25 @@ import { type Call, type Reply, responderHost } from "./support/execHost.ts";
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const FAKE_POCOCK_SHA = "a".repeat(40);
 const tempDirs: string[] = [];
+const suiteTempDirs: string[] = [];
 
 afterEach(() => {
   for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
+afterAll(() => {
+  for (const dir of suiteTempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
 function makeTempDir(prefix: string): string {
   const dir = mkdtempSync(join(tmpdir(), prefix));
   tempDirs.push(dir);
+  return dir;
+}
+
+function makeSuiteTempDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  suiteTempDirs.push(dir);
   return dir;
 }
 
@@ -353,14 +364,202 @@ function makeConformingResponderHost(options: ConformingHostOpts): { host: ExecH
   };
 }
 
-test("TDD slice (a): public CLI conformance passes against an extracted source release from an unrelated cwd via neutralized env -i", async () => {
+type SharedConformanceFixtures = {
+  policy: ReturnType<typeof loadReleasePolicy>;
+  fakeBinaryPath: string;
+  sourceBundleShipAdrRule: ReturnType<typeof assembleSourceBundle>;
+  extractedSourceShipAdrRule: string;
+  darwinPlatformBundleShipAdrRule: ReturnType<typeof assemblePlatformBundle>;
+  extractedDarwinPlatformShipAdrRule: string;
+  sourceBundleShip: ReturnType<typeof assembleSourceBundle>;
+  extractedSourceShip: string;
+  linuxPlatformBundleShip: ReturnType<typeof assemblePlatformBundle>;
+  extractedLinuxPlatformShip: string;
+  extractedDarwinPlatformShip: string;
+};
+
+let sharedFixtures: SharedConformanceFixtures | undefined;
+
+function getSharedFixtures(): SharedConformanceFixtures {
+  if (!sharedFixtures) throw new Error("shared conformance fixtures not initialized");
+  return sharedFixtures;
+}
+
+beforeAll(() => {
   const policy = loadReleasePolicy(REPO_ROOT);
-  const assembled = assembleSourceBundle({
+  const fakeBinaryPath = join(makeSuiteTempDir("superman-shared-bin-"), "superman");
+  writeFileSync(fakeBinaryPath, Buffer.from("fake-compiled-superman-binary\n"), { mode: 0o755 });
+
+  const sourceBundleShipAdrRule = assembleSourceBundle({
     policy,
     version: "0.1.0",
     sourceRoot: REPO_ROOT,
     overlaySkills: ["ship", "adr-rule"],
   });
+  const extractedSourceShipAdrRule = makeSuiteTempDir("superman-shared-src-ship-adr-");
+  extractVerifiedTarGz(sourceBundleShipAdrRule.tarGz, extractedSourceShipAdrRule, {
+    policy,
+    kind: "source",
+    overlaySkills: ["ship", "adr-rule"],
+    expectedOverlayHashes: sourceBundleShipAdrRule.overlayHashes,
+    expectedEmbeddedSchemaDigests: embeddedSchemaDigests(),
+  });
+
+  const darwinPlatformBundleShipAdrRule = assemblePlatformBundle({
+    policy,
+    version: "0.1.0",
+    platform: "darwin-arm64",
+    sourceRoot: REPO_ROOT,
+    binaryPath: fakeBinaryPath,
+    overlaySkills: ["ship", "adr-rule"],
+    expectedEmbeddedSchemaDigests: embeddedSchemaDigests(),
+  });
+  const extractedDarwinPlatformShipAdrRule = makeSuiteTempDir("superman-shared-darwin-ship-adr-");
+  extractVerifiedTarGz(darwinPlatformBundleShipAdrRule.tarGz, extractedDarwinPlatformShipAdrRule, {
+    policy,
+    kind: "platform",
+    overlaySkills: ["ship", "adr-rule"],
+    expectedOverlayHashes: darwinPlatformBundleShipAdrRule.overlayHashes,
+    expectedEmbeddedSchemaDigests: embeddedSchemaDigests(),
+  });
+
+  const sourceBundleShip = assembleSourceBundle({
+    policy,
+    version: "0.1.0",
+    sourceRoot: REPO_ROOT,
+    overlaySkills: ["ship"],
+  });
+  const extractedSourceShip = makeSuiteTempDir("superman-shared-src-ship-");
+  extractVerifiedTarGz(sourceBundleShip.tarGz, extractedSourceShip, {
+    policy,
+    kind: "source",
+    overlaySkills: ["ship"],
+  });
+
+  const linuxPlatformBundleShip = assemblePlatformBundle({
+    policy,
+    version: "0.1.0",
+    platform: "linux-x64",
+    sourceRoot: REPO_ROOT,
+    binaryPath: fakeBinaryPath,
+    overlaySkills: ["ship"],
+    expectedEmbeddedSchemaDigests: embeddedSchemaDigests(),
+  });
+  const extractedLinuxPlatformShip = makeSuiteTempDir("superman-shared-linux-ship-");
+  extractVerifiedTarGz(linuxPlatformBundleShip.tarGz, extractedLinuxPlatformShip, {
+    policy,
+    kind: "platform",
+    overlaySkills: ["ship"],
+  });
+
+  const darwinPlatformBundleShip = assemblePlatformBundle({
+    policy,
+    version: "0.1.0",
+    platform: "darwin-arm64",
+    sourceRoot: REPO_ROOT,
+    binaryPath: fakeBinaryPath,
+    overlaySkills: ["ship"],
+    expectedEmbeddedSchemaDigests: embeddedSchemaDigests(),
+  });
+  const extractedDarwinPlatformShip = makeSuiteTempDir("superman-shared-darwin-ship-");
+  extractVerifiedTarGz(darwinPlatformBundleShip.tarGz, extractedDarwinPlatformShip, {
+    policy,
+    kind: "platform",
+    overlaySkills: ["ship"],
+  });
+
+  sharedFixtures = {
+    policy,
+    fakeBinaryPath,
+    sourceBundleShipAdrRule,
+    extractedSourceShipAdrRule,
+    darwinPlatformBundleShipAdrRule,
+    extractedDarwinPlatformShipAdrRule,
+    sourceBundleShip,
+    extractedSourceShip,
+    linuxPlatformBundleShip,
+    extractedLinuxPlatformShip,
+    extractedDarwinPlatformShip,
+  };
+});
+
+async function runDarwinShipConformance(opts: Partial<ConformingHostOpts> & { hostPlatform?: string } = {}) {
+  const { policy, extractedDarwinPlatformShip: extracted } = getSharedFixtures();
+  return runPublicCliConformance({
+    policy,
+    route: {
+      kind: "binary",
+      extractedRoot: extracted,
+      binaryPath: join(extracted, "superman"),
+      platform: "darwin-arm64",
+    },
+    overlaySkills: ["ship"],
+    host: makeConformingResponderHost({ platform: "darwin-arm64", extractedRoot: extracted, ...opts }).host,
+    hostPlatform: opts.hostPlatform ?? "darwin-arm64",
+    timeoutProbeMs: 10,
+  });
+}
+
+async function runControlledTimeoutCleanupCase(opts: {
+  pidContent?: string | "symlink";
+  result?: {
+    status: number | null;
+    signal: string | null;
+    stdout: string;
+    stderr: string;
+    error?: { code: "ENOENT" | "ENOBUFS" | "ETIMEDOUT"; message: string };
+  };
+  probePid?: (pid: number) => void;
+  killDescendant?: (pid: number) => void;
+}) {
+  const cwd = makeTempDir("superman-timeout-unit-");
+  const checks: ConformanceCheckOutcome[] = [];
+  const failures: string[] = [];
+  let observedMode = 0;
+  let observedPathEnv = "";
+  const timeoutErr = await runTimeoutSignalCleanupCheck({
+    unrelatedCwd: cwd,
+    routeBasePath: "/custom/bin",
+    timeoutProbeMs: 25,
+    invokeWithTimeout: async (cliArgs, timeoutDir, extraEnv, timeoutMs) => {
+      expect(cliArgs).toEqual(["doctor"]);
+      expect(timeoutMs).toBe(25);
+      expect(extraEnv.ARCHGATE_TELEMETRY).toBe("0");
+      observedPathEnv = extraEnv.PATH ?? "";
+      const ghPath = join(timeoutDir, "bin", "gh");
+      observedMode = statSync(ghPath).mode & 0o777;
+      const pidPath = join(timeoutDir, "child.pid");
+      if (opts.pidContent === "symlink") {
+        const target = join(timeoutDir, "real-pid");
+        writeFileSync(target, "9999999\n");
+        symlinkSync(target, pidPath);
+      } else if (opts.pidContent !== undefined) {
+        writeFileSync(pidPath, opts.pidContent);
+      }
+      return (
+        opts.result ?? {
+          status: null,
+          signal: "SIGKILL",
+          stdout: "",
+          stderr: "",
+          error: { code: "ETIMEDOUT", message: "spawn ETIMEDOUT" },
+        }
+      );
+    },
+    checks,
+    failures,
+    probePid: opts.probePid,
+    killDescendant: opts.killDescendant,
+  }).then(
+    () => undefined,
+    (error: unknown) => error,
+  );
+  expect(timeoutErr).toBeUndefined();
+  return { check: checks[0], failures, observedMode, observedPathEnv, cwd };
+}
+
+test("runPublicCliConformance passes against an extracted source release from an unrelated cwd via neutralized env -i", async () => {
+  const { policy, sourceBundleShipAdrRule: assembled } = getSharedFixtures();
   const extractedDir = makeTempDir("superman-extracted-source-");
   const verified = extractVerifiedTarGz(assembled.tarGz, extractedDir, {
     policy,
@@ -424,8 +623,15 @@ test("TDD slice (a): public CLI conformance passes against an extracted source r
     expect(call.args.some((a: string) => a.startsWith("NODE_OPTIONS="))).toBe(false);
     expect(call.args.some((a: string) => a.startsWith("DENORT_BIN="))).toBe(false);
   }
+});
 
-  // Forbidden flags in mutated in-memory sourceLaunch fail closed.
+test("runPublicCliConformance rejects forbidden flags injected into sourceLaunch launchFlags or permissionFlags", async () => {
+  const { policy, extractedSourceShipAdrRule: extractedDir } = getSharedFixtures();
+  const responder = makeConformingResponderHost({
+    platform: "darwin-arm64",
+    extractedRoot: extractedDir,
+    overrides: { hook: { status: 1, stderr: "hook failed\n" } },
+  });
   const badLaunchFlagsPolicy = structuredClone(policy);
   badLaunchFlagsPolicy.manifest.sourceLaunch.launchFlags.push("--allow-ffi");
   await expect(
@@ -463,21 +669,8 @@ test("TDD slice (a): public CLI conformance passes against an extracted source r
   ).rejects.toThrow("forbidden flag rejected");
 });
 
-test("TDD slice (b): deliberately mismatched embedded-vs-on-disk schema asset fails loudly even when expectedEmbeddedSchemaDigests is omitted", async () => {
-  const policy = loadReleasePolicy(REPO_ROOT);
-  const fakeBinary = join(makeTempDir("superman-bin-"), "superman");
-  writeFileSync(fakeBinary, Buffer.from("fake-compiled-superman-binary\n"), { mode: 0o755 });
-
-  const assembled = assemblePlatformBundle({
-    policy,
-    version: "0.1.0",
-    platform: "darwin-arm64",
-    sourceRoot: REPO_ROOT,
-    binaryPath: fakeBinary,
-    overlaySkills: ["ship", "adr-rule"],
-    expectedEmbeddedSchemaDigests: embeddedSchemaDigests(),
-  });
-
+test("verifyEmbeddedSchemaParity and assemblePlatformBundle fail on mismatched embedded-vs-on-disk schema digests", () => {
+  const { policy, fakeBinaryPath: fakeBinary, darwinPlatformBundleShipAdrRule: assembled } = getSharedFixtures();
   const extractedDir = makeTempDir("superman-extracted-platform-");
   extractVerifiedTarGz(assembled.tarGz, extractedDir, {
     policy,
@@ -498,23 +691,6 @@ test("TDD slice (b): deliberately mismatched embedded-vs-on-disk schema asset fa
   expect(parity.onDisk["schema/config.v1.json"]).toBe(sha256Hex(tamperedBytes));
   expect(parity.embedded["schema/config.v1.json"]).toBe(sha256Hex(originalBytes));
 
-  // Omitting route.expectedEmbeddedSchemaDigests MUST still default to embeddedSchemaDigests() and fail loudly.
-  const omittedDigestReport = await runPublicCliConformance({
-    policy,
-    route: {
-      kind: "binary",
-      extractedRoot: extractedDir,
-      binaryPath: join(extractedDir, "superman"),
-      platform: "darwin-arm64",
-    },
-    overlaySkills: ["ship", "adr-rule"],
-    host: makeConformingResponderHost({ platform: "darwin-arm64", extractedRoot: extractedDir }).host,
-    hostPlatform: "darwin-arm64",
-    timeoutProbeMs: 10,
-  });
-  expect(omittedDigestReport.ok).toBe(false);
-  expect(omittedDigestReport.failures.some((f: string) => f.includes("extracted-tree-and-schema-parity"))).toBe(true);
-
   expect(() =>
     assemblePlatformBundle({
       policy,
@@ -531,21 +707,10 @@ test("TDD slice (b): deliberately mismatched embedded-vs-on-disk schema asset fa
   ).toThrow(/embedded schema mismatch.*schema\/config\.v1\.json/iu);
 });
 
-test("public CLI conformance runs identically against extracted compiled platform binary without deno on PATH", async () => {
-  const policy = loadReleasePolicy(REPO_ROOT);
-  const fakeBinary = join(makeTempDir("superman-plat-bin-"), "superman");
-  writeFileSync(fakeBinary, Buffer.from("compiled-binary"), { mode: 0o755 });
-  const assembled = assemblePlatformBundle({
-    policy,
-    version: "0.1.0",
-    platform: "darwin-arm64",
-    sourceRoot: REPO_ROOT,
-    binaryPath: fakeBinary,
-    overlaySkills: ["ship", "adr-rule"],
-    expectedEmbeddedSchemaDigests: embeddedSchemaDigests(),
-  });
-  const extracted = makeTempDir("superman-ext-plat-conf-");
-  extractVerifiedTarGz(assembled.tarGz, extracted, {
+test("runPublicCliConformance defaults omitted expectedEmbeddedSchemaDigests to embeddedSchemaDigests and fails on schema tampering", async () => {
+  const { policy, darwinPlatformBundleShipAdrRule: assembled } = getSharedFixtures();
+  const extractedDir = makeTempDir("superman-extracted-platform-");
+  extractVerifiedTarGz(assembled.tarGz, extractedDir, {
     policy,
     kind: "platform",
     overlaySkills: ["ship", "adr-rule"],
@@ -553,7 +718,33 @@ test("public CLI conformance runs identically against extracted compiled platfor
     expectedEmbeddedSchemaDigests: embeddedSchemaDigests(),
   });
 
-  // Put a fake deno directory + empty segment + custom dir on PATH to prove exact PATH filtering.
+  const configSchemaPath = join(extractedDir, "schema", "config.v1.json");
+  const originalBytes = readFileSync(configSchemaPath);
+  writeFileSync(configSchemaPath, Buffer.concat([originalBytes, Buffer.from(" ")]));
+
+  const omittedDigestReport = await runPublicCliConformance({
+    policy,
+    route: {
+      kind: "binary",
+      extractedRoot: extractedDir,
+      binaryPath: join(extractedDir, "superman"),
+      platform: "darwin-arm64",
+    },
+    overlaySkills: ["ship", "adr-rule"],
+    host: makeConformingResponderHost({ platform: "darwin-arm64", extractedRoot: extractedDir }).host,
+    hostPlatform: "darwin-arm64",
+    timeoutProbeMs: 10,
+  });
+  expect(omittedDigestReport.ok).toBe(false);
+  expect(omittedDigestReport.failures.some((f: string) => f.includes("extracted-tree-and-schema-parity"))).toBe(true);
+});
+
+test("runPublicCliConformance passes against an extracted compiled platform binary while filtering deno directories and SUPERMAN_DENO_BIN from PATH", async () => {
+  const {
+    policy,
+    darwinPlatformBundleShipAdrRule: assembled,
+    extractedDarwinPlatformShipAdrRule: extracted,
+  } = getSharedFixtures();
   const denoDir = makeTempDir("superman-fake-deno-dir-");
   writeFileSync(join(denoDir, "deno"), "fake");
   const responder = makeConformingResponderHost({
@@ -607,8 +798,10 @@ test("public CLI conformance runs identically against extracted compiled platfor
   }
   const gitCall = responder.calls.find((c: Call) => c.program === "git");
   expect(gitCall?.env?.PATH).toBe(`${denoDir}::/custom/safe-bin`);
+});
 
-  // Relocated standalone binary outside extractedRoot fails harness-on-disk-canonical-assets even if sibling skills/ exists.
+test("runPublicCliConformance fails harness-on-disk-canonical-assets when the standalone binary is relocated outside extractedRoot", async () => {
+  const { policy, extractedDarwinPlatformShipAdrRule: extracted } = getSharedFixtures();
   const lonelyDir = makeTempDir("superman-lonely-bin-");
   const lonelyBin = join(lonelyDir, "superman");
   writeFileSync(lonelyBin, "bin", { mode: 0o755 });
@@ -633,12 +826,8 @@ test("public CLI conformance runs identically against extracted compiled platfor
   expect(lonelyReport.failures.some((f: string) => f.includes("harness-on-disk-canonical-assets"))).toBe(true);
 });
 
-test("conformance classifies missing runtime or binary as tool-failure and catches invalid receipts, errors, and non-native runs", async () => {
-  const policy = loadReleasePolicy(REPO_ROOT);
-  const srcBundle = assembleSourceBundle({ policy, version: "0.1.0", sourceRoot: REPO_ROOT, overlaySkills: ["ship"] });
-  const extractedSrc = makeTempDir("superman-ext-src-fail-");
-  extractVerifiedTarGz(srcBundle.tarGz, extractedSrc, { policy, kind: "source", overlaySkills: ["ship"] });
-
+test("runPublicCliConformance classifies a missing Deno binary as runtime-provisioned tool-failure", async () => {
+  const { policy, extractedSourceShip: extractedSrc } = getSharedFixtures();
   const missingDeno = responderHost([[(c: Call) => c.args.includes("--version"), { throwNotFound: true }]]);
   const missingSrcReport = await runPublicCliConformance({
     policy,
@@ -658,8 +847,10 @@ test("conformance classifies missing runtime or binary as tool-failure and catch
   const missingRuntimeCheck = missingSrcReport.checks.find((c: { id: string }) => c.id === "runtime-provisioned");
   expect(missingRuntimeCheck?.status).toBe("tool-failure");
   expect(missingRuntimeCheck?.detail).toContain("ENOENT");
+});
 
-  // Source preflight failure sub-cases + source net-probe stdout denial + non-denied net-probe failure.
+test("runPublicCliConformance classifies Deno version probe non-zero exit, prefixed output, and wrong version as tool-failure", async () => {
+  const { policy, extractedSourceShip: extractedSrc } = getSharedFixtures();
   for (const [label, reply, expectedDetail] of [
     ["non-zero", { status: 1, stdout: "deno 2.9.9\n" }, "(2.9.9)"],
     ["prefixed", { status: 0, stdout: "prefix deno 2.9.9\n" }, "(exit 0)"],
@@ -683,8 +874,10 @@ test("conformance classifies missing runtime or binary as tool-failure and catch
       expectedDetail,
     );
   }
+});
 
-  // Source net-probe printing PermissionDenied to stdout passes, while exiting 0 fails.
+test("runPublicCliConformance accepts source net-probe PermissionDenied on stdout and fails on exit 0, other errors, or spawn errors", async () => {
+  const { policy, extractedSourceShip: extractedSrc } = getSharedFixtures();
   const srcStdoutDenied = await runPublicCliConformance({
     policy,
     route: {
@@ -769,19 +962,10 @@ test("conformance classifies missing runtime or binary as tool-failure and catch
   });
   expect(srcNetSpawnErr.ok).toBe(false);
   expect(srcNetSpawnErr.failures.some((f: string) => f.includes("noninteractive-permission-denial"))).toBe(true);
+});
 
-  // Missing compiled binary -> toolFailure: true.
-  const fakeBin = join(makeTempDir("superman-b-"), "superman");
-  writeFileSync(fakeBin, "bin", { mode: 0o755 });
-  const platBundle = assemblePlatformBundle({
-    policy,
-    version: "0.1.0",
-    platform: "linux-x64",
-    sourceRoot: REPO_ROOT,
-    binaryPath: fakeBin,
-    overlaySkills: ["ship"],
-    expectedEmbeddedSchemaDigests: embeddedSchemaDigests(),
-  });
+test("runPublicCliConformance classifies a missing compiled platform binary as binary-present tool-failure", async () => {
+  const { policy, linuxPlatformBundleShip: platBundle } = getSharedFixtures();
   const extractedPlat = makeTempDir("superman-ext-plat-miss-");
   extractVerifiedTarGz(platBundle.tarGz, extractedPlat, { policy, kind: "platform", overlaySkills: ["ship"] });
   rmSync(join(extractedPlat, "superman"));
@@ -802,8 +986,12 @@ test("conformance classifies missing runtime or binary as tool-failure and catch
   expect(missingBinReport.checks.find((c: { id: string }) => c.id === "binary-present")?.detail).toContain(
     "standalone binary unavailable:",
   );
+});
 
-  // Missing on-disk skills + non-native source host + git init failure + version spawn error.
+test("runPublicCliConformance reports missing on-disk skills, non-native source host unknowns, git init failure, and default fallback PATH", async () => {
+  const { policy, sourceBundleShip: srcBundle } = getSharedFixtures();
+  const extractedSrc = makeTempDir("superman-ext-src-fail-");
+  extractVerifiedTarGz(srcBundle.tarGz, extractedSrc, { policy, kind: "source", overlaySkills: ["ship"] });
   rmSync(join(extractedSrc, "skills"), { recursive: true, force: true });
   const nonNativeHost = responderHost([
     [(c: Call) => c.args.includes("--version") && !c.args.includes("run"), { status: 0, stdout: "deno 2.9.9\n" }],
@@ -840,10 +1028,10 @@ test("conformance classifies missing runtime or binary as tool-failure and catch
   expect(brokenTimeoutCall?.args.find((a: string) => a.startsWith("PATH="))).toBe(
     `PATH=${join(brokenTimeoutCall?.cwd ?? "", "bin")}:/usr/bin:/bin`,
   );
+});
 
-  // Corrupt receipt JSON and schema-invalid receipt JSON both fail doctor-receipt-and-tools (status "fail").
-  const extractedPlat2 = makeTempDir("superman-ext-plat-badrec-");
-  extractVerifiedTarGz(platBundle.tarGz, extractedPlat2, { policy, kind: "platform", overlaySkills: ["ship"] });
+test("runPublicCliConformance fails doctor-receipt-and-tools on corrupt or schema-invalid receipt JSON", async () => {
+  const { policy, extractedLinuxPlatformShip: extractedPlat2 } = getSharedFixtures();
   const badJsonReport = await runPublicCliConformance({
     policy,
     route: {
@@ -889,41 +1077,10 @@ test("conformance classifies missing runtime or binary as tool-failure and catch
   );
 });
 
-test("conformance catches every individual CLI check violation, worktree/harness/timeout failure, and binary metadata failure/unknown", async () => {
-  const policy = loadReleasePolicy(REPO_ROOT);
-  const fakeBin = join(makeTempDir("superman-b-indiv-"), "superman");
-  writeFileSync(fakeBin, "bin", { mode: 0o755 });
-  const platBundle = assemblePlatformBundle({
-    policy,
-    version: "0.1.0",
-    platform: "darwin-arm64",
-    sourceRoot: REPO_ROOT,
-    binaryPath: fakeBin,
-    overlaySkills: ["ship"],
-    expectedEmbeddedSchemaDigests: embeddedSchemaDigests(),
-  });
-  const extracted = makeTempDir("superman-ext-indiv-");
-  extractVerifiedTarGz(platBundle.tarGz, extracted, { policy, kind: "platform", overlaySkills: ["ship"] });
-
-  const runWith = async (opts: Partial<ConformingHostOpts> & { hostPlatform?: string } = {}) =>
-    runPublicCliConformance({
-      policy,
-      route: {
-        kind: "binary",
-        extractedRoot: extracted,
-        binaryPath: join(extracted, "superman"),
-        platform: "darwin-arm64",
-      },
-      overlaySkills: ["ship"],
-      host: makeConformingResponderHost({ platform: "darwin-arm64", extractedRoot: extracted, ...opts }).host,
-      hostPlatform: opts.hostPlatform ?? "darwin-arm64",
-      timeoutProbeMs: 10,
-    });
-
-  // Positive sub-case: doctor exit 2, padded git --git-path, and compact codex enabled=true pass.
+test("runPublicCliConformance passes with doctor exit 2, padded git --git-path output, and compact codex enabled=true", async () => {
   expect(
     (
-      await runWith({
+      await runDarwinShipConformance({
         codexPayload: '[marketplaces.superman]\n[plugins."superman@superman"]\nenabled=true\n',
         overrides: {
           doctor: { status: 2, stderr: "doctor: trivy missing\n" },
@@ -932,8 +1089,10 @@ test("conformance catches every individual CLI check violation, worktree/harness
       })
     ).ok,
   ).toBe(true);
-  // Linked worktree omitting its own receipt MUST FAIL even when gitRevParsePath falls back to repoDir's existing receipt dir!
-  const staleWtWhitespace = await runWith({
+});
+
+test("runPublicCliConformance fails linked-worktree-behavior when the worktree omits its own receipt even if git-path falls back", async () => {
+  const staleWtWhitespace = await runDarwinShipConformance({
     omitWtReceipt: true,
     overrides: { gitRevParsePath: { status: 0, stdout: "   \n" } },
   });
@@ -941,7 +1100,7 @@ test("conformance catches every individual CLI check violation, worktree/harness
   expect(staleWtWhitespace.checks.find((c: { id: string }) => c.id === "linked-worktree-behavior")?.detail).toContain(
     "no new receipt written",
   );
-  const staleWtNonZero = await runWith({
+  const staleWtNonZero = await runDarwinShipConformance({
     omitWtReceipt: true,
     overrides: { gitRevParsePath: { status: 1, stdout: ".wt-receipts\n" } },
   });
@@ -949,8 +1108,10 @@ test("conformance catches every individual CLI check violation, worktree/harness
   expect(staleWtNonZero.checks.find((c: { id: string }) => c.id === "linked-worktree-behavior")?.detail).toContain(
     "no new receipt written",
   );
+});
 
-  // Verify git short-circuit guards: failing init/add/commit skips downstream git subcommands.
+test("runPublicCliConformance short-circuits downstream git subcommands when git init, add, or commit fails", async () => {
+  const { policy, extractedDarwinPlatformShip: extracted } = getSharedFixtures();
   const gitInitFailHost = makeConformingResponderHost({
     platform: "darwin-arm64",
     extractedRoot: extracted,
@@ -1021,7 +1182,10 @@ test("conformance catches every individual CLI check violation, worktree/harness
       (c: Call) => c.program === "git" && c.args.includes("rev-parse") && c.args.includes("HEAD"),
     ),
   ).toBe(false);
+});
 
+test("runPublicCliConformance catches every individual CLI check, worktree, harness, timeout, and binary metadata violation", async () => {
+  const { extractedDarwinPlatformShip: extracted } = getSharedFixtures();
   const negativeCases: Array<[string, Partial<ConformingHostOpts>, string, string?]> = [
     ["ver status 1", { overrides: { ver: { status: 1, stdout: "superman 0.0.0\n" } } }, "argv-version-exit-0"],
     ["ver bad stdout", { overrides: { ver: { status: 0, stdout: "wrong\n" } } }, "argv-version-exit-0"],
@@ -1381,25 +1545,24 @@ test("conformance catches every individual CLI check violation, worktree/harness
   ];
 
   for (const [label, opts, checkId, detailSubstr] of negativeCases) {
-    const res = await runWith(opts);
+    const res = await runDarwinShipConformance(opts);
     expect(res.ok, label).toBe(false);
     const check = res.checks.find((c: { id: string }) => c.id === checkId);
     expect(check?.status, label).not.toBe("pass");
     if (detailSubstr) expect(check?.detail, label).toContain(detailSubstr);
   }
-  const otoolUnknownReport = await runWith({ overrides: { otool: { status: 1, stderr: "missing" } } });
+  const otoolUnknownReport = await runDarwinShipConformance({ overrides: { otool: { status: 1, stderr: "missing" } } });
   expect(otoolUnknownReport.unknowns.some((u: string) => u.includes("otool unavailable"))).toBe(true);
-  const otoolFailReport = await runWith({
+  const otoolFailReport = await runDarwinShipConformance({
     overrides: { otool: { status: 0, stdout: "      cmd LC_BUILD_VERSION\n    minos 15.0\n      sdk 15.0\n" } },
   });
   expect(otoolFailReport.failures).toContain("macOS minos 15.0 differs from manifest 12.0");
 });
 
-test("inspectPlatformBinary rejects cross-host substitution and verifies macOS ARM64/Mach-O/codesign/quarantine and Linux ELF/GLIBC metadata", async () => {
-  const policy = loadReleasePolicy(REPO_ROOT);
+test("inspectPlatformBinary rejects cross-host inspection and records non-native evidence", async () => {
+  const { policy } = getSharedFixtures();
   expect(currentHostPlatform()).toBe(`${process.platform}-${process.arch}`);
 
-  // Cross-host inspection is NEVER native evidence.
   const cross = await inspectPlatformBinary({
     policy,
     platform: "linux-x64",
@@ -1413,8 +1576,10 @@ test("inspectPlatformBinary rejects cross-host substitution and verifies macOS A
   expect(cross.quarantineChecked).toBe(false);
   expect(cross.failures[0]).toContain("cross-host inspection");
   expect(cross.unknowns[0]).toContain("not been verified");
+});
 
-  // macOS arm64 clean non-quarantined verified adhoc binary passes completely.
+test("inspectPlatformBinary accepts a clean non-quarantined ad-hoc signed darwin-arm64 binary", async () => {
+  const { policy } = getSharedFixtures();
   const darwinOkHost = responderHost([
     [
       (c: Call) => c.program === "otool" && c.args.includes("-hv"),
@@ -1456,8 +1621,10 @@ test("inspectPlatformBinary rejects cross-host substitution and verifies macOS A
     quarantined: false,
   });
   expect(darwinOkHost.calls[0]?.env).toEqual({ PATH: "/custom/inspect-bin" });
+});
 
-  // Quarantined binary, non-ARM64 / non-EXECUTE Mach-O, and non-system dylib linkage ALL fail closed.
+test("inspectPlatformBinary rejects a quarantined, non-ARM64, non-EXECUTE, or non-system-linked darwin-arm64 binary", async () => {
+  const { policy } = getSharedFixtures();
   const darwinQuarantinedAndX64 = await inspectPlatformBinary({
     policy,
     platform: "darwin-arm64",
@@ -1488,9 +1655,10 @@ test("inspectPlatformBinary rejects cross-host substitution and verifies macOS A
   expect(darwinQuarantinedAndX64.failures.some((f: string) => f.includes("non-system dynamic library"))).toBe(true);
   expect(darwinQuarantinedAndX64.failures).toContain("macOS binary carries com.apple.quarantine extended attribute");
   expect(darwinQuarantinedAndX64.failures.some((f: string) => f.includes("codesign --verify failed"))).toBe(true);
+});
 
-  // Real macOS certificate-signed binary output (like `codesign -dv /bin/ls` with Signature size=4202)
-  // and Developer ID Authority lines MUST run `codesign --verify --strict` (never misclassified as unsigned).
+test("inspectPlatformBinary verifies certificate-signed and Developer ID darwin-arm64 binaries with codesign --verify --strict", async () => {
+  const { policy } = getSharedFixtures();
   const certSignedHost = responderHost([
     [
       (c: Call) => c.program === "otool" && c.args.includes("-hv"),
@@ -1553,8 +1721,10 @@ test("inspectPlatformBinary rejects cross-host substitution and verifies macOS A
   });
   expect(devId.details.signature).toBe("Developer ID Application: Acme");
   expect(devId.details.codesignVerified).toBe(true);
+});
 
-  // xattr failing with Permission denied or empty stderr MUST NOT report quarantineChecked: true / quarantined: false!
+test("inspectPlatformBinary reports quarantineChecked false on xattr permission denied or empty stderr", async () => {
+  const { policy } = getSharedFixtures();
   const xattrPermDenied = await inspectPlatformBinary({
     policy,
     platform: "darwin-arm64",
@@ -1601,8 +1771,10 @@ test("inspectPlatformBinary rejects cross-host substitution and verifies macOS A
   });
   expect(xattrEmptyErr.quarantineChecked).toBe(false);
   expect(xattrEmptyErr.unknowns).toContain("xattr quarantine inspection failed: exit 1");
+});
 
-  // Omitting env uses process.env.PATH (or fallback when unset); otool -hv / -l / -L non-zero exits record trimmed stderr.
+test("inspectPlatformBinary falls back to default PATH when env is omitted and records trimmed otool failure stderr", async () => {
+  const { policy } = getSharedFixtures();
   const origPath = process.env.PATH;
   delete process.env.PATH;
   const otoolFailHost = responderHost([
@@ -1616,14 +1788,18 @@ test("inspectPlatformBinary rejects cross-host substitution and verifies macOS A
     ],
     [(c: Call) => c.program === "xattr", { status: 1, stderr: "No such xattr" }],
   ]);
-  const otoolFail = await inspectPlatformBinary({
-    policy,
-    platform: "darwin-arm64",
-    binaryPath: "/tmp/superman",
-    hostPlatform: "darwin-arm64",
-    host: otoolFailHost.host,
-  });
-  if (origPath !== undefined) process.env.PATH = origPath;
+  let otoolFail: Awaited<ReturnType<typeof inspectPlatformBinary>>;
+  try {
+    otoolFail = await inspectPlatformBinary({
+      policy,
+      platform: "darwin-arm64",
+      binaryPath: "/tmp/superman",
+      hostPlatform: "darwin-arm64",
+      host: otoolFailHost.host,
+    });
+  } finally {
+    if (origPath !== undefined) process.env.PATH = origPath;
+  }
   expect(otoolFailHost.calls[0]?.env).toEqual({ PATH: "/usr/bin:/bin" });
   expect(otoolFail.unknowns).toContain("otool -hv unavailable or failed: bad hv");
   expect(otoolFail.unknowns).toContain("otool unavailable or failed: bad mach-o");
@@ -1631,8 +1807,10 @@ test("inspectPlatformBinary rejects cross-host substitution and verifies macOS A
   expect(otoolFail.details.signature).toBe("signed");
   expect(otoolFail.details.codesignVerified).toBe(true);
   expect(otoolFail.failures).toEqual([]);
+});
 
-  // Signed binary with non-zero codesign -dv exit fails closed (and exact stderr is trimmed).
+test("inspectPlatformBinary fails closed on non-zero codesign -dv exits and distinguishes zero, fractional, and positive Signature size", async () => {
+  const { policy } = getSharedFixtures();
   const signedNonZero = await inspectPlatformBinary({
     policy,
     platform: "darwin-arm64",
@@ -1656,7 +1834,6 @@ test("inspectPlatformBinary rejects cross-host substitution and verifies macOS A
   expect(signedNonZero.details.codesignVerified).toBe(false);
   expect(signedNonZero.failures).toEqual(["codesign inspection failed: Signature=adhoc\nerror"]);
 
-  // Non-zero codesign -dv with Signature size=0/1.5 falls back to signature "unsigned", while positive Signature size=4202 parses "signed".
   const nonZeroZeroSig = await inspectPlatformBinary({
     policy,
     platform: "darwin-arm64",
@@ -1700,8 +1877,10 @@ test("inspectPlatformBinary rejects cross-host substitution and verifies macOS A
     ]).host,
   });
   expect(nonZeroPosSig.details.signature).toBe("signed");
+});
 
-  // Unsigned ARM64 binary fails closed (Apple Silicon requires at least adhoc signing).
+test("inspectPlatformBinary rejects unsigned, mismatched-minos, missing-minos, and missing-tool darwin-arm64 binaries", async () => {
+  const { policy } = getSharedFixtures();
   const darwinBadMinos = await inspectPlatformBinary({
     policy,
     platform: "darwin-arm64",
@@ -1774,8 +1953,10 @@ test("inspectPlatformBinary rejects cross-host substitution and verifies macOS A
   expect(darwinNoTools.signingChecked).toBe(false);
   expect(darwinNoTools.quarantineChecked).toBe(false);
   expect(darwinNoTools.unknowns).toHaveLength(5);
+});
 
-  // Linux x64 and arm64 ELF header + architecture + PIE + musl + GLIBC floor checks.
+test("inspectPlatformBinary accepts valid linux-arm64 ELF64 PIE binaries with matching interpreter and GLIBC versions", async () => {
+  const { policy } = getSharedFixtures();
   const linuxOk = await inspectPlatformBinary({
     policy,
     platform: "linux-arm64",
@@ -1813,7 +1994,34 @@ test("inspectPlatformBinary rejects cross-host substitution and verifies macOS A
   });
   expect(linuxOk.failures).toEqual([]);
 
-  // Wrong ELF architecture (x86-64 binary on linux-arm64), ELF32, non-PIE EXEC, and musl NEEDED all fail closed!
+  const linuxStartZero = await inspectPlatformBinary({
+    policy,
+    platform: "linux-arm64",
+    binaryPath: "/tmp/superman",
+    hostPlatform: "linux-arm64",
+    host: responderHost([
+      [
+        (c: Call) => c.program === "readelf",
+        {
+          status: 0,
+          stdout: [
+            "  Class: ELF64",
+            "  Data: 2's complement, little endian",
+            "  Type: DYN (PIE)",
+            "  Machine: AArch64",
+            "program interpreter: /lib/ld-linux-aarch64.so.1]",
+            "GLIBC_2.17",
+          ].join("\n"),
+        },
+      ],
+    ]).host,
+  });
+  expect(linuxStartZero.minimumOsVerified).toBe(true);
+  expect(linuxStartZero.details.interpreter).toBe("/lib/ld-linux-aarch64.so.1");
+});
+
+test("inspectPlatformBinary rejects wrong-arch, ELF32, non-PIE, musl-linked, malformed-GLIBC, missing-interpreter, and exceeding-GLIBC Linux binaries", async () => {
+  const { policy } = getSharedFixtures();
   const linuxWrongArchAndMusl = await inspectPlatformBinary({
     policy,
     platform: "linux-arm64",
@@ -1842,31 +2050,6 @@ test("inspectPlatformBinary rejects cross-host substitution and verifies macOS A
   expect(linuxWrongArchAndMusl.failures).toContain("ELF binary is not ELF64 little-endian PIE");
   expect(linuxWrongArchAndMusl.failures).toContain("ELF machine does not match linux-arm64 (AArch64)");
   expect(linuxWrongArchAndMusl.failures).toContain("ELF links unsupported musl runtime (muslSupported is false)");
-
-  const linuxStartZero = await inspectPlatformBinary({
-    policy,
-    platform: "linux-arm64",
-    binaryPath: "/tmp/superman",
-    hostPlatform: "linux-arm64",
-    host: responderHost([
-      [
-        (c: Call) => c.program === "readelf",
-        {
-          status: 0,
-          stdout: [
-            "  Class: ELF64",
-            "  Data: 2's complement, little endian",
-            "  Type: DYN (PIE)",
-            "  Machine: AArch64",
-            "program interpreter: /lib/ld-linux-aarch64.so.1]",
-            "GLIBC_2.17",
-          ].join("\n"),
-        },
-      ],
-    ]).host,
-  });
-  expect(linuxStartZero.minimumOsVerified).toBe(true);
-  expect(linuxStartZero.details.interpreter).toBe("/lib/ld-linux-aarch64.so.1");
 
   const linuxNoGlibcAndMalformed = await inspectPlatformBinary({
     policy,
@@ -1941,8 +2124,10 @@ test("inspectPlatformBinary rejects cross-host substitution and verifies macOS A
     ]).host,
   });
   expect(linuxEmptyInterp.details.interpreter).toBeNull();
+});
 
-  // Bad non-numeric GLIBC ceiling (including partial integer 2.bad) in mutated policy fails versionAtMost cleanly.
+test("inspectPlatformBinary rejects a non-numeric GLIBC ceiling in mutated policy", async () => {
+  const { policy } = getSharedFixtures();
   const badCeilingPolicy = structuredClone(policy);
   badCeilingPolicy.targetsByPlatform["linux-x64"].minimumOs.highestGlibcSymbol = "GLIBC_2.bad";
   const badCeilingRes = await inspectPlatformBinary({
@@ -1954,8 +2139,10 @@ test("inspectPlatformBinary rejects cross-host substitution and verifies macOS A
   });
   expect(badCeilingRes.minimumOsVerified).toBe(false);
   expect(badCeilingRes.failures.some((f: string) => f.includes("ELF requires GLIBC higher than"))).toBe(true);
+});
 
-  // Darwin Mach-O single-field failures, decoy LC commands, blank otool -L lines, and partial unknown propagation.
+test("inspectPlatformBinary rejects single-field Mach-O header defects and otool -hv or -L failures", async () => {
+  const { policy } = getSharedFixtures();
   for (const [label, hvStdout] of [
     ["missing MH_MAGIC_64", "ARM64 EXECUTE\n"],
     ["missing ARM64", "MH_MAGIC_64 X86_64 EXECUTE\n"],
@@ -2003,8 +2190,10 @@ test("inspectPlatformBinary rejects cross-host substitution and verifies macOS A
     });
     expect(res.minimumOsVerified, label).toBe(false);
   }
+});
 
-  // Decoy non-LC_BUILD_VERSION commands, bare/duplicate minos & sdk, and blank/indented otool -L lines.
+test("inspectPlatformBinary ignores decoy non-LC_BUILD_VERSION commands and blank or indented otool -L lines", async () => {
+  const { policy } = getSharedFixtures();
   const darwinDecoyLc = await inspectPlatformBinary({
     policy,
     platform: "darwin-arm64",
@@ -2049,8 +2238,10 @@ test("inspectPlatformBinary rejects cross-host substitution and verifies macOS A
   expect(darwinDecoyLc.details.minos).toBe("12.0");
   expect(darwinDecoyLc.details.sdk).toBe("14.5");
   expect(darwinDecoyLc.details.linkedLibraries).toEqual(["/usr/lib/libSystem.B.dylib"]);
+});
 
-  // Linux x64 positive, x64 wrong machine, single ELF header defects, and non-anchored readelf decoys.
+test("inspectPlatformBinary validates linux-x64 ELF headers, rejects single-field defects and decoys, and reports readelf failures as unknowns", async () => {
+  const { policy } = getSharedFixtures();
   const linuxX64Ok = await inspectPlatformBinary({
     policy,
     platform: "linux-x64",
@@ -2156,22 +2347,8 @@ test("a Linux host without readelf inspects the binary with llvm-readelf", async
   expect(inspection.unknowns).toEqual([]);
 });
 
-test("B-3 hardening: timeout-signal-cleanup invokes the extracted release route with descendant cleanup and binary noninteractive-permission-denial probes actual sys denial under DENO_NO_PROMPT=0", async () => {
-  const policy = loadReleasePolicy(REPO_ROOT);
-  const fakeBin = join(makeTempDir("superman-b3-bin-"), "superman");
-  writeFileSync(fakeBin, "compiled-bin", { mode: 0o755 });
-  const platBundle = assemblePlatformBundle({
-    policy,
-    version: "0.1.0",
-    platform: "darwin-arm64",
-    sourceRoot: REPO_ROOT,
-    binaryPath: fakeBin,
-    overlaySkills: ["ship"],
-    expectedEmbeddedSchemaDigests: embeddedSchemaDigests(),
-  });
-  const extractedPlat = makeTempDir("superman-b3-plat-");
-  extractVerifiedTarGz(platBundle.tarGz, extractedPlat, { policy, kind: "platform", overlaySkills: ["ship"] });
-
+test("runPublicCliConformance binary route runs timeout cleanup via the extracted binary and probes sys denial under DENO_NO_PROMPT=0", async () => {
+  const { policy, extractedDarwinPlatformShip: extractedPlat } = getSharedFixtures();
   const seenClaimLocks: string[] = [];
   const seenTimeoutBins: boolean[] = [];
   const baseHost = makeConformingResponderHost({
@@ -2182,7 +2359,7 @@ test("B-3 hardening: timeout-signal-cleanup invokes the extracted release route 
   const calls: Call[] = [];
   const binPath = resolve(join(extractedPlat, "superman"));
 
-  class B3ProbeCommand {
+  class TimeoutAndPermissionProbeCommand {
     private readonly call: Call;
     private readonly inner: InstanceType<ExecHost["Command"]>;
     constructor(program: string, options: ConstructorParameters<ExecHost["Command"]>[1]) {
@@ -2231,7 +2408,7 @@ test("B-3 hardening: timeout-signal-cleanup invokes the extracted release route 
   }
 
   const probeHost: ExecHost = {
-    Command: B3ProbeCommand as unknown as ExecHost["Command"],
+    Command: TimeoutAndPermissionProbeCommand as unknown as ExecHost["Command"],
     kill: baseHost.host.kill,
     cwd: baseHost.host.cwd,
   };
@@ -2260,12 +2437,10 @@ test("B-3 hardening: timeout-signal-cleanup invokes the extracted release route 
   const claimCall = calls.find((c: Call) => c.args.includes("claim") && c.args.includes("--release"));
   expect(claimCall?.args).toContain("DENO_NO_PROMPT=0");
   expect(claimCall?.args.some((a: string) => a.startsWith("HOSTNAME="))).toBe(false);
+});
 
-  // Source route timeout-signal-cleanup also invokes the extracted source CLI (never raw sleep)
-  // and preserves caller PATH entries (including directories containing deno).
-  const srcBundle = assembleSourceBundle({ policy, version: "0.1.0", sourceRoot: REPO_ROOT, overlaySkills: ["ship"] });
-  const extractedSrc = makeTempDir("superman-b3-src-");
-  extractVerifiedTarGz(srcBundle.tarGz, extractedSrc, { policy, kind: "source", overlaySkills: ["ship"] });
+test("runPublicCliConformance source route runs timeout cleanup via the extracted source CLI and preserves caller PATH entries", async () => {
+  const { policy, extractedSourceShip: extractedSrc } = getSharedFixtures();
   const srcDenoDir = makeTempDir("superman-b3-src-deno-");
   writeFileSync(join(srcDenoDir, "deno"), "fake");
   const srcResponder = makeConformingResponderHost({
@@ -2303,10 +2478,8 @@ test("B-3 hardening: timeout-signal-cleanup invokes the extracted release route 
   );
 });
 
-test("runTimeoutSignalCleanupCheck and binary runNoninteractivePermissionCheck enforce descendant cleanup, lock cleanup, and exact status/signal bounds", async () => {
-  const policy = loadReleasePolicy(REPO_ROOT);
-
-  // Binary permission check removes 99.json.reclaim.lock in finally even if execution fails or the child already removed it.
+test("runNoninteractivePermissionCheck removes the reclaim lock in finally on spawn error or when the child already removed it", async () => {
+  const { policy } = getSharedFixtures();
   const permRoot = makeTempDir("superman-b3-perm-");
   const permRepo = join(permRoot, "repo");
   mkdirSync(join(permRepo, ".git"), { recursive: true });
@@ -2363,79 +2536,22 @@ test("runTimeoutSignalCleanupCheck and binary runNoninteractivePermissionCheck e
   );
   expect(removedErr).toBeUndefined();
   expect(removedChecks[0]?.status).toBe("pass");
+});
 
-  // Helper to run runTimeoutSignalCleanupCheck with controlled invocation results and child.pid fixtures.
-  const runTimeoutCase = async (opts: {
-    pidContent?: string | "symlink";
-    result?: {
-      status: number | null;
-      signal: string | null;
-      stdout: string;
-      stderr: string;
-      error?: { code: "ENOENT" | "ENOBUFS" | "ETIMEDOUT"; message: string };
-    };
-    probePid?: (pid: number) => void;
-    killDescendant?: (pid: number) => void;
-  }) => {
-    const cwd = makeTempDir("superman-timeout-unit-");
-    const checks: ConformanceCheckOutcome[] = [];
-    const failures: string[] = [];
-    let observedMode = 0;
-    let observedPathEnv = "";
-    const timeoutErr = await runTimeoutSignalCleanupCheck({
-      unrelatedCwd: cwd,
-      routeBasePath: "/custom/bin",
-      timeoutProbeMs: 25,
-      invokeWithTimeout: async (cliArgs, timeoutDir, extraEnv, timeoutMs) => {
-        expect(cliArgs).toEqual(["doctor"]);
-        expect(timeoutMs).toBe(25);
-        expect(extraEnv.ARCHGATE_TELEMETRY).toBe("0");
-        observedPathEnv = extraEnv.PATH ?? "";
-        const ghPath = join(timeoutDir, "bin", "gh");
-        observedMode = statSync(ghPath).mode & 0o777;
-        const pidPath = join(timeoutDir, "child.pid");
-        if (opts.pidContent === "symlink") {
-          const target = join(timeoutDir, "real-pid");
-          writeFileSync(target, "9999999\n");
-          symlinkSync(target, pidPath);
-        } else if (opts.pidContent !== undefined) {
-          writeFileSync(pidPath, opts.pidContent);
-        }
-        return (
-          opts.result ?? {
-            status: null,
-            signal: "SIGKILL",
-            stdout: "",
-            stderr: "",
-            error: { code: "ETIMEDOUT", message: "spawn ETIMEDOUT" },
-          }
-        );
-      },
-      checks,
-      failures,
-      probePid: opts.probePid,
-      killDescendant: opts.killDescendant,
-    }).then(
-      () => undefined,
-      (error: unknown) => error,
-    );
-    expect(timeoutErr).toBeUndefined();
-    return { check: checks[0], failures, observedMode, observedPathEnv, cwd };
-  };
-
-  // Happy path with padded PID confirms .trim(), executable mode 0o755, and routeBasePath preservation.
-  const paddedOk = await runTimeoutCase({ pidContent: "  9999999  \n" });
+test("runTimeoutSignalCleanupCheck trims padded child.pid, marks stub gh executable, and preserves routeBasePath", async () => {
+  const paddedOk = await runControlledTimeoutCleanupCase({ pidContent: "  9999999  \n" });
   expect(paddedOk.check?.status).toBe("pass");
   expect(paddedOk.check?.detail).toContain("descendant=cleaned");
   expect(paddedOk.observedMode & 0o111).not.toBe(0);
   expect(paddedOk.observedPathEnv).toBe(`${join(paddedOk.cwd, "timeout-probe", "bin")}:/custom/bin`);
+});
 
-  // Descendant transitions from alive to ESRCH on retry 2 -> waits once via Atomics.wait, stops polling early, and does not call killDescendant.
+test("runTimeoutSignalCleanupCheck polls via Atomics.wait until ESRCH and skips killDescendant when reaped", async () => {
   let probeCalls = 0;
   let killCalls = 0;
   const waitSpy = vi.spyOn(Atomics, "wait");
   try {
-    const reapedOnRetry = await runTimeoutCase({
+    const reapedOnRetry = await runControlledTimeoutCleanupCase({
       pidContent: "9999999\n",
       probePid: () => {
         probeCalls += 1;
@@ -2453,15 +2569,16 @@ test("runTimeoutSignalCleanupCheck and binary runNoninteractivePermissionCheck e
   } finally {
     waitSpy.mockRestore();
   }
+});
 
-  // Descendant remaining alive fails and invokes killDescendant (and default killDescendant handles ESRCH cleanly).
+test("runTimeoutSignalCleanupCheck fails and calls killDescendant when the descendant stays alive, tolerating ESRCH on default kill", async () => {
   const killedPids: number[] = [];
   const aliveProbeSpy = vi.spyOn(process, "kill").mockImplementation((pid, signal) => {
     if (pid === 9999999 && signal === 0) return true;
     throw new Error(`unexpected process.kill(${String(pid)}, ${String(signal)})`);
   });
   try {
-    const aliveWithSpy = await runTimeoutCase({
+    const aliveWithSpy = await runControlledTimeoutCleanupCase({
       pidContent: "9999999\n",
       killDescendant: (pid) => killedPids.push(pid),
     });
@@ -2477,7 +2594,7 @@ test("runTimeoutSignalCleanupCheck and binary runNoninteractivePermissionCheck e
     throw Object.assign(new Error("ESRCH"), { code: "ESRCH" });
   });
   try {
-    const aliveDefaultKill = await runTimeoutCase({
+    const aliveDefaultKill = await runControlledTimeoutCleanupCase({
       pidContent: "9999999\n",
       probePid: () => {},
     });
@@ -2487,10 +2604,11 @@ test("runTimeoutSignalCleanupCheck and binary runNoninteractivePermissionCheck e
   } finally {
     killSpy.mockRestore();
   }
+});
 
-  // Non-ESRCH error (EPERM) is treated as alive, not cleaned.
+test("runTimeoutSignalCleanupCheck treats EPERM on PID probe as an alive descendant and invokes killDescendant", async () => {
   const epermKilled: number[] = [];
-  const epermAlive = await runTimeoutCase({
+  const epermAlive = await runControlledTimeoutCleanupCase({
     pidContent: "9999999\n",
     probePid: () => {
       throw Object.assign(new Error("operation not permitted"), { code: "EPERM" });
@@ -2500,16 +2618,21 @@ test("runTimeoutSignalCleanupCheck and binary runNoninteractivePermissionCheck e
   expect(epermAlive.check?.status).toBe("fail");
   expect(epermAlive.check?.detail).toContain("descendant=alive");
   expect(epermKilled).toEqual([9999999]);
+});
 
-  // Symlinked, missing, or malformed child.pid fail closed.
-  expect((await runTimeoutCase({ pidContent: "symlink" })).check?.detail).toContain("descendant=missing");
-  expect((await runTimeoutCase({ pidContent: undefined })).check?.detail).toContain("descendant=missing");
+test("runTimeoutSignalCleanupCheck rejects symlinked, missing, or malformed child.pid without signaling process.kill", async () => {
+  expect((await runControlledTimeoutCleanupCase({ pidContent: "symlink" })).check?.detail).toContain(
+    "descendant=missing",
+  );
+  expect((await runControlledTimeoutCleanupCase({ pidContent: undefined })).check?.detail).toContain(
+    "descendant=missing",
+  );
   const badPidKillSpy = vi.spyOn(process, "kill").mockImplementation((pid, signal) => {
     throw new Error(`unexpected process.kill(${String(pid)}, ${String(signal)})`);
   });
   try {
     for (const badPid of ["0\n", "-5\n", "abc\n", "12x\n", "x12\n"]) {
-      const bad = await runTimeoutCase({ pidContent: badPid });
+      const bad = await runControlledTimeoutCleanupCase({ pidContent: badPid });
       expect(bad.check?.status, badPid).toBe("fail");
       expect(bad.check?.detail, badPid).toContain("descendant=invalid");
     }
@@ -2517,21 +2640,22 @@ test("runTimeoutSignalCleanupCheck and binary runNoninteractivePermissionCheck e
   } finally {
     badPidKillSpy.mockRestore();
   }
+});
 
-  // Wrong signal, non-null exit status, or missing ETIMEDOUT error fail even when other timeout fields match.
-  const wrongSignal = await runTimeoutCase({
+test("runTimeoutSignalCleanupCheck rejects wrong kill signal, non-null exit status, or missing ETIMEDOUT error", async () => {
+  const wrongSignal = await runControlledTimeoutCleanupCase({
     pidContent: "9999999\n",
     result: { status: null, signal: "SIGTERM", stdout: "", stderr: "", error: { code: "ETIMEDOUT", message: "t" } },
   });
   expect(wrongSignal.check?.status).toBe("fail");
 
-  const nonNullStatus = await runTimeoutCase({
+  const nonNullStatus = await runControlledTimeoutCleanupCase({
     pidContent: "9999999\n",
     result: { status: 0, signal: "SIGKILL", stdout: "", stderr: "", error: { code: "ETIMEDOUT", message: "t" } },
   });
   expect(nonNullStatus.check?.status).toBe("fail");
 
-  const nonTimeoutKill = await runTimeoutCase({
+  const nonTimeoutKill = await runControlledTimeoutCleanupCase({
     pidContent: "9999999\n",
     result: { status: null, signal: "SIGKILL", stdout: "", stderr: "" },
   });

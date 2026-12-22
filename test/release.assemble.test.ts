@@ -14,7 +14,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gunzipSync, gzipSync } from "node:zlib";
-import { afterEach, expect, test } from "vitest";
+import { afterAll, afterEach, beforeAll, expect, test } from "vitest";
 import { resolveOnDiskSkillsDir, resolveReleaseRoot } from "../src/harness.ts";
 import {
   assemblePlatformBundle,
@@ -32,9 +32,52 @@ import { decodeTarGz, encodeTarGz, type TarEntry, writeOctal } from "../src/rele
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const tempDirs: string[] = [];
+const sharedTempDirs: string[] = [];
+
+let sharedPolicy!: ReturnType<typeof loadReleasePolicy>;
+let sharedRepoOutDir!: string;
+let sharedRepoSource!: ReturnType<typeof assembleSourceBundle>;
+let sharedRepoPlatform!: ReturnType<typeof assemblePlatformBundle>;
+let sharedMinSourceRoot!: string;
+let sharedMinSourceBundle!: ReturnType<typeof assembleSourceBundle>;
+
+beforeAll(() => {
+  sharedPolicy = loadReleasePolicy(REPO_ROOT);
+  sharedRepoOutDir = makeSharedTempDir("superman-dist-");
+  const sharedRepoBin = join(makeSharedTempDir("superman-bin-"), "superman");
+  writeFileSync(sharedRepoBin, Buffer.from("#!/bin/fake\n"), { mode: 0o755 });
+  sharedRepoSource = assembleSourceBundle({
+    policy: sharedPolicy,
+    version: "0.1.0",
+    sourceRoot: REPO_ROOT,
+    overlaySkills: ["ship", "adr-rule"],
+    outputDir: sharedRepoOutDir,
+  });
+  sharedRepoPlatform = assemblePlatformBundle({
+    policy: sharedPolicy,
+    version: "0.1.0",
+    platform: "darwin-arm64",
+    sourceRoot: REPO_ROOT,
+    binaryPath: sharedRepoBin,
+    overlaySkills: ["ship", "adr-rule"],
+    expectedEmbeddedSchemaDigests: embeddedSchemaDigests(),
+    outputDir: sharedRepoOutDir,
+  });
+  sharedMinSourceRoot = makeMinimalReleaseSource(makeSharedTempDir("superman-min-src-"));
+  sharedMinSourceBundle = assembleSourceBundle({
+    policy: sharedPolicy,
+    version: "0.1.0",
+    sourceRoot: sharedMinSourceRoot,
+    overlaySkills: ["ship"],
+  });
+});
 
 afterEach(() => {
   for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+afterAll(() => {
+  for (const dir of sharedTempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
 function makeTempDir(prefix: string): string {
@@ -43,8 +86,13 @@ function makeTempDir(prefix: string): string {
   return dir;
 }
 
-function makeMinimalReleaseSource(): string {
-  const root = makeTempDir("superman-min-src-");
+function makeSharedTempDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  sharedTempDirs.push(dir);
+  return dir;
+}
+
+function makeMinimalReleaseSource(root = makeTempDir("superman-min-src-")): string {
   mkdirSync(join(root, "src", "biome"), { recursive: true });
   mkdirSync(join(root, "schema"), { recursive: true });
   mkdirSync(join(root, "skills", "ship"), { recursive: true });
@@ -63,6 +111,18 @@ function makeMinimalReleaseSource(): string {
   return root;
 }
 
+function makeSampleTarEntries(): { longPath: string; entries: TarEntry[] } {
+  const longPath = `${"a".repeat(60)}/${"b".repeat(60)}/file.txt`;
+  return {
+    longPath,
+    entries: [
+      { path: "bin/superman", content: Buffer.alloc(512, 0x41), mode: 0o755 },
+      { path: "empty.txt", content: Buffer.alloc(0), mode: 0o644 },
+      { path: longPath, content: Buffer.from("long-path-content\n"), mode: 0o644 },
+    ],
+  };
+}
+
 function rawTarWithMutatedHeader(entry: TarEntry, mutate: (header: Buffer) => void, fixChecksum = true): Buffer {
   const gz = encodeTarGz([entry]);
   const tar = Buffer.from(gunzipSync(gz));
@@ -76,13 +136,8 @@ function rawTarWithMutatedHeader(entry: TarEntry, mutate: (header: Buffer) => vo
   return gzipSync(tar);
 }
 
-test("encodeTarGz and decodeTarGz are deterministic, POSIX-tar compatible, preserve modes, and handle USTAR prefix paths", () => {
-  const longPath = `${"a".repeat(60)}/${"b".repeat(60)}/file.txt`;
-  const entries: TarEntry[] = [
-    { path: "bin/superman", content: Buffer.alloc(512, 0x41), mode: 0o755 },
-    { path: "empty.txt", content: Buffer.alloc(0), mode: 0o644 },
-    { path: longPath, content: Buffer.from("long-path-content\n"), mode: 0o644 },
-  ];
+test("encodeTarGz emits deterministic gzip bytes with zeroed mtime and Unix OS byte and decodeTarGz preserves modes and long paths", () => {
+  const { longPath, entries } = makeSampleTarEntries();
   const gz1 = encodeTarGz(entries);
   const gz2 = encodeTarGz([...entries].reverse());
   expect(gz1.equals(gz2)).toBe(true);
@@ -92,8 +147,17 @@ test("encodeTarGz and decodeTarGz are deterministic, POSIX-tar compatible, prese
   expect(gz1[7]).toBe(0);
   expect(gz1[9]).toBe(3);
 
-  // Verify exact POSIX USTAR header fields on the first encoded record.
-  const rawTar = gunzipSync(gz1);
+  const decoded = decodeTarGz(gz1);
+  expect(decoded.map((e: TarEntry) => ({ path: e.path, mode: e.mode, len: e.content.length }))).toEqual([
+    { path: longPath, mode: 0o644, len: 18 },
+    { path: "bin/superman", mode: 0o755, len: 512 },
+    { path: "empty.txt", mode: 0o644, len: 0 },
+  ]);
+});
+
+test("encodeTarGz writes standard POSIX USTAR uid, gid, mtime, magic, version, and device fields", () => {
+  const { entries } = makeSampleTarEntries();
+  const rawTar = gunzipSync(encodeTarGz(entries));
   expect(rawTar.subarray(108, 116).toString("ascii")).toBe("0000000\0");
   expect(rawTar.subarray(116, 124).toString("ascii")).toBe("0000000\0");
   expect(rawTar.subarray(136, 148).toString("ascii")).toBe("00000000000\0");
@@ -101,8 +165,9 @@ test("encodeTarGz and decodeTarGz are deterministic, POSIX-tar compatible, prese
   expect(rawTar.subarray(263, 265).toString("ascii")).toBe("00");
   expect(rawTar.subarray(329, 337).toString("ascii")).toBe("0000000\0");
   expect(rawTar.subarray(337, 345).toString("ascii")).toBe("0000000\0");
+});
 
-  // Exact USTAR name (100B, no NUL in name field), exact prefix+name (155B/100B), multi-byte UTF-8 prefix split at earlier slash, and lowercase vs uppercase Unicode folding ("ß" vs "ss").
+test("encodeTarGz and decodeTarGz handle 100-byte names, 155/100 USTAR prefix splits, UTF-8 slashes, empty archives, and distinct ß vs ss paths", () => {
   const exact100 = "a".repeat(100);
   const exactPrefixName = `${"p".repeat(155)}/${"n".repeat(100)}`;
   const utf8MultiSlash = `${"é".repeat(40)}/${"é".repeat(40)}/file.txt`;
@@ -122,8 +187,9 @@ test("encodeTarGz and decodeTarGz are deterministic, POSIX-tar compatible, prese
     utf8MultiSlash,
   ]);
   expect(decodeTarGz(encodeTarGz([]))).toEqual([]);
+});
 
-  // Iterative tar decoder handles 12,000 entries without recursion/stack overflow.
+test("decodeTarGz decodes 12,000 entries iteratively without stack overflow", () => {
   const manyEntries: TarEntry[] = Array.from({ length: 12_000 }, (_v, i) => ({
     path: `f/${String(i).padStart(5, "0")}.txt`,
     content: Buffer.alloc(0),
@@ -132,23 +198,18 @@ test("encodeTarGz and decodeTarGz are deterministic, POSIX-tar compatible, prese
   const decodedMany = decodeTarGz(encodeTarGz(manyEntries));
   expect(decodedMany).toHaveLength(12_000);
   expect(decodedMany[11_999]?.path).toBe("f/11999.txt");
+});
 
-  const decoded = decodeTarGz(gz1);
-  expect(decoded.map((e: TarEntry) => ({ path: e.path, mode: e.mode, len: e.content.length }))).toEqual([
-    { path: longPath, mode: 0o644, len: 18 },
-    { path: "bin/superman", mode: 0o755, len: 512 },
-    { path: "empty.txt", mode: 0o644, len: 0 },
-  ]);
-
-  // Verify real system /usr/bin/tar reads our POSIX USTAR .tar.gz cleanly.
+test("system tar lists every entry in an archive encoded by encodeTarGz", () => {
+  const { longPath, entries } = makeSampleTarEntries();
   const archiveFile = join(makeTempDir("superman-tar-check-"), "bundle.tar.gz");
-  writeFileSync(archiveFile, gz1);
+  writeFileSync(archiveFile, encodeTarGz(entries));
   const listing = spawnSync("tar", ["-tzf", archiveFile], { encoding: "utf8", timeout: 10_000 });
   expect(listing.status, listing.stderr).toBe(0);
   expect(listing.stdout.trim().split("\n")).toEqual([longPath, "bin/superman", "empty.txt"]);
 });
 
-test("encodeTarGz and decodeTarGz fail closed on collisions, long unsplit paths, corrupt archives, symlinks, and hardlinks", () => {
+test("encodeTarGz and writeOctal reject collisions, unsafe paths, out-of-range modes, and USTAR length overflows", () => {
   expect(() =>
     encodeTarGz([
       { path: "README.md", content: Buffer.from("a"), mode: 0o644 },
@@ -190,7 +251,9 @@ test("encodeTarGz and decodeTarGz fail closed on collisions, long unsplit paths,
     encodeTarGz([{ path: `${"a".repeat(50)}/${"b".repeat(101)}`, content: Buffer.from("x"), mode: 0o644 }]),
   ).toThrow("USTAR name/prefix limit");
   expect(() => encodeTarGz([{ path: "ok.txt", content: Buffer.from("x"), mode: 0o7777 }])).not.toThrow();
+});
 
+test("decodeTarGz rejects corrupt gzip, oversized payloads, misaligned blocks, bad checksums, links, bad modes, and truncated entries", () => {
   expect(() => decodeTarGz(Buffer.from("not-gzip"))).toThrow("corrupted");
   const bigGz = encodeTarGz([{ path: "big.txt", content: Buffer.alloc(4096, 1), mode: 0o644 }]);
   expect(() => decodeTarGz(bigGz, 1024)).toThrow("corrupted or exceeds decompression limit");
@@ -273,8 +336,9 @@ test("encodeTarGz and decodeTarGz fail closed on collisions, long unsplit paths,
       }),
     ),
   ).toThrow("tar entry truncated");
+});
 
-  // Trailer-less 1024-byte archive, single-zero-block EOF, and smuggled entry after lone zero block fail closed.
+test("decodeTarGz rejects missing two-block EOF trailers and trailing entries after a single zero block", () => {
   const fullBlockTar = Buffer.from(
     gunzipSync(encodeTarGz([{ path: "README.md", content: Buffer.alloc(512, 0x61), mode: 0o644 }])),
   );
@@ -289,18 +353,23 @@ test("encodeTarGz and decodeTarGz fail closed on collisions, long unsplit paths,
     Buffer.alloc(1024),
   ]);
   expect(() => decodeTarGz(gzipSync(smuggledTar))).toThrow("trailing non-zero data after EOF block");
+});
 
-  // Duplicate entries in a raw concatenated tar fail closed.
+test("decodeTarGz rejects duplicate entries in a concatenated tar stream", () => {
+  const baseEntry: TarEntry = { path: "README.md", content: Buffer.from("hi"), mode: 0o644 };
   const oneTar = Buffer.from(gunzipSync(encodeTarGz([baseEntry])));
   const singleRec = oneTar.subarray(0, 1024);
   const dupTar = Buffer.concat([singleRec, singleRec, Buffer.alloc(1024)]);
   expect(() => decodeTarGz(gzipSync(dupTar))).toThrow("duplicate or case/Unicode-colliding");
+});
 
-  // Entry with mode 0 encodes and decodes cleanly (boundary >= 0).
+test("encodeTarGz and decodeTarGz preserve mode 0 entries", () => {
   const modeZero = decodeTarGz(encodeTarGz([{ path: "zero.txt", content: Buffer.from("0"), mode: 0 }]));
   expect(modeZero[0]?.mode).toBe(0);
+});
 
-  // Entry with typeflag NUL (legacy V7 regular file without ustar magic) ignores bytes 345..499 prefix garbage.
+test("decodeTarGz treats legacy V7 typeflag NUL entries without ustar magic as regular files and ignores prefix bytes", () => {
+  const baseEntry: TarEntry = { path: "README.md", content: Buffer.from("hi"), mode: 0o644 };
   const v7 = decodeTarGz(
     rawTarWithMutatedHeader(baseEntry, (h: Buffer) => {
       h[156] = 0x00;
@@ -313,7 +382,7 @@ test("encodeTarGz and decodeTarGz fail closed on collisions, long unsplit paths,
 });
 
 test("isAllowlistedBundlePath enforces source vs platform allowlists, forbidden exclusions, and path safety", () => {
-  const policy = loadReleasePolicy(REPO_ROOT);
+  const policy = sharedPolicy;
   const skills = ["ship", "adr-rule"];
   expect(isAllowlistedBundlePath("src/main.ts", "source", policy, skills)).toBe(true);
   expect(isAllowlistedBundlePath("src/main.ts", "platform", policy, skills)).toBe(false);
@@ -375,81 +444,35 @@ test("isAllowlistedBundlePath enforces source vs platform allowlists, forbidden 
   }
 });
 
-test("assembleSourceBundle, assemblePlatformBundle, extraction, and SHA256SUMS work end-to-end and fail closed on tampering", () => {
-  const policy = loadReleasePolicy(REPO_ROOT);
-  const outDir = makeTempDir("superman-dist-");
-  const fakeBin = join(makeTempDir("superman-bin-"), "superman");
-  writeFileSync(fakeBin, Buffer.from("#!/bin/fake\n"), { mode: 0o755 });
-
-  const source = assembleSourceBundle({
-    policy,
-    version: "0.1.0",
-    sourceRoot: REPO_ROOT,
-    overlaySkills: ["ship", "adr-rule"],
-    outputDir: outDir,
-  });
-  expect(source.archiveFile).toBe("superman-0.1.0-source.tar.gz");
-  expect(source.writtenPath).toBe(join(outDir, "superman-0.1.0-source.tar.gz"));
-  expect(existsSync(source.writtenPath as string)).toBe(true);
+test("assembleSourceBundle and assemblePlatformBundle write deterministic archives with matching overlay and schema digests", () => {
+  expect(sharedRepoSource.archiveFile).toBe("superman-0.1.0-source.tar.gz");
+  expect(sharedRepoSource.writtenPath).toBe(join(sharedRepoOutDir, "superman-0.1.0-source.tar.gz"));
+  expect(existsSync(sharedRepoSource.writtenPath as string)).toBe(true);
   const expectedTreeHash = sha256Hex(
-    Object.entries(source.fileDigests)
+    Object.entries(sharedRepoSource.fileDigests)
       .map(([rel, digest]) => `${rel}\t${digest}\n`)
       .join(""),
   );
-  expect(source.treeSha256).toBe(expectedTreeHash);
+  expect(sharedRepoSource.treeSha256).toBe(expectedTreeHash);
 
-  const platform = assemblePlatformBundle({
-    policy,
-    version: "0.1.0",
-    platform: "darwin-arm64",
-    sourceRoot: REPO_ROOT,
-    binaryPath: fakeBin,
-    overlaySkills: ["ship", "adr-rule"],
-    expectedEmbeddedSchemaDigests: embeddedSchemaDigests(),
-    outputDir: outDir,
-  });
-  expect(platform.archiveFile).toBe("superman-0.1.0-darwin-arm64.tar.gz");
-  expect(platform.binaryPathInArchive).toBe("superman");
-  expect(platform.overlayHashes).toEqual(source.overlayHashes);
-  expect(platform.schemaDigests).toEqual(source.schemaDigests);
+  expect(sharedRepoPlatform.archiveFile).toBe("superman-0.1.0-darwin-arm64.tar.gz");
+  expect(sharedRepoPlatform.binaryPathInArchive).toBe("superman");
+  expect(sharedRepoPlatform.overlayHashes).toEqual(sharedRepoSource.overlayHashes);
+  expect(sharedRepoPlatform.schemaDigests).toEqual(sharedRepoSource.schemaDigests);
+});
 
-  // Extract platform bundle and prove standalone superman resolves canonical on-disk skills/.
+test("extractVerifiedTarGz extracts a platform bundle with executable binary mode and resolvable on-disk skills", () => {
   const extracted = makeTempDir("superman-ext-plat-");
-  const verified = extractVerifiedTarGz(platform.tarGz, extracted, {
-    policy,
+  const verified = extractVerifiedTarGz(sharedRepoPlatform.tarGz, extracted, {
+    policy: sharedPolicy,
     kind: "platform",
     overlaySkills: ["ship", "adr-rule"],
-    expectedOverlayHashes: source.overlayHashes,
+    expectedOverlayHashes: sharedRepoSource.overlayHashes,
     expectedEmbeddedSchemaDigests: embeddedSchemaDigests(),
   });
   expect(verified.ok).toBe(true);
   expect((statSync(join(extracted, "superman")).mode & 0o111) !== 0).toBe(true);
   expect((statSync(join(extracted, "README.md")).mode & 0o111) === 0).toBe(true);
-  // Extracting over an existing directory with regular files succeeds cleanly.
-  expect(
-    extractVerifiedTarGz(platform.tarGz, extracted, {
-      policy,
-      kind: "platform",
-      overlaySkills: ["ship", "adr-rule"],
-    }).ok,
-  ).toBe(true);
-  // The decompression bound is caller-tunable and fails closed when exceeded.
-  expect(() =>
-    extractVerifiedTarGz(platform.tarGz, makeTempDir("superman-ext-cap-"), {
-      policy,
-      kind: "platform",
-      overlaySkills: ["ship", "adr-rule"],
-      maxTarBytes: 1,
-    }),
-  ).toThrow("exceeds decompression limit");
-  expect(() =>
-    extractVerifiedTarGz(platform.tarGz, makeTempDir("superman-ext-cap0-"), {
-      policy,
-      kind: "platform",
-      overlaySkills: ["ship", "adr-rule"],
-      maxTarBytes: 0,
-    }),
-  ).toThrow("maxTarBytes must be a positive safe integer");
   expect(resolveReleaseRoot({ runtime: { standalone: true, execPath: join(extracted, "superman") } })).toBe(extracted);
   expect(
     resolveOnDiskSkillsDir({
@@ -457,33 +480,62 @@ test("assembleSourceBundle, assemblePlatformBundle, extraction, and SHA256SUMS w
       requiredSkills: ["ship", "adr-rule"],
     }),
   ).toBe(join(extracted, "skills"));
+});
 
-  // SHA256SUMS round-trip (reverse input order proves deterministic sorting) and negative fixtures.
+test("extractVerifiedTarGz succeeds when extracting over an existing directory of regular files", () => {
+  const extracted = makeTempDir("superman-ext-plat-");
+  extractVerifiedTarGz(sharedRepoPlatform.tarGz, extracted, {
+    policy: sharedPolicy,
+    kind: "platform",
+    overlaySkills: ["ship", "adr-rule"],
+  });
+  expect(
+    extractVerifiedTarGz(sharedRepoPlatform.tarGz, extracted, {
+      policy: sharedPolicy,
+      kind: "platform",
+      overlaySkills: ["ship", "adr-rule"],
+    }).ok,
+  ).toBe(true);
+});
+
+test("extractVerifiedTarGz enforces caller-configured maxTarBytes bounds", () => {
+  expect(() =>
+    extractVerifiedTarGz(sharedRepoPlatform.tarGz, makeTempDir("superman-ext-cap-"), {
+      policy: sharedPolicy,
+      kind: "platform",
+      overlaySkills: ["ship", "adr-rule"],
+      maxTarBytes: 1,
+    }),
+  ).toThrow("exceeds decompression limit");
+  expect(() =>
+    extractVerifiedTarGz(sharedRepoPlatform.tarGz, makeTempDir("superman-ext-cap0-"), {
+      policy: sharedPolicy,
+      kind: "platform",
+      overlaySkills: ["ship", "adr-rule"],
+      maxTarBytes: 0,
+    }),
+  ).toThrow("maxTarBytes must be a positive safe integer");
+});
+
+test("formatSha256Sums and verifySha256Sums sort deterministically and reject malformed, missing, mismatched, duplicate, and symlinked entries", () => {
+  const outDir = makeTempDir("superman-dist-");
+  writeFileSync(join(outDir, sharedRepoSource.archiveFile), sharedRepoSource.tarGz);
+  writeFileSync(join(outDir, sharedRepoPlatform.archiveFile), sharedRepoPlatform.tarGz);
+
   const sums = formatSha256Sums([
-    { file: source.archiveFile, sha256: source.archiveSha256 },
-    { file: platform.archiveFile, sha256: platform.archiveSha256 },
+    { file: sharedRepoSource.archiveFile, sha256: sharedRepoSource.archiveSha256 },
+    { file: sharedRepoPlatform.archiveFile, sha256: sharedRepoPlatform.archiveSha256 },
   ]);
   expect(sums).toBe(
-    `${platform.archiveSha256}  ${platform.archiveFile}\n${source.archiveSha256}  ${source.archiveFile}\n`,
+    `${sharedRepoPlatform.archiveSha256}  ${sharedRepoPlatform.archiveFile}\n${sharedRepoSource.archiveSha256}  ${sharedRepoSource.archiveFile}\n`,
   );
-  const reversedValidSums = `${source.archiveSha256}  ${source.archiveFile}\n${platform.archiveSha256}  ${platform.archiveFile}\n`;
+  const reversedValidSums = `${sharedRepoSource.archiveSha256}  ${sharedRepoSource.archiveFile}\n${sharedRepoPlatform.archiveSha256}  ${sharedRepoPlatform.archiveFile}\n`;
   writeFileSync(join(outDir, "SHA256SUMS"), sums);
   expect(verifySha256Sums(reversedValidSums, outDir)).toEqual({
     ok: true,
-    verified: [platform.archiveFile, source.archiveFile],
+    verified: [sharedRepoPlatform.archiveFile, sharedRepoSource.archiveFile],
     issues: [],
   });
-  // Unaccounted extra files in artifactDir fail closed in deterministic JS UTF-16 sorted order.
-  writeFileSync(join(outDir, "\uFF01.bin"), "extra");
-  writeFileSync(join(outDir, "\u{1F600}.bin"), "extra");
-  const withTrojan = verifySha256Sums(sums, outDir);
-  expect(withTrojan.ok).toBe(false);
-  expect(withTrojan.issues).toEqual([
-    "unaccounted file in artifact directory: \u{1F600}.bin",
-    "unaccounted file in artifact directory: \uFF01.bin",
-  ]);
-  rmSync(join(outDir, "\uFF01.bin"));
-  rmSync(join(outDir, "\u{1F600}.bin"));
   expect(() => formatSha256Sums([])).toThrow("requires at least one artifact");
   expect(() => formatSha256Sums([{ file: "../bad", sha256: "a".repeat(64) }])).toThrow("invalid artifact filename");
   expect(() => formatSha256Sums([{ file: "a.tar.gz", sha256: "bad" }])).toThrow("invalid sha256");
@@ -501,13 +553,13 @@ test("assembleSourceBundle, assemblePlatformBundle, extraction, and SHA256SUMS w
   });
   const badSums = [
     "not-valid",
-    `x${"a".repeat(64)}  ${source.archiveFile}`,
-    `${"a".repeat(64)}  ${source.archiveFile} extra`,
+    `x${"a".repeat(64)}  ${sharedRepoSource.archiveFile}`,
+    `${"a".repeat(64)}  ${sharedRepoSource.archiveFile} extra`,
     `${"a".repeat(64)}  .`,
     `${"a".repeat(64)}  ..`,
     `${"a".repeat(64)}  missing.tar.gz`,
-    `${"a".repeat(64)}  ${source.archiveFile}`,
-    `${"a".repeat(64)}  ${source.archiveFile}`,
+    `${"a".repeat(64)}  ${sharedRepoSource.archiveFile}`,
+    `${"a".repeat(64)}  ${sharedRepoSource.archiveFile}`,
   ].join("\n");
   const badRes = verifySha256Sums(badSums, outDir);
   expect(badRes.ok).toBe(false);
@@ -516,18 +568,39 @@ test("assembleSourceBundle, assemblePlatformBundle, extraction, and SHA256SUMS w
   expect(badRes.issues).toContain("unsafe filename in SHA256SUMS: .");
   expect(badRes.issues).toContain("unsafe filename in SHA256SUMS: ..");
   expect(badRes.issues).toContain("missing artifact listed in SHA256SUMS: missing.tar.gz");
-  expect(badRes.issues).toContain(`duplicate filename in SHA256SUMS: ${source.archiveFile}`);
-  expect(badRes.issues.some((i: string) => i.includes(`SHA256SUMS mismatch for ${source.archiveFile}`))).toBe(true);
+  expect(badRes.issues).toContain(`duplicate filename in SHA256SUMS: ${sharedRepoSource.archiveFile}`);
+  expect(badRes.issues.some((i: string) => i.includes(`SHA256SUMS mismatch for ${sharedRepoSource.archiveFile}`))).toBe(
+    true,
+  );
 
   const symFile = join(outDir, "sym.tar.gz");
-  symlinkSync(join(outDir, source.archiveFile), symFile);
-  const symRes = verifySha256Sums(`${source.archiveSha256}  sym.tar.gz\n`, outDir);
+  symlinkSync(join(outDir, sharedRepoSource.archiveFile), symFile);
+  const symRes = verifySha256Sums(`${sharedRepoSource.archiveSha256}  sym.tar.gz\n`, outDir);
   expect(symRes.ok).toBe(false);
   expect(symRes.issues.some((i: string) => i.includes("symlink"))).toBe(true);
 });
 
+test("verifySha256Sums reports unaccounted extra files in deterministic UTF-16 code-unit order", () => {
+  const outDir = makeTempDir("superman-dist-");
+  writeFileSync(join(outDir, sharedRepoSource.archiveFile), sharedRepoSource.tarGz);
+  writeFileSync(join(outDir, sharedRepoPlatform.archiveFile), sharedRepoPlatform.tarGz);
+  const sums = formatSha256Sums([
+    { file: sharedRepoSource.archiveFile, sha256: sharedRepoSource.archiveSha256 },
+    { file: sharedRepoPlatform.archiveFile, sha256: sharedRepoPlatform.archiveSha256 },
+  ]);
+  writeFileSync(join(outDir, "SHA256SUMS"), sums);
+  writeFileSync(join(outDir, "\uFF01.bin"), "extra");
+  writeFileSync(join(outDir, "\u{1F600}.bin"), "extra");
+  const withTrojan = verifySha256Sums(sums, outDir);
+  expect(withTrojan.ok).toBe(false);
+  expect(withTrojan.issues).toEqual([
+    "unaccounted file in artifact directory: \u{1F600}.bin",
+    "unaccounted file in artifact directory: \uFF01.bin",
+  ]);
+});
+
 test("extractVerifiedTarGz refuses a NaN maxTarBytes before decompression", () => {
-  const policy = loadReleasePolicy(REPO_ROOT);
+  const policy = sharedPolicy;
   expect(() =>
     extractVerifiedTarGz(Buffer.alloc(0), makeTempDir("superman-ext-nan-"), {
       policy,
@@ -538,9 +611,9 @@ test("extractVerifiedTarGz refuses a NaN maxTarBytes before decompression", () =
   ).toThrow("maxTarBytes must be a positive safe integer");
 });
 
-test("assemble and verify fail closed on bad inputs, missing/non-MIT LICENSE, symlinks, tampering, and schema parity errors", () => {
-  const policy = loadReleasePolicy(REPO_ROOT);
-  const minSrc = makeMinimalReleaseSource();
+test("assembleSourceBundle and assemblePlatformBundle reject invalid versions, disallowed overlay skills, unknown platforms, and invalid binaries", () => {
+  const policy = sharedPolicy;
+  const minSrc = sharedMinSourceRoot;
   const fakeBin = join(makeTempDir("superman-bin2-"), "superman");
   writeFileSync(fakeBin, Buffer.from("bin"));
 
@@ -644,8 +717,10 @@ test("assemble and verify fail closed on bad inputs, missing/non-MIT LICENSE, sy
       expectedEmbeddedSchemaDigests: embeddedSchemaDigests(),
     }),
   ).toThrow("compiled binary is missing");
+});
 
-  // Non-MIT LICENSE fails closed (never substitutes placeholder).
+test("assembleSourceBundle rejects non-MIT or incomplete LICENSE text", () => {
+  const policy = sharedPolicy;
   const badLicenseSrc = makeMinimalReleaseSource();
   writeFileSync(join(badLicenseSrc, "LICENSE"), "Proprietary\n");
   expect(() =>
@@ -659,8 +734,14 @@ test("assemble and verify fail closed on bad inputs, missing/non-MIT LICENSE, sy
   expect(() =>
     assembleSourceBundle({ policy, version: "0.1.0", sourceRoot: badLicenseSrc, overlaySkills: ["ship"] }),
   ).toThrow("MIT license text");
+});
 
-  // Missing/symlinked required files, directories, walked files, and output paths fail closed.
+test("assembleSourceBundle rejects missing or symlinked required files, source directories, walked entries, and output paths", () => {
+  const policy = sharedPolicy;
+  const minSrc = sharedMinSourceRoot;
+  const fakeBin = join(makeTempDir("superman-bin2-"), "superman");
+  writeFileSync(fakeBin, Buffer.from("bin"));
+
   const noReadmeSrc = makeMinimalReleaseSource();
   rmSync(join(noReadmeSrc, "README.md"));
   expect(() =>
@@ -726,30 +807,38 @@ test("assemble and verify fail closed on bad inputs, missing/non-MIT LICENSE, sy
   expect(() =>
     assembleSourceBundle({ policy, version: "0.1.0", sourceRoot: noSkillsDir, overlaySkills: ["ship"] }),
   ).toThrow("canonical skills/");
+});
 
-  // Mutated in-memory licenseFile traversal is blocked inside readRequiredRegularFile.
-  const traversalLicensePolicy = structuredClone(policy);
+test("assembleSourceBundle rejects an in-memory licenseFile path traversal", () => {
+  const traversalLicensePolicy = structuredClone(sharedPolicy);
   traversalLicensePolicy.manifest.product.licenseFile = "../outside/LICENSE";
   expect(() =>
     assembleSourceBundle({
       policy: traversalLicensePolicy,
       version: "0.1.0",
-      sourceRoot: minSrc,
+      sourceRoot: sharedMinSourceRoot,
       overlaySkills: ["ship"],
     }),
   ).toThrow("unsafe relative path");
+});
 
-  // Nested SKILL.md inside an overlay skill fails closed at assembly time (single canonical SKILL.md per skill).
+test("assembleSourceBundle rejects a nested SKILL.md inside an overlay skill directory", () => {
   const nestedSkillSrc = makeMinimalReleaseSource();
   mkdirSync(join(nestedSkillSrc, "skills", "ship", "tdd"), { recursive: true });
   writeFileSync(join(nestedSkillSrc, "skills", "ship", "tdd", "SKILL.md"), "# nested\n");
   expect(() =>
-    assembleSourceBundle({ policy, version: "0.1.0", sourceRoot: nestedSkillSrc, overlaySkills: ["ship"] }),
+    assembleSourceBundle({
+      policy: sharedPolicy,
+      version: "0.1.0",
+      sourceRoot: nestedSkillSrc,
+      overlaySkills: ["ship"],
+    }),
   ).toThrow("unexpected or duplicate SKILL.md");
+});
 
-  // Raw tampered .tar.gz archives fail computeTreeSummary before writing anything.
-  const okSrc = assembleSourceBundle({ policy, version: "0.1.0", sourceRoot: minSrc, overlaySkills: ["ship"] });
-  const baseEntries = decodeTarGz(okSrc.tarGz);
+test("extractVerifiedTarGz rejects tampered archives with forbidden files, duplicate SKILL.md, missing required files, or missing overlay skills", () => {
+  const policy = sharedPolicy;
+  const baseEntries = decodeTarGz(sharedMinSourceBundle.tarGz);
   const badExtraTar = encodeTarGz([
     ...baseEntries,
     { path: "package.json", content: Buffer.from("{}\n"), mode: 0o644 },
@@ -772,26 +861,6 @@ test("assemble and verify fail closed on bad inputs, missing/non-MIT LICENSE, sy
       overlaySkills: ["ship"],
     }),
   ).toThrow("unexpected or duplicate SKILL.md");
-
-  // Non-MIT LICENSE and non-executable platform binary both fail verifyExtractedBundleTree.
-  const okPlat = assemblePlatformBundle({
-    policy,
-    version: "0.1.0",
-    platform: "darwin-arm64",
-    sourceRoot: minSrc,
-    binaryPath: fakeBin,
-    overlaySkills: ["ship"],
-    expectedEmbeddedSchemaDigests: embeddedSchemaDigests(),
-  });
-  const badPlatDir = makeTempDir("superman-bad-plat-tree-");
-  extractVerifiedTarGz(okPlat.tarGz, badPlatDir, { policy, kind: "platform", overlaySkills: ["ship"] });
-  writeFileSync(join(badPlatDir, "LICENSE"), "Not MIT\n");
-  writeFileSync(join(badPlatDir, "superman"), "non-exec");
-  chmodSync(join(badPlatDir, "superman"), 0o644);
-  const badPlatCheck = verifyExtractedBundleTree(badPlatDir, { policy, kind: "platform", overlaySkills: ["ship"] });
-  expect(badPlatCheck.ok).toBe(false);
-  expect(badPlatCheck.issues).toContain("adopted root LICENSE must contain MIT license text");
-  expect(badPlatCheck.issues).toContain("platform binary is not executable: superman");
   const missingReqTar = encodeTarGz(baseEntries.filter((e: TarEntry) => e.path !== "LICENSE"));
   expect(() =>
     extractVerifiedTarGz(missingReqTar, makeTempDir("superman-badtar2-"), {
@@ -808,10 +877,36 @@ test("assemble and verify fail closed on bad inputs, missing/non-MIT LICENSE, sy
       overlaySkills: ["ship"],
     }),
   ).toThrow("release archive is missing canonical overlay skill: skills/ship/SKILL.md");
+});
 
-  // Tampered extracted tree checks (extra file, duplicate SKILL.md, bad manifests, missing overlay, overlay diff, schema mismatch).
+test("verifyExtractedBundleTree rejects a non-MIT LICENSE and a non-executable platform binary", () => {
+  const policy = sharedPolicy;
+  const fakeBin = join(makeTempDir("superman-bin2-"), "superman");
+  writeFileSync(fakeBin, Buffer.from("bin"));
+  const okPlat = assemblePlatformBundle({
+    policy,
+    version: "0.1.0",
+    platform: "darwin-arm64",
+    sourceRoot: sharedMinSourceRoot,
+    binaryPath: fakeBin,
+    overlaySkills: ["ship"],
+    expectedEmbeddedSchemaDigests: embeddedSchemaDigests(),
+  });
+  const badPlatDir = makeTempDir("superman-bad-plat-tree-");
+  extractVerifiedTarGz(okPlat.tarGz, badPlatDir, { policy, kind: "platform", overlaySkills: ["ship"] });
+  writeFileSync(join(badPlatDir, "LICENSE"), "Not MIT\n");
+  writeFileSync(join(badPlatDir, "superman"), "non-exec");
+  chmodSync(join(badPlatDir, "superman"), 0o644);
+  const badPlatCheck = verifyExtractedBundleTree(badPlatDir, { policy, kind: "platform", overlaySkills: ["ship"] });
+  expect(badPlatCheck.ok).toBe(false);
+  expect(badPlatCheck.issues).toContain("adopted root LICENSE must contain MIT license text");
+  expect(badPlatCheck.issues).toContain("platform binary is not executable: superman");
+});
+
+test("verifyExtractedBundleTree reports non-allowlisted files, duplicate SKILL.md, corrupt manifests, missing overlays, and schema mismatches", () => {
+  const policy = sharedPolicy;
   const tampered = makeTempDir("superman-tampered-bundle-");
-  extractVerifiedTarGz(okSrc.tarGz, tampered, { policy, kind: "source", overlaySkills: ["ship"] });
+  extractVerifiedTarGz(sharedMinSourceBundle.tarGz, tampered, { policy, kind: "source", overlaySkills: ["ship"] });
   writeFileSync(join(tampered, "package.json"), "{}\n");
   writeFileSync(join(tampered, "superman"), "non-exec");
   chmodSync(join(tampered, "superman"), 0o644);
@@ -828,7 +923,7 @@ test("assemble and verify fail closed on bad inputs, missing/non-MIT LICENSE, sy
     policy,
     kind: "source",
     overlaySkills: ["ship"],
-    expectedOverlayHashes: okSrc.overlayHashes,
+    expectedOverlayHashes: sharedMinSourceBundle.overlayHashes,
     expectedEmbeddedSchemaDigests: embeddedSchemaDigests(),
   });
   expect(check.ok).toBe(false);
@@ -854,10 +949,12 @@ test("assemble and verify fail closed on bad inputs, missing/non-MIT LICENSE, sy
 
   const checkWithoutSchema = verifyExtractedBundleTree(tampered, { policy, kind: "source", overlaySkills: ["ship"] });
   expect(checkWithoutSchema.issues.some((i: string) => i.includes("embedded schema mismatch"))).toBe(false);
+});
 
-  // Modified canonical overlay hash diff and missing plugin manifests.
+test("verifyExtractedBundleTree reports altered overlay hashes and omits invalid-JSON errors when plugin manifests are missing", () => {
+  const policy = sharedPolicy;
   const diffed = makeTempDir("superman-diffed-bundle-");
-  extractVerifiedTarGz(okSrc.tarGz, diffed, { policy, kind: "source", overlaySkills: ["ship"] });
+  extractVerifiedTarGz(sharedMinSourceBundle.tarGz, diffed, { policy, kind: "source", overlaySkills: ["ship"] });
   writeFileSync(join(diffed, "skills", "ship", "SKILL.md"), "# mutated\n");
   rmSync(join(diffed, ".claude-plugin", "plugin.json"));
   rmSync(join(diffed, ".codex-plugin", "plugin.json"));
@@ -865,35 +962,42 @@ test("assemble and verify fail closed on bad inputs, missing/non-MIT LICENSE, sy
     policy,
     kind: "source",
     overlaySkills: ["ship"],
-    expectedOverlayHashes: okSrc.overlayHashes,
+    expectedOverlayHashes: sharedMinSourceBundle.overlayHashes,
   });
   expect(diffCheck.ok).toBe(false);
   expect(diffCheck.issues).toContain("canonical overlay file hash differs: skills/ship/SKILL.md");
   expect(diffCheck.issues.some((i: string) => i.includes("invalid JSON"))).toBe(false);
+});
 
-  // Pre-existing symlinks in extraction root, parent dir, or target file fail closed before writing anything.
+test("extractVerifiedTarGz rejects pre-existing symlinks at the extraction root, parent directory, or destination file without writing", () => {
+  const policy = sharedPolicy;
   const symRootReal = makeTempDir("superman-symroot-real-");
   const symRoot = join(makeTempDir("superman-symroot-"), "ext");
   symlinkSync(symRootReal, symRoot);
-  expect(() => extractVerifiedTarGz(okSrc.tarGz, symRoot, { policy, kind: "source", overlaySkills: ["ship"] })).toThrow(
-    "symlink",
-  );
+  expect(() =>
+    extractVerifiedTarGz(sharedMinSourceBundle.tarGz, symRoot, { policy, kind: "source", overlaySkills: ["ship"] }),
+  ).toThrow("symlink");
   expect(existsSync(join(symRootReal, "README.md"))).toBe(false);
 
   const symTarget = makeTempDir("superman-sym-extract-");
   const outside = makeTempDir("superman-sym-outside-");
   symlinkSync(outside, join(symTarget, "skills"));
   expect(() =>
-    extractVerifiedTarGz(okSrc.tarGz, symTarget, { policy, kind: "source", overlaySkills: ["ship"] }),
+    extractVerifiedTarGz(sharedMinSourceBundle.tarGz, symTarget, { policy, kind: "source", overlaySkills: ["ship"] }),
   ).toThrow("symlink");
 
   const symDestFile = makeTempDir("superman-symdest-");
   symlinkSync(join(REPO_ROOT, "README.md"), join(symDestFile, "README.md"));
   expect(() =>
-    extractVerifiedTarGz(okSrc.tarGz, symDestFile, { policy, kind: "source", overlaySkills: ["ship"] }),
+    extractVerifiedTarGz(sharedMinSourceBundle.tarGz, symDestFile, {
+      policy,
+      kind: "source",
+      overlaySkills: ["ship"],
+    }),
   ).toThrow("symlink");
+});
 
-  // verifyEmbeddedSchemaParity edge cases: missing expected key, missing file, symlink, directory, and ENOTDIR rethrow.
+test("verifyEmbeddedSchemaParity reports missing expected keys, missing files, directories, symlinks, and rethrows ENOTDIR", () => {
   const schemaRoot = makeTempDir("superman-schema-edge-");
   mkdirSync(join(schemaRoot, "schema", "lock.v1.json"), { recursive: true });
   const realFile = join(makeTempDir("superman-schema-real-"), "hook.v1.json");
@@ -914,8 +1018,9 @@ test("assemble and verify fail closed on bad inputs, missing/non-MIT LICENSE, sy
   const enotdirRoot = makeTempDir("superman-schema-enotdir-");
   writeFileSync(join(enotdirRoot, "schema"), "not-a-dir");
   expect(() => verifyEmbeddedSchemaParity(enotdirRoot, embeddedSchemaDigests())).toThrow();
+});
 
-  // SHA256SUMS rejects dot/dotdot/control-char/case-colliding filenames and symlinked artifact directories.
+test("formatSha256Sums and verifySha256Sums reject dot, control-character, and case-colliding filenames and symlinked artifact directories", () => {
   expect(() => formatSha256Sums([{ file: ".", sha256: "a".repeat(64) }])).toThrow("invalid artifact filename");
   expect(() => formatSha256Sums([{ file: "..", sha256: "a".repeat(64) }])).toThrow("invalid artifact filename");
   expect(() => formatSha256Sums([{ file: "a\0b.tar.gz", sha256: "a".repeat(64) }])).toThrow(
@@ -934,8 +1039,11 @@ test("assemble and verify fail closed on bad inputs, missing/non-MIT LICENSE, sy
   const symSumsCheck = verifySha256Sums(`${sha256Hex("x")}  a.tar.gz\n`, symArtDir);
   expect(symSumsCheck.ok).toBe(false);
   expect(symSumsCheck.issues[0]).toContain("symlink");
+});
 
-  // Missing artifact directory, case-colliding entries in verifySha256Sums, and distinct ß vs SS filenames.
+test("verifySha256Sums and formatSha256Sums reject missing artifact directories, case-colliding entries, and ß vs SS collisions", () => {
+  const realArtDir = makeTempDir("superman-sums-real-");
+  writeFileSync(join(realArtDir, "a.tar.gz"), "x");
   const missingArtDirCheck = verifySha256Sums(`${sha256Hex("x")}  a.tar.gz\n`, join(realArtDir, "missing-dir"));
   expect(missingArtDirCheck.ok).toBe(false);
   expect(missingArtDirCheck.issues[0]).toContain("artifact directory is missing");
@@ -964,7 +1072,7 @@ test("assemble and verify fail closed on bad inputs, missing/non-MIT LICENSE, sy
 });
 
 function makePluginReleasePolicy() {
-  const pluginPolicy = structuredClone(loadReleasePolicy(REPO_ROOT));
+  const pluginPolicy = structuredClone(sharedPolicy);
   pluginPolicy.manifest.allowlist.sourceArchive.exact.push("NOTICE");
   pluginPolicy.manifest.allowlist.sourceArchive.required.push("NOTICE", "src/biome/no-comments.ts");
   pluginPolicy.manifest.allowlist.platformArchive.exact.push("src/biome/no-comments.ts");

@@ -293,7 +293,7 @@ test("loadReleasePolicy fails closed on top-level, product, distribution, toolch
   }
 });
 
-test("loadReleasePolicy fails closed on targets, tool-assets, and runtime manifest drift", () => {
+test("loadReleasePolicy fails closed on target schema, tool-assets pin, and runtime manifest digest drift", () => {
   const badTargetsType = clonePolicyFixture();
   mutateJson(badTargetsType, ".superman/release/manifest.json", (m: Record<string, unknown>) => {
     m.targets = {};
@@ -377,13 +377,18 @@ test("loadReleasePolicy fails closed on targets, tool-assets, and runtime manife
     c.denoVersion = "2.9.7";
   });
   expect(() => loadReleasePolicy(tamperedRuntime)).toThrow("runtime manifest digest mismatch");
+});
 
-  // Rehash runtime-config after version change so digest matches, catching version disagreement.
+test("loadReleasePolicy rejects runtime-config denoVersion disagreement even when tool-assets digest is rehashed", () => {
+  const tamperedRuntime = clonePolicyFixture();
+  mutateJson(tamperedRuntime, ".superman/deno-bootstrap/runtime-config.json", (c: Record<string, unknown>) => {
+    c.denoVersion = "2.9.7";
+  });
   rehashRuntimeManifestInToolAssets(tamperedRuntime, ".superman/deno-bootstrap/runtime-config.json");
   expect(() => loadReleasePolicy(tamperedRuntime)).toThrow("runtime-config.json denoVersion disagrees");
 });
 
-test("loadReleasePolicy enforces Q23 capabilities, Q24 startup neutralization, and compileRecipe/sourceLaunch parity", () => {
+test("loadReleasePolicy enforces compile capabilities, env -i startup neutralization, and compileRecipe/sourceLaunch parity", () => {
   const cases: Array<[string, (root: string) => void, string]> = [
     [
       "wrong capability profileRef",
@@ -719,7 +724,7 @@ test("loadReleasePolicy enforces Q23 capabilities, Q24 startup neutralization, a
       "cannot be both allowlisted and forbidden",
     ],
     [
-      "runtime-env.json allowlist permits mandatory Q24 forbidden var",
+      "runtime-env.json allowlist permits mandatory forbidden env var",
       (r: string) => {
         mutateJson(r, ".superman/deno-bootstrap/runtime-env.json", (envObj: Record<string, unknown>) => {
           (envObj.allowlist as string[]).push("LD_PRELOAD");
@@ -737,8 +742,7 @@ test("loadReleasePolicy enforces Q23 capabilities, Q24 startup neutralization, a
   }
 });
 
-test("assertNoForbiddenFlags, buildNeutralizedEnv, and buildEnvILaunchArgv enforce Q23/Q24 strictly", () => {
-  const policy = loadReleasePolicy(REPO_ROOT);
+test("assertNoForbiddenFlags rejects blanket, family, and unapproved network flags and accepts approved flags", () => {
   expect(() => assertNoForbiddenFlags(["--allow-read", ["--allow", "all"].join("-")], [])).toThrow("forbidden flag");
   expect(() => assertNoForbiddenFlags(["--allow-read", ["-", "A"].join("")], [])).toThrow("forbidden flag");
   expect(() => assertNoForbiddenFlags(["--allow-ffi=/tmp/x.so"], [])).toThrow("forbidden flag");
@@ -747,8 +751,10 @@ test("assertNoForbiddenFlags, buildNeutralizedEnv, and buildEnvILaunchArgv enfor
   expect(() => assertNoForbiddenFlags(["--allow-net=evil.com"], [])).toThrow("unapproved network capability");
   expect(() => assertNoForbiddenFlags(["-S"], ["-S"])).toThrow("forbidden flag");
   expect(() => assertNoForbiddenFlags(["--allow-read", "--allow-net=api.github.com"], ["--allow-ffi"])).not.toThrow();
+});
 
-  // Even an in-memory neutralization object with empty forbiddenInheritedEnv still blocks mandatory Q24 startup controls.
+test("buildNeutralizedEnv blocks mandatory forbidden startup variables even when forbiddenInheritedEnv is emptied in memory", () => {
+  const policy = loadReleasePolicy(REPO_ROOT);
   const strippedNeutralization: ReleaseStartupNeutralization = {
     ...policy.manifest.compileRecipe.startupNeutralization,
     allowlist: [...policy.manifest.compileRecipe.startupNeutralization.allowlist, "DENO_V8_FLAGS"],
@@ -758,7 +764,10 @@ test("assertNoForbiddenFlags, buildNeutralizedEnv, and buildEnvILaunchArgv enfor
     buildNeutralizedEnv(strippedNeutralization, { PATH: "/usr/bin", DENO_V8_FLAGS: "--evil" }).DENO_V8_FLAGS,
   ).toBeUndefined();
   expect(() => buildNeutralizedEnv(strippedNeutralization, {}, { DENO_V8_FLAGS: "--evil" })).toThrow("not permitted");
+});
 
+test("buildNeutralizedEnv and buildEnvILaunchArgv filter caller env, sort env -i assignments, and reject invalid assignments", () => {
+  const policy = loadReleasePolicy(REPO_ROOT);
   const neutralization: ReleaseStartupNeutralization = {
     ...policy.manifest.compileRecipe.startupNeutralization,
     allowlist: [...policy.manifest.compileRecipe.startupNeutralization.allowlist, "DENO_V8_FLAGS"],
@@ -807,8 +816,9 @@ test("assertNoForbiddenFlags, buildNeutralizedEnv, and buildEnvILaunchArgv enfor
     "invalid environment assignment",
   );
   expect(new ReleasePolicyError("boom", 2).code).toBe(2);
+});
 
-  // Target denoTarget spoofing and unsafe archive/binary naming fail closed in loadReleasePolicy.
+test("loadReleasePolicy rejects spoofed denoTarget, unsafe archive or binary paths, and stripped provenance field lists", () => {
   const spoofedTargetRepo = clonePolicyFixture();
   mutateJson(spoofedTargetRepo, ".superman/release/manifest.json", (m) => {
     ((m.targets as Record<string, unknown>[])[0] as Record<string, unknown>).denoTarget = "x86_64-unknown-linux-gnu";
