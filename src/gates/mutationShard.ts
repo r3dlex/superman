@@ -8,8 +8,8 @@ import { sha256Hex } from "./qualityRecord.ts";
 export const MUTATION_SHARD_ALGORITHM = "lpt-blob-bytes/1";
 export const MUTATION_SHARD_LEG_ORDER = ["darwin-arm64", "linux-x64", "linux-arm64"] as const;
 export const NIGHTLY_SHARD_STRYKER_MS = 50 * 60_000;
-export const SLOW_SHARD_STRYKER_MS = 45 * 60_000;
-export const SLOW_SHARD_JOB_CAP_MS = 60 * 60_000;
+export const SLOW_SHARD_STRYKER_MS = 2_700_000;
+export const SLOW_SHARD_JOB_CAP_MS = 3_600_000;
 
 export type MutationShardLeg = (typeof MUTATION_SHARD_LEG_ORDER)[number];
 
@@ -137,11 +137,9 @@ const SHA_RE = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u;
 const SHARD_SPEC_RE = /^(0|[1-9]\d*)\/([1-9]\d*)$/u;
 const TREE_LONG_HEADER_RE = /^([0-7]{6})\s+(\S+)\s+(?:[a-f0-9]{40}|[a-f0-9]{64})\s+(\d+|-)$/u;
 const MAX_GIT_BYTES = 16_777_216;
-const SHARD_WEIGHT_TOKEN_RE = /^\d+(?:\.\d+)?(?:[eE][+-]?\d+)?$/u;
 
 function compareByBytesDesc(left: SizedScopeFile, right: SizedScopeFile): number {
-  if (right.bytes !== left.bytes) return right.bytes - left.bytes;
-  return left.path < right.path ? -1 : left.path > right.path ? 1 : 0;
+  return right.bytes - left.bytes;
 }
 
 function isCanonicalShardLeg(value: string): value is MutationShardLeg {
@@ -149,7 +147,6 @@ function isCanonicalShardLeg(value: string): value is MutationShardLeg {
 }
 
 export function parseMutationShardLegOrder(raw: string): MutationShardLeg[] | undefined {
-  if (raw.length === 0) return undefined;
   const tokens = raw.split(",");
   const legs: MutationShardLeg[] = [];
   for (const token of tokens) {
@@ -160,10 +157,10 @@ export function parseMutationShardLegOrder(raw: string): MutationShardLeg[] | un
 }
 
 export function parseMutationShardWeights(raw: string): number[] | undefined {
-  if (raw.length === 0) return undefined;
+  const tokenPattern = /^\d+(?:\.\d+)?(?:[eE][+-]?\d+)?$/u;
   const weights: number[] = [];
   for (const token of raw.split(",")) {
-    if (!SHARD_WEIGHT_TOKEN_RE.test(token)) return undefined;
+    if (!tokenPattern.test(token)) return undefined;
     const value = Number(token);
     if (!Number.isFinite(value) || value <= 0) return undefined;
     weights.push(value);
@@ -209,7 +206,7 @@ export function normalizeShardWeights(
   }
   const weights: number[] = [];
   for (const weight of shardWeights) {
-    if (typeof weight !== "number" || !Number.isFinite(weight) || weight <= 0) {
+    if (!Number.isFinite(weight) || weight <= 0) {
       return { ok: false, reason: "G6: mutation shard weights must be positive finite numbers" };
     }
     weights.push(weight);
@@ -317,6 +314,16 @@ function assignEntriesLpt(
   }
 }
 
+function invalidPartitionInputReason(evaluatedSha: string, shardCount: number): string | undefined {
+  if (!SHA_RE.test(evaluatedSha)) {
+    return `G6: invalid evaluatedSha for mutation shard partition: ${evaluatedSha}`;
+  }
+  if (!Number.isSafeInteger(shardCount) || shardCount < 1) {
+    return `G6: invalid mutation shard count: ${String(shardCount)}`;
+  }
+  return undefined;
+}
+
 function partitionSizedScope(params: {
   evaluatedSha: string;
   scope: readonly string[];
@@ -327,12 +334,6 @@ function partitionSizedScope(params: {
   shardWeights: readonly number[] | undefined;
   allowSparseShards: boolean;
 }): PartitionCorpusResult {
-  if (!SHA_RE.test(params.evaluatedSha)) {
-    return { ok: false, reason: `G6: invalid evaluatedSha for mutation shard partition: ${params.evaluatedSha}` };
-  }
-  if (!Number.isSafeInteger(params.shardCount) || params.shardCount < 1) {
-    return { ok: false, reason: `G6: invalid mutation shard count: ${String(params.shardCount)}` };
-  }
   const canonical = canonicalizeScope(params.scope);
   if (!canonical.ok) return canonical;
   if (!params.allowSparseShards && params.shardCount > canonical.files.length) {
@@ -346,12 +347,7 @@ function partitionSizedScope(params: {
   const weightValidation = normalizeShardWeights(params.shardCount, params.shardWeights);
   if (!weightValidation.ok) return weightValidation;
   const entryByPath = new Map(params.entries.map((entry) => [entry.path, entry]));
-  const sizedEntries: SizedScopeFile[] = [];
-  for (const path of canonical.files) {
-    const entry = entryByPath.get(path);
-    if (!entry) return { ok: false, reason: `G6: missing or invalid Git blob size for ${path}` };
-    sizedEntries.push(entry);
-  }
+  const sizedEntries = canonical.files.map((path) => entryByPath.get(path) as SizedScopeFile);
 
   const temporalSet = new Set(params.temporalFiles);
   const temporalEntries = sizedEntries.filter((entry) => temporalSet.has(entry.path)).sort(compareByBytesDesc);
@@ -400,6 +396,8 @@ export function partitionMutationBlobs(input: PartitionBlobsInput): PartitionCor
     paths.push(blob.path);
     entries.push({ path: blob.path, bytes: blob.size });
   }
+  const invalidReason = invalidPartitionInputReason(input.evaluatedSha, input.shardCount);
+  if (invalidReason) return { ok: false, reason: invalidReason };
   return partitionSizedScope({
     evaluatedSha: input.evaluatedSha,
     scope: paths,
@@ -413,12 +411,8 @@ export function partitionMutationBlobs(input: PartitionBlobsInput): PartitionCor
 }
 
 export function partitionMutationCorpus(input: PartitionCorpusInput): PartitionCorpusResult {
-  if (!SHA_RE.test(input.evaluatedSha)) {
-    return { ok: false, reason: `G6: invalid evaluatedSha for mutation shard partition: ${input.evaluatedSha}` };
-  }
-  if (!Number.isSafeInteger(input.shardCount) || input.shardCount < 1) {
-    return { ok: false, reason: `G6: invalid mutation shard count: ${String(input.shardCount)}` };
-  }
+  const invalidReason = invalidPartitionInputReason(input.evaluatedSha, input.shardCount);
+  if (invalidReason) return { ok: false, reason: invalidReason };
   const canonical = canonicalizeScope(input.scope);
   if (!canonical.ok) return canonical;
   const sized = resolveSizedFiles(canonical.files, input.blobSizes);

@@ -5,13 +5,16 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterAll, describe, expect, test } from "vitest";
 import { canonicalJson } from "../src/canonicalJson.ts";
+import { run } from "../src/cli.ts";
 import {
   isValidMutationShardSpec,
   loadTreeBlobSizes,
   MUTATION_SHARD_ALGORITHM,
   MUTATION_SHARD_LEG_ORDER,
   NIGHTLY_SHARD_STRYKER_MS,
+  normalizeShardLegOrder,
   normalizeShardWeights,
+  type PartitionBlobsInput,
   parseMutationShardLegOrder,
   parseMutationShardSpec,
   parseMutationShardWeights,
@@ -515,7 +518,10 @@ describe("ticket 102 parameterized lpt-blob-bytes/1 and shared shard merge contr
     expect(metadata.algorithm).toBe("lpt-blob-bytes/1");
     expect(metadata.shards[0]?.changedLineBlockingSurvivors).toBe(0);
     expect(SLOW_SHARD_STRYKER_MS).toBe(2_700_000);
+    expect(SLOW_SHARD_STRYKER_MS).toBe(45 * 60_000);
     expect(SLOW_SHARD_JOB_CAP_MS).toBe(3_600_000);
+    expect(SLOW_SHARD_JOB_CAP_MS).toBe(60 * 60_000);
+    expect(SLOW_SHARD_JOB_CAP_MS - SLOW_SHARD_STRYKER_MS).toBe(15 * 60_000);
     expect(SLOW_SHARD_STRYKER_MS).toBeLessThan(SLOW_SHARD_JOB_CAP_MS);
   });
 
@@ -642,7 +648,7 @@ describe("ticket 102 parameterized lpt-blob-bytes/1 and shared shard merge contr
     ]);
   });
 
-  test("CSV parsers reject unknown legs including raw macos-arm64 and empty tokens, and invalid weights", () => {
+  test("CSV parsers reject unknown legs including raw macos-arm64 and empty tokens, and invalid weights", async () => {
     expect(parseMutationShardLegOrder("linux-x64")).toEqual(["linux-x64"]);
     expect(parseMutationShardLegOrder("darwin-arm64,linux-x64,linux-arm64")).toEqual([
       "darwin-arm64",
@@ -662,9 +668,77 @@ describe("ticket 102 parameterized lpt-blob-bytes/1 and shared shard merge contr
     }
     expect(parseMutationShardWeights("1")).toEqual([1]);
     expect(parseMutationShardWeights("2,1.5,0.5,1e-2")).toEqual([2, 1.5, 0.5, 0.01]);
-    for (const invalid of ["", "1,", ",1", "1,,2", "0", "-1", "NaN", "Infinity", "abc", " 1", "1 "]) {
+    expect(parseMutationShardWeights("12,1.25,1e2,1E-12,2.5e+3")).toEqual([12, 1.25, 100, 1e-12, 2500]);
+    for (const invalid of [
+      "",
+      "1,",
+      ",1",
+      "1,,2",
+      "0",
+      "-1",
+      "NaN",
+      "Infinity",
+      "abc",
+      "a",
+      "a1",
+      " 1",
+      "1 ",
+      "1abc",
+      "+1",
+      "\t1",
+      "2\t",
+      ".5",
+      "5.",
+      "1.",
+      "1..2",
+      "1.2.3",
+      "1e",
+      "1e+",
+      "1e-",
+      "1E+",
+      "1e2x",
+      "1e+2.5",
+      "1e-2.5",
+      "1e++2",
+      "1e--2",
+      "1e2e3",
+      "1_0",
+      "1e2.5",
+    ]) {
       expect(parseMutationShardWeights(invalid), invalid).toBeUndefined();
+      await expect(run(["gate", "ci", "--mutation-shard", "0/2", "--shard-weights", invalid])).resolves.toEqual({
+        code: 2,
+        stdout: "",
+        stderr: `gate ci: invalid --shard-weights value ${invalid}\n`,
+      });
     }
+  });
+
+  test("normalizeShardLegOrder accepts leg orders up to and including shardCount and rejects longer ones", () => {
+    expect(normalizeShardLegOrder(2, ["linux-x64", "darwin-arm64"])).toEqual({
+      ok: true,
+      legs: ["linux-x64", "darwin-arm64"],
+    });
+    expect(normalizeShardLegOrder(2, ["linux-x64"])).toEqual({ ok: true, legs: ["linux-x64"] });
+    expect(normalizeShardLegOrder(1, ["linux-x64", "darwin-arm64"])).toEqual({
+      ok: false,
+      reason: "G6: mutation shard leg order length 2 exceeds shard count 1",
+    });
+    const equalLength = partitionMutationBlobs({
+      blobs: [
+        { path: "src/a.ts", size: 100 },
+        { path: "src/b.ts", size: 200 },
+      ],
+      evaluatedSha: SHA_40,
+      shardCount: 2,
+      legOrder: ["linux-x64", "darwin-arm64"],
+    });
+    expect(equalLength.ok).toBe(true);
+    if (!equalLength.ok) return;
+    expect(equalLength.partition.shards.map(({ id, leg, wave }) => ({ id, leg, wave }))).toEqual([
+      { id: 0, leg: "linux-x64", wave: 0 },
+      { id: 1, leg: "darwin-arm64", wave: 0 },
+    ]);
   });
 
   test("fails closed on unknown legs, empty leg orders, legOrder.length > K, invalid weights, shardWeights.length !== K, and K > |S|", () => {
@@ -732,6 +806,232 @@ describe("ticket 102 parameterized lpt-blob-bytes/1 and shared shard merge contr
       legOrder: ["linux-x64"],
     });
     expect(legacyApiExplicit.ok).toBe(false);
+    expect(
+      partitionMutationCorpus({
+        evaluatedSha: SHA_40,
+        scope: ["src/a.ts"],
+        blobSizes: { "src/a.ts": 10 },
+        shardCount: 2,
+        shardWeights: [1, 1],
+      }),
+    ).toEqual({
+      ok: false,
+      reason: "G6: mutation shard count 2 exceeds declared scope size 1",
+    });
+    expect(
+      partitionMutationCorpus({
+        evaluatedSha: "not-a-sha",
+        scope: ["src/a.ts"],
+        blobSizes: { "src/a.ts": 10 },
+        shardCount: 1,
+      }),
+    ).toEqual({
+      ok: false,
+      reason: "G6: invalid evaluatedSha for mutation shard partition: not-a-sha",
+    });
+    expect(
+      partitionMutationCorpus({
+        evaluatedSha: SHA_40,
+        scope: ["src/a.ts"],
+        blobSizes: { "src/a.ts": 10 },
+        shardCount: 0,
+      }),
+    ).toEqual({
+      ok: false,
+      reason: "G6: invalid mutation shard count: 0",
+    });
+    expect(
+      partitionMutationCorpus({
+        evaluatedSha: SHA_40,
+        scope: ["src/a.ts"],
+        blobSizes: { "src/a.ts": 10 },
+        shardCount: 1.5,
+      }),
+    ).toEqual({
+      ok: false,
+      reason: "G6: invalid mutation shard count: 1.5",
+    });
+    expect(
+      partitionMutationCorpus({
+        evaluatedSha: SHA_40,
+        scope: ["src/a.ts"],
+        blobSizes: { "src/a.ts": 10 },
+        shardCount: 0,
+        legOrder: ["linux-x64"],
+      }),
+    ).toEqual({
+      ok: false,
+      reason: "G6: invalid mutation shard count: 0",
+    });
+  });
+
+  test("normalizeShardWeights rejects invalid shard counts and non-number, non-finite, or non-positive weights", () => {
+    for (const badCount of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER + 1]) {
+      expect(normalizeShardWeights(badCount, undefined)).toEqual({
+        ok: false,
+        reason: `G6: invalid mutation shard count: ${String(badCount)}`,
+      });
+    }
+    for (const badWeight of [
+      0,
+      -1,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.NEGATIVE_INFINITY,
+      "1" as unknown as number,
+      null as unknown as number,
+    ]) {
+      expect(normalizeShardWeights(2, [badWeight, 1])).toEqual({
+        ok: false,
+        reason: "G6: mutation shard weights must be positive finite numbers",
+      });
+    }
+  });
+
+  test("partitionMutationBlobs validates blob arrays, paths, sizes, evaluatedSha, and shardCount with exact errors", () => {
+    const validBlob = { path: "src/a.ts", size: 10 };
+    const badBlobs = (value: unknown) => value as PartitionBlobsInput["blobs"];
+    expect(
+      partitionMutationBlobs({
+        blobs: badBlobs(null),
+        evaluatedSha: SHA_40,
+        shardCount: 1,
+      }),
+    ).toEqual({ ok: false, reason: "G6: mutation shard blobs must be an array" });
+    expect(
+      partitionMutationBlobs({
+        blobs: [],
+        evaluatedSha: SHA_40,
+        shardCount: 1,
+      }),
+    ).toEqual({ ok: false, reason: "G6: mutation shard scope cannot be empty" });
+    expect(
+      partitionMutationBlobs({
+        blobs: [
+          { path: "src/a.ts", size: 10 },
+          { path: "src/a.ts", size: 20 },
+        ],
+        evaluatedSha: SHA_40,
+        shardCount: 1,
+      }),
+    ).toEqual({ ok: false, reason: "G6: mutation shard scope contains duplicate path src/a.ts" });
+    expect(
+      partitionMutationBlobs({
+        blobs: badBlobs([null]),
+        evaluatedSha: SHA_40,
+        shardCount: 1,
+      }),
+    ).toEqual({ ok: false, reason: "G6: mutation shard scope contains an empty path" });
+    expect(
+      partitionMutationBlobs({
+        blobs: badBlobs([{ path: 123, size: 10 }]),
+        evaluatedSha: SHA_40,
+        shardCount: 1,
+      }),
+    ).toEqual({ ok: false, reason: "G6: mutation shard scope contains an empty path" });
+    expect(
+      partitionMutationBlobs({
+        blobs: [{ path: "", size: 10 }],
+        evaluatedSha: SHA_40,
+        shardCount: 1,
+      }),
+    ).toEqual({ ok: false, reason: "G6: mutation shard scope contains an empty path" });
+    expect(
+      partitionMutationBlobs({
+        blobs: [{ path: "", size: -1 }],
+        evaluatedSha: SHA_40,
+        shardCount: 1,
+      }),
+    ).toEqual({ ok: false, reason: "G6: mutation shard scope contains an empty path" });
+    for (const badSize of [-1, 1.5, Number.NaN, Number.MAX_SAFE_INTEGER + 1, "10" as unknown as number]) {
+      expect(
+        partitionMutationBlobs({
+          blobs: [{ path: "src/a.ts", size: badSize }],
+          evaluatedSha: SHA_40,
+          shardCount: 1,
+        }),
+      ).toEqual({
+        ok: false,
+        reason: `G6: missing or invalid Git blob size for src/a.ts`,
+      });
+    }
+    expect(
+      partitionMutationBlobs({
+        blobs: [{ path: "src/a.ts", size: 0 }],
+        evaluatedSha: SHA_40,
+        shardCount: 1,
+      }),
+    ).toEqual({
+      ok: true,
+      partition: {
+        algorithm: MUTATION_SHARD_ALGORITHM,
+        evaluatedSha: SHA_40,
+        scope: ["src/a.ts"],
+        shards: [{ id: 0, leg: "darwin-arm64", wave: 0, files: ["src/a.ts"], totalBytes: 0 }],
+        partitionDigest: sha256(
+          canonicalJson({
+            algorithm: MUTATION_SHARD_ALGORITHM,
+            evaluatedSha: SHA_40,
+            scope: ["src/a.ts"],
+            shards: [{ id: 0, leg: "darwin-arm64", files: ["src/a.ts"] }],
+          }),
+        ),
+      },
+    });
+    expect(
+      partitionMutationBlobs({
+        blobs: [validBlob],
+        evaluatedSha: "not-a-sha",
+        shardCount: 1,
+      }),
+    ).toEqual({
+      ok: false,
+      reason: "G6: invalid evaluatedSha for mutation shard partition: not-a-sha",
+    });
+    for (const [badCount, reason] of [
+      [0, "G6: invalid mutation shard count: 0"],
+      [1.5, "G6: invalid mutation shard count: 1.5"],
+    ] as const) {
+      expect(
+        partitionMutationBlobs({
+          blobs: [validBlob],
+          evaluatedSha: SHA_40,
+          shardCount: badCount,
+        }),
+      ).toEqual({ ok: false, reason });
+    }
+  });
+
+  test("weights divide both shard 0 and later shard totals consistently during LPT assignment", () => {
+    const scope = ["src/a.ts", "src/b.ts", "src/c.ts", "src/d.ts"];
+    const result = partitionMutationBlobs({
+      blobs: scope.map((path) => ({ path, size: 100 })),
+      evaluatedSha: SHA_40,
+      shardCount: 2,
+      legOrder: ["linux-x64"],
+      shardWeights: [2, 1],
+    });
+    const shards = [
+      { id: 0, leg: "linux-x64" as const, wave: 0, files: ["src/a.ts", "src/c.ts", "src/d.ts"], totalBytes: 300 },
+      { id: 1, leg: "linux-x64" as const, wave: 0, files: ["src/b.ts"], totalBytes: 100 },
+    ];
+    expect(result).toEqual({
+      ok: true,
+      partition: {
+        algorithm: MUTATION_SHARD_ALGORITHM,
+        evaluatedSha: SHA_40,
+        scope,
+        shards,
+        partitionDigest: sha256(
+          canonicalJson({
+            algorithm: MUTATION_SHARD_ALGORITHM,
+            evaluatedSha: SHA_40,
+            scope,
+            shards: shards.map(({ id, leg, files }) => ({ id, leg, files })),
+          }),
+        ),
+      },
+    });
   });
 });
 

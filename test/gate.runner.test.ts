@@ -4467,3 +4467,601 @@ describe("runStageGate — D26 sharded g6-slow CLI/runner validation, prKind, an
     expect(result.stderr).toContain("exceeds declared scope size 1");
   });
 });
+
+function pullRequestEnv(branch: string, headSha = HEAD_SHA, baseSha = BASE_SHA): Record<string, string> {
+  const eventDir = mkdtempSync(join(tmpdir(), "superman-pr-event-"));
+  directories.push(eventDir);
+  const eventPath = join(eventDir, "event.json");
+  writeFileSync(
+    eventPath,
+    JSON.stringify({
+      pull_request: {
+        head: { sha: headSha, ref: branch },
+        base: { sha: baseSha },
+        merge_commit_sha: headSha,
+      },
+    }),
+  );
+  return {
+    GITHUB_ACTIONS: "true",
+    GITHUB_EVENT_NAME: "pull_request",
+    GITHUB_EVENT_PATH: eventPath,
+    GITHUB_SHA: headSha,
+    HEAD_REF: branch,
+    SUPERMAN_WORKFLOW: ".github/workflows/ci.yml",
+    SUPERMAN_JOB: "g6",
+    GITHUB_RUN_ID: "42",
+    GITHUB_RUN_ATTEMPT: "1",
+    GITHUB_REPOSITORY: "r3dlex/demo",
+  };
+}
+
+function slowPlanProposedRepo(mutation?: Record<string, unknown>): { cwd: string; baseSha: string } {
+  const fixture = slowPlanRepoFiles({
+    ratchet: (hash) => ({
+      jscpdPct: 0,
+      mutationScore: 90,
+      qualityInputsHash: hash,
+      decision: "gate1#1",
+    }),
+  });
+  if (mutation !== undefined) {
+    const config = JSON.parse(fixture.files["superman.config.json"] as string) as {
+      gates: Record<string, unknown>;
+    };
+    config.gates.mutation = mutation;
+    fixture.files["superman.config.json"] = JSON.stringify(config);
+  }
+  const base = {
+    ...fixture.files,
+    "superman.ratchet.json": JSON.stringify({ jscpdPct: 0, mutationScore: 90, qualityInputsHash: "0".repeat(64) }),
+  };
+  const repo = slowPlanTwoCommitRepo(base, fixture.files, "spec/demo-engine");
+  return { cwd: repo.cwd, baseSha: repo.baseSha };
+}
+
+describe("runStageGate — scoped prKind fallback and shard option validation branches", () => {
+  test("unstamps prKind outside scoped ci G6 and classifies with configured ticket template inside scoped ci G6", async () => {
+    const prePr = setupVirtualRunner({ branch: "ticket/demo-01" });
+    const prePrRes = await runStageGate({
+      cwd: prePr.cwd,
+      stage: "pre-pr",
+      gate: "G6",
+      receipt: ".superman-ci/pre-pr-prkind.json",
+      host: prePr.host,
+      now: FIXED_NOW,
+    });
+    expect(prePrRes.receipt).toBeDefined();
+    expect(JSON.parse(readFileSync(prePrRes.receipt as string, "utf8")).prKind).toBeUndefined();
+
+    const g7 = setupVirtualRunner({ branch: "ticket/demo-01" });
+    const g7Res = await runStageGate({
+      cwd: g7.cwd,
+      stage: "ci",
+      gate: "G7",
+      receipt: ".superman-ci/g7-prkind.json",
+      host: g7.host,
+      env: pullRequestEnv("ticket/demo-01"),
+      now: FIXED_NOW,
+    });
+    expect(g7Res.receipt).toBeDefined();
+    expect(JSON.parse(readFileSync(g7Res.receipt as string, "utf8")).prKind).toBeUndefined();
+
+    const custom = setupVirtualRunner({
+      branch: "work/demo-01",
+      customBranches: { spec: "spec/{slug}", ticket: "work/{slug}-{nn}" },
+    });
+    const customRes = await runStageGate({
+      cwd: custom.cwd,
+      stage: "ci",
+      gate: "G6",
+      receipt: ".superman-ci/custom-prkind.json",
+      host: custom.host,
+      env: pullRequestEnv("work/demo-01"),
+      now: FIXED_NOW,
+    });
+    expect(customRes.receipt).toBeDefined();
+    expect(JSON.parse(readFileSync(customRes.receipt as string, "utf8")).prKind).toBe("ticket");
+  });
+
+  test("refuses pre-pr shards with the pre-pr message, ci shard releaseRevision combinations, and checks explicit engine only after leg and weight validation", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "superman-runner-validation-"));
+    directories.push(cwd);
+    const { host } = responderHost([[() => true, { status: 128, stderr: "should not invoke git" }]], cwd);
+    const validShard = { shardIndex: 0, shardCount: 2 };
+
+    const prePr = await runStageGate({
+      cwd,
+      stage: "pre-pr",
+      gate: "G6",
+      mutationLane: "slow",
+      ...mutationShardOption(validShard),
+      host,
+      now: FIXED_NOW,
+    });
+    expect(prePr.code).toBe(2);
+    expect(prePr.stderr).toContain("only permitted on gate nightly");
+
+    const release = await runStageGate({
+      cwd,
+      stage: "ci",
+      gate: "G6",
+      mutationLane: "slow",
+      ...mutationShardOption(validShard),
+      releaseRevision: HEAD_SHA,
+      host,
+      now: FIXED_NOW,
+    });
+    expect(release.code).toBe(2);
+    expect(release.stderr).toContain("--release-revision");
+
+    const orderedInvalidEngine = await runStageGate({
+      cwd,
+      stage: "ci",
+      gate: "G6",
+      mutationLane: "slow",
+      ...mutationShardOption(validShard),
+      shardLegOrder: ["linux-x64"],
+      shardWeights: [1, 1],
+      mutationEngine: "muex",
+      host,
+      now: FIXED_NOW,
+    });
+    expect(orderedInvalidEngine.code).toBe(2);
+    expect(orderedInvalidEngine.stderr).toContain("requires the Stryker mutation engine");
+
+    const invalidCiSpec = await runStageGate({
+      cwd,
+      stage: "ci",
+      gate: "G6",
+      mutationLane: "slow",
+      ...mutationShardOption({ shardIndex: 2, shardCount: 2 }),
+      host,
+      now: FIXED_NOW,
+    });
+    expect(invalidCiSpec.code).toBe(2);
+    expect(invalidCiSpec.stderr).toContain("invalid --mutation-shard specification");
+
+    const explicitStryker = await runStageGate({
+      cwd,
+      stage: "ci",
+      gate: "G6",
+      mutationLane: "slow",
+      ...mutationShardOption(validShard),
+      mutationEngine: "stryker",
+      host,
+      now: FIXED_NOW,
+    });
+    expect(explicitStryker.code).toBe(2);
+    expect(explicitStryker.stderr).toContain("not a Git repository");
+    expect(explicitStryker.stderr).not.toContain("Stryker mutation engine");
+  });
+
+  test("validates sharded ci engine config only on ci with a shard", async () => {
+    const { cwd } = createRepo();
+    const config = JSON.parse(readFileSync(join(cwd, "superman.config.json"), "utf8")) as {
+      gates: Record<string, unknown>;
+    };
+    config.gates.mutation = { enabled: true, tool: "muex" };
+    writeFile(cwd, "superman.config.json", JSON.stringify(config));
+    const { host } = responderHost(
+      [[({ program, args }) => program === "git" && args.includes("--show-toplevel"), { stdout: `${cwd}\n` }]],
+      cwd,
+    );
+    const ciNoShard = await runStageGate({
+      cwd,
+      stage: "ci",
+      gate: "G4",
+      host,
+      now: FIXED_NOW,
+    });
+    expect(ciNoShard.code).toBe(2);
+    expect(ciNoShard.stderr).toContain("cannot resolve base");
+
+    const nightlyShard = await runStageGate({
+      cwd,
+      stage: NIGHTLY_STAGE,
+      gate: "G6",
+      ...mutationShardOption({ shardIndex: 0, shardCount: 2 }),
+      host,
+      now: FIXED_NOW,
+    });
+    expect(nightlyShard.code).toBe(2);
+    expect(nightlyShard.stderr).toContain("cannot resolve nightly base");
+  });
+
+  test("validates sharded ci mutation engines across explicit, env, configured tool, declaration, and n/a entries", async () => {
+    const { cwd } = createRepo();
+    const baseConfig = JSON.parse(readFileSync(join(cwd, "superman.config.json"), "utf8")) as {
+      gates: { mutation?: Record<string, unknown> };
+    };
+    const { host } = responderHost(
+      [[({ program, args }) => program === "git" && args.includes("--show-toplevel"), { stdout: `${cwd}\n` }]],
+      cwd,
+    );
+    const declaration = (tool: string, language = "ts") => ({
+      language,
+      tool,
+      scope: ["src/**/*.ts"],
+      options: [],
+    });
+    const runWith = async (
+      mutation: Record<string, unknown> | undefined,
+      env: Record<string, string> = {},
+      options: Record<string, unknown> = {},
+    ) => {
+      const config = JSON.parse(JSON.stringify(baseConfig)) as {
+        gates: { mutation?: Record<string, unknown> };
+      };
+      if (mutation !== undefined) config.gates.mutation = mutation;
+      writeFile(cwd, "superman.config.json", JSON.stringify(config));
+      return runStageGate({
+        cwd,
+        stage: "ci",
+        gate: "G6",
+        mutationLane: "slow",
+        mutationShard: { shardIndex: 0, shardCount: 2 },
+        host,
+        env: cleanAffectedEnv(env),
+        now: FIXED_NOW,
+        ...options,
+      });
+    };
+    const expectAccepted = (res: { code: number; stderr: string }, label: string) => {
+      expect(res.code, label).toBe(2);
+      expect(res.stderr, label).toContain("cannot resolve base");
+    };
+    const expectRefused = (res: { code: number; stderr: string }, message: string) => {
+      expect(res.code, message).toBe(2);
+      expect(res.stderr).toBe(`gate ci: ${message}\n`);
+    };
+
+    expectRefused(
+      await runWith({ enabled: true, tool: "muex" }),
+      "--mutation-shard requires the Stryker mutation engine, not configured muex",
+    );
+    expectRefused(
+      await runWith({ enabled: true, tool: "muex", engines: [declaration("stryker", "rust")] }),
+      "--mutation-shard requires the Stryker mutation engine, not configured muex",
+    );
+    expectAccepted(await runWith({ enabled: true, tool: "stryker" }), "tool stryker");
+    expectRefused(
+      await runWith({ enabled: true, tool: "stryker", engines: [declaration("muex")] }),
+      "--mutation-shard requires the Stryker mutation engine, not configured muex",
+    );
+    expectAccepted(
+      await runWith({ enabled: true, tool: "stryker", engines: [declaration("stryker")] }),
+      "tool stryker with stryker declaration",
+    );
+    expectRefused(
+      await runWith(undefined, { SUPERMAN_MUTATION_ENGINE: "muex" }),
+      "--mutation-shard requires the Stryker mutation engine, not muex",
+    );
+    expectAccepted(await runWith(undefined, { SUPERMAN_MUTATION_ENGINE: "stryker" }), "env stryker");
+    expectAccepted(await runWith(undefined, {}, { mutationEngine: "stryker" }), "explicit stryker");
+    expectAccepted(
+      await runWith({ enabled: true, engines: [declaration("stryker")] }, {}, { mutationEngine: "stryker" }),
+      "explicit stryker with stryker declaration",
+    );
+    expectRefused(
+      await runWith({ enabled: true, engines: [declaration("muex")] }, {}, { mutationEngine: "stryker" }),
+      "--mutation-shard requires a Stryker declaration in gates.mutation.engines",
+    );
+    expectAccepted(await runWith({ enabled: true, engines: [declaration("stryker")] }), "engines stryker");
+    expectAccepted(
+      await runWith({ enabled: true, engines: [declaration("stryker", "ts"), declaration("muex", "elixir")] }),
+      "mixed engines with stryker",
+    );
+    expectRefused(
+      await runWith({ enabled: true, engines: [declaration("muex")] }),
+      "--mutation-shard requires the Stryker mutation engine, not configured muex",
+    );
+    expectRefused(
+      await runWith({
+        enabled: true,
+        engines: [declaration("muex", "ts"), declaration("cargo-mutants", "rust")],
+      }),
+      "--mutation-shard requires an effective Stryker mutation engine",
+    );
+    expectRefused(
+      await runWith({
+        enabled: true,
+        engines: [declaration("muex", "ts"), { language: "rust", status: "n/a", reason: "not used" }],
+      }),
+      "--mutation-shard requires the Stryker mutation engine, not configured muex",
+    );
+    expectRefused(
+      await runWith({
+        enabled: true,
+        engines: [{ language: "ts", status: "n/a", reason: "not used" }],
+      }),
+      "--mutation-shard requires an effective Stryker mutation engine",
+    );
+  });
+});
+
+describe("runStageGate — sharded slow-lane inspection fallback and error paths", () => {
+  test("uses disk bootstrap fallback, surfaces tool errors, and lets policy refusals fall through to evaluation", async () => {
+    const fixture = slowPlanRepoFiles();
+    const entries = ["src/a.ts", "src/b.ts"].map((path) => ({
+      path,
+      content: fixture.files[path] as string,
+    }));
+    const lsTreeLong = entries
+      .map(
+        (entry) =>
+          `100644 blob ${HEAD_SHA} ${String(Buffer.byteLength(entry.content)).padStart(7, " ")}\t${entry.path}`,
+      )
+      .concat("")
+      .join("\0");
+    const diskFallback = setupVirtualRunner({
+      branch: "spec/demo-102",
+      baseEntries: entries,
+      candidateEntries: entries,
+      diffFiles: [],
+      diskFiles: { ".superman/ci/bootstrap.json": fixture.bootstrapText },
+      extraRows: [
+        [
+          ({ program, args }) => program === "git" && args[0] === "ls-tree" && args.includes("-l"),
+          { stdout: lsTreeLong },
+        ],
+      ],
+    });
+    const fallbackRes = await runStageGate({
+      cwd: diskFallback.cwd,
+      stage: "ci",
+      gate: "G6",
+      mutationLane: "slow",
+      ...mutationShardOption({ shardIndex: 0, shardCount: 2 }),
+      host: diskFallback.host,
+      env: pullRequestEnv("spec/demo-102"),
+      now: FIXED_NOW,
+    });
+    expect(fallbackRes.code).toBe(2);
+    expect(fallbackRes.receipt).toBeUndefined();
+    expect(fallbackRes.stderr).toContain("whole-scope");
+
+    const toolError = setupVirtualRunner({ branch: "spec/demo-102", candidateEntries: null });
+    const toolErrRes = await runStageGate({
+      cwd: toolError.cwd,
+      stage: "ci",
+      gate: "G6",
+      mutationLane: "slow",
+      ...mutationShardOption({ shardIndex: 0, shardCount: 2 }),
+      host: toolError.host,
+      env: pullRequestEnv("spec/demo-102"),
+      now: FIXED_NOW,
+    });
+    expect(toolErrRes.code).toBe(2);
+    expect(toolErrRes.receipt).toBeUndefined();
+    expect(toolErrRes.stderr).toContain("failed to read Git tree");
+
+    const policyRefusal = setupVirtualRunner({ branch: "spec/demo-102" });
+    const policyRes = await runStageGate({
+      cwd: policyRefusal.cwd,
+      stage: "ci",
+      gate: "G6",
+      mutationLane: "slow",
+      ...mutationShardOption({ shardIndex: 0, shardCount: 2 }),
+      host: policyRefusal.host,
+      env: pullRequestEnv("spec/demo-102"),
+      now: FIXED_NOW,
+    });
+    expect(policyRes.code).toBe(1);
+    expect(policyRes.receipt).toBeDefined();
+    expect(JSON.parse(readFileSync(policyRes.receipt as string, "utf8")).verdict).toBe("fail");
+  });
+});
+
+describe("superman gate slow-plan — engine selection, HEAD failures, and CI triggers", () => {
+  test("chooses Stryker mode from env, configured tool, and engines declarations", async () => {
+    const declaration = (tool: string, language = "ts") => ({
+      language,
+      tool,
+      scope: ["src/**/*.ts"],
+      options: [],
+    });
+    const cases: Array<{
+      name: string;
+      mutation?: Record<string, unknown>;
+      env: Record<string, string>;
+      expected: string;
+    }> = [
+      { name: "env muex", env: { SUPERMAN_MUTATION_ENGINE: "muex" }, expected: "mode=single\n" },
+      { name: "env stryker", env: { SUPERMAN_MUTATION_ENGINE: "stryker" }, expected: "mode=sharded-refresh\n" },
+      {
+        name: "tool muex",
+        mutation: { enabled: true, tool: "muex" },
+        env: {},
+        expected: "mode=single\n",
+      },
+      {
+        name: "tool stryker",
+        mutation: { enabled: true, tool: "stryker" },
+        env: {},
+        expected: "mode=sharded-refresh\n",
+      },
+      {
+        name: "mixed engines",
+        mutation: {
+          enabled: true,
+          engines: [declaration("muex", "ts"), declaration("stryker", "rust")],
+        },
+        env: {},
+        expected: "mode=sharded-refresh\n",
+      },
+      {
+        name: "stryker engine",
+        mutation: { enabled: true, engines: [declaration("stryker")] },
+        env: {},
+        expected: "mode=sharded-refresh\n",
+      },
+    ];
+    for (const testCase of cases) {
+      const repo = slowPlanProposedRepo(testCase.mutation);
+      const result = await run(["gate", "slow-plan", "--base", repo.baseSha], {
+        cwd: repo.cwd,
+        host: nodeHost(),
+        env: slowPlanCleanEnv(testCase.env),
+      });
+      expect(result.code, testCase.name).toBe(0);
+      expect(result.stdout, testCase.name).toBe(testCase.expected);
+      expect(result.stderr, testCase.name).toBe("");
+    }
+  });
+
+  test("reports HEAD resolution failure with exit 2", async () => {
+    const fixture = slowPlanRepoFiles();
+    const repo = slowPlanTwoCommitRepo(fixture.files, fixture.files, "spec/demo-head");
+    const { host } = responderHost(
+      [
+        [({ program, args }) => program === "git" && args.includes("--show-toplevel"), { stdout: `${repo.cwd}\n` }],
+        [
+          ({ program, args }) => program === "git" && args.includes(`${repo.headSha}^{commit}`),
+          { stdout: `${repo.headSha}\n` },
+        ],
+        [
+          ({ program, args }) => program === "git" && args.includes("HEAD^{commit}"),
+          { status: 128, stderr: "unborn head\n" },
+        ],
+      ],
+      repo.cwd,
+    );
+    const result = await run(["gate", "slow-plan", "--base", repo.headSha], {
+      cwd: repo.cwd,
+      host,
+      env: slowPlanCleanEnv(),
+    });
+    expect(result).toEqual({
+      code: 2,
+      stdout: "",
+      stderr: "gate slow-plan: cannot resolve HEAD: unborn head\n",
+    });
+  });
+
+  test("derives the push branch only for push events on detached HEAD", async () => {
+    const fixture = slowPlanRepoFiles();
+    const sameFiles = {
+      ...fixture.files,
+      "superman.ratchet.json": JSON.stringify({
+        jscpdPct: 0,
+        mutationScore: 90,
+        qualityInputsHash: fixture.hash,
+      }),
+    };
+    const pushRepo = slowPlanTwoCommitRepo(sameFiles, sameFiles, "main");
+    git(pushRepo.cwd, "checkout", "--detach", pushRepo.headSha);
+    const pushResult = await run(["gate", "slow-plan", "--base", pushRepo.baseSha], {
+      cwd: pushRepo.cwd,
+      host: nodeHost(),
+      env: slowPlanCleanEnv({
+        GITHUB_EVENT_NAME: "push",
+        GITHUB_REF: "refs/heads/main",
+        GITHUB_SHA: pushRepo.headSha,
+      }),
+    });
+    expect(pushResult.code, pushResult.stderr).toBe(0);
+    expect(pushResult.stdout).toBe("mode=single\n");
+
+    const proposedFixture = slowPlanRepoFiles({
+      ratchet: (hash) => ({
+        jscpdPct: 0,
+        mutationScore: 90,
+        qualityInputsHash: hash,
+        decision: "gate1#1",
+      }),
+    });
+    const proposedBase = {
+      ...proposedFixture.files,
+      "superman.ratchet.json": JSON.stringify({
+        jscpdPct: 0,
+        mutationScore: 90,
+        qualityInputsHash: "0".repeat(64),
+      }),
+    };
+    const specRepo = slowPlanTwoCommitRepo(proposedBase, proposedFixture.files, "spec/demo-push");
+    git(specRepo.cwd, "checkout", "--detach", specRepo.headSha);
+    const nonPushResult = await run(["gate", "slow-plan", "--base", specRepo.baseSha], {
+      cwd: specRepo.cwd,
+      host: nodeHost(),
+      env: slowPlanCleanEnv({
+        GITHUB_EVENT_NAME: "workflow_dispatch",
+        GITHUB_REF: "refs/heads/spec/demo-push",
+      }),
+    });
+    expect(nonPushResult.code).toBe(1);
+    expect(nonPushResult.stdout).toBe("");
+    expect(nonPushResult.stderr).toContain("only a spec-kind PR");
+  });
+
+  test("triggers CI identity validation from each individual CI environment signal", async () => {
+    const repo = slowPlanProposedRepo();
+    const triggers: Array<Record<string, string>> = [
+      { GITHUB_ACTIONS: "true" },
+      { GITHUB_EVENT_PATH: "/nonexistent/event.json" },
+      { GITHUB_EVENT_NAME: "pull_request" },
+      { GITHUB_EVENT_NAME: "push" },
+    ];
+    for (const trigger of triggers) {
+      const result = await run(["gate", "slow-plan", "--base", repo.baseSha], {
+        cwd: repo.cwd,
+        host: nodeHost(),
+        env: slowPlanCleanEnv(trigger),
+      });
+      expect(result.code, JSON.stringify(trigger)).toBe(1);
+      expect(result.stdout, JSON.stringify(trigger)).toBe("");
+      expect(result.stderr, JSON.stringify(trigger)).toContain("missing CI pull-request identity evidence");
+    }
+  });
+});
+
+describe("runStageGate — scoped ci policy gate leg and verdict", () => {
+  test("uses SUPERMAN_LEG and marks a passing scoped ci policy gate as partial-feedback", async () => {
+    const { cwd, baseSha } = createRepo({ ticketKind: "behavior" });
+    git(cwd, "checkout", "-b", "ticket/demo-01");
+    writeFile(cwd, "src/feature.ts", "export function value(): number {\n  return 2;\n}\n");
+    git(cwd, "add", "src/feature.ts");
+    git(cwd, "commit", "-m", "head commit");
+    const headSha = git(cwd, "rev-parse", "HEAD");
+    git(cwd, "checkout", "--detach", baseSha);
+    git(cwd, "merge", "--no-ff", "--no-edit", headSha);
+    const mergeSha = git(cwd, "rev-parse", "HEAD");
+    const eventDir = mkdtempSync(join(tmpdir(), "superman-pr-event-"));
+    directories.push(eventDir);
+    const eventPath = join(eventDir, "event.json");
+    writeFileSync(
+      eventPath,
+      JSON.stringify({
+        pull_request: {
+          head: { sha: headSha, ref: "ticket/demo-01" },
+          base: { sha: baseSha },
+          merge_commit_sha: mergeSha,
+        },
+      }),
+    );
+    const leg = slowPlanCliSpoofLeg();
+    expect(leg).not.toBe(`${process.platform}-${process.arch}`);
+    const result = await runStageGate({
+      cwd,
+      stage: "ci",
+      gate: "G4",
+      host: nodeHost(),
+      now: FIXED_NOW,
+      env: cleanAffectedEnv({
+        GITHUB_ACTIONS: "true",
+        GITHUB_EVENT_NAME: "pull_request",
+        GITHUB_EVENT_PATH: eventPath,
+        GITHUB_SHA: mergeSha,
+        HEAD_REF: "ticket/demo-01",
+        SUPERMAN_LEG: leg,
+      }),
+    });
+    expect(result.code, result.stderr).toBe(0);
+    const receipt = JSON.parse(readFileSync(result.receipt as string, "utf8")) as {
+      verdict: string;
+      executionIdentity: { leg?: string };
+    };
+    expect(receipt.verdict).toBe("partial-feedback");
+    expect(receipt.executionIdentity.leg).toBe(leg);
+  });
+});

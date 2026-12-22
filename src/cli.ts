@@ -236,7 +236,7 @@ function parseSlowPlanArgs(rest: readonly string[]): SlowPlanArgs | undefined {
     const flag = rest[index];
     if (flag !== "--base" || base !== undefined) return undefined;
     const value = rest[index + 1];
-    if (value === undefined || !value || value.startsWith("-")) return undefined;
+    if (!value || value.startsWith("-")) return undefined;
     base = value;
     index += 1;
   }

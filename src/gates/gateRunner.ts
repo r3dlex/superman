@@ -740,10 +740,7 @@ async function evaluateRequestedGate(
     const res = affectedModel ? withFreshPolicyScopes(evaluated, affectedModel, options.gate) : evaluated;
     if (options.stage === "ci") {
       const env = options.env ?? process.env;
-      const leg =
-        options.stage === "ci" && options.mutationShard
-          ? `${process.platform}-${process.arch}`
-          : (nonEmptyText(env.SUPERMAN_LEG) ?? `${process.platform}-${process.arch}`);
+      const leg = nonEmptyText(env.SUPERMAN_LEG) ?? `${process.platform}-${process.arch}`;
       const hasFail = res.code !== 0;
       const nodeHost = await probeNodeToolHost(root, env, options.host);
       return {
@@ -904,14 +901,10 @@ function validateMutationShardOption(stage: GateStage, options: GateRunnerOption
   if (options.affected || options.incremental || options.broadAudit || options.releaseRevision !== undefined) {
     return "--mutation-shard cannot be combined with --affected, --incremental, --broad-audit, or --release-revision";
   }
-  if (legOrder !== undefined) {
-    const legCheck = normalizeShardLegOrder(options.mutationShard.shardCount, legOrder);
-    if (!legCheck.ok) return legCheck.reason;
-  }
-  if (options.shardWeights !== undefined) {
-    const weightCheck = normalizeShardWeights(options.mutationShard.shardCount, options.shardWeights);
-    if (!weightCheck.ok) return weightCheck.reason;
-  }
+  const legCheck = normalizeShardLegOrder(options.mutationShard.shardCount, legOrder);
+  if (!legCheck.ok) return legCheck.reason;
+  const weightCheck = normalizeShardWeights(options.mutationShard.shardCount, options.shardWeights);
+  if (!weightCheck.ok) return weightCheck.reason;
   const explicitEngine = nonEmptyText(options.mutationEngine);
   if (explicitEngine && explicitEngine !== "stryker") {
     return `--mutation-shard requires the Stryker mutation engine, not ${explicitEngine}`;
@@ -925,9 +918,6 @@ function validateShardedCiEngineConfig(
   env: Record<string, string | undefined>,
 ): string | undefined {
   const explicitEngine = nonEmptyText(options.mutationEngine);
-  if (explicitEngine && explicitEngine !== "stryker") {
-    return `--mutation-shard requires the Stryker mutation engine, not ${explicitEngine}`;
-  }
   const envEngine = nonEmptyText(env.SUPERMAN_MUTATION_ENGINE);
   if (envEngine && envEngine !== "stryker") {
     return `--mutation-shard requires the Stryker mutation engine, not ${envEngine}`;
@@ -1132,7 +1122,7 @@ function slowPlanEngineIsStryker(config: SupermanConfig, env: Record<string, str
   if (configuredTool && configuredTool !== "stryker") return false;
   const engines = config.gates.mutation?.engines;
   if (engines === undefined) return true;
-  return engines.filter(isEngineDeclaration).some((entry) => entry.tool === "stryker");
+  return engines.some((entry) => (entry as { tool?: string }).tool === "stryker");
 }
 
 export type SlowPlanOptions = {

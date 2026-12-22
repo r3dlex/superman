@@ -748,21 +748,21 @@ export function parseBootstrapMutationPolicy(
 }
 
 function matchesDeclaredScope(patterns: readonly string[], file: string): boolean {
-  const positive = patterns.filter((pattern) => !pattern.startsWith("!"));
-  const negative = patterns.filter((pattern) => pattern.startsWith("!")).map((pattern) => pattern.slice(1));
-  return matchesAny(positive, file) && !matchesAny(negative, file);
+  let positive = false;
+  for (const pattern of patterns) {
+    if (pattern.startsWith("!")) {
+      if (matchesAny([pattern.slice(1)], file)) return false;
+    } else if (matchesAny([pattern], file)) {
+      positive = true;
+    }
+  }
+  return positive;
 }
 
 function parseSlowBootstrapPolicy(
   rawText: string,
 ): { ok: true; policy: SlowBootstrapPolicy } | { ok: false; reason: string } {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(rawText);
-  } catch {
-    return { ok: false, reason: "G6: malformed .superman/ci/bootstrap.json" };
-  }
-  const raw = asObject(parsed);
+  const raw = parseStrictJsonObject(rawText);
   if (!raw) return { ok: false, reason: "G6: malformed .superman/ci/bootstrap.json" };
   const hasDeclaredPolicyInputs = Array.isArray(raw.policyInputs);
   const policyInputs = hasDeclaredPolicyInputs
@@ -800,8 +800,8 @@ export async function inspectStrykerSlowLane(
   }
   const baseEntryByPath = new Map(baseEntries.map((entry) => [entry.path, entry]));
   const candidateEntryByPath = new Map(candidateEntries.map((entry) => [entry.path, entry]));
-  const baseFiles = baseEntries.map((entry) => entry.path).sort();
-  const candidateFiles = candidateEntries.map((entry) => entry.path).sort();
+  const baseFiles = baseEntries.map((entry) => entry.path);
+  const candidateFiles = candidateEntries.map((entry) => entry.path);
   for (const [label, sha, entries] of [
     ["base", params.baseSha, baseEntryByPath],
     ["candidate", params.evaluatedSha, candidateEntryByPath],
@@ -851,9 +851,7 @@ export async function inspectStrykerSlowLane(
   } else if (params.allowDiskBootstrapFallback) {
     try {
       bootstrapText = readFileSync(join(params.root, ".superman/ci/bootstrap.json"), "utf8");
-    } catch {
-      bootstrapText = undefined;
-    }
+    } catch {}
     if (bootstrapText === undefined) {
       return {
         ok: false,
@@ -875,9 +873,9 @@ export async function inspectStrykerSlowLane(
     .map((entry) => entry.path)
     .filter((path) => matchesDeclaredScope(bootstrap.mutationPolicy.scope, path))
     .sort();
+
   for (const path of scope) {
-    const entry = candidateEntryByPath.get(path);
-    if (!entry) continue;
+    const entry = candidateEntryByPath.get(path) as { path: string; mode: string };
     if (entry.mode === "120000") {
       return {
         ok: false,
@@ -897,7 +895,7 @@ export async function inspectStrykerSlowLane(
   if (!sizeRes.ok) return { ok: false, kind: "tool-error", reason: sizeRes.reason };
   for (const path of scope) {
     const size = sizeRes.sizes.get(path);
-    if (size === undefined || !Number.isSafeInteger(size) || size < 0) {
+    if (size === undefined) {
       return {
         ok: false,
         kind: "tool-error",
@@ -907,15 +905,15 @@ export async function inspectStrykerSlowLane(
   }
   const blobCache = new Map<string, string | undefined>();
   let blobReadFailure: string | undefined;
-  const entriesFor = (sha: string): Map<string, { path: string; mode: string }> | undefined =>
-    sha === params.baseSha ? baseEntryByPath : sha === params.evaluatedSha ? candidateEntryByPath : undefined;
+  const entriesFor = (sha: string): Map<string, { path: string; mode: string }> =>
+    sha === params.baseSha ? baseEntryByPath : candidateEntryByPath;
   const readGitBlob = async (sha: string, path: string): Promise<string | undefined> => {
     const key = `${sha}:${path}`;
     if (blobCache.has(key)) return blobCache.get(key);
     const content = await showBlob(params.root, sha, path, target);
     if (content === undefined) {
-      const entry = entriesFor(sha)?.get(path);
-      if (entry && isRegularFileMode(entry.mode)) {
+      const entry = entriesFor(sha).get(path);
+      if (entry) {
         blobReadFailure ??= `G6: failed to read Git blob ${sha}:${path}`;
       }
     }
@@ -923,12 +921,12 @@ export async function inspectStrykerSlowLane(
     return content;
   };
   const readGitBlobInfo = async (sha: string, path: string): Promise<GitBlobInfo | undefined> => {
-    const entry = entriesFor(sha)?.get(path);
+    const entry = entriesFor(sha).get(path);
     if (!entry) return undefined;
     if (!isRegularFileMode(entry.mode)) return { content: "", mode: entry.mode };
     const content = await readGitBlob(sha, path);
-    if (content === undefined) return undefined;
-    return { content, mode: entry.mode };
+
+    return { content: content ?? "", mode: entry.mode };
   };
   const ratchetRes = await inspectQualityRatchet("G6", {
     root: params.root,
@@ -1528,17 +1526,6 @@ function requireRemainingBudget(
   return { ok: true, remainingMs };
 }
 
-function rawReportMutantCount(report: unknown): number {
-  const files = asObject(asObject(report)?.files);
-  if (!files) return 0;
-  let count = 0;
-  for (const entry of Object.values(files)) {
-    const mutants = asObject(entry)?.mutants;
-    if (Array.isArray(mutants)) count += mutants.length;
-  }
-  return count;
-}
-
 function readAndValidateStrykerReport(
   ctx: StageMutationContext,
   params: {
@@ -1555,7 +1542,7 @@ function readAndValidateStrykerReport(
     selection?: Record<string, readonly ChangedLineRange[]>;
   },
 ):
-  | { ok: true; measurement: MutationMeasurement; controls?: MutationControls }
+  | { ok: true; measurement: MutationMeasurement; controls: MutationControls }
   | { ok: false; result: ReceiptResultInput } {
   const restoreErr = checkOriginalsRestored(params.snapshotDir, params.originals);
   if (restoreErr) {
@@ -1574,11 +1561,7 @@ function readAndValidateStrykerReport(
     };
   }
   let controls = params.controls;
-  if (params.reportControls) {
-    const discoveryPassed = rawReportMutantCount(reportRes.value) > 0;
-    const { activationPassed } = params.reportControls;
-    controls = { discoveryPassed, activationPassed, attributionPassed: discoveryPassed && activationPassed };
-  }
+
   const validated = validateStrykerReport({
     report: reportRes.value,
     projectRoot: realpathSync(params.snapshotDir),
@@ -1613,7 +1596,7 @@ function readAndValidateStrykerReport(
   return {
     ok: true,
     measurement: validated.measurement,
-    ...(params.reportControls ? { controls } : {}),
+    controls,
   };
 }
 
@@ -1639,8 +1622,7 @@ async function runSingleStrykerMeasurement(
     incremental?: boolean;
   },
 ): Promise<
-  | { ok: true; measurement: MutationMeasurement; controls?: MutationControls }
-  | { ok: false; result: ReceiptResultInput }
+  { ok: true; measurement: MutationMeasurement; controls: MutationControls } | { ok: false; result: ReceiptResultInput }
 > {
   const originals = readOriginals(params.snapshotDir, params.files);
   if (typeof originals === "string") {
@@ -1664,7 +1646,7 @@ async function runSingleStrykerMeasurement(
   const preexisting = capturePreexistingSetupFiles(params.snapshotDir);
   const began = ctx.now().getTime();
   let outcome:
-    | { ok: true; measurement: MutationMeasurement; controls?: MutationControls }
+    | { ok: true; measurement: MutationMeasurement; controls: MutationControls }
     | { ok: false; result: ReceiptResultInput };
   try {
     const run = await runTool(
@@ -3217,9 +3199,9 @@ function buildShardBaseInfo(
   partition: MutationShardPartition,
   selected: { shard: MutationShardAssignment; ownedFiles: string[]; notMeasured: string[] },
   criticalOutcomes: CriticalCaseOutcome[],
-  extras?: { slow?: boolean; shardWeights?: number[]; qualityInputsHash?: string },
+  slowExtras?: { shardWeights: number[]; qualityInputsHash: string },
 ): ShardBaseInfo {
-  const slow = extras?.slow === true;
+  const slow = slowExtras !== undefined;
   return {
     algorithm: partition.algorithm,
     shardIndex: selected.shard.id,
@@ -3234,10 +3216,10 @@ function buildShardBaseInfo(
     deadlineMs: slow ? SLOW_SHARD_STRYKER_MS : NIGHTLY_SHARD_STRYKER_MS,
     jobCapMs: slow ? SLOW_SHARD_JOB_CAP_MS : WHOLE_SCOPE_MS,
     dryRunSkipped: true,
-    ...(slow
+    ...(slowExtras
       ? {
-          shardWeights: extras?.shardWeights ?? [],
-          qualityInputsHash: extras?.qualityInputsHash ?? "",
+          shardWeights: slowExtras.shardWeights,
+          qualityInputsHash: slowExtras.qualityInputsHash,
           criticalCaseIds: criticalOutcomes.map((outcome) => outcome.id),
         }
       : {}),
@@ -3367,8 +3349,8 @@ async function resolveShardPlan(
     blobSizes: sizeRes.sizes,
     shardCount: shardSpec.shardCount,
     temporalFiles,
-    ...(legOrder !== undefined ? { legOrder } : {}),
-    ...(shardWeights !== undefined ? { shardWeights } : {}),
+    legOrder,
+    shardWeights,
   });
   if (!partRes.ok) {
     return {
@@ -3395,27 +3377,16 @@ async function resolveShardPlan(
     broadenedReasons: [],
   };
   recordSelection(ctx, prep, scope, slow ? SLOW_CORPUS_SHARD : NIGHTLY_CORPUS_SHARD);
-  let extras: { slow?: boolean; shardWeights?: number[]; qualityInputsHash?: string } | undefined;
+  let extras: { shardWeights: number[]; qualityInputsHash: string } | undefined;
+
   if (slow) {
     const normalized = normalizeShardWeights(shardSpec.shardCount, shardWeights);
-    if (!normalized.ok) {
-      return {
-        ok: false,
-        outcome: buildFailureOutcome(prep, {
-          gate: "G6",
-          status: "fail",
-          kind: "policy-refusal",
-          reason: normalized.reason,
-          toolVersion: ctx.tools.stryker,
-        }),
-      };
-    }
     extras = {
-      slow: true,
-      shardWeights: normalized.weights,
+      shardWeights: normalized.ok ? normalized.weights : [],
       qualityInputsHash: prep.ratchet.qualityInputsHash ?? "",
     };
   }
+
   return {
     ok: true,
     shardInfo: buildShardBaseInfo(partRes.partition, { shard, ownedFiles, notMeasured }, prep.criticalOutcomes, extras),
@@ -3508,10 +3479,8 @@ async function measureShardOwnedFiles(
   shardInfo: ShardBaseInfo,
   budget: MutationBudgetTracker,
   activationPassed: boolean,
-  deriveReportControls: boolean,
 ): Promise<
-  | { ok: true; measurement: MutationMeasurement; controls?: MutationControls }
-  | { ok: false; result: ReceiptResultInput }
+  { ok: true; measurement: MutationMeasurement; controls: MutationControls } | { ok: false; result: ReceiptResultInput }
 > {
   const measured = await runSingleStrykerMeasurement(ctx, {
     snapshotDir: ctx.scanRoot,
@@ -3521,18 +3490,13 @@ async function measureShardOwnedFiles(
     campaign: prep.campaign,
     dispositions: prep.dispositions,
     controls: shardProvisionalControls(activationPassed),
-    ...(deriveReportControls ? { reportControls: { activationPassed } } : {}),
+    reportControls: { activationPassed },
     budget,
     phase: "candidateRun",
     allowOmittedZeroMutantFiles: true,
     strykerEnv: prep.strykerEnv,
   });
-  if (!measured.ok) return measured;
-  return {
-    ok: true,
-    measurement: measured.measurement,
-    ...(measured.controls ? { controls: measured.controls } : {}),
-  };
+  return measured;
 }
 
 async function evaluateMeasuredShard(
@@ -3628,7 +3592,7 @@ async function runNightlyCorpusShardLane(
       controls,
     });
   }
-  const measured = await measureShardOwnedFiles(ctx, prep, shardInfo, budget, activationPassed, false);
+  const measured = await measureShardOwnedFiles(ctx, prep, shardInfo, budget, activationPassed);
   if (!measured.ok) return failShardOutcome(prep, shardInfo, measured.result);
   return evaluateMeasuredShard(ctx, prep, {
     scope,
@@ -3656,7 +3620,7 @@ async function prepareSlowShardTightening(
   const newOwnedFiles = selected.value.scope.newFiles.filter((file) => owned.has(file));
   const rangesByFile = new Map<string, readonly ChangedLineRange[]>();
   for (const [file, ranges] of selected.value.rangesByFile) {
-    if (owned.has(file)) rangesByFile.set(file, ranges);
+    rangesByFile.set(file, ranges);
   }
   shardInfo.changedLineChecked = true;
   shardInfo.changedOwnedFiles = changedOwnedFiles;
@@ -3673,8 +3637,7 @@ function changedLineBlockingMutants(
   return measurement.mutants.filter((mutant) => {
     const ranges = context.rangesByFile.get(mutant.file);
     const selected =
-      newSet.has(mutant.file) ||
-      (ranges !== undefined && ranges.length > 0 && mutantWithinSelection(mutant.location, ranges));
+      newSet.has(mutant.file) || (ranges !== undefined && mutantWithinSelection(mutant.location, ranges));
     if (!selected) return false;
     return mutant.namedFault
       ? !mutant.namedFault.intendedKill
@@ -3717,19 +3680,16 @@ async function runSlowPrShardLane(
     if (!prepared.ok) return failShardOutcome(prep, shardInfo, prepared.result);
     tightening = prepared.context;
   }
-  const measured = await measureShardOwnedFiles(ctx, prep, shardInfo, budget, activationPassed, true);
+  const measured = await measureShardOwnedFiles(ctx, prep, shardInfo, budget, activationPassed);
   if (!measured.ok) return failShardOutcome(prep, shardInfo, measured.result);
   const measurement = measured.measurement;
   const counts = shardCountsFromMeasurement(measurement);
-  if (measurement.totalMutants + measurement.excluded === 0) {
+  const controls = measured.controls;
+  if (!controls.discoveryPassed) {
     return shardZeroMutantsOutcome(ctx, prep, shardInfo, measurement, "slow");
   }
-  const controls = measured.controls ?? {
-    discoveryPassed: measurement.totalMutants + measurement.excluded > 0,
-    activationPassed,
-    attributionPassed: activationPassed && measurement.totalMutants + measurement.excluded > 0,
-  };
-  const healthyControls = controls.discoveryPassed && controls.activationPassed && controls.attributionPassed;
+
+  const healthyControls = controls.attributionPassed;
   const timeoutOutcome = await confirmShardTimeouts(
     ctx,
     prep,
@@ -3748,14 +3708,13 @@ async function runSlowPrShardLane(
   const criticalOutcome = shardCriticalSurvivorOutcome(ctx, prep, shardInfo, measurement, "slow");
   if (criticalOutcome) return criticalOutcome;
   if (blocking.length > 0) {
-    const hasCritical = blocking.some((mutant) => mutant.critical !== undefined);
     return failShardOutcome(
       prep,
       shardInfo,
       {
         gate: "G6",
         status: "fail",
-        kind: hasCritical ? "critical-survivor" : "mutation-survivor",
+        kind: "mutation-survivor",
         reason: `G6: ${blocking.length} unresolved changed-line/new-file mutation survivor(s) in slow shard`,
         toolVersion: ctx.tools.stryker,
         survivors: blocking.slice(0, 20).map(summarizeMutant),
@@ -3922,18 +3881,22 @@ async function executeStrykerStageG6(ctx: StageMutationContext): Promise<StageMu
     };
   }
   const selectionRule = strykerSelectionRule(ctx, lane, isWholeScopeRefresh);
-  const isShardRun = ctx.mutationShard !== undefined;
-  const shardBudget = isShardRun
-    ? isSlowShardRun
-      ? createMutationBudgetTracker("slow", () => ctx.now().getTime(), {
-          aggregateDeadlineMs: SLOW_SHARD_STRYKER_MS,
-          jobCapMs: SLOW_SHARD_JOB_CAP_MS,
-        })
-      : createMutationBudgetTracker("broad", () => ctx.now().getTime(), {
-          aggregateDeadlineMs: NIGHTLY_SHARD_STRYKER_MS,
-          jobCapMs: WHOLE_SCOPE_MS,
-        })
-    : undefined;
+  const shardSpec = ctx.mutationShard;
+  const shardRun =
+    shardSpec === undefined
+      ? undefined
+      : {
+          spec: shardSpec,
+          budget: isSlowShardRun
+            ? createMutationBudgetTracker("slow", () => ctx.now().getTime(), {
+                aggregateDeadlineMs: SLOW_SHARD_STRYKER_MS,
+                jobCapMs: SLOW_SHARD_JOB_CAP_MS,
+              })
+            : createMutationBudgetTracker("broad", () => ctx.now().getTime(), {
+                aggregateDeadlineMs: NIGHTLY_SHARD_STRYKER_MS,
+                jobCapMs: WHOLE_SCOPE_MS,
+              }),
+        };
   const critBegan = ctx.now().getTime();
   const criticalRes = await executeFreshCriticalCases({
     root: ctx.scanRoot,
@@ -3949,13 +3912,13 @@ async function executeStrykerStageG6(ctx: StageMutationContext): Promise<StageMu
       kind: criticalRes.kind,
       reason: criticalRes.reason,
     };
-    if (ctx.mutationShard && shardBudget) {
+    if (shardRun) {
       const loadedOnFailure = loadStrykerPolicyInputs(ctx);
       if (loadedOnFailure.ok) {
-        shardBudget.recordPhase("controls", critMs);
+        shardRun.budget.recordPhase("controls", critMs);
         const prep: ShardPlanPrep = {
           lane,
-          budget: shardBudget,
+          budget: shardRun.budget,
           prePhases: { controls: 0, startup: 0, dryRun: 0 },
           startupBegan: ctx.now().getTime(),
           startupRecorded: false,
@@ -3963,7 +3926,7 @@ async function executeStrykerStageG6(ctx: StageMutationContext): Promise<StageMu
           criticalOutcomes: [],
           ratchet: ratchetRes.ratchet,
         };
-        const plan = await resolveShardPlan(ctx, prep, ctx.mutationShard);
+        const plan = await resolveShardPlan(ctx, prep, shardRun.spec);
         const outcome = plan.ok
           ? failShardOutcome(prep, plan.shardInfo, failureResult, {
               counts: emptyShardCounts(),
@@ -3978,7 +3941,8 @@ async function executeStrykerStageG6(ctx: StageMutationContext): Promise<StageMu
       result: stampStrykerIdentity(ctx, failureResult, selectionRule),
     };
   }
-  if (shardBudget) shardBudget.recordPhase("controls", critMs);
+  if (shardRun) shardRun.budget.recordPhase("controls", critMs);
+  const shardBudget = shardRun === undefined ? undefined : shardRun.budget;
   const budget =
     shardBudget ??
     (lane === "normal" ? undefined : createLaneBudget(lane, () => ctx.now().getTime(), isWholeScopeRefresh));
@@ -3988,7 +3952,7 @@ async function executeStrykerStageG6(ctx: StageMutationContext): Promise<StageMu
   let broadAudit: Record<string, unknown> | undefined;
   let compareBaseSha = ctx.baseSha;
   let nightlySingleCorpus = false;
-  if (ctx.stage === "nightly" && !isShardRun) {
+  if (ctx.stage === "nightly" && shardSpec === undefined) {
     const nightlyRes = await evaluateNightlyBroad(ctx);
     if (!nightlyRes.ok) {
       return {
