@@ -1,5 +1,7 @@
 import { SHA_PATTERN } from "../forge.ts";
-import { nonEmptyText } from "../json.ts";
+import { asObject, nonEmptyText } from "../json.ts";
+
+export const SLOW_JOB = "g6-slow";
 
 export type NativePlatformId = "macos-arm64" | "linux-x64" | "linux-arm64";
 export type AssetPlatformId = "darwin-arm64" | "linux-x64" | "linux-arm64";
@@ -36,6 +38,45 @@ export type PairedJobReceipt = {
   artifact: string;
   receipt: Record<string, unknown>;
 };
+
+export type ShardJobEvidence = {
+  job: ForgeJob;
+  checkRunApp?: string;
+};
+
+export type ShardWorkflowEvidence = {
+  workflow: string;
+  repository: string;
+  run: ForgeRunSummary;
+  slowJobs: readonly ForgeJob[];
+  shardJobs: readonly ShardJobEvidence[];
+};
+
+export type ShardRuntimeCandidate = {
+  jobName: string;
+  evaluatedSha: unknown;
+  runtimeIdentity: unknown;
+  platform?: NativePlatformId;
+};
+
+export type ShardTreeBlob = { path: string; size: number };
+
+export type ShardTreeEvidence =
+  | { status: "absent" }
+  | { status: "loaded"; blobs: readonly ShardTreeBlob[]; temporalFiles: readonly string[] }
+  | { status: "invalid"; reasons: readonly string[] };
+
+export function jobRunAttempt(job: ForgeJob, run: ForgeRunSummary): number {
+  return job.run_attempt ?? run.run_attempt;
+}
+
+export function claimsSlowJob(item: PairedJobReceipt): boolean {
+  return (
+    item.check.job === SLOW_JOB ||
+    item.job.name === SLOW_JOB ||
+    asObject(item.receipt.executionIdentity)?.job === SLOW_JOB
+  );
+}
 
 export function isSha256Hex(value: unknown): value is string {
   return typeof value === "string" && /^[a-f0-9]{64}$/u.test(value);

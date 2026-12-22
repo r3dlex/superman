@@ -17,15 +17,28 @@ import {
   TOOL_TIMEOUT_MS,
   ToolFailure,
 } from "./forge.ts";
+import { parseStrictJsonObject } from "./gates/effectiveConfig.ts";
 import { branchTemplate } from "./glob.ts";
 import { createIdentity } from "./identity.ts";
 import { asObject } from "./json.ts";
 import { evaluateExecutionIdentities } from "./mergeReady/executionIdentities.ts";
+import { loadShardTreeEvidence } from "./mergeReady/forgeTree.ts";
 import { evaluateMutationAudit, type MutationAuditOutcome } from "./mergeReady/mutationAudit.ts";
 import { evaluateForgePathPolicy } from "./mergeReady/pathPolicy.ts";
 import { loadProtectedPolicyBundle } from "./mergeReady/policyLoader.ts";
+import { validateShardMergeMetadata } from "./mergeReady/qualityAccounting.ts";
 import { evaluateRuntimeIdentities } from "./mergeReady/runtimeIdentity.ts";
-import type { ForgeJob, ForgeRunSummary, PairedJobReceipt, RequiredCheckSpec } from "./mergeReady/types.ts";
+import {
+  claimsSlowJob,
+  type ForgeJob,
+  type ForgeRunSummary,
+  type PairedJobReceipt,
+  type RequiredCheckSpec,
+  type ShardJobEvidence,
+  type ShardTreeEvidence,
+  type ShardWorkflowEvidence,
+  SLOW_JOB,
+} from "./mergeReady/types.ts";
 import { receiptDirectory, writeReceipt } from "./receipt.ts";
 
 export type MergeReadyOptions = {
@@ -79,6 +92,8 @@ type PrKind = "spec" | "ticket" | "chore";
 const PASSING_OUTCOMES: ReadonlySet<unknown> = new Set(["pass", "n/a", "unarmed", "deferred"]);
 const REASON_REQUIRED: ReadonlySet<unknown> = new Set(["n/a", "unarmed", "deferred"]);
 const CHORE = /^chore\/(?:skills|wiki)-[A-Za-z0-9._-]+$/u;
+const SHARD_JOB_PREFIX = "g6-slow-shard";
+const SHARD_ARTIFACT_PREFIX = "g6-slow-shard-";
 const SCOPE =
   "merge-ready: checked §9.2 conditions 1–6, execution identities, runtime identities, quality accounting, and mutation-audit consequences; audit checks condition 7 after the merge\n";
 const CONDITIONS: [string, string][] = [
@@ -213,7 +228,7 @@ async function jobReasons(context: Context, run: Run, required: RequiredCheck[])
       }
     }
   }
-  return { reasons, judged };
+  return { reasons, judged, jobs };
 }
 
 function ranDuring(job: Job, upload: RunArtifact): boolean {
@@ -359,14 +374,19 @@ type CarriedUpload = { artifact: string; uploaded: RunArtifact; receipts: CiRece
 function matchJobsToUploads(
   judged: JudgedJob[],
   uploads: CarriedUpload[],
-): { unmatched: Job[]; pairs: { judged: JudgedJob; upload: CarriedUpload }[] } {
+): { unmatched: Job[]; pairs: { judged: JudgedJob; upload: CarriedUpload }[]; slowMispaired: Job[] } {
   const matched = new Map<number, number>();
   const matchedJobs = new Set<number>();
+  const isSlowReceiptUpload = (upload: CarriedUpload): boolean =>
+    upload.receipts.some((receipt) => asObject(receipt.executionIdentity)?.job === SLOW_JOB);
+  const artifactMatchesJob = (job: Job, upload: CarriedUpload): boolean =>
+    job.name !== SLOW_JOB || isSlowReceiptUpload(upload);
   const assign = (jobIndex: number, visited: Set<number>, preferredOnly: boolean): boolean => {
     const job = judged[jobIndex].job;
     const candidates = [...uploads.entries()].filter(
       ([uploadIndex, upload]) =>
         !visited.has(uploadIndex) &&
+        artifactMatchesJob(job, upload) &&
         ranDuring(job, upload.uploaded) &&
         (!preferredOnly || upload.receipts.some((r) => asObject(r.executionIdentity)?.job === job.name)),
     );
@@ -387,15 +407,24 @@ function matchJobsToUploads(
     if (assign(jobIndex, new Set(), true)) matchedJobs.add(jobIndex);
   }
   const unmatched: Job[] = [];
+  const slowMispaired: Job[] = [];
   for (const [jobIndex, entry] of judged.entries()) {
     if (matchedJobs.has(jobIndex)) continue;
-    if (!assign(jobIndex, new Set(), false)) unmatched.push(entry.job);
+    if (!assign(jobIndex, new Set(), false)) {
+      unmatched.push(entry.job);
+      if (
+        entry.job.name === SLOW_JOB &&
+        uploads.some((upload) => !isSlowReceiptUpload(upload) && ranDuring(entry.job, upload.uploaded))
+      ) {
+        slowMispaired.push(entry.job);
+      }
+    }
   }
   const pairs: { judged: JudgedJob; upload: CarriedUpload }[] = [];
   for (const [uploadIndex, jobIndex] of matched.entries()) {
     pairs.push({ judged: judged[jobIndex], upload: uploads[uploadIndex] });
   }
-  return { unmatched, pairs };
+  return { unmatched, pairs, slowMispaired };
 }
 
 async function evidenceReasons(
@@ -405,7 +434,9 @@ async function evidenceReasons(
   judged: JudgedJob[],
   integration: Integration,
 ) {
-  const artifacts = await runArtifacts(context, run.id);
+  const artifacts = (await runArtifacts(context, run.id)).filter(
+    (artifact) => artifact.name !== SHARD_JOB_PREFIX && !artifact.name.startsWith(SHARD_ARTIFACT_PREFIX),
+  );
   const newestByName = new Map<string, RunArtifact>();
   for (const artifact of artifacts) {
     if (!newestByName.has(artifact.name)) newestByName.set(artifact.name, artifact);
@@ -426,7 +457,7 @@ async function evidenceReasons(
     if (existing) existing.receipts.push(receipt);
     else uploadsByName.set(artifact, { artifact, uploaded, receipts: [receipt] });
   }
-  const { unmatched, pairs } = matchJobsToUploads(judged, [...uploadsByName.values()]);
+  const { unmatched, pairs, slowMispaired } = matchJobsToUploads(judged, [...uploadsByName.values()]);
   for (const { judged: entry, upload } of pairs) {
     for (const receipt of upload.receipts) {
       context.evidence.paired.push({
@@ -439,7 +470,12 @@ async function evidenceReasons(
       });
     }
   }
-  const reasons = unmatched.map((job) => `condition 4: required job ${job.name} uploaded no CI receipt while it ran`);
+  const reasons = [
+    ...unmatched.map((job) => `condition 4: required job ${job.name} uploaded no CI receipt while it ran`),
+    ...slowMispaired.map(
+      (job) => `condition 4: required job ${job.name} must pair with its merged ${SLOW_JOB} receipt artifact`,
+    ),
+  ];
   const checkedMerges = new Set<string>();
   for (const { receipt } of carried) {
     reasons.push(...bindingReasons(receipt, run, integration.pull), ...outcomeReasons(receipt, run));
@@ -457,10 +493,103 @@ async function workflowReasons(context: Context, workflow: string, checks: Requi
   const run = runs
     .filter((entry) => entry.path === workflow && entry.head_branch === pull.head.ref)
     .sort((left, right) => right.run_number - left.run_number)[0];
-  if (!run) return [`condition 4: no ${workflow} run tested the head ${pull.head.sha} on ${pull.head.ref}`];
-  const { reasons, judged } = await jobReasons(context, run, checks);
-  if (judged.length === 0) return reasons;
-  return [...reasons, ...(await evidenceReasons(context, workflow, run, judged, integration))];
+  if (!run) {
+    return {
+      reasons: [`condition 4: no ${workflow} run tested the head ${pull.head.sha} on ${pull.head.ref}`],
+      run: undefined,
+      jobs: [] as Job[],
+    };
+  }
+  const { reasons, judged, jobs } = await jobReasons(context, run, checks);
+  if (judged.length === 0) return { reasons, run, jobs };
+  return { reasons: [...reasons, ...(await evidenceReasons(context, workflow, run, judged, integration))], run, jobs };
+}
+
+async function readShardCheckRunApp(context: Context, job: Job): Promise<string | undefined> {
+  const result = await exec(
+    ["gh", "api", `repos/${context.repo}/check-runs/${job.id}`],
+    { cwd: context.cwd, env: context.env, timeoutMs: TOOL_TIMEOUT_MS },
+    context.host,
+  );
+  if (result.error || result.status !== 0) return undefined;
+  const parsed = parseStrictJsonObject(result.stdout);
+  if (!parsed) return undefined;
+  const app = asObject(parsed.app);
+  return typeof app?.slug === "string" ? app.slug : undefined;
+}
+
+async function buildShardEvidence(
+  context: Context,
+  workflow: string,
+  run: Run,
+  jobs: readonly Job[],
+): Promise<ShardWorkflowEvidence> {
+  const slowJobs = jobs.filter((job) => job.name === SLOW_JOB);
+  const slowJob = slowJobs[0];
+  const slowAttempt = slowJob?.run_attempt ?? run.run_attempt;
+  const shardJobs: ShardJobEvidence[] = [];
+  for (const job of jobs) {
+    if (!job.name.startsWith(SHARD_JOB_PREFIX)) continue;
+    let checkRunApp: string | undefined;
+    if (job.conclusion !== "skipped" && (job.run_attempt ?? run.run_attempt) === slowAttempt) {
+      checkRunApp = await readShardCheckRunApp(context, job);
+    }
+    shardJobs.push({ job, checkRunApp });
+  }
+  return { workflow, repository: context.repo, run, slowJobs, shardJobs };
+}
+
+async function loadShardTreeForReceipt(
+  context: Context,
+  bundle: Awaited<ReturnType<typeof loadProtectedPolicyBundle>>,
+  paired: readonly PairedJobReceipt[],
+  prKind: "spec" | "ticket" | "chore" | undefined,
+): Promise<ShardTreeEvidence> {
+  const slowClaims = paired.filter(claimsSlowJob);
+  if (slowClaims.length > 1) {
+    return { status: "invalid", reasons: [`duplicate ${SLOW_JOB} receipt claims are refused`] };
+  }
+  const slowItem = slowClaims.find((item) => item.job.name === SLOW_JOB);
+  if (!slowItem) return { status: "absent" };
+  const quality = asObject(slowItem.receipt.quality);
+  if (!quality || !Object.hasOwn(quality, "shardMerge")) {
+    return { status: "absent" };
+  }
+  if (quality.ratchetOk !== true || quality.criticalSurvivors !== 0) return { status: "absent" };
+  const results = Array.isArray(slowItem.receipt.results) ? slowItem.receipt.results.map(asObject) : [];
+  const g6 = results.find((entry) => entry?.gate === "G6");
+  if (g6?.status !== "pass") return { status: "absent" };
+  const parsed = validateShardMergeMetadata(quality.shardMerge);
+  if (!parsed.ok) return { status: "absent" };
+  const metadata = parsed.metadata;
+  const slowAttempt = slowItem.job.run_attempt ?? slowItem.run.run_attempt;
+  if (
+    metadata.headSha !== slowItem.receipt.headSha ||
+    metadata.baseSha !== slowItem.receipt.baseSha ||
+    metadata.testedMergeSha !== slowItem.receipt.testedMergeSha ||
+    metadata.evaluatedSha !== slowItem.receipt.evaluatedSha ||
+    metadata.runId !== slowItem.run.id ||
+    metadata.attempt !== slowAttempt ||
+    metadata.repository !== context.repo ||
+    metadata.workflow !== slowItem.check.workflow ||
+    (prKind !== undefined && metadata.prKind !== prKind)
+  ) {
+    return { status: "absent" };
+  }
+  for (const shard of metadata.shards) {
+    if (
+      shard.headSha !== slowItem.receipt.headSha ||
+      shard.baseSha !== slowItem.receipt.baseSha ||
+      shard.testedMergeSha !== slowItem.receipt.testedMergeSha ||
+      shard.evaluatedSha !== slowItem.receipt.evaluatedSha ||
+      shard.runId !== slowItem.run.id ||
+      shard.attempt !== slowAttempt
+    ) {
+      return { status: "absent" };
+    }
+  }
+  const bootstrap = (bundle.bootstrap as unknown as { data?: Record<string, unknown> }).data;
+  return loadShardTreeEvidence(context, metadata.evaluatedSha, bootstrap);
 }
 
 async function strictBase(context: Context, branch: string): Promise<boolean> {
@@ -528,17 +657,36 @@ async function check(config: SupermanConfig, context: Context, number: string): 
     ticketKind = pathPolicy.ticketKind;
     changedFiles = pathPolicy.changedFiles;
   }
+  const workflowResults = new Map<string, { run: Run; jobs: Job[] }>();
   for (const workflow of new Set(checks.map((entry) => entry.workflow))) {
     const required = checks.filter((entry) => entry.workflow === workflow);
-    reasons.push(...(await workflowReasons(context, workflow, required, { pull, runs, base })));
+    const result = await workflowReasons(context, workflow, required, { pull, runs, base });
+    reasons.push(...result.reasons);
+    if (result.run) workflowResults.set(workflow, { run: result.run, jobs: result.jobs });
   }
   const bundle = await loadProtectedPolicyBundle(context, base.sha);
+  let shardEvidence: ShardWorkflowEvidence | undefined;
+  const slowCheck = checks.find((entry) => entry.job === SLOW_JOB);
+  const slowWorkflow = slowCheck ? workflowResults.get(slowCheck.workflow) : undefined;
+  if (slowCheck && slowWorkflow) {
+    shardEvidence = await buildShardEvidence(context, slowCheck.workflow, slowWorkflow.run, slowWorkflow.jobs);
+  } else if (!slowCheck) {
+    const fallback = [...workflowResults.entries()].find(([, result]) =>
+      result.jobs.some((job) => job.name === SLOW_JOB || job.name.startsWith(SHARD_JOB_PREFIX)),
+    );
+    if (fallback) {
+      shardEvidence = await buildShardEvidence(context, fallback[0], fallback[1].run, fallback[1].jobs);
+    }
+  }
+  const shardTree = await loadShardTreeForReceipt(context, bundle, context.evidence.paired, prKind);
   const execCheck = evaluateExecutionIdentities({
     bundle,
     prKind,
     ticketKind,
     paired: context.evidence.paired,
     commentsConfig: config.gates.comments,
+    shard: shardEvidence,
+    tree: shardTree,
   });
   reasons.push(...execCheck.reasons);
   reasons.push(
@@ -546,6 +694,7 @@ async function check(config: SupermanConfig, context: Context, number: string): 
       bundle,
       paired: context.evidence.paired,
       legPlatforms: execCheck.legPlatforms,
+      shards: execCheck.shardRuntime,
     }),
   );
   const mutationAudit = evaluateMutationAudit({

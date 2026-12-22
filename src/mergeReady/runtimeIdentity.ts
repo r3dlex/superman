@@ -4,6 +4,7 @@ import {
   isSha256Hex,
   type NativePlatformId,
   type PairedJobReceipt,
+  type ShardRuntimeCandidate,
   stringArray,
   toAssetPlatform,
   versionMajor,
@@ -13,6 +14,7 @@ export type RuntimeIdentityInput = {
   bundle: ProtectedPolicyBundle;
   paired: readonly PairedJobReceipt[];
   legPlatforms: ReadonlyMap<string, NativePlatformId>;
+  shards?: readonly ShardRuntimeCandidate[];
 };
 
 type CompiledAssetPolicy = {
@@ -295,13 +297,14 @@ function validateNodeToolHost(
 }
 
 function validateLegRuntime(
-  item: PairedJobReceipt,
+  jobName: string,
+  rawRuntimeIdentity: unknown,
+  evaluatedSha: unknown,
   platform: NativePlatformId | undefined,
   policy: ExpectedDenoPolicy,
   reasons: string[],
 ): void {
-  const jobName = item.job.name;
-  const rt = asObject(item.receipt.runtimeIdentity);
+  const rt = asObject(rawRuntimeIdentity);
   if (!rt) {
     reasons.push(`runtime identity: job ${jobName} receipt is missing runtimeIdentity`);
     return;
@@ -352,11 +355,7 @@ function validateLegRuntime(
     }
   }
   validatePermissions(rt, jobName, reasons);
-  validateLaunchForm(
-    rt,
-    { evaluatedSha: item.receipt.evaluatedSha, jobName, policy, compiled: expectedBin?.compiled },
-    reasons,
-  );
+  validateLaunchForm(rt, { evaluatedSha, jobName, policy, compiled: expectedBin?.compiled }, reasons);
   validateNodeToolHost(rt, jobName, policy.nodeMajor, reasons);
 }
 
@@ -365,7 +364,17 @@ export function evaluateRuntimeIdentities(input: RuntimeIdentityInput): string[]
   const policy = parseExpectedDenoPolicy(input.bundle, reasons);
   if (!policy) return reasons;
   for (const item of input.paired) {
-    validateLegRuntime(item, input.legPlatforms.get(item.job.name), policy, reasons);
+    validateLegRuntime(
+      item.job.name,
+      item.receipt.runtimeIdentity,
+      item.receipt.evaluatedSha,
+      input.legPlatforms.get(item.job.name),
+      policy,
+      reasons,
+    );
+  }
+  for (const shard of input.shards ?? []) {
+    validateLegRuntime(shard.jobName, shard.runtimeIdentity, shard.evaluatedSha, shard.platform, policy, reasons);
   }
   return [...new Set(reasons)];
 }
