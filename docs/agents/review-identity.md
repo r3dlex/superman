@@ -181,12 +181,18 @@ without an inherited `GH_TOKEN` or `GITHUB_TOKEN`. On the PR's current head:
    ```
 
    A record in an older form does not pass the comparison in step 5. Post it
-   again in this form as a new comment that links the one it replaces. The
-   answer stays the same, so André is not asked again (AM15). Repeat the reads
-   above directly before you post it. If anything from André's account is newer
-   than the record that you replace, do not post it again: the new record would
-   hide what André wrote, and the PR needs a new dialog (AM12, AM17). The same
-   holds for every record that you post again, whatever the reason.
+   again in this form as a new comment. The answer stays the same, so André is
+   not asked again (AM15). For every record that you post again, whatever the
+   reason:
+
+   - Post only the latest record again, never an older one.
+   - Repeat the reads above directly before. If anything from André's account
+     is newer than the first record of that answer, do not post it again: the
+     PR needs a new dialog (AM12, AM17).
+   - After its first paragraph, the new record names the first one with its
+     link and its time: `**First record:** <link>, <created_at>`.
+   - "Newer than the record" above then means newer than that first record's
+     `created_at`. Otherwise the new record would hide what André wrote.
 
    **(2026-12-22, decisions AM22 to AM24)** If the PR has no record of a dialog
    answer and nothing from André's account, a standing acceptance can take the
@@ -373,15 +379,18 @@ without an inherited `GH_TOKEN` or `GITHUB_TOKEN`. On the PR's current head:
    finding and the PR has a new record (step 2).
 
    ```bash
-   env -u GH_TOKEN -u GITHUB_TOKEN sh -c '[ "$(~/.config/superman-reviewer/review-gh api /user --jq .login)" = glenn-the-frog ] && [ "$(<pinned deno> run --no-prompt --no-config --no-lock --no-npm --no-remote --allow-env=HOME --allow-run "$TMPDIR/choices-check.js" <pr> <head sha>)" = "choices agree: PR <pr>, head <head sha>" ] && ~/.config/superman-reviewer/review-gh pr merge <pr> --repo r3dlex/superman --squash --match-head-commit <head sha>'
+   env -u GH_TOKEN -u GITHUB_TOKEN sh -c '[ "$(~/.config/superman-reviewer/review-gh api /user --jq .login)" = glenn-the-frog ] && [ "$(<pinned deno> run --no-prompt --no-config --no-lock --no-npm --no-remote --allow-env=HOME --allow-run="$HOME/.config/superman-reviewer/review-gh" "$TMPDIR/choices-check.js" <pr> <head sha>)" = "choices agree: PR <pr>, head <head sha>" ] && ~/.config/superman-reviewer/review-gh pr merge <pr> --repo r3dlex/superman --squash --match-head-commit <head sha>'
    ```
 
    If the script refuses, its message says why. A missing quote needs a new
-   approval that has it. A missing record needs the dialog first, unless André
-   has already answered one or a standing acceptance covers the PR: never write
-   a record of a dialog that did not take place. A malformed record is posted
-   again under the condition of step 2. If a text differs from the description,
-   the PR goes back to review (step 3), and to André if the items changed.
+   approval that has it. A missing record is posted only if the dialog took
+   place, from its saved answer, or if a standing acceptance covers the PR
+   (step 2). If no dialog took place, the dialog is what is missing: ask André,
+   and never write a record without it. A malformed record is posted again
+   under the conditions of step 2. If a text differs from the description, the
+   PR goes back to review (step 3), and to André if the items changed. If only
+   an introductory sentence changed, the record is posted again under the same
+   conditions and says that this sentence is newer than the dialog.
 
    After the merge of a PR on a standing acceptance, your next message to
    André starts with every gate that it weakened, with the old and the new
@@ -414,16 +423,22 @@ The script compares the section line by line and ignores bullets, numbering,
 quote markers and spacing. An introductory sentence is part of the section. A
 section that reads `none` needs the quote, but no record. It does not pass if
 the latest record says that André did not accept the list (AM7). Without a
-record, an approval of the head by `br4vesirrobin` takes its place (AM20).
+record, an approval of the head by `br4vesirrobin` takes its place (AM20). A
+comment of the agent identity looks like a record if its first line contains
+"choice record" or if it has the heading of the list. If the latest such
+comment does not start with one of the three labels, the script refuses, so
+that a mistyped refusal is not skipped.
 
 It reads only these three texts. Whether André has written something newer,
-whether a standing acceptance covers the PR and whether the list is complete
-stay with steps 2 and 3.
+whether the rest of the record is right, whether a standing acceptance covers
+the PR and whether the list is complete stay with steps 2 and 3.
 
 ```js
 const [pr, head] = Deno.args;
 const heading = "## Agent's choices for review";
+const isHeading = (line) => /^ {0,3}##[ \t]+agent's choices for review[ \t]*#*[ \t]*$/i.test(line);
 const labels = ["accepted", "not accepted", "standing acceptance"];
+const looksLikeRecord = (text) => /^\s*.*choice record/i.test(text) || /^[>\s]*#+\s+agent.s choices for review/im.test(text);
 
 function read(path) {
   const wrapper = `${Deno.env.get("HOME")}/.config/superman-reviewer/review-gh`;
@@ -450,7 +465,7 @@ function section(text, where) {
       return;
     }
     fence = mark;
-    if (line.trimEnd() === heading) starts.push(index);
+    if (isHeading(line)) starts.push(index);
     else if (/^ {0,3}#{1,2}(\s|$)/.test(line)) ends.push(index);
   });
   if (starts.length !== 1) refuse(`${where} has the heading "${heading}" ${starts.length} times, not once`);
@@ -494,16 +509,16 @@ if (!approval) refuse("the review identity has not approved this head");
 compare(listed, approval.body, `approval ${approval.id}`);
 
 const records = read(`issues/${pr}/comments?per_page=100`)
-  .filter((comment) => comment.user?.login === "r3dlex-superman-bot[bot]")
-  .map((comment) => ({ ...comment, kind: labels.find((label) => comment.body?.startsWith(`**Choice record: ${label}.**`)) }))
-  .filter((comment) => comment.kind)
+  .filter((comment) => comment.user?.login === "r3dlex-superman-bot[bot]" && looksLikeRecord(comment.body ?? ""))
+  .map((comment) => ({ ...comment, kind: labels.find((label) => comment.body.startsWith(`**Choice record: ${label}.**`)) }))
   .sort(byTime("created_at"));
 const record = records.at(-1);
+if (record && !record.kind) refuse(`comment ${record.id} looks like a choice record, but does not start with a known label`);
 if (listed.join("\n") === "none") {
   if (record?.kind === "not accepted") refuse(`the list reads "none" after record ${record.id}, which says that André did not accept it`);
 } else if (record) checkRecord(record, records);
 else if (!approvals.some((review) => review.user?.login === "br4vesirrobin")) {
-  refuse("no comment of the agent identity starts as a choice record");
+  refuse("no comment of the agent identity looks like a choice record");
 }
 console.log(`choices agree: PR ${pr}, head ${head}`);
 ```
