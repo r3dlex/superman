@@ -12,7 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterAll, afterEach, beforeAll, expect, test, vi } from "vitest";
+import { afterAll, afterEach, expect, test, vi } from "vitest";
 import type { ExecHost } from "../src/exec.ts";
 import {
   assemblePlatformBundle,
@@ -31,6 +31,7 @@ import { loadReleasePolicy } from "../src/release/manifest.ts";
 import { currentHostPlatform } from "../src/release/platform-inspect.ts";
 import { hangingChild } from "./helpers/hangingChild.ts";
 import { type Call, type Reply, responderHost } from "./support/execHost.ts";
+import { prepareOnce } from "./support/prepareOnce.ts";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const FAKE_POCOCK_SHA = "a".repeat(40);
@@ -385,7 +386,7 @@ function getSharedFixtures(): SharedConformanceFixtures {
   return sharedFixtures;
 }
 
-beforeAll(() => {
+prepareOnce(() => {
   const policy = loadReleasePolicy(REPO_ROOT);
   const fakeBinaryPath = join(makeSuiteTempDir("superman-shared-bin-"), "superman");
   writeFileSync(fakeBinaryPath, Buffer.from("fake-compiled-superman-binary\n"), { mode: 0o755 });

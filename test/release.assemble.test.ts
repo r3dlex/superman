@@ -14,7 +14,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gunzipSync, gzipSync } from "node:zlib";
-import { afterAll, afterEach, beforeAll, expect, test } from "vitest";
+import { afterAll, afterEach, expect, test } from "vitest";
 import { resolveOnDiskSkillsDir, resolveReleaseRoot } from "../src/harness.ts";
 import {
   assemblePlatformBundle,
@@ -29,6 +29,7 @@ import {
 } from "../src/release/assemble.ts";
 import { loadReleasePolicy, sha256Hex } from "../src/release/manifest.ts";
 import { decodeTarGz, encodeTarGz, type TarEntry, writeOctal } from "../src/release/tar.ts";
+import { prepareOnce } from "./support/prepareOnce.ts";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const tempDirs: string[] = [];
@@ -41,7 +42,7 @@ let sharedRepoPlatform!: ReturnType<typeof assemblePlatformBundle>;
 let sharedMinSourceRoot!: string;
 let sharedMinSourceBundle!: ReturnType<typeof assembleSourceBundle>;
 
-beforeAll(() => {
+prepareOnce(() => {
   sharedPolicy = loadReleasePolicy(REPO_ROOT);
   sharedRepoOutDir = makeSharedTempDir("superman-dist-");
   const sharedRepoBin = join(makeSharedTempDir("superman-bin-"), "superman");
