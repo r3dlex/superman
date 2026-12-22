@@ -12,7 +12,7 @@
 6. live-repository tests that pass both before and after Step C;
 7. three of the twin's checks as product tests, because they need `src/` and tests under `.superman/ci/` import nothing from it.
 
-Citations are to `main` at `b3be22a7`.
+Citations are to `main` at `79a91790`.
 
 **Blocked by:** spec/superman-v0-architecture-resume
 
@@ -261,7 +261,7 @@ On `main` the anchored text stands at `src/gates/gateRunner.ts:246`, `:373` and 
 - [ ] **Default process sources.** `.superman/deno-bootstrap/` leaves `DEFAULT_BOOTSTRAP_PROCESS_PREFIXES` (`src/affected/tsRules.ts:28-33`). The test that pins the four defaults (`test/affected.tsProvider.unit.test.ts:2653`) then expects three and lists the twin's file among the paths that do not select the rule. An unclaimed path still forces the full selection (`src/affected/model.ts:382`), so no change goes untested.
 - [ ] **Live-repository tests.** These four pass on today's tree and on a tree after Step C, and keep their other assertions:
   - `test/effectiveConfig.test.ts:1505` reads the path of the runtime declaration from `toolchain.runtimeManifests` in `.superman/release/manifest.json` at `HEAD`;
-  - `test/release.manifest.test.ts:40-56`, `:376`, `:382`, `:432`, `:435`, `:724` and `:727` read the four runtime manifest paths from the same field;
+  - `test/release.manifest.test.ts:40-56`, `:376`, `:384`, `:387`, `:437`, `:440`, `:729` and `:732` read the four runtime manifest paths from the same field;
   - `test/gate.coverage.test.ts:568-581` always expects `node` and `product`, and expects `deno` exactly when the live policy declares it. A fixture keeps the `deno` inventory covered;
   - `test/changeAware.gateScopes.test.ts:311-333` takes the expected Vitest configuration from each declared `case` path.
 - [ ] **Three checks move from the twin to `test/`.** Tests under `.superman/ci/` import nothing from `src/`, so these three cannot go there, and ticket 71 must be able to edit their imports. All three are in `test/` before Step C deletes the twin, pass on today's tree and on a tree after Step C, and keep their assertions:
@@ -286,7 +286,7 @@ On `main` the anchored text stands at `src/gates/gateRunner.ts:246`, `:373` and 
 - **Leaves this ticket:** `superman.bootstrap-quality/4`. A change of the hash recipe belongs to its own spec PR and ticket, and this ticket does not wait for one. It makes no change to `normalizedPolicyText`, `computeCanonicalQualityInputsHash` or `runWholeScopeRatchetVerification` (`src/gates/stageMutation.ts:324`, `:335`, `:2599`).
 - **Dropped:** the twin's second anchor of `approval-and-credential-boundaries`, `mergeAuthority: "none"`. G6 generates no `StringLiteral` mutant (`stryker.config.json:7`), so it could not judge a fault there.
 - **Not needed:** a change in `src/` for the four runtime manifests. Step C moves them to `.superman/runtime-{config,capabilities,env,declaration}.json`, which `src/gates/effectiveConfig.ts:95` already recognizes, and `src/release/manifest.ts:489-496` reads their paths from the release manifest.
-- **Left in place:** the twin's paths in `src/gates/mutation.ts:27-28` and `src/gates/stageMutation.ts:346-347`, and the default path at `src/gates/stageQuality.ts:1590`. They serve the live campaign until Step C. Afterwards the hash of `b3be22a7` records `superman-cli` for the two missing files (`src/gates/stageMutation.ts:389-390`), so their deletion moves `qualityInputsHash`. Step C's one baseline refresh covers that. [Ticket 113](113-stop-reading-the-deno-twins-paths.md) removes the paths after Step C. `src/gates/effectiveConfig.ts:95` also keeps accepting the old location of the runtime manifests. That file carries 44 dispositions, a test pins the form (`test/effectiveConfig.test.ts:729-753`), and no ticket removes it.
+- **Left in place:** the twin's paths in `src/gates/mutation.ts:27-28` and `src/gates/stageMutation.ts:346-347`, and the default path at `src/gates/stageQuality.ts:1590`. They serve the live campaign until Step C. Afterwards the hash of `79a91790` records `superman-cli` for the two missing files (`src/gates/stageMutation.ts:389-390`), so their deletion moves `qualityInputsHash`. Step C's one baseline refresh covers that. [Ticket 113](113-stop-reading-the-deno-twins-paths.md) removes the paths after Step C. `src/gates/effectiveConfig.ts:95` also keeps accepting the old location of the runtime manifests. That file carries 44 dispositions, a test pins the form (`test/effectiveConfig.test.ts:729-753`), and no ticket removes it.
 - **Stays open, and no ticket exists for it yet:** the staged G5 check takes its token floor from `gates.jscpd.minTokens` in `superman.config.json` (`src/gates/preCommit.ts:586-595`) and compares it with nothing.
 
 Start with the clone-floor guard and the three G6 corrections, then the optional inventory and the live-repository tests, then the collector, and write the critical cases last.

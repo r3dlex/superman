@@ -2,7 +2,7 @@
 
 **Milestone:** M7e (architecture restructuring)
 
-**What to build:** Remove the last code in the gates that reads files of the Deno twin, `.superman/deno-bootstrap/`. Step C (`spec/superman-v0-deno-bootstrap-retire-activate`) deletes that directory, so afterwards these branches can only run in a repository that puts files there again. Three places read it (line numbers on `main` at `b3be22a7`):
+**What to build:** Remove the last code in the gates that reads files of the Deno twin, `.superman/deno-bootstrap/`. Step C (`spec/superman-v0-deno-bootstrap-retire-activate`) deletes that directory, so afterwards these branches can only run in a repository that puts files there again. Three places read it (line numbers on `main` at `79a91790`):
 
 1. `src/gates/mutation.ts:27-28` and `:1073-1076`: a critical case under `.superman/deno-bootstrap/critical/` runs with the twin's own Vitest configuration if that file exists. Every critical case then runs with `vitest.config.ts`.
 2. `src/gates/stageMutation.ts:346-350` and `:389-390`: the hash of the measurement inputs takes in the twin's `quality.ts` and `replay.ts` if both exist, and only then demands all seven fixed inputs (`:206-214`). The two files then no longer count, both fields always hold `superman-cli`, and only the tracked fixed inputs go into the hash, as for every repository without the twin.

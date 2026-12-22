@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-21 and 2026-12-22. **Status:** decisions AO1 to AO6, not implementation. The spec-kind PR on `spec/superman-v0-architecture-resume` records them, rewrites [ticket 72](issues/72-retire-deno-bootstrap-and-migrate-critical-cases.md), updates tickets [69](issues/69-core-kernel-and-cycle-break.md), [70](issues/70-gates-decomposition-and-mutation-engine-seam.md) and [71](issues/71-platform-policy-comments-and-cli-domains.md), adds tickets [111](issues/111-core-primitives-and-policy-defaults.md), [112](issues/112-core-jsonc-and-toml-parsers.md) and [113](issues/113-stop-reading-the-deno-twins-paths.md), changes single lines in tickets 98, 99, 102, 104 and 105, and amends [architecture-restructuring.md](architecture-restructuring.md) and [spec §5.1, §5.4, §14 and §17](spec.md).
 
-This file records how André ordered the four architecture tickets, with every question and every option offered, verbatim, the facts checked on `main` at `b3be22a7`, and what the agents chose without him.
+This file records how André ordered the four architecture tickets, with every question and every option offered, verbatim, the facts checked on `main` at `79a91790`, and what the agents chose without him.
 
 ## Decisions
 
@@ -97,7 +97,7 @@ Note of 2026-12-22, not part of the dialog: the agents then split ticket 69 into
 
 Selection, verbatim: "PR sharding first (Recommended)"
 
-## Facts checked at `b3be22a7`
+## Facts checked at `79a91790`
 
 - **AO2.** Comment-policy tickets 15 to 20 read `Status: resolved`. Tickets 69 and 72 still share test files with the test burn-down; the PR that merges second rebases.
 - **AO3, AO4.** The Deno twin, `.superman/deno-bootstrap/`, compares the floors with fixed values. G5 (`runStageG5`, `src/gates/stageQuality.ts:1133`) only checks that `.jscpd.json` and `.superman/ci/bootstrap.json` agree. `test/gate.stageQuality.test.ts:3005-3029` runs a repository with floors 75 and 8, so the guard compares with the base commit, not with fixed values.
