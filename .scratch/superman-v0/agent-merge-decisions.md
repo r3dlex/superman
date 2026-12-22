@@ -1,8 +1,8 @@
 # Agent merge: decisions record
 
-**Date:** 2026-12-14. **Status:** decisions AM1 to AM4, not implementation. The spec-kind PR on `spec/superman-v0-agent-merge` records them and is André's to merge by hand (AM1); the rule takes effect when that PR is on `main`. **(2026-12-16)** Decisions AM5 to AM21 concern André's act on a PR's list of the agent's own choices (spec §9.3, condition 6). The spec-kind PR on `spec/superman-v0-choice-dialog` records them; the rule of AM6 to AM21 takes effect when that PR is on `main`. **(2026-12-22)** Decisions AM22 to AM24 concern how agent merges go on after PR #197 and a standing acceptance of such lists. The spec-kind PR on `spec/superman-v0-standing-acceptance` records them; their rule takes effect when that PR is on `main`.
+**Date:** 2026-12-14. **Status:** decisions AM1 to AM4, not implementation. The spec-kind PR on `spec/superman-v0-agent-merge` records them and is André's to merge by hand (AM1); the rule takes effect when that PR is on `main`. **(2026-12-16)** Decisions AM5 to AM21 concern André's act on a PR's list of the agent's own choices (spec §9.3, condition 6). The spec-kind PR on `spec/superman-v0-choice-dialog` records them; the rule of AM6 to AM21 takes effect when that PR is on `main`. **(2026-12-22)** Decisions AM22 to AM24 concern how agent merges go on after PR #197 and a standing acceptance of such lists. The spec-kind PR on `spec/superman-v0-standing-acceptance` records them; their rule takes effect when that PR is on `main`. Decision AM25, of the same day, concerns how agent merges go on after four more merges outside the conditions. The spec-kind PR on `spec/superman-v0-quote-check` records it; the fixed forms and the script take effect when that PR is on `main`.
 
-This file records what André decided on 2026-12-14 about who presses merge and about the review identity's role, on 2026-12-16 about his act on a PR's list of the agent's own choices, and on 2026-12-22 about a standing acceptance of such lists, in his words, with the facts that were put to him. The rule is in [spec §9.3](spec.md), the rationale of AM1 to AM4 in [ADR 0001](../../docs/adr/0001-human-approval-on-head-sha.md), the operating steps in [`docs/agents/review-identity.md`](../../docs/agents/review-identity.md).
+This file records what André decided on 2026-12-14 about who presses merge and about the review identity's role, on 2026-12-16 about his act on a PR's list of the agent's own choices, and on 2026-12-22 about a standing acceptance of such lists and about a check before every agent merge, in his words, with the facts that were put to him. The rule is in [spec §9.3](spec.md), the rationale of AM1 to AM4 in [ADR 0001](../../docs/adr/0001-human-approval-on-head-sha.md), the operating steps in [`docs/agents/review-identity.md`](../../docs/agents/review-identity.md).
 
 ## The request
 
@@ -50,6 +50,7 @@ Each question was a dialog with the options listed below it. The answer column h
 | AM22 | "How should agent merges go on?" (in full below) | "Standing acceptance" | Agent merges go on, and PR #197 stays merged. The PR on `spec/superman-v0-standing-acceptance` adds the standing acceptance to spec §9.3's condition 6. Until it is on `main`, every list needs a dialog. |
 | AM23 | "Where should you write that instruction?" (in full below) | "Comment on GitHub (Recommended)" | The instruction is a comment from André's account on the PR that introduces the rule (PR #204), written after its merge. Any later comment of André's there ends it. |
 | AM24 | "Which PRs should still come to you in a dialog, even if your standing acceptance names them?" (in full below) | "None of them" | A standing acceptance covers PRs that weaken a gate. André hears of them after the merge. |
+| AM25 | "May agents go on merging PRs?" (in full below) | "Go on, with a check (Recommended)" | Agent merges go on. PRs #183, #190, #204 and #205 stay merged, and André asks for no redesign now (spec §13, first trigger). Before every agent merge a script compares the description, the quote and the record. Ticket 122 builds the check into `superman merge-ready`. |
 
 **AM1, the options as shown.**
 
@@ -212,6 +213,32 @@ Each question was a dialog with the options listed below it. The answer column h
 - "Also lost protection": "The same, and also every PR that lets ticket PRs change files they could not change before. You are asked more often, and this goes back on part of what you chose earlier."
 - "None of them": "Your instruction covers weakened gates too. You hear of them only after the merge, when other work may already build on them."
 
+**AM25, the facts before it.** Since PR #135 merged on 2026-12-18 (`926ae698`), the review identity's approval has to quote the section "Agent's choices for review" (AM19). Four agent merges after that have a gap in it:
+
+- PR #183, merged on 2026-12-20 at 07:09Z as `892cbf2b`: the quote (review 6428873490) and the record of André's answer (issuecomment-7882363682) lack the same sentence of item 3. The record of a second dialog (issuecomment-7883073688), posted 56 minutes after the merge, holds the whole list.
+- PR #190, merged on 2026-12-22 at 01:26Z as `b3be22a7`: an earlier approval of the same head quotes the list (review 6431229616), the last one does not (review 6451476026). Whether the dialog that the record describes took place could not be checked.
+- PRs #204 and #205, merged on 2026-12-22 at 16:24Z as `fd9f5480` and at 16:44Z as `075557f2`: the approvals (reviews 6463734359 and 6464136436) do not quote the list. One of them says that the list was checked.
+
+On all four, the merged list is the one in the record, on PR #183 the one in the later record. `merge-ready` reads none of these texts. The question below names a fifth merge, that of PR #197 (AM22). Its last approval (review 6452677149) has no quote either. This was found after the answer, so the question does not mention it. PR #209 (`d86acb90`) was the first agent merge after the answer.
+
+**AM25, the question in full and the options as shown.** André answered it on 2026-12-22 at 17:09Z, in one dialog with two questions on other matters, without a note. The agent identity posted it on PR #209 (issuecomment-7960199256).
+
+> May agents go on merging PRs? Until you decide, no agent merges anything, not even PR #209 (ready) and ticket 74.
+>
+> What happened: the reviewer account's approval has to quote the list of the agent's choices word for word (spec §9.3). Before the merge, the PR's description is compared with that quote, so that nobody can change the list unnoticed after the review. I merged #204 and #205 today without that quote. That was my mistake. A reviewer noticed it on #209, which now has a complete approval.
+>
+> Two sessions then checked all PRs that agents have merged since the rule came into force on 18 December. Two merges by another session have the same fault:
+> - #190: the last approval has no quote.
+> - #183: the quote lacked one sentence, and so did the record of your answer. You got the complete list in a dialog an hour after that merge and accepted it.
+>
+> No damage found: on all four PRs, the list in the record of your answer is the list that was merged; on #183 this holds for the later record. Whether the dialog on #190 took place could not be checked, as you heard this morning.
+>
+> Why you decide: since #197, your spec (§13) stops agent merges after every further merge outside the rules. It also has a limit of two in all, after which the process counts as too heavy and is redesigned. With #197 there are five now. For agent merges the text does not clearly say whether that redesign follows.
+
+- "Go on, with a check (Recommended)": "The four PRs stay merged, and you ask for no redesign now. Before every agent merge a script compares description, quote and record, and refuses if they differ; all sessions use it. A new ticket builds the check into `superman merge-ready`. A spec PR records your answer and the count. #209 and ticket 74 merge next."
+- "Only once merge-ready checks it": "The four PRs stay merged. Agents merge nothing until `superman merge-ready` itself refuses a missing quote. Until then #209, ticket 74 and that PR wait for you: you get the merge command for each."
+- "I merge myself": "The four PRs stay merged. Agents review, approve and prepare, but no longer merge. You get the command for each PR until you decide otherwise."
+
 ## What the agent wrote and André did not
 
 - **The wording of the conditions in spec §9.3.** AM3's question names five in one sentence; condition 6 is the agent's (below). The spec spells out the review as Pocock's `code-review` skill run on the pushed head before the approval, each axis in a context that did not author the change, with fixes pushed as the agent identity and the review run again on the new head, and binds the approval to the reviewed head.
@@ -247,6 +274,17 @@ Each question was a dialog with the options listed below it. The answer column h
 - **Weakened gates that reach André only after the merge (AM24).** For a lower coverage floor, a looser duplication ratchet, a disposition outside that first measurement, a raised comment baseline, a higher limit, a dropped rule or an exception, no text gives André an act by name. §5.3 ("weakening a floor or approving a disposition requires Gate 1"), the comment-policy spec ("a spec-kind change that cites a decision") and ADR 0004 ask for Gate 1, which any approver can give, the review identity included. The clone floors are a case of their own: after ticket 72, G5 refuses every change of them (AO3, AO4), whatever André has accepted. Only a change of that check opens the way, and the check belongs to critical acceptance case 5, so André governs that change.
 - **PR #197 and spec §13 (AM22).** The option says that #197 stays merged and that agents keep merging. That the merge counts as one toward the first trigger, and that each further one stops agent merges again, is the agent's reading.
 
+- **The check before every agent merge (AM25).** The option that André selected says: the four PRs stay merged; no redesign now; before every agent merge a script compares description, quote and record and refuses if they differ, and all sessions use it; a new ticket builds the check into `superman merge-ready`; a spec PR records the answer and the count. Everything else is the agent's:
+  - that the four merges count toward spec §13's first trigger, which makes five with PR #197, and that each further one stops agent merges again until André decides. The question gave André the count, and AM22's reading of what a further merge does; the option speaks only of the four PRs and of "now". Whether a sixth means a redesign is open;
+  - that a missing part stops the merge as well, not only a difference;
+  - that a list which is changed to `none` after André's answer, accepted or not, does not pass without a new dialog (AM11, AM19);
+  - the fixed forms that make the texts readable for a script: the heading of the quote, its place at the end, and the label that starts a record. A record in another form has to be posted again, without a new dialog (AM15), but only if nothing from André's account is newer than the first record of that answer (AM12, AM17);
+  - that the label of a record says whether André accepted the list, because the record of a refusal holds the same list. A comment that looks like a record but has no known label stops the merge, so that a mistyped refusal is not skipped;
+  - that the script stands in `docs/agents/review-identity.md`, where every session finds it, and runs in the same command line as the merge;
+  - that `merge-ready` makes the comparison only where `identity.reviewer` is set. No existing setting tells the review identity from André, and André's own merges need no quote. The setting is protected, so a spec-kind PR sets it after ticket 122;
+  - what neither the script nor ticket 122 checks (spec §9.3, *Residual risk*).
+- **A survey of the agent merges (AM25).** On 2026-12-22 the agent read again all 64 PRs that the review identity merged, from the merge of #135 to that of #209. The last approval before the merge lacks the quote, in whole or in part, on the four PRs above and on #197, which counts already. Every other list is quoted in full. The records hold the merged list too, apart from #183's first one and from #207's, which leaves out the introductory sentence but no item. Six PRs with a list have no record: #132, #135, #152, #165, #177 and #184. On each of them an approving review of André's on the head takes its place (AM20).
+
 ## Follow-up
 
 - **`chore/skills-ship-handoff`.** A PR that rewrites the hand-off lines of `skills/ship/SKILL.md` (lines 62 to 63 and 71) so that they match spec §9.3. It also checks line 9 ("Never approve, never merge") and line 52 ("never approve or merge") of `skills/adr-rule/SKILL.md`. `skills/**` is not a spec-kind path (spec §5.4), so this PR cannot change them. Until that PR merges, the overlay's hand-off text is read with spec §9.3, and the `adr-rule` lines are read by spec §9.3's reading rule: they bind the acts taken as the agent identity. `test/overlay-skills.test.ts` pins `ship`'s text: it requires "never approve, merge" or "never approve … never merge" (line 483) and forbids `gh pr merge` in `ship` (line 490). A `chore/skills-*` PR may not touch `test/**` (spec §5.4), so a rewrite those assertions refuse needs a ticket PR (`ticket/*`, Gate 2) that may edit the test.
@@ -254,6 +292,7 @@ Each question was a dialog with the options listed below it. The answer column h
 - **`superman pr open`'s body.** On create it seeds the PR body from the ticket file, unless `--body-file` names another file (`src/pr.ts`, lines 278 and 421), and no ticket file under `.scratch/*/issues/` has the section "Agent's choices for review". `src/**` is not a spec-kind path (spec §5.4), so this PR cannot change it; a ticket PR may. Until that PR merges, a PR opened through `superman pr open` gets the section before it merges (AM18).
 - **`package.json`.** Its description (line 6) still promises "a human approval on the head SHA". It is not among the files this PR changes; a later PR gives it the approver wording.
 - **`skills/ship/SKILL.md` and the standing acceptance.** Section 7 of the skill (lines 63 to 70) knows two acts on the list, a dialog and an approving review. `skills/**` is not a spec-kind path (spec §5.4), so the PR on `spec/superman-v0-standing-acceptance` cannot add the third; a `chore/skills-*` PR may. Until that PR merges, the skill's text is read with spec §9.3.
+- **`skills/ship/SKILL.md` and the comparison (AM25).** Section 8 of the skill has the agent compare the description with the quote, and names neither the script nor the forms of the quote and the record. The same `chore/skills-*` PR adds them. Until it merges, `docs/agents/review-identity.md` goes before the skill.
 
 ## Open
 
