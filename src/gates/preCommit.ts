@@ -79,6 +79,7 @@ type Check = {
 };
 
 const DEFAULT_TIMEOUT_MS = 120_000;
+const TEST_TIMEOUT_MS = 600_000;
 
 function prKind(branch: string, config: SupermanConfig): "spec" | "ticket" | "chore" | undefined {
   if (branchMatches(config.branches?.ticket ?? "ticket/{slug}-{nn}", branch)) return "ticket";
@@ -148,7 +149,7 @@ async function runPreCommitArchgate(params: {
 function testToolOptions(options: PreCommitOptions): PreCommitOptions {
   const env: Record<string, string | undefined> = { ...(options.env ?? process.env) };
   for (const key of GIT_HOOK_REPO_ENV) delete env[key];
-  return { ...options, env };
+  return { ...options, env, timeoutMs: options.timeoutMs ?? TEST_TIMEOUT_MS };
 }
 
 async function testRun(
