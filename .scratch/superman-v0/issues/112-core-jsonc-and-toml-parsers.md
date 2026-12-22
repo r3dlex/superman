@@ -1,8 +1,8 @@
-# 112: Unify the JSONC and TOML parsers in `src/core/syntax/`
+# 112: Move the shared JSONC and TOML parser code into `src/core/syntax/`
 
 **Milestone:** M7e (architecture restructuring)
 
-**What to build:** Give `src/core/syntax/` its first two parsers, `jsonc.ts` and `toml.ts`, per [architecture-restructuring.md](../architecture-restructuring.md) §2–§5 without changing any observable behavior. Deduplicate all 3 TOML parsers and 3 of the 4 JSONC strippers, which also breaks `affected/tsResolve -> gates/effectiveConfig`. `src/gates/effectiveConfig.ts`'s 11 dispositioned `parseJsonc`/`stripJsComments` lines wait for ticket 71 (§5.2). This is part two of three. André decided that ticket 69 runs alongside ticket 72 and before ticket 70 (AO5, 2026-12-22; [architecture-order-decisions.md](../architecture-order-decisions.md)). The agent chose to split it into **111 -> 112 -> 69**, one PR each, and to put all three before Step C, because as one PR it might not fit G6's limit of 60 minutes ([architecture-restructuring.md](../architecture-restructuring.md) §5.3, §9.1). G6 of this part is estimated, not measured, at 619 mutants and 9 to 37 minutes. Citations are to `main` at `79a91790`.
+**What to build:** Give `src/core/syntax/` its first two files, `jsonc.ts` and `toml.ts`, per [architecture-restructuring.md](../architecture-restructuring.md) §2–§5 without changing any observable behavior. All 3 TOML parsers and 3 of the 4 JSONC strippers take their shared code from there, and each caller keeps its own rules. This also breaks `affected/tsResolve -> gates/effectiveConfig`. `src/gates/effectiveConfig.ts`'s 11 dispositioned `parseJsonc`/`stripJsComments` lines wait for ticket 71 (§5.2). This is part two of three. André decided that ticket 69 runs alongside ticket 72 and before ticket 70 (AO5, 2026-12-22; [architecture-order-decisions.md](../architecture-order-decisions.md)). The agent chose to split it into **111 -> 112 -> 69**, one PR each, and to put all three before Step C, because as one PR it might not fit G6's limit of 60 minutes ([architecture-restructuring.md](../architecture-restructuring.md) §5.3, §9.1). G6 of this part is estimated, not measured, at 619 mutants and 9 to 37 minutes. Citations are to `main` at `79a91790`.
 
 **Blocked by:** 111
 
@@ -22,4 +22,4 @@
 - [ ] Every new file under `src/core/` carries **0 prose comments** (ADR 0021, SUP-011 / G13), and no existing file gains prose comments.
 - [ ] G9 refactor replay passes the full suite at every commit, `tsrs --noEmit`, `archgate check --strict`, `knip`, and G6 Stryker changed-hunk + new-file mutation checks pass with 100% kill (no unresolved survivors).
 
-Start with `src/core/syntax/jsonc.ts` and the edge from `src/affected/tsResolve.ts`, then unify the three TOML parsers.
+Start with `src/core/syntax/jsonc.ts` and the edge from `src/affected/tsResolve.ts`, then move the shared code of the three TOML parsers.

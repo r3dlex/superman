@@ -4,7 +4,7 @@
 
 **What to build:** Break up the large gate orchestration monoliths under `src/gates/` per [architecture-restructuring.md](../architecture-restructuring.md) §2 and §4 without changing observable gate semantics or receipt schemas. Split `src/gates/directGates.ts` (1,132L) into one module per direct gate, slim `src/gates/stageQuality.ts` (2,195L) by extracting owned snapshot materialization and runtime-identity probing, decompose `src/gates/stageMutation.ts` (3,487L) and `src/gates/mutation.ts` (1,173L), and put Stryker, the only engine still outside it, behind the ADR 0020 port that ticket 35 built (`MutationEngineAdapter`, `src/gates/mutationEngine.ts:170`). Move the engine declarations to `src/policy/mutationEngines.ts`, relocate `src/affected/mutationConsumer.ts` (341L) to `src/gates/mutation/changeSelection.ts` (breaking the final `affected -> gates` edge), and create the single authoritative L2 module `src/policy/mutationBudgets.ts` consolidating scattered fast, slow, refresh, and nightly mutation deadline and cap constants without changing live runtime values (consumed downward by both `src/gates/broadAudit.ts` — later `L2 src/policy/broadAudit.ts` — and `L4 src/gates/mutation/*`). Line counts and citations are to `main` at `79a91790`; tickets 72, 69, 102 and 104 change them before this ticket starts.
 
-**Blocked by:** 69, 102, 104, 113, spec/superman-v0-deno-bootstrap-retire-activate
+**Blocked by:** 69, 102, 104, 113, spec/superman-v0-deno-bootstrap-retire-activate, spec/superman-v0-g6-moved-code
 
 **Status:** blocked
 
@@ -18,7 +18,7 @@
 
 **Open question (2026-12-22):** if a mutant in code that this ticket moves survives, the ticket stops and reports it. It adds no test until André has answered whether a refactor ticket may add one ([architecture-restructuring.md](../architecture-restructuring.md) §9.1).
 
-**Time of the G6 run (2026-12-22):** this ticket's G6 run is estimated at 27 to 230 minutes, and G6 stops after 60. How tickets 70 and 71 get through needs its own decision before this ticket starts ([architecture-restructuring.md](../architecture-restructuring.md) §5.3). `Blocked by:` cannot express that.
+**Time of the G6 run (2026-12-22):** this ticket's G6 run is estimated at 27 to 230 minutes, and G6 stops after 60. `spec/superman-v0-g6-moved-code` has to decide how tickets 70 and 71 get through, and this ticket waits for it ([architecture-restructuring.md](../architecture-restructuring.md) §5.3). That PR does not exist yet.
 
 - [ ] `src/gates/directGates.ts` is split into cohesive per-gate modules under `src/gates/direct/{context,archgate,typecheckTests,knip,skills,biome,trivy,wiki}.ts` (preserving `DirectGateContext` and exact G1/G2/G3/G7/G10/G11/G12 receipt outputs, cohort-separated Biome 15/50/4 advisories, SUP-007 `.trivyignore` refusal, and GC01/GC02 declarations). `wiki.ts` takes only the outcome of an unarmed G12 (`runG12Wiki`); the G12 checks themselves are in `src/wiki/`, which stays in place.
 - [ ] `src/gates/stageQuality.ts` is slimmed into a focused stage orchestrator by extracting owned commit-snapshot materialization (`src/gates/snapshot.ts`) and Node/Deno runtime-identity probing (`src/gates/runtimeIdentity.ts`), preserving `evaluateFullStageQuality`, `buildExecutionIdentity`, `buildRuntimeIdentity`, and `probeNodeToolHost` behavior identically. `preflightSnapshotPolicy`, the clone-floor guard of ticket 72 and the code that sets `satisfiesFullBar` hold anchors of the critical campaign and stay in `src/gates/stageQuality.ts`.

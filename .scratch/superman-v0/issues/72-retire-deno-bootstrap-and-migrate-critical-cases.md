@@ -20,6 +20,8 @@ Citations are to `main` at `79a91790`.
 
 **Kind:** behavior
 
+**Time of the G6 run (2026-12-22):** G6 measures the new collector whole and stops after 60 minutes. The file it replaces, `.superman/deno-bootstrap/coverage.ts`, has 1,032 mutants that G6 would run, about 12 to 45 minutes at the rates in [architecture-restructuring.md](../architecture-restructuring.md) §5.3. That is an estimate. The other lines this ticket changes and the extra runs for named faults come on top. If the run does not fit, the ticket stops and reports it, so that a spec PR can split the ticket.
+
 **Protected-path follow-up:** `spec/superman-v0-deno-bootstrap-retire-activate` (Step C, [architecture-restructuring.md](../architecture-restructuring.md) §6.2). It declares the campaign below in `.superman/ci/critical-campaign.json` and `.superman/ci/bootstrap.json`, switches CI and `package.json` to `gate coverage`, deletes the twin, and records one full mutation baseline. It blocks tickets 70 and 71.
 
 ## The campaign this ticket prepares
@@ -248,7 +250,7 @@ On `main` the anchored text stands at `src/gates/gateRunner.ts:246`, `:373` and 
   - drops the twin's flag `--only` and its policy keys `rules`, `ruleTests`, `nodeTests` and `candidate` (`.superman/deno-bootstrap/coverage.ts:38`, `:727-735`). `.superman/ci/coverage.json` has none of the four keys, and only the twin's own tests use the flag. The collector refuses a policy that declares one of the four, so that no declared inventory stays unmeasured;
   - accepts exactly two reviewed `policy.exclude` sets: today's 13 entries (`.superman/deno-bootstrap/coverage.ts:80-94`), and the 6 that remain after Step C (`**/*.d.ts`, `**/*.test.ts`, `test/**`, `.superman/ci/raw-fixture.ts`, `vitest.config.ts`, `vitest.config.stryker.ts`). It refuses every other set;
   - keeps the reviewed-hook digest check (`.superman/deno-bootstrap/coverage.ts:99-100`);
-  - uses the checks of the policy evaluator `src/gates/coverage.ts` instead of copying them; that file only gets the exports for it;
+  - uses the checks of the policy evaluator `src/gates/coverage.ts` instead of copying them, except the two anchored conditions, which the collector checks itself and before the evaluator; that file only gets the exports for it;
   - runs the tests that `.superman/ci/coverage.json` lists under `tests` (`.superman/ci/*.test.ts`) in every mode, and fails when one of them fails, as the twin does (`.superman/deno-bootstrap/coverage.ts:1080-1096`). They run nowhere else in CI, and Step C depends on this. A test with one failing listed test proves it;
   - starts every subprocess and reads every host fact through `src/exec.ts`, with no `Deno` token in its source, so that `test/exec.test.ts:234-248` stays green;
   - holds each of its two anchored conditions exactly once.
