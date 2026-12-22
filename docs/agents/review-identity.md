@@ -159,8 +159,9 @@ without an inherited `GH_TOKEN` or `GITHUB_TOKEN`. On the PR's current head:
    are fixed. Its first words are the label `**Choice record: accepted.**`, or
    `**Choice record: not accepted.**` for every other answer. The list has the
    heading `## Agent's choices for review`. It is the last section, and nothing
-   follows it. The head at the dialog, the question, the options, the selection
-   and the note have to be there too, in any layout. An example:
+   follows it. The mention of André's account, the head at the dialog, the
+   question, the options, the selection and the note have to be there too, in
+   any layout. An example:
 
    ```markdown
    **Choice record: accepted.** André (@br4vesirrobin) answered the dialog on this PR's list on <date> at <time> UTC. This comment records the answer. It was given in a dialog of an agent session, not posted from André's account.
@@ -433,7 +434,8 @@ André's answer needs a new dialog (AM11, AM19). Without a record, an approval o
 comment of the agent identity looks like a record if its first line contains
 "choice record" or if it has the heading of the list. If the latest such
 comment does not start with one of the three labels, the script refuses, so
-that a mistyped refusal is not skipped.
+that a mistyped refusal is not skipped. A mistyped record of a standing
+acceptance cannot be corrected by a new one: the PR then needs a dialog.
 
 It reads only these three texts. Whether André has written something newer,
 whether the rest of the record is right, whether a standing acceptance covers
