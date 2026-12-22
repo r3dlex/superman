@@ -26,9 +26,16 @@ import { loadRepoConfig } from "../repoConfig.ts";
 import { isRegularFileMode, lsTreeEntries, type TreeObjectEntry } from "./effectiveConfig.ts";
 import { type CachedPassLookup, freshPolicyScope, withScope } from "./gateScopes.ts";
 import { validatePolicyInventories } from "./inventories.ts";
-import { isValidMutationShardSpec, type MutationShardSpec } from "./mutationShard.ts";
+import { isEngineDeclaration } from "./mutationEngine.ts";
+import {
+  isValidMutationShardSpec,
+  type MutationShardControls,
+  normalizeShardLegOrder,
+  normalizeShardWeights,
+} from "./mutationShard.ts";
 import { type BranchClassification, classifyBranch, evaluatePathPolicy, type PathPolicyResult } from "./pathPolicy.ts";
 import { runBehaviorReplay, runRefactorReplay } from "./replay.ts";
+import { inspectStrykerSlowLane } from "./stageMutation.ts";
 import {
   buildExecutionIdentity,
   buildRuntimeIdentity,
@@ -38,7 +45,7 @@ import {
 import { checkMarkdownCitations, resolveTicketTraceability, type TicketResolution } from "./traceability.ts";
 
 export type GateStage = "pre-pr" | "ci" | "nightly";
-export type GateRunnerOptions = {
+export type GateRunnerOptions = MutationShardControls & {
   cwd: string;
   stage: GateStage;
   base?: string;
@@ -46,7 +53,6 @@ export type GateRunnerOptions = {
   receipt?: string;
   mutationLane?: "fast" | "slow";
   mutationEngine?: string;
-  mutationShard?: MutationShardSpec;
   incremental?: boolean;
   affected?: boolean;
   broadAudit?: boolean;
@@ -330,6 +336,8 @@ async function evaluateQualityDriver(ctx: {
     mutationLane: options.mutationLane,
     mutationEngine: options.mutationEngine,
     mutationShard: options.mutationShard,
+    shardLegOrder: requestedShardLegOrder(options),
+    shardWeights: options.shardWeights,
     incremental: options.incremental,
     broadAudit: options.broadAudit,
     releaseRevision: options.releaseRevision,
@@ -352,9 +360,21 @@ async function evaluateQualityDriver(ctx: {
   const ghAnnotations =
     options.env?.GITHUB_ACTIONS === "true" && outcome.annotations.length ? `${outcome.annotations.join("\n")}\n` : "";
   const scopedCi = options.stage === "ci" && Boolean(options.gate);
+  const prKind =
+    policyState.prKind ??
+    (scopedCi && options.gate === "G6"
+      ? receiptPrKind(
+          classifyBranch(identity.branch, {
+            baseSpecSlugs: [],
+            baseBranch: config.forge.baseBranch,
+            specTemplate: config.branches?.spec,
+            ticketTemplate: config.branches?.ticket ?? "ticket/{slug}-{nn}",
+          }),
+        )
+      : undefined);
   return {
     results: outcome.results,
-    prKind: policyState.prKind,
+    prKind,
     behaviorReplay: policyState.behaviorReplay,
     refactorReplay: policyState.refactorReplay,
     declarations: outcome.declarations,
@@ -720,7 +740,10 @@ async function evaluateRequestedGate(
     const res = affectedModel ? withFreshPolicyScopes(evaluated, affectedModel, options.gate) : evaluated;
     if (options.stage === "ci") {
       const env = options.env ?? process.env;
-      const leg = nonEmptyText(env.SUPERMAN_LEG) ?? `${process.platform}-${process.arch}`;
+      const leg =
+        options.stage === "ci" && options.mutationShard
+          ? `${process.platform}-${process.arch}`
+          : (nonEmptyText(env.SUPERMAN_LEG) ?? `${process.platform}-${process.arch}`);
       const hasFail = res.code !== 0;
       const nodeHost = await probeNodeToolHost(root, env, options.host);
       return {
@@ -847,14 +870,86 @@ async function resolveStageAffected(
   return computed.ok ? { ok: true, model: computed.model } : computed;
 }
 
+function requestedShardLegOrder(
+  options: Pick<GateRunnerOptions, "shardLegOrder" | "shardLeg" | "legOrder">,
+): readonly string[] | undefined {
+  return options.shardLegOrder ?? options.shardLeg ?? options.legOrder;
+}
+
 function validateMutationShardOption(stage: GateStage, options: GateRunnerOptions): string | undefined {
-  if (options.mutationShard === undefined) return undefined;
-  if (stage !== "nightly") return "--mutation-shard is only permitted on gate nightly";
+  const legOrder = requestedShardLegOrder(options);
+  const hasShardParameters = legOrder !== undefined || options.shardWeights !== undefined;
+  if (stage === "nightly") {
+    if (hasShardParameters) return "--shard-leg and --shard-weights are not permitted on gate nightly";
+    if (options.mutationShard === undefined) return undefined;
+    if (!isValidMutationShardSpec(options.mutationShard)) return "invalid --mutation-shard specification";
+    if (options.broadAudit || options.releaseRevision !== undefined) {
+      return "--mutation-shard cannot be combined with --broad-audit or --release-revision";
+    }
+    return undefined;
+  }
+  if (stage === "pre-pr") {
+    if (options.mutationShard !== undefined || hasShardParameters) {
+      return "--mutation-shard is only permitted on gate nightly or gate ci --gate G6 --mutation-lane slow";
+    }
+    return undefined;
+  }
+  if (options.mutationShard === undefined) {
+    return hasShardParameters ? "--shard-leg and --shard-weights require --mutation-shard" : undefined;
+  }
+  if (options.gate !== "G6" || options.mutationLane !== "slow") {
+    return "--mutation-shard on gate ci requires both --gate G6 and --mutation-lane slow";
+  }
   if (!isValidMutationShardSpec(options.mutationShard)) return "invalid --mutation-shard specification";
-  if (options.broadAudit || options.releaseRevision !== undefined) {
-    return "--mutation-shard cannot be combined with --broad-audit or --release-revision";
+  if (options.affected || options.incremental || options.broadAudit || options.releaseRevision !== undefined) {
+    return "--mutation-shard cannot be combined with --affected, --incremental, --broad-audit, or --release-revision";
+  }
+  if (legOrder !== undefined) {
+    const legCheck = normalizeShardLegOrder(options.mutationShard.shardCount, legOrder);
+    if (!legCheck.ok) return legCheck.reason;
+  }
+  if (options.shardWeights !== undefined) {
+    const weightCheck = normalizeShardWeights(options.mutationShard.shardCount, options.shardWeights);
+    if (!weightCheck.ok) return weightCheck.reason;
+  }
+  const explicitEngine = nonEmptyText(options.mutationEngine);
+  if (explicitEngine && explicitEngine !== "stryker") {
+    return `--mutation-shard requires the Stryker mutation engine, not ${explicitEngine}`;
   }
   return undefined;
+}
+
+function validateShardedCiEngineConfig(
+  options: GateRunnerOptions,
+  config: SupermanConfig,
+  env: Record<string, string | undefined>,
+): string | undefined {
+  const explicitEngine = nonEmptyText(options.mutationEngine);
+  if (explicitEngine && explicitEngine !== "stryker") {
+    return `--mutation-shard requires the Stryker mutation engine, not ${explicitEngine}`;
+  }
+  const envEngine = nonEmptyText(env.SUPERMAN_MUTATION_ENGINE);
+  if (envEngine && envEngine !== "stryker") {
+    return `--mutation-shard requires the Stryker mutation engine, not ${envEngine}`;
+  }
+  const configuredTool = nonEmptyText(config.gates.mutation?.tool);
+  if (configuredTool && configuredTool !== "stryker") {
+    return `--mutation-shard requires the Stryker mutation engine, not configured ${configuredTool}`;
+  }
+  const engines = config.gates.mutation?.engines;
+  if (engines === undefined) return undefined;
+  const active = engines.filter(isEngineDeclaration);
+  const stryker = active.filter((entry) => entry.tool === "stryker");
+  if (explicitEngine) {
+    return stryker.length === 0
+      ? "--mutation-shard requires a Stryker declaration in gates.mutation.engines"
+      : undefined;
+  }
+  if (stryker.length > 0) return undefined;
+  const selected = active.length === 1 ? active[0] : undefined;
+  return selected
+    ? `--mutation-shard requires the Stryker mutation engine, not configured ${selected.tool}`
+    : "--mutation-shard requires an effective Stryker mutation engine";
 }
 
 export async function runStageGate(options: GateRunnerOptions): Promise<GateRunnerOutcome> {
@@ -870,6 +965,10 @@ export async function runStageGate(options: GateRunnerOptions): Promise<GateRunn
   const repo = await loadRepoConfig(options.cwd, target, label);
   if (!repo.ok) return { code: 2, stdout: "", stderr: repo.stderr };
   const { root, config } = repo;
+  if (options.stage === "ci" && options.mutationShard !== undefined) {
+    const engineConfigErr = validateShardedCiEngineConfig(options, config, env);
+    if (engineConfigErr) return { code: 2, stdout: "", stderr: line(label, ": ", engineConfigErr) };
+  }
   const baseRes = await resolveBaseSha(root, options, config.forge.baseBranch, target);
   if (!baseRes.ok) return { code: 2, stdout: "", stderr: line(label, ": ", baseRes.error) };
   const headOut = await gitOut(root, ["rev-parse", "--verify", "HEAD^{commit}"], target);
@@ -901,6 +1000,41 @@ export async function runStageGate(options: GateRunnerOptions): Promise<GateRunn
     }
   }
   if (!evaluation) {
+    if (options.stage === "ci" && options.mutationShard !== undefined) {
+      const plan = await inspectStrykerSlowLane({
+        root,
+        baseSha: identity.baseSha,
+        evaluatedSha: identity.evaluatedSha,
+        branch: identity.branch,
+        host: options.host,
+        env,
+        allowDiskBootstrapFallback: true,
+      });
+      if (!plan.ok) {
+        if (plan.kind === "tool-error") return { code: 2, stdout: "", stderr: line(label, ": ", plan.reason) };
+      } else {
+        if (!plan.ratchet.proposed && !plan.ratchet.tightening) {
+          return {
+            code: 2,
+            stdout: "",
+            stderr: line(
+              label,
+              ": --mutation-shard is only permitted on whole-scope proposed baseline refresh/initialization or ratchet tightening",
+            ),
+          };
+        }
+        if (options.mutationShard.shardCount > plan.scope.length) {
+          return {
+            code: 2,
+            stdout: "",
+            stderr: line(
+              label,
+              `: --mutation-shard shard count ${options.mutationShard.shardCount} exceeds declared scope size ${plan.scope.length}`,
+            ),
+          };
+        }
+      }
+    }
     const configuredProviders = Array.isArray(config.affected?.providers) ? config.affected.providers : undefined;
     let safetyLedger = resolveGateSafetyLedger({
       root,
@@ -989,4 +1123,79 @@ export async function runStageGate(options: GateRunnerOptions): Promise<GateRunn
     return { code: 2, stdout: "", stderr: line(label, ": cannot write receipt: ", (error as Error).message) };
   }
   return { code: evaluation.code, stdout: evaluation.stdout, stderr: evaluation.stderr, receipt: receiptFile.path };
+}
+
+function slowPlanEngineIsStryker(config: SupermanConfig, env: Record<string, string | undefined>): boolean {
+  const envEngine = nonEmptyText(env.SUPERMAN_MUTATION_ENGINE);
+  if (envEngine && envEngine !== "stryker") return false;
+  const configuredTool = nonEmptyText(config.gates.mutation?.tool);
+  if (configuredTool && configuredTool !== "stryker") return false;
+  const engines = config.gates.mutation?.engines;
+  if (engines === undefined) return true;
+  return engines.filter(isEngineDeclaration).some((entry) => entry.tool === "stryker");
+}
+
+export type SlowPlanOptions = {
+  cwd: string;
+  base?: string;
+  host?: ExecHost;
+  env?: Record<string, string | undefined>;
+};
+
+export type SlowPlanOutcome = { code: 0 | 1 | 2; stdout: string; stderr: string };
+
+export async function runSlowPlan(options: SlowPlanOptions): Promise<SlowPlanOutcome> {
+  const env = options.env ?? process.env;
+  const target = { host: options.host, env };
+  const label = "gate slow-plan";
+  const repo = await loadRepoConfig(options.cwd, target, label);
+  if (!repo.ok) return { code: 2, stdout: "", stderr: repo.stderr };
+  const { root, config } = repo;
+  const baseRef = nonEmptyText(options.base) ?? nonEmptyText(env.BASE_SHA) ?? `origin/${config.forge.baseBranch}`;
+  const baseOut = await gitOut(root, ["rev-parse", "--verify", "--end-of-options", `${baseRef}^{commit}`], target);
+  if (!baseOut.ok)
+    return { code: 2, stdout: "", stderr: line(label, ": cannot resolve base ", baseRef, ": ", baseOut.stderr) };
+  const headOut = await gitOut(root, ["rev-parse", "--verify", "HEAD^{commit}"], target);
+  if (!headOut.ok) return { code: 2, stdout: "", stderr: line(label, ": cannot resolve HEAD: ", headOut.stderr) };
+  let baseSha = baseOut.stdout.trim();
+  let evaluatedSha = headOut.stdout.trim();
+  const pushRef = env.GITHUB_EVENT_NAME === "push" ? resolveGithubBranchRef(env) : "";
+  let branch = env.HEAD_REF || env.GITHUB_HEAD_REF || (await currentBranch(root, target)) || pushRef;
+  const needsCi =
+    env.GITHUB_ACTIONS === "true" ||
+    Boolean(env.GITHUB_EVENT_PATH) ||
+    env.GITHUB_EVENT_NAME === "pull_request" ||
+    env.GITHUB_EVENT_NAME === "push";
+  if (needsCi) {
+    const ci = await validateCiHbm(root, baseSha, evaluatedSha, branch, env, target, config.forge.baseBranch);
+    if (!ci.ok) return { code: 1, stdout: "", stderr: line(label, ": ", ci.error) };
+    baseSha = ci.identity.baseSha;
+    evaluatedSha = ci.identity.evaluatedSha;
+    branch = ci.identity.branch;
+  }
+  if (!slowPlanEngineIsStryker(config, env)) {
+    return { code: 0, stdout: line("mode=single"), stderr: "" };
+  }
+  const inspection = await inspectStrykerSlowLane({
+    root,
+    baseSha,
+    evaluatedSha,
+    branch,
+    host: options.host,
+    env,
+  });
+  if (!inspection.ok) {
+    return inspection.kind === "tool-error"
+      ? { code: 2, stdout: "", stderr: line(label, ": ", inspection.reason) }
+      : { code: 1, stdout: "", stderr: line(inspection.reason) };
+  }
+  const wholeScope = Boolean(inspection.ratchet.proposed || inspection.ratchet.tightening);
+  if (wholeScope && inspection.scope.length === 0) {
+    return {
+      code: 1,
+      stdout: "",
+      stderr: line("G6: empty source scope cannot verify baseline refresh or ratchet tightening"),
+    };
+  }
+  return { code: 0, stdout: line(`mode=${wholeScope ? "sharded-refresh" : "single"}`), stderr: "" };
 }

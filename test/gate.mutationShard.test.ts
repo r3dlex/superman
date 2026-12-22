@@ -11,9 +11,18 @@ import {
   MUTATION_SHARD_ALGORITHM,
   MUTATION_SHARD_LEG_ORDER,
   NIGHTLY_SHARD_STRYKER_MS,
+  normalizeShardWeights,
+  parseMutationShardLegOrder,
   parseMutationShardSpec,
+  parseMutationShardWeights,
   parseTreeBlobSizes,
+  partitionMutationBlobs,
   partitionMutationCorpus,
+  type ShardCounts,
+  type ShardMergeEntry,
+  type ShardMergeMetadata,
+  SLOW_SHARD_JOB_CAP_MS,
+  SLOW_SHARD_STRYKER_MS,
   selectMutationShard,
 } from "../src/gates/mutationShard.ts";
 import { nodeHost, responderHost } from "./support/execHost.ts";
@@ -438,6 +447,291 @@ describe("lpt-blob-bytes/1 deterministic corpus partitioning", () => {
         shardCount: 2,
       }).ok,
     ).toBe(false);
+  });
+});
+
+describe("ticket 102 parameterized lpt-blob-bytes/1 and shared shard merge contract types", () => {
+  const counts: ShardCounts = {
+    Killed: 1,
+    Survived: 0,
+    NoCoverage: 0,
+    Timeout: 0,
+    CompileError: 0,
+    RuntimeError: 0,
+    Ignored: 0,
+    Pending: 0,
+    excluded: 0,
+    totalMutants: 1,
+  };
+  const entry = {
+    shardIndex: 0,
+    job: "g6-slow-shard (0)",
+    leg: "linux-x64",
+    headSha: SHA_40,
+    baseSha: SHA_40,
+    testedMergeSha: SHA_40,
+    evaluatedSha: SHA_40,
+    runId: 1,
+    attempt: 1,
+    executionIdentity: {},
+    runtimeIdentity: {},
+    inputIntegrity: { status: "pass", scope: "whole-tree" },
+    tools: {},
+    ownedFiles: ["src/a.ts"],
+    counts,
+    totalMutants: 1,
+    excluded: 0,
+    criticalCaseIds: ["c1"],
+    changedLineChecked: true,
+    changedOwnedFiles: ["src/a.ts"],
+    newOwnedFiles: [],
+    changedLineBlockingSurvivors: 0,
+  } satisfies ShardMergeEntry;
+  const metadata = {
+    algorithm: MUTATION_SHARD_ALGORITHM,
+    shardCount: 1,
+    partitionDigest: SHA_40,
+    shardWeights: [1],
+    legOrder: ["linux-x64"],
+    qualityInputsHash: SHA_64,
+    headSha: SHA_40,
+    baseSha: SHA_40,
+    testedMergeSha: SHA_40,
+    evaluatedSha: SHA_40,
+    prKind: "spec",
+    runId: 1,
+    attempt: 1,
+    repository: "r3dlex/superman",
+    workflow: ".github/workflows/ci.yml",
+    mode: "proposed",
+    counts,
+    totalMutants: 1,
+    excluded: 0,
+    mutationScore: 100,
+    shards: [entry],
+  } satisfies ShardMergeMetadata;
+
+  test("exports shared ShardCounts, ShardMergeEntry, and ShardMergeMetadata types and the 45m/60m slow shard deadlines", () => {
+    expect(metadata.algorithm).toBe("lpt-blob-bytes/1");
+    expect(metadata.shards[0]?.changedLineBlockingSurvivors).toBe(0);
+    expect(SLOW_SHARD_STRYKER_MS).toBe(2_700_000);
+    expect(SLOW_SHARD_JOB_CAP_MS).toBe(3_600_000);
+    expect(SLOW_SHARD_STRYKER_MS).toBeLessThan(SLOW_SHARD_JOB_CAP_MS);
+  });
+
+  test("pure in-memory entry point matches Git-tree partition and partitionDigest byte-for-byte", async () => {
+    const repo = makeTempGitRepo({
+      "src/a.ts": "export const a = 1;\n",
+      "src/b.ts": "export const b = 22;\n",
+      "src/c.ts": "export const c = 333;\n",
+      "src/d.ts": "export const d = 4444;\n",
+      "src/e.ts": "export const e = 55555;\n",
+    });
+    const loaded = await loadTreeBlobSizes(repo.cwd, repo.sha, { host: nodeHost() });
+    expect(loaded.ok).toBe(true);
+    if (!loaded.ok) return;
+    const scope = [...loaded.sizes.keys()].sort();
+    const blobs = scope.map((path) => ({ path, size: loaded.sizes.get(path) as number }));
+    const options = {
+      evaluatedSha: repo.sha,
+      temporalFiles: ["src/b.ts"],
+      shardCount: 2,
+      legOrder: ["linux-x64"],
+      shardWeights: [3, 1],
+    };
+    const fromGit = partitionMutationCorpus({
+      evaluatedSha: repo.sha,
+      scope,
+      blobSizes: loaded.sizes,
+      temporalFiles: options.temporalFiles,
+      shardCount: options.shardCount,
+      legOrder: options.legOrder,
+      shardWeights: options.shardWeights,
+    });
+    const fromBlobs = partitionMutationBlobs({
+      blobs,
+      temporalFiles: options.temporalFiles,
+      evaluatedSha: repo.sha,
+      shardCount: options.shardCount,
+      legOrder: options.legOrder,
+      shardWeights: options.shardWeights,
+    });
+    expect(fromGit.ok).toBe(true);
+    expect(fromBlobs.ok).toBe(true);
+    if (!fromGit.ok || !fromBlobs.ok) return;
+    expect(fromBlobs.partition).toEqual(fromGit.partition);
+    expect(fromBlobs.partition.partitionDigest).toBe(fromGit.partition.partitionDigest);
+    expect(fromBlobs.partition.shards.every((shard) => shard.leg === "linux-x64")).toBe(true);
+  });
+
+  test("D25 defaults stay byte-for-byte identical with omitted legOrder/shardWeights and normalize weights to uniform ones", () => {
+    const scope = ["src/a.ts", "src/b.ts", "src/c.ts", "src/d.ts", "src/e.ts", "src/f.ts"];
+    const blobSizes = Object.fromEntries(scope.map((file, index) => [file, (scope.length - index) * 100]));
+    const defaults = partitionMutationCorpus({ evaluatedSha: SHA_40, scope, blobSizes, shardCount: 6 });
+    const explicit = partitionMutationCorpus({
+      evaluatedSha: SHA_40,
+      scope,
+      blobSizes,
+      shardCount: 6,
+      legOrder: [...MUTATION_SHARD_LEG_ORDER],
+      shardWeights: [1, 1, 1, 1, 1, 1],
+    });
+    const normalized = normalizeShardWeights(3, undefined);
+    expect(normalized).toEqual({ ok: true, weights: [1, 1, 1] });
+    expect(defaults.ok && explicit.ok).toBe(true);
+    if (!defaults.ok || !explicit.ok) return;
+    expect(explicit.partition).toEqual(defaults.partition);
+    expect(defaults.partition.shards.map(({ id, leg, wave }) => ({ id, leg, wave }))).toEqual([
+      { id: 0, leg: "darwin-arm64", wave: 0 },
+      { id: 1, leg: "linux-x64", wave: 0 },
+      { id: 2, leg: "linux-arm64", wave: 0 },
+      { id: 3, leg: "darwin-arm64", wave: 1 },
+      { id: 4, leg: "linux-x64", wave: 1 },
+      { id: 5, leg: "linux-arm64", wave: 1 },
+    ]);
+  });
+
+  test("homogeneous and cross-OS leg orders plus shardWeights apply assignedBytes / shardWeight to temporal pre-assignment and general LPT", () => {
+    const scope = ["src/f1.ts", "src/f2.ts", "src/f3.ts", "src/f4.ts"];
+    const blobSizes = { "src/f1.ts": 100, "src/f2.ts": 100, "src/f3.ts": 100, "src/f4.ts": 100 };
+    const weighted = partitionMutationBlobs({
+      blobs: Object.entries(blobSizes).map(([path, size]) => ({ path, size })),
+      evaluatedSha: SHA_40,
+      shardCount: 2,
+      legOrder: ["linux-x64"],
+      shardWeights: [1, 3],
+    });
+    expect(weighted.ok).toBe(true);
+    if (!weighted.ok) return;
+    expect(weighted.partition.shards.map((shard) => shard.files)).toEqual([
+      ["src/f1.ts"],
+      ["src/f2.ts", "src/f3.ts", "src/f4.ts"],
+    ]);
+    expect(weighted.partition.shards.map((shard) => shard.leg)).toEqual(["linux-x64", "linux-x64"]);
+    expect(weighted.partition.shards.map((shard) => shard.wave)).toEqual([0, 0]);
+
+    const temporal = partitionMutationBlobs({
+      blobs: [
+        { path: "src/t1.ts", size: 100 },
+        { path: "src/t2.ts", size: 100 },
+        { path: "src/t3.ts", size: 100 },
+      ],
+      temporalFiles: ["src/t1.ts", "src/t2.ts", "src/t3.ts"],
+      evaluatedSha: SHA_40,
+      shardCount: 2,
+      legOrder: ["linux-x64"],
+      shardWeights: [1, 3],
+    });
+    expect(temporal.ok).toBe(true);
+    if (!temporal.ok) return;
+    expect(temporal.partition.shards.map((shard) => shard.files)).toEqual([["src/t1.ts"], ["src/t2.ts", "src/t3.ts"]]);
+
+    const crossOs = partitionMutationBlobs({
+      blobs: Object.entries(blobSizes).map(([path, size]) => ({ path, size })),
+      evaluatedSha: SHA_40,
+      shardCount: 4,
+      legOrder: ["darwin-arm64", "linux-x64", "linux-arm64"],
+    });
+    expect(crossOs.ok).toBe(true);
+    if (!crossOs.ok) return;
+    expect(crossOs.partition.shards.map(({ id, leg, wave }) => ({ id, leg, wave }))).toEqual([
+      { id: 0, leg: "darwin-arm64", wave: 0 },
+      { id: 1, leg: "linux-x64", wave: 0 },
+      { id: 2, leg: "linux-arm64", wave: 0 },
+      { id: 3, leg: "darwin-arm64", wave: 1 },
+    ]);
+  });
+
+  test("CSV parsers reject unknown legs including raw macos-arm64 and empty tokens, and invalid weights", () => {
+    expect(parseMutationShardLegOrder("linux-x64")).toEqual(["linux-x64"]);
+    expect(parseMutationShardLegOrder("darwin-arm64,linux-x64,linux-arm64")).toEqual([
+      "darwin-arm64",
+      "linux-x64",
+      "linux-arm64",
+    ]);
+    for (const invalid of [
+      "",
+      "macos-arm64",
+      "linux-x64,",
+      ",linux-x64",
+      "linux-x64,,darwin-arm64",
+      " linux-x64",
+      "Linux-x64",
+    ]) {
+      expect(parseMutationShardLegOrder(invalid), invalid).toBeUndefined();
+    }
+    expect(parseMutationShardWeights("1")).toEqual([1]);
+    expect(parseMutationShardWeights("2,1.5,0.5,1e-2")).toEqual([2, 1.5, 0.5, 0.01]);
+    for (const invalid of ["", "1,", ",1", "1,,2", "0", "-1", "NaN", "Infinity", "abc", " 1", "1 "]) {
+      expect(parseMutationShardWeights(invalid), invalid).toBeUndefined();
+    }
+  });
+
+  test("fails closed on unknown legs, empty leg orders, legOrder.length > K, invalid weights, shardWeights.length !== K, and K > |S|", () => {
+    const blobs = [
+      { path: "src/a.ts", size: 100 },
+      { path: "src/b.ts", size: 200 },
+      { path: "src/c.ts", size: 300 },
+    ];
+    const cases: Array<{ label: string; input: Parameters<typeof partitionMutationBlobs>[0] }> = [
+      {
+        label: "raw macos-arm64 leg",
+        input: { blobs, evaluatedSha: SHA_40, shardCount: 2, legOrder: ["macos-arm64"] },
+      },
+      {
+        label: "unknown leg",
+        input: { blobs, evaluatedSha: SHA_40, shardCount: 2, legOrder: ["linux-x64", "windows-x64"] },
+      },
+      {
+        label: "empty leg order",
+        input: { blobs, evaluatedSha: SHA_40, shardCount: 2, legOrder: [] },
+      },
+      {
+        label: "leg order longer than K",
+        input: {
+          blobs,
+          evaluatedSha: SHA_40,
+          shardCount: 2,
+          legOrder: ["darwin-arm64", "linux-x64", "linux-arm64"],
+        },
+      },
+      {
+        label: "zero weight",
+        input: { blobs, evaluatedSha: SHA_40, shardCount: 2, shardWeights: [0, 1] },
+      },
+      {
+        label: "negative weight",
+        input: { blobs, evaluatedSha: SHA_40, shardCount: 2, shardWeights: [-1, 1] },
+      },
+      {
+        label: "NaN weight",
+        input: { blobs, evaluatedSha: SHA_40, shardCount: 2, shardWeights: [Number.NaN, 1] },
+      },
+      {
+        label: "Infinity weight",
+        input: { blobs, evaluatedSha: SHA_40, shardCount: 2, shardWeights: [Number.POSITIVE_INFINITY, 1] },
+      },
+      {
+        label: "weight length mismatch",
+        input: { blobs, evaluatedSha: SHA_40, shardCount: 2, shardWeights: [1, 2, 3] },
+      },
+      {
+        label: "K greater than scope size",
+        input: { blobs: blobs.slice(0, 2), evaluatedSha: SHA_40, shardCount: 3, legOrder: ["linux-x64"] },
+      },
+    ];
+    for (const { label, input } of cases) {
+      const result = partitionMutationBlobs(input);
+      expect(result.ok, label).toBe(false);
+    }
+    const legacyApiExplicit = partitionMutationCorpus({
+      evaluatedSha: SHA_40,
+      scope: ["src/a.ts"],
+      blobSizes: { "src/a.ts": 10 },
+      shardCount: 2,
+      legOrder: ["linux-x64"],
+    });
+    expect(legacyApiExplicit.ok).toBe(false);
   });
 });
 

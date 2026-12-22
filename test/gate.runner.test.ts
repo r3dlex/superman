@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { afterAll, describe, expect, test } from "vitest";
 import { runAudit } from "../src/audit.ts";
+import { run } from "../src/cli.ts";
 import { runStageGate as rawRunStageGate } from "../src/gates/gateRunner.ts";
 import { runMergeReady } from "../src/merge-ready.ts";
 import { configTemplate } from "../src/templates/config.ts";
@@ -3364,5 +3365,1105 @@ describe("runStageGate — nightly --mutation-shard validation and partial recei
       dryRunSkipped: true,
     });
     expect(receipt.results[0]).toMatchObject({ gate: "G6", status: "pass", notMeasured: ["src/b.ts"] });
+  });
+});
+
+const SLOW_PLAN_FIXED_INPUTS = [
+  ".superman/ci/bootstrap.json",
+  "pnpm-lock.yaml",
+  ".npmrc",
+  ".jscpd.json",
+  "stryker.config.json",
+  "vitest.config.ts",
+  "tsconfig.json",
+] as const;
+
+const SLOW_PLAN_TOOLS = { stryker: "10.1.1", typescript: "5.9.3" };
+
+function slowPlanQualityInputsHash(params: {
+  tracked: readonly string[];
+  files: Record<string, string>;
+  policyInputs: readonly string[];
+  hasDeclaredPolicyInputs: boolean;
+  scope: readonly string[];
+  critical?: readonly unknown[];
+  pullRequestSelection?: "changed-hunks" | "risk-affected";
+}): string {
+  const allTracked = new Set(params.tracked);
+  const policies = new Set<string>();
+  for (const fixed of SLOW_PLAN_FIXED_INPUTS) {
+    if (allTracked.has(fixed)) policies.add(fixed);
+  }
+  for (const path of allTracked) {
+    const base = basename(path);
+    if (base === ".gitignore" || base === ".ignore") policies.add(path);
+  }
+  const nonRatchet = params.policyInputs.filter((path) => path !== "superman.ratchet.json");
+  const declaredInputs = params.hasDeclaredPolicyInputs
+    ? nonRatchet
+    : nonRatchet.filter((path) => allTracked.has(path));
+  for (const path of declaredInputs) policies.add(path);
+  const identities = [...policies].sort().map((path) => {
+    const text = params.files[path];
+    if (text === undefined) throw new Error(`missing slow-plan policy file ${path}`);
+    const bytes = Buffer.from(text, "utf8");
+    const oid = createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
+    return [path, `100644 blob ${oid}\t${path}\0`];
+  });
+  return createHash("sha256")
+    .update(
+      JSON.stringify({
+        schema: "superman.bootstrap-quality/3",
+        tools: SLOW_PLAN_TOOLS,
+        policies: identities,
+        scopes: {
+          duplication: ["src/**/*.ts"],
+          mutation: params.scope,
+          pullRequest: params.scope,
+          pullRequestSelection: params.pullRequestSelection ?? "changed-files",
+        },
+        execution: { duplication: "jscpd explicit full corpus", mutation: "stryker inPlace force explicit files" },
+        critical: params.critical ?? [],
+        checker: "superman-cli",
+        snapshotRunner: "superman-cli",
+      }),
+    )
+    .digest("hex");
+}
+
+function slowPlanRepoFiles(opts?: {
+  ratchet?: (hash: string) => Record<string, unknown> | null;
+  includeSrc?: boolean;
+  policyInputs?: string[];
+  critical?: Record<string, unknown>[];
+  scope?: string[];
+  extraFiles?: Record<string, string>;
+}): { files: Record<string, string>; hash: string; bootstrapText: string; strykerText: string } {
+  const scope = opts?.scope ?? ["src/**/*.ts", "!**/*.test.ts"];
+  const policyInputs = opts?.policyInputs ?? ["stryker.config.json"];
+  const critical = opts?.critical ?? [];
+  const bootstrapText = JSON.stringify({
+    version: 1,
+    tools: SLOW_PLAN_TOOLS,
+    policyInputs,
+    quality: { mutation: { scope, critical } },
+  });
+  const strykerText = JSON.stringify({
+    testRunner: "vitest",
+    incremental: false,
+    mutator: { excludedMutations: ["StringLiteral"] },
+  });
+  const configText = configTemplate({
+    appId: 42,
+    appSlug: "acme-agent",
+    approver: "octo",
+    repo: "acme/widgets",
+    requiredChecks: [{ workflow: ".github/workflows/ci.yml", job: "g6-slow", app: "github-actions" }],
+  });
+  const srcFiles: Record<string, string> =
+    opts?.includeSrc === false
+      ? {}
+      : {
+          "src/a.ts": "export function add(a: number, b: number): number {\n  return a + b;\n}\n",
+          "src/b.ts": "export function mul(a: number, b: number): number {\n  return a * b;\n}\n",
+        };
+  const baseFiles: Record<string, string> = {
+    "superman.config.json": configText,
+    ".superman/ci/bootstrap.json": bootstrapText,
+    "stryker.config.json": strykerText,
+    ...srcFiles,
+    ...(opts?.extraFiles ?? {}),
+  };
+  const tracked = [...Object.keys(baseFiles), "superman.ratchet.json"];
+  const hash = slowPlanQualityInputsHash({
+    tracked,
+    files: baseFiles,
+    policyInputs,
+    hasDeclaredPolicyInputs: true,
+    scope,
+    critical,
+  });
+  const files = { ...baseFiles };
+  const ratchet = opts?.ratchet?.(hash);
+  if (ratchet) files["superman.ratchet.json"] = JSON.stringify(ratchet);
+  return { files, hash, bootstrapText, strykerText };
+}
+
+function writeTree(cwd: string, files: Record<string, string>): void {
+  for (const [rel, content] of Object.entries(files)) writeFile(cwd, rel, content);
+}
+
+function slowPlanTwoCommitRepo(
+  baseFiles: Record<string, string>,
+  candidateFiles: Record<string, string>,
+  branch = "main",
+): { cwd: string; baseSha: string; headSha: string } {
+  const cwd = mkdtempSync(join(tmpdir(), "superman-slow-plan-"));
+  directories.push(cwd);
+  git(cwd, "init", "-b", "main");
+  writeTree(cwd, baseFiles);
+  git(cwd, "add", ".");
+  git(cwd, "commit", "-m", "base");
+  const baseSha = git(cwd, "rev-parse", "HEAD");
+  git(cwd, "update-ref", "refs/remotes/origin/main", baseSha);
+  if (branch !== "main") git(cwd, "checkout", "-b", branch);
+  for (const rel of Object.keys(baseFiles)) {
+    if (!Object.hasOwn(candidateFiles, rel)) rmSync(join(cwd, rel), { force: true });
+  }
+  writeTree(cwd, candidateFiles);
+  git(cwd, "add", "-A");
+  git(cwd, "commit", "--allow-empty", "-m", "candidate");
+  const headSha = git(cwd, "rev-parse", "HEAD");
+  return { cwd, baseSha, headSha };
+}
+
+function slowPlanCleanEnv(extra: Record<string, string> = {}): Record<string, string> {
+  return { PATH: process.env.PATH ?? "", ...extra };
+}
+
+const SLOW_PLAN_CLI_LEG = `${process.platform}-${process.arch}`;
+
+function slowPlanCliLegOrder(): ["darwin-arm64" | "linux-x64" | "linux-arm64"] {
+  return [
+    SLOW_PLAN_CLI_LEG === "linux-x64" || SLOW_PLAN_CLI_LEG === "linux-arm64" ? SLOW_PLAN_CLI_LEG : "darwin-arm64",
+  ];
+}
+
+function slowPlanCliSpoofLeg(): "darwin-arm64" | "linux-x64" | "linux-arm64" {
+  return SLOW_PLAN_CLI_LEG === "linux-x64" ? "darwin-arm64" : "linux-x64";
+}
+
+function slowPlanToolAssets(): string {
+  return JSON.stringify({
+    deno: {
+      version: "2.9.9",
+      status: "accepted",
+      approval: "gate1#1",
+      "linux-x64": {
+        url: "https://github.com/denoland/deno/releases/download/v2.9.9/deno.zip",
+        sha256: "a".repeat(64),
+      },
+      "linux-arm64": {
+        url: "https://github.com/denoland/deno/releases/download/v2.9.9/deno.zip",
+        sha256: "a".repeat(64),
+      },
+      "darwin-arm64": {
+        url: "https://github.com/denoland/deno/releases/download/v2.9.9/deno.zip",
+        sha256: "a".repeat(64),
+      },
+    },
+  });
+}
+
+describe("superman gate slow-plan — Git-blob-only planner", () => {
+  test("writes no receipt, reads ratchet/policy/scope strictly from Git trees with zero disk fallback and zero pnpm/Vitest/Stryker spawns, and prints mode=sharded-refresh for a spec proposed refresh", async () => {
+    const fixture = slowPlanRepoFiles();
+    const baseFiles = {
+      ...fixture.files,
+      "superman.ratchet.json": JSON.stringify({ jscpdPct: 0, mutationScore: 90, qualityInputsHash: "0".repeat(64) }),
+    };
+    const candidateFiles = {
+      ...fixture.files,
+      "superman.ratchet.json": JSON.stringify({
+        jscpdPct: 0,
+        mutationScore: 90,
+        qualityInputsHash: fixture.hash,
+        decision: "gate1#1",
+      }),
+    };
+    const repo = slowPlanTwoCommitRepo(baseFiles, candidateFiles, "spec/demo-plan");
+    writeFile(repo.cwd, "superman.ratchet.json", "{corrupt disk ratchet");
+    rmSync(join(repo.cwd, "stryker.config.json"), { force: true });
+    const spawned: string[] = [];
+    const result = await run(["gate", "slow-plan", "--base", repo.baseSha], {
+      cwd: repo.cwd,
+      host: nodeHost(spawned),
+      env: slowPlanCleanEnv(),
+    });
+    expect(result.code, result.stderr).toBe(0);
+    expect(result.stdout).toBe("mode=sharded-refresh\n");
+    expect(result.stderr).toBe("");
+    expect(existsSync(join(repo.cwd, ".superman-ci"))).toBe(false);
+    expect(spawned.length).toBeGreaterThan(0);
+    for (const command of spawned) expect(command.startsWith("git "), command).toBe(true);
+    expect(spawned.some((command) => /^(?:pnpm|vitest|stryker)\b/u.test(command))).toBe(false);
+  });
+
+  test("resolves CI branch/H/B/M via HEAD_REF or GITHUB_HEAD_REF, BASE_SHA, and validateCiHbm on detached HEAD", async () => {
+    const fixture = slowPlanRepoFiles();
+    const baseFiles = {
+      ...fixture.files,
+      "superman.ratchet.json": JSON.stringify({ jscpdPct: 0, mutationScore: 90, qualityInputsHash: "0".repeat(64) }),
+    };
+    const candidateFiles = {
+      ...fixture.files,
+      "superman.ratchet.json": JSON.stringify({
+        jscpdPct: 0,
+        mutationScore: 90,
+        qualityInputsHash: fixture.hash,
+        decision: "gate1#1",
+      }),
+    };
+    const repo = slowPlanTwoCommitRepo(baseFiles, candidateFiles, "spec/ci-plan");
+    const headSha = repo.headSha;
+    git(repo.cwd, "checkout", "--detach", repo.baseSha);
+    git(repo.cwd, "merge", "--no-ff", "--no-edit", headSha);
+    const mergeSha = git(repo.cwd, "rev-parse", "HEAD");
+    const eventDir = mkdtempSync(join(tmpdir(), "superman-slow-event-"));
+    directories.push(eventDir);
+    const eventPath = join(eventDir, "event.json");
+    writeFileSync(
+      eventPath,
+      JSON.stringify({
+        pull_request: {
+          head: { sha: headSha, ref: "spec/ci-plan" },
+          base: { sha: repo.baseSha },
+          merge_commit_sha: mergeSha,
+        },
+      }),
+    );
+    const baseEnv = {
+      PATH: process.env.PATH ?? "",
+      GITHUB_ACTIONS: "true",
+      GITHUB_EVENT_NAME: "pull_request",
+      GITHUB_EVENT_PATH: eventPath,
+      GITHUB_SHA: mergeSha,
+      BASE_SHA: repo.baseSha,
+    };
+    for (const branchEnv of [{ HEAD_REF: "spec/ci-plan" }, { GITHUB_HEAD_REF: "spec/ci-plan" }]) {
+      const result = await run(["gate", "slow-plan"], {
+        cwd: repo.cwd,
+        host: nodeHost(),
+        env: { ...baseEnv, ...branchEnv },
+      });
+      expect(result.code, result.stderr).toBe(0);
+      expect(result.stdout).toBe("mode=sharded-refresh\n");
+    }
+    const mismatch = await run(["gate", "slow-plan"], {
+      cwd: repo.cwd,
+      host: nodeHost(),
+      env: { ...baseEnv, HEAD_REF: "spec/ci-plan", GITHUB_SHA: headSha },
+    });
+    expect(mismatch.code).toBe(1);
+    expect(mismatch.stderr).toContain("H/B/M");
+  });
+
+  test("prints mode=sharded-refresh for first-baseline initialization and tightening, and mode=single for ordinary changed-line PRs", async () => {
+    const initFixture = slowPlanRepoFiles({
+      ratchet: (hash) => ({ jscpdPct: 0, mutationScore: 50, qualityInputsHash: hash }),
+    });
+    const initBase = { ...initFixture.files };
+    delete initBase["superman.ratchet.json"];
+    const initRepo = slowPlanTwoCommitRepo(initBase, initFixture.files, "spec/demo-init");
+    const initialized = await run(["gate", "slow-plan", "--base", initRepo.baseSha], {
+      cwd: initRepo.cwd,
+      host: nodeHost(),
+      env: slowPlanCleanEnv(),
+    });
+    expect(initialized.code, initialized.stderr).toBe(0);
+    expect(initialized.stdout).toBe("mode=sharded-refresh\n");
+
+    const tightFixture = slowPlanRepoFiles();
+    const tightBase = {
+      ...tightFixture.files,
+      "superman.ratchet.json": JSON.stringify({ jscpdPct: 0, mutationScore: 90, qualityInputsHash: tightFixture.hash }),
+    };
+    const tightCandidate = {
+      ...tightFixture.files,
+      "superman.ratchet.json": JSON.stringify({ jscpdPct: 0, mutationScore: 95, qualityInputsHash: tightFixture.hash }),
+    };
+    const tightRepo = slowPlanTwoCommitRepo(tightBase, tightCandidate, "ticket/demo-plan");
+    const tightened = await run(["gate", "slow-plan", "--base", tightRepo.baseSha], {
+      cwd: tightRepo.cwd,
+      host: nodeHost(),
+      env: slowPlanCleanEnv(),
+    });
+    expect(tightened.code, tightened.stderr).toBe(0);
+    expect(tightened.stdout).toBe("mode=sharded-refresh\n");
+
+    const sameBase = {
+      ...tightFixture.files,
+      "superman.ratchet.json": JSON.stringify({ jscpdPct: 0, mutationScore: 90, qualityInputsHash: tightFixture.hash }),
+    };
+    const singleRepo = slowPlanTwoCommitRepo(sameBase, sameBase, "ticket/demo-plan");
+    const single = await run(["gate", "slow-plan", "--base", singleRepo.baseSha], {
+      cwd: singleRepo.cwd,
+      host: nodeHost(),
+      env: slowPlanCleanEnv(),
+    });
+    expect(single.code, single.stderr).toBe(0);
+    expect(single.stdout).toBe("mode=single\n");
+  });
+
+  test("exits 1 on ratchet/policy refusals, empty scope on refresh/tightening, and symlink or mode violations", async () => {
+    const fixture = slowPlanRepoFiles();
+    const oldRatchet = JSON.stringify({ jscpdPct: 0, mutationScore: 90, qualityInputsHash: "0".repeat(64) });
+    const proposed = JSON.stringify({
+      jscpdPct: 0,
+      mutationScore: 90,
+      qualityInputsHash: fixture.hash,
+      decision: "gate1#1",
+    });
+    const cases: Array<{ name: string; branch: string; base: Record<string, string>; cand: Record<string, string> }> = [
+      {
+        name: "non-spec refresh",
+        branch: "ticket/demo-plan",
+        base: { ...fixture.files, "superman.ratchet.json": oldRatchet },
+        cand: { ...fixture.files, "superman.ratchet.json": proposed },
+      },
+      {
+        name: "missing decision citation",
+        branch: "spec/demo-plan",
+        base: { ...fixture.files, "superman.ratchet.json": oldRatchet },
+        cand: {
+          ...fixture.files,
+          "superman.ratchet.json": JSON.stringify({ jscpdPct: 0, mutationScore: 90, qualityInputsHash: fixture.hash }),
+        },
+      },
+      {
+        name: "unproposed hash mismatch",
+        branch: "ticket/demo-plan",
+        base: { ...fixture.files, "superman.ratchet.json": oldRatchet },
+        cand: { ...fixture.files, "superman.ratchet.json": oldRatchet },
+      },
+      {
+        name: "ratchet deletion",
+        branch: "ticket/demo-plan",
+        base: { ...fixture.files, "superman.ratchet.json": oldRatchet },
+        cand: fixture.files,
+      },
+      {
+        name: "malformed candidate ratchet",
+        branch: "spec/demo-plan",
+        base: { ...fixture.files, "superman.ratchet.json": oldRatchet },
+        cand: { ...fixture.files, "superman.ratchet.json": "{bad" },
+      },
+    ];
+    for (const testCase of cases) {
+      const repo = slowPlanTwoCommitRepo(testCase.base, testCase.cand, testCase.branch);
+      const result = await run(["gate", "slow-plan", "--base", repo.baseSha], {
+        cwd: repo.cwd,
+        host: nodeHost(),
+        env: slowPlanCleanEnv(),
+      });
+      expect(result.code, testCase.name).toBe(1);
+      expect(result.stdout, testCase.name).toBe("");
+      expect(result.stderr.length, testCase.name).toBeGreaterThan(0);
+    }
+
+    const emptyRefresh = slowPlanRepoFiles({
+      includeSrc: false,
+      scope: ["empty/**/*.ts"],
+      ratchet: (hash) => ({ jscpdPct: 0, mutationScore: 50, qualityInputsHash: hash, decision: "gate1#1" }),
+    });
+    const emptyRefreshBase = {
+      ...emptyRefresh.files,
+      "superman.ratchet.json": JSON.stringify({ jscpdPct: 0, mutationScore: 50, qualityInputsHash: "0".repeat(64) }),
+    };
+    const emptyRefreshRepo = slowPlanTwoCommitRepo(emptyRefreshBase, emptyRefresh.files, "spec/demo-empty");
+    const emptyRefreshRes = await run(["gate", "slow-plan", "--base", emptyRefreshRepo.baseSha], {
+      cwd: emptyRefreshRepo.cwd,
+      host: nodeHost(),
+      env: slowPlanCleanEnv(),
+    });
+    expect(emptyRefreshRes.code).toBe(1);
+    expect(emptyRefreshRes.stderr).toContain("empty source scope");
+
+    const emptyTight = slowPlanRepoFiles({ includeSrc: false, scope: ["empty/**/*.ts"] });
+    const emptyTightBase = {
+      ...emptyTight.files,
+      "superman.ratchet.json": JSON.stringify({ jscpdPct: 0, mutationScore: 90, qualityInputsHash: emptyTight.hash }),
+    };
+    const emptyTightCand = {
+      ...emptyTight.files,
+      "superman.ratchet.json": JSON.stringify({ jscpdPct: 0, mutationScore: 95, qualityInputsHash: emptyTight.hash }),
+    };
+    const emptyTightRepo = slowPlanTwoCommitRepo(emptyTightBase, emptyTightCand, "ticket/demo-empty");
+    const emptyTightRes = await run(["gate", "slow-plan", "--base", emptyTightRepo.baseSha], {
+      cwd: emptyTightRepo.cwd,
+      host: nodeHost(),
+      env: slowPlanCleanEnv(),
+    });
+    expect(emptyTightRes.code).toBe(1);
+    expect(emptyTightRes.stderr).toContain("empty source scope");
+
+    const symlinkFixture = slowPlanRepoFiles();
+    const symlinkBase = {
+      ...symlinkFixture.files,
+      "superman.ratchet.json": JSON.stringify({ jscpdPct: 0, mutationScore: 90, qualityInputsHash: "0".repeat(64) }),
+    };
+    const symlinkRepo = slowPlanTwoCommitRepo(symlinkBase, symlinkBase, "spec/demo-link");
+    symlinkSync("a.ts", join(symlinkRepo.cwd, "src", "link.ts"));
+    git(symlinkRepo.cwd, "add", "src/link.ts");
+    git(symlinkRepo.cwd, "commit", "-m", "symlink");
+    writeFile(
+      symlinkRepo.cwd,
+      "superman.ratchet.json",
+      JSON.stringify({
+        jscpdPct: 0,
+        mutationScore: 90,
+        qualityInputsHash: symlinkFixture.hash,
+        decision: "gate1#1",
+      }),
+    );
+    git(symlinkRepo.cwd, "add", "superman.ratchet.json");
+    git(symlinkRepo.cwd, "commit", "-m", "refresh");
+    const symlinkRes = await run(["gate", "slow-plan", "--base", symlinkRepo.baseSha], {
+      cwd: symlinkRepo.cwd,
+      host: nodeHost(),
+      env: slowPlanCleanEnv(),
+    });
+    expect(symlinkRes.code).toBe(1);
+    expect(symlinkRes.stderr).toContain("symlink");
+  });
+
+  test("exits 2 on usage, Git errors, and unresolvable base or trees", async () => {
+    const nonRepoHost = responderHost(
+      [[() => true, { status: 128, stderr: "fatal: not a git repository\n" }]],
+      "/nonexistent",
+    ).host;
+    expect(await run(["gate", "slow-plan", "--base"], { cwd: "/nonexistent", host: nonRepoHost })).toEqual({
+      code: 2,
+      stdout: "",
+      stderr:
+        "usage: superman --version | doctor | pr open <ticket> [--draft] [--body-file <path>] | init [--force] | gate pre-commit | gate pre-pr|ci|nightly [--base <ref>] [--gate <gate>] [--receipt <path>] [--mutation-lane <fast|slow>] [--incremental] [--affected] [--broad-audit] [--release-revision <sha>] | affected [--base <ref>] [--staged] [--json] | comments record | next | claim <ticket> [--release|--reclaim] | skills sync [--harness claude|codex|opencode] [--copy] | skills lock --pocock <sha> | skills verify [--ci] | merge-ready <pr> | audit [--since <date>] | wiki check [--base <ref>] [--staged] [--full] [--pr <number>] [--receipt <path>]\n",
+    });
+    const notRepo = await run(["gate", "slow-plan"], { cwd: "/nonexistent", host: nonRepoHost });
+    expect(notRepo.code).toBe(2);
+    expect(notRepo.stderr).toBe("gate slow-plan: not a Git repository\n");
+
+    const fixture = slowPlanRepoFiles();
+    const repo = slowPlanTwoCommitRepo(fixture.files, fixture.files, "spec/demo-plan");
+    const badBase = await run(["gate", "slow-plan", "--base", "does-not-exist"], {
+      cwd: repo.cwd,
+      host: nodeHost(),
+      env: slowPlanCleanEnv(),
+    });
+    expect(badBase.code).toBe(2);
+    expect(badBase.stderr).toContain("cannot resolve base does-not-exist");
+
+    const treeFailHost = responderHost(
+      [
+        [({ program, args }) => program === "git" && args[0] === "ls-tree", { status: 128, stderr: "bad tree" }],
+        [
+          ({ program, args }) => program === "git",
+          ({ args, cwd: callCwd }) => {
+            try {
+              return {
+                status: 0,
+                stdout: execFileSync("git", args, {
+                  cwd: callCwd ?? repo.cwd,
+                  encoding: "utf8",
+                  stdio: ["ignore", "pipe", "pipe"],
+                  env: slowPlanCleanEnv(),
+                }),
+                stderr: "",
+              };
+            } catch (error) {
+              const failed = error as { status?: number; stderr?: string };
+              return { status: failed.status ?? 1, stdout: "", stderr: String(failed.stderr ?? "") };
+            }
+          },
+        ],
+      ],
+      repo.cwd,
+    );
+    const treeError = await run(["gate", "slow-plan", "--base", repo.baseSha], {
+      cwd: repo.cwd,
+      host: treeFailHost.host,
+      env: slowPlanCleanEnv(),
+    });
+    expect(treeError.code).toBe(2);
+    expect(treeError.stderr).toContain("failed to read Git tree");
+  });
+
+  test("excludes negated scope paths from S so a proposed refresh over only excluded files reports empty source scope", async () => {
+    const fixture = slowPlanRepoFiles({
+      includeSrc: false,
+      extraFiles: { "src/only.test.ts": "export const x = 1;\n" },
+      ratchet: (hash) => ({ jscpdPct: 0, mutationScore: 50, qualityInputsHash: hash, decision: "gate1#1" }),
+    });
+    const base = {
+      ...fixture.files,
+      "superman.ratchet.json": JSON.stringify({
+        jscpdPct: 0,
+        mutationScore: 50,
+        qualityInputsHash: "0".repeat(64),
+      }),
+    };
+    const repo = slowPlanTwoCommitRepo(base, fixture.files, "spec/demo-negated");
+    const result = await run(["gate", "slow-plan", "--base", repo.baseSha], {
+      cwd: repo.cwd,
+      host: nodeHost(),
+      env: slowPlanCleanEnv(),
+    });
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("empty source scope");
+  });
+
+  test("prints mode=single when the effective mutation engine is not Stryker", async () => {
+    const fixture = slowPlanRepoFiles({
+      ratchet: (hash) => ({ jscpdPct: 0, mutationScore: 50, qualityInputsHash: hash, decision: "gate1#1" }),
+    });
+    const config = JSON.parse(fixture.files["superman.config.json"] as string) as {
+      gates: { mutation?: Record<string, unknown> };
+    };
+    config.gates.mutation = {
+      ...(config.gates.mutation ?? {}),
+      enabled: true,
+      tool: "stryker",
+      engines: [{ language: "ts", tool: "muex", scope: ["src/**/*.ts"], options: [] }],
+    };
+    const files = { ...fixture.files, "superman.config.json": JSON.stringify(config) };
+    const base = {
+      ...files,
+      "superman.ratchet.json": JSON.stringify({
+        jscpdPct: 0,
+        mutationScore: 50,
+        qualityInputsHash: "0".repeat(64),
+      }),
+    };
+    const repo = slowPlanTwoCommitRepo(base, files, "spec/demo-non-stryker");
+    const configured = await run(["gate", "slow-plan", "--base", repo.baseSha], {
+      cwd: repo.cwd,
+      host: nodeHost(),
+      env: slowPlanCleanEnv(),
+    });
+    expect(configured.code).toBe(0);
+    expect(configured.stdout).toBe("mode=single\n");
+    const envRepo = slowPlanTwoCommitRepo(base, files, "spec/demo-env-non-stryker");
+    const fromEnv = await run(["gate", "slow-plan", "--base", envRepo.baseSha], {
+      cwd: envRepo.cwd,
+      host: nodeHost(),
+      env: slowPlanCleanEnv({ SUPERMAN_MUTATION_ENGINE: "muex" }),
+    });
+    expect(fromEnv.code).toBe(0);
+    expect(fromEnv.stdout).toBe("mode=single\n");
+  });
+});
+
+describe("runStageGate — D26 sharded g6-slow CLI/runner validation, prKind, and receipts", () => {
+  test("refuses --mutation-shard outside gate ci --gate G6 --mutation-lane slow, orphan flags, invalid specs, non-Stryker engines, and nightly shard-leg/weights", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "superman-runner-d26-refuse-"));
+    directories.push(cwd);
+    const { host } = responderHost([[() => true, { status: 128, stderr: "should not invoke git" }]], cwd);
+    const validShard = { shardIndex: 0, shardCount: 6 };
+    const prePr = await runStageGate({
+      cwd,
+      stage: "pre-pr",
+      gate: "G6",
+      mutationShard: validShard,
+      host,
+      now: FIXED_NOW,
+    });
+    expect(prePr.code).toBe(2);
+    expect(prePr.stderr).toContain("--mutation-shard");
+    const ciNoGate = await runStageGate({
+      cwd,
+      stage: "ci",
+      mutationLane: "slow",
+      mutationShard: validShard,
+      host,
+      now: FIXED_NOW,
+    });
+    expect(ciNoGate.code).toBe(2);
+    expect(ciNoGate.stderr).toContain("--gate G6");
+    const ciFast = await runStageGate({
+      cwd,
+      stage: "ci",
+      gate: "G6",
+      mutationLane: "fast",
+      mutationShard: validShard,
+      host,
+      now: FIXED_NOW,
+    });
+    expect(ciFast.code).toBe(2);
+    expect(ciFast.stderr).toContain("--mutation-lane slow");
+    for (const extra of [{ affected: true }, { incremental: true }, { broadAudit: true }]) {
+      const refused = await runStageGate({
+        cwd,
+        stage: "ci",
+        gate: "G6",
+        mutationLane: "slow",
+        mutationShard: validShard,
+        ...extra,
+        host,
+        now: FIXED_NOW,
+      });
+      expect(refused.code, JSON.stringify(extra)).toBe(2);
+      expect(refused.stderr, JSON.stringify(extra)).toContain("--mutation-shard");
+    }
+    const orphanLeg = await runStageGate({
+      cwd,
+      stage: "ci",
+      gate: "G6",
+      mutationLane: "slow",
+      shardLegOrder: ["linux-x64"],
+      host,
+      now: FIXED_NOW,
+    });
+    expect(orphanLeg.code).toBe(2);
+    expect(orphanLeg.stderr).toContain("--shard-leg");
+    const orphanWeights = await runStageGate({
+      cwd,
+      stage: "ci",
+      gate: "G6",
+      mutationLane: "slow",
+      shardWeights: [1, 2],
+      host,
+      now: FIXED_NOW,
+    });
+    expect(orphanWeights.code).toBe(2);
+    expect(orphanWeights.stderr).toContain("--shard-weights");
+    const badLeg = await runStageGate({
+      cwd,
+      stage: "ci",
+      gate: "G6",
+      mutationLane: "slow",
+      mutationShard: validShard,
+      shardLegOrder: ["macos-arm64"] as unknown as Parameters<typeof rawRunStageGate>[0]["shardLegOrder"],
+      host,
+      now: FIXED_NOW,
+    });
+    expect(badLeg.code).toBe(2);
+    expect(badLeg.stderr).toContain("unknown mutation shard leg");
+    const tooLongLegs = await runStageGate({
+      cwd,
+      stage: "ci",
+      gate: "G6",
+      mutationLane: "slow",
+      mutationShard: { shardIndex: 0, shardCount: 2 },
+      shardLegOrder: ["darwin-arm64", "linux-x64", "linux-arm64"],
+      host,
+      now: FIXED_NOW,
+    });
+    expect(tooLongLegs.code).toBe(2);
+    expect(tooLongLegs.stderr).toContain("exceeds shard count");
+    const badWeights = await runStageGate({
+      cwd,
+      stage: "ci",
+      gate: "G6",
+      mutationLane: "slow",
+      mutationShard: { shardIndex: 0, shardCount: 2 },
+      shardWeights: [1, 0],
+      host,
+      now: FIXED_NOW,
+    });
+    expect(badWeights.code).toBe(2);
+    expect(badWeights.stderr).toContain("positive finite");
+    const nonStrykerFlag = await runStageGate({
+      cwd,
+      stage: "ci",
+      gate: "G6",
+      mutationLane: "slow",
+      mutationShard: validShard,
+      mutationEngine: "muex",
+      host,
+      now: FIXED_NOW,
+    });
+    expect(nonStrykerFlag.code).toBe(2);
+    expect(nonStrykerFlag.stderr).toContain("Stryker");
+    const nightlyLeg = await runStageGate({
+      cwd,
+      stage: NIGHTLY_STAGE,
+      mutationShard: validShard,
+      shardLegOrder: ["linux-x64"],
+      host,
+      now: FIXED_NOW,
+    });
+    expect(nightlyLeg.code).toBe(2);
+    expect(nightlyLeg.stderr).toContain("--shard-leg");
+    const nightlyWeights = await runStageGate({
+      cwd,
+      stage: NIGHTLY_STAGE,
+      mutationShard: validShard,
+      shardWeights: [1, 1, 1, 1, 1, 1],
+      host,
+      now: FIXED_NOW,
+    });
+    expect(nightlyWeights.code).toBe(2);
+    expect(nightlyWeights.stderr).toContain("--shard-weights");
+  });
+
+  test("refuses non-Stryker engines selected by SUPERMAN_MUTATION_ENGINE or gates.mutation.engines", async () => {
+    const { cwd } = createRepo();
+    const envFast = { PATH: process.env.PATH ?? "", SUPERMAN_MUTATION_ENGINE: "muex" };
+    const envRefused = await runStageGate({
+      cwd,
+      stage: "ci",
+      gate: "G6",
+      mutationLane: "slow",
+      mutationShard: { shardIndex: 0, shardCount: 2 },
+      shardLegOrder: slowPlanCliLegOrder(),
+      host: nodeHost(),
+      env: envFast,
+      now: FIXED_NOW,
+    });
+    expect(envRefused.code).toBe(2);
+    expect(envRefused.stderr).toContain("Stryker");
+    const config = JSON.parse(readFileSync(join(cwd, "superman.config.json"), "utf8")) as {
+      gates: { mutation?: Record<string, unknown> };
+    };
+    config.gates.mutation = {
+      ...(config.gates.mutation ?? {}),
+      enabled: true,
+      tool: "stryker",
+      engines: [{ language: "ts", tool: "muex", scope: ["src/**/*.ts"], options: [] }],
+    };
+    writeFile(cwd, "superman.config.json", JSON.stringify(config));
+    const configRefused = await runStageGate({
+      cwd,
+      stage: "ci",
+      gate: "G6",
+      mutationLane: "slow",
+      mutationShard: { shardIndex: 0, shardCount: 2 },
+      shardLegOrder: slowPlanCliLegOrder(),
+      host: nodeHost(),
+      env: { PATH: process.env.PATH ?? "" },
+      now: FIXED_NOW,
+    });
+    expect(configRefused.code).toBe(2);
+    expect(configRefused.stderr).toContain("Stryker");
+  });
+
+  test("refuses sharded g6-slow on ordinary changed-line PRs with exit 2", async () => {
+    const fixture = slowPlanRepoFiles();
+    const ranchio = {
+      ...fixture.files,
+      ".superman/ci/bootstrap.json": fixture.bootstrapText,
+      "stryker.config.json": fixture.strykerText,
+      "superman.ratchet.json": JSON.stringify({ jscpdPct: 0, mutationScore: 90, qualityInputsHash: fixture.hash }),
+    };
+    const candidateEntries = Object.entries(ranchio).map(([path, content]) => ({ path, content }));
+    const lsTreeLong = candidateEntries
+      .map(
+        (entry) =>
+          `100644 blob ${HEAD_SHA} ${String(Buffer.byteLength(entry.content)).padStart(7, " ")}\t${entry.path}`,
+      )
+      .concat("")
+      .join("\0");
+    const runner = setupVirtualRunner({
+      branch: "ticket/demo-102",
+      baseEntries: candidateEntries,
+      candidateEntries,
+      diffFiles: ["superman.ratchet.json"],
+      diskFiles: {
+        ".superman/ci/bootstrap.json": fixture.bootstrapText,
+        "stryker.config.json": fixture.strykerText,
+        "superman.ratchet.json": JSON.stringify({ jscpdPct: 0, mutationScore: 90, qualityInputsHash: fixture.hash }),
+      },
+      extraRows: [
+        [
+          ({ program, args }) => program === "git" && args[0] === "ls-tree" && args.includes("-l"),
+          { stdout: lsTreeLong },
+        ],
+      ],
+    });
+    const eventDir = mkdtempSync(join(tmpdir(), "superman-d26-event-"));
+    directories.push(eventDir);
+    const eventPath = join(eventDir, "event.json");
+    writeFileSync(
+      eventPath,
+      JSON.stringify({
+        pull_request: {
+          head: { sha: HEAD_SHA, ref: "ticket/demo-102" },
+          base: { sha: BASE_SHA },
+          merge_commit_sha: HEAD_SHA,
+        },
+      }),
+    );
+    const result = await runStageGate({
+      cwd: runner.cwd,
+      stage: "ci",
+      gate: "G6",
+      mutationLane: "slow",
+      mutationShard: { shardIndex: 0, shardCount: 2 },
+      shardLegOrder: slowPlanCliLegOrder(),
+      host: runner.host,
+      env: {
+        GITHUB_ACTIONS: "true",
+        GITHUB_EVENT_NAME: "pull_request",
+        GITHUB_EVENT_PATH: eventPath,
+        GITHUB_SHA: HEAD_SHA,
+        HEAD_REF: "ticket/demo-102",
+        SUPERMAN_WORKFLOW: ".github/workflows/ci.yml",
+        SUPERMAN_JOB: "g6-slow-shard (0)",
+        GITHUB_RUN_ID: "42",
+        GITHUB_RUN_ATTEMPT: "1",
+        GITHUB_REPOSITORY: "r3dlex/demo",
+      },
+      now: FIXED_NOW,
+    });
+    expect(result.code).toBe(2);
+    expect(result.receipt).toBeUndefined();
+    expect(result.stderr).toContain("whole-scope");
+  });
+
+  test("runs a sharded whole-scope refresh via gate ci --gate G6 --mutation-lane slow, stamps prKind via classifyBranch, ignores SUPERMAN_LEG, and writes a partial gate.ci shard receipt", async () => {
+    const fixture = slowPlanRepoFiles({
+      ratchet: (hash) => ({
+        jscpdPct: 0,
+        mutationScore: 50,
+        qualityInputsHash: hash,
+        decision: "gate1#1",
+      }),
+    });
+    const baseFiles = {
+      ...fixture.files,
+      "superman.ratchet.json": JSON.stringify({ jscpdPct: 0, mutationScore: 50, qualityInputsHash: "1".repeat(64) }),
+    };
+    const baseEntries = Object.entries(baseFiles).map(([path, content]) => ({ path, content }));
+    const candidateEntries = Object.entries(fixture.files).map(([path, content]) => ({ path, content }));
+    const lsTreeLong = candidateEntries
+      .map(
+        (entry) =>
+          `100644 blob ${HEAD_SHA} ${String(Buffer.byteLength(entry.content)).padStart(7, " ")}\t${entry.path}`,
+      )
+      .concat("")
+      .join("\0");
+    let repoCwd = "";
+    const runner = setupVirtualRunner({
+      branch: "spec/demo-102",
+      baseEntries,
+      candidateEntries,
+      diffFiles: ["superman.ratchet.json"],
+      diskFiles: {
+        ".superman/ci/bootstrap.json": fixture.bootstrapText,
+        ".superman/ci/tool-assets.json": slowPlanToolAssets(),
+        "stryker.config.json": fixture.strykerText,
+        "superman.ratchet.json": JSON.stringify({
+          jscpdPct: 0,
+          mutationScore: 50,
+          qualityInputsHash: fixture.hash,
+          decision: "gate1#1",
+        }),
+        "src/a.ts": fixture.files["src/a.ts"] as string,
+        "src/b.ts": fixture.files["src/b.ts"] as string,
+      },
+      extraRows: [
+        [
+          ({ program, args }) => program === "git" && args[0] === "ls-tree" && args.includes("-l"),
+          { stdout: lsTreeLong },
+        ],
+        [
+          ({ args }) => args.includes("stryker") && !args.includes("--dryRunOnly"),
+          (call) => {
+            const idx = call.args.indexOf("--mutate");
+            const selectors = idx >= 0 ? call.args[idx + 1].split(",") : [];
+            const filesMap: Record<string, unknown> = {};
+            for (const file of selectors) {
+              filesMap[file] = {
+                language: "typescript",
+                source: readFileSync(join(repoCwd, file), "utf8"),
+                mutants: [
+                  {
+                    id: `m-${file}`,
+                    mutatorName: "ArithmeticOperator",
+                    replacement: "a - b",
+                    location: { start: { line: 1, column: 1 }, end: { line: 1, column: 10 } },
+                    status: "Killed",
+                    killedBy: ["t1"],
+                    testsCompleted: 1,
+                  },
+                ],
+              };
+            }
+            writeFile(
+              repoCwd,
+              ".superman-ci/mutation.json",
+              JSON.stringify({
+                schemaVersion: "1.0",
+                framework: { name: "StrykerJS", version: "10.1.1", dependencies: { typescript: "5.9.3" } },
+                projectRoot: realpathSync(repoCwd),
+                thresholds: { high: 80, low: 60, break: null },
+                config: {
+                  inPlace: true,
+                  force: true,
+                  incremental: false,
+                  dryRunOnly: false,
+                  testRunner: "vitest",
+                  mutate: selectors,
+                  mutator: { excludedMutations: ["StringLiteral"] },
+                },
+                testFiles: { "test/a.test.ts": { tests: [{ id: "t1", name: "kills" }] } },
+                files: filesMap,
+              }),
+            );
+            return { status: 0, stdout: "", stderr: "" };
+          },
+        ],
+      ],
+    });
+    repoCwd = runner.cwd;
+    const eventDir = mkdtempSync(join(tmpdir(), "superman-d26-success-event-"));
+    directories.push(eventDir);
+    const eventPath = join(eventDir, "event.json");
+    writeFileSync(
+      eventPath,
+      JSON.stringify({
+        pull_request: {
+          head: { sha: HEAD_SHA, ref: "spec/demo-102" },
+          base: { sha: BASE_SHA },
+          merge_commit_sha: HEAD_SHA,
+        },
+      }),
+    );
+    const spoofLeg = slowPlanCliSpoofLeg();
+    const result = await runStageGate({
+      cwd: runner.cwd,
+      stage: "ci",
+      base: "origin/main",
+      gate: "G6",
+      mutationLane: "slow",
+      mutationShard: { shardIndex: 0, shardCount: 2 },
+      shardLegOrder: slowPlanCliLegOrder(),
+      shardWeights: [1, 1],
+      receipt: ".superman-ci/slow-0.json",
+      host: runner.host,
+      env: {
+        GITHUB_ACTIONS: "true",
+        GITHUB_EVENT_NAME: "pull_request",
+        GITHUB_EVENT_PATH: eventPath,
+        GITHUB_SHA: HEAD_SHA,
+        HEAD_REF: "spec/demo-102",
+        SUPERMAN_WORKFLOW: ".github/workflows/ci.yml",
+        SUPERMAN_JOB: "g6-slow-shard (0)",
+        GITHUB_RUN_ID: "42",
+        GITHUB_RUN_ATTEMPT: "1",
+        GITHUB_REPOSITORY: "r3dlex/demo",
+        SUPERMAN_LEG: spoofLeg,
+      },
+      now: FIXED_NOW,
+    });
+    expect(result.code, result.stderr).toBe(0);
+    const receipt = JSON.parse(readFileSync(result.receipt as string, "utf8")) as {
+      kind: string;
+      stage: string;
+      scope: string[];
+      feedback: string;
+      satisfiesFullBar: boolean;
+      verdict: string;
+      prKind?: string;
+      executionIdentity: { leg?: string };
+      inputIntegrity: { status: string; scope: string };
+      quality?: { lane?: string; shard?: Record<string, unknown> };
+      results: Array<{ gate: string; status: string; notMeasured?: string[] }>;
+    };
+    expect(receipt).toMatchObject({
+      kind: "gate.ci",
+      stage: "ci",
+      scope: ["G6"],
+      feedback: "scoped",
+      satisfiesFullBar: false,
+      verdict: "partial-feedback",
+      prKind: "spec",
+      inputIntegrity: { status: "pass", scope: "whole-tree" },
+    });
+    expect(receipt.executionIdentity.leg).toBe(slowPlanCliLegOrder()[0]);
+    expect(receipt.quality?.lane).toBe("slow");
+    const shard = receipt.quality?.shard;
+    expect(shard).toMatchObject({
+      algorithm: "lpt-blob-bytes/1",
+      shardIndex: 0,
+      shardCount: 2,
+      leg: slowPlanCliLegOrder()[0],
+      shardWeights: [1, 1],
+      qualityInputsHash: fixture.hash,
+      deadlineMs: 2_700_000,
+      jobCapMs: 3_600_000,
+      dryRunSkipped: true,
+    });
+    const ownedFiles = (shard?.ownedFiles as string[] | undefined) ?? [];
+    const notMeasured = (shard?.notMeasured as string[] | undefined) ?? [];
+    expect([...ownedFiles, ...notMeasured].sort()).toEqual(["src/a.ts", "src/b.ts"]);
+    expect(receipt.results[0]).toMatchObject({ gate: "G6", status: "pass", notMeasured });
+    expect(
+      runner.calls.filter((call) => call.args.includes("stryker") && call.args.includes("--dryRunOnly")),
+    ).toHaveLength(0);
+    expect(
+      runner.calls.filter((call) => call.args.includes("stryker") && !call.args.includes("--dryRunOnly")),
+    ).toHaveLength(1);
+  });
+
+  test("refuses sharded g6-slow with exit 2 when K exceeds declared scope |S|", async () => {
+    const fixture = slowPlanRepoFiles({
+      ratchet: (hash) => ({ jscpdPct: 0, mutationScore: 50, qualityInputsHash: hash, decision: "gate1#1" }),
+    });
+    const baseFiles: Record<string, string> = {
+      ...fixture.files,
+      "superman.ratchet.json": JSON.stringify({ jscpdPct: 0, mutationScore: 50, qualityInputsHash: "1".repeat(64) }),
+    };
+    const candidateFiles: Record<string, string> = { ...fixture.files };
+    delete candidateFiles["src/b.ts"];
+    delete baseFiles["src/b.ts"];
+    const baseEntries = Object.entries(baseFiles).map(([path, content]) => ({ path, content }));
+    const candidateEntries = Object.entries(candidateFiles).map(([path, content]) => ({ path, content }));
+    const lsTreeLong = candidateEntries
+      .map(
+        (entry) =>
+          `100644 blob ${HEAD_SHA} ${String(Buffer.byteLength(entry.content)).padStart(7, " ")}\t${entry.path}`,
+      )
+      .concat("")
+      .join("\0");
+    const runner = setupVirtualRunner({
+      branch: "spec/demo-102",
+      baseEntries,
+      candidateEntries,
+      diffFiles: ["superman.ratchet.json"],
+      diskFiles: {
+        ".superman/ci/bootstrap.json": fixture.bootstrapText,
+        "stryker.config.json": fixture.strykerText,
+        "superman.ratchet.json": JSON.stringify({
+          jscpdPct: 0,
+          mutationScore: 50,
+          qualityInputsHash: fixture.hash,
+          decision: "gate1#1",
+        }),
+        "src/a.ts": fixture.files["src/a.ts"] as string,
+      },
+      extraRows: [
+        [
+          ({ program, args }) => program === "git" && args[0] === "ls-tree" && args.includes("-l"),
+          { stdout: lsTreeLong },
+        ],
+      ],
+    });
+    const eventDir = mkdtempSync(join(tmpdir(), "superman-d26-k-event-"));
+    directories.push(eventDir);
+    const eventPath = join(eventDir, "event.json");
+    writeFileSync(
+      eventPath,
+      JSON.stringify({
+        pull_request: {
+          head: { sha: HEAD_SHA, ref: "spec/demo-102" },
+          base: { sha: BASE_SHA },
+          merge_commit_sha: HEAD_SHA,
+        },
+      }),
+    );
+    const result = await runStageGate({
+      cwd: runner.cwd,
+      stage: "ci",
+      base: "origin/main",
+      gate: "G6",
+      mutationLane: "slow",
+      mutationShard: { shardIndex: 0, shardCount: 2 },
+      shardLegOrder: slowPlanCliLegOrder(),
+      host: runner.host,
+      env: {
+        GITHUB_ACTIONS: "true",
+        GITHUB_EVENT_NAME: "pull_request",
+        GITHUB_EVENT_PATH: eventPath,
+        GITHUB_SHA: HEAD_SHA,
+        HEAD_REF: "spec/demo-102",
+        GITHUB_RUN_ID: "42",
+        GITHUB_RUN_ATTEMPT: "1",
+        GITHUB_REPOSITORY: "r3dlex/demo",
+      },
+      now: FIXED_NOW,
+    });
+    expect(result.code).toBe(2);
+    expect(result.receipt).toBeUndefined();
+    expect(result.stderr).toContain("exceeds declared scope size 1");
   });
 });

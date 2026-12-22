@@ -31,7 +31,7 @@
 
 **Blocked by:** 99
 
-**Status:** blocked
+**Status:** resolved
 
 **Kind:** behavior
 
