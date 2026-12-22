@@ -45,13 +45,13 @@ If one fails, `merge-ready` keeps today's reason, `coverage omitted declared inv
 
 **Not in this ticket:**
 
-- **Which files an inventory holds.** `merge-ready` compares names and floors, not files. A spec PR can therefore take code out of the measurement in four ways, and this ticket closes none of them:
-  - It keeps the declaration, excludes the whole folder and reports the inventory with no files. `merge-ready` accepts that today, and `58648649:test/merge-ready.identities.test.ts:3238` pins it.
+- **Which files an inventory holds.** `merge-ready` compares names and floors, not files. A spec PR can therefore take code out of the measurement in at least four ways, and this ticket closes none of them:
+  - It keeps the declaration, excludes the whole folder and reports the inventory with no files. `merge-ready` accepts that today, and `58648649:test/merge-ready.identities.test.ts:3238` pins that an inventory may be reported with no files.
   - It works in two PRs: the first moves a file and excludes it at its new path, the second retires the inventory with no new `exclude` entry.
   - It moves a file to a path that the base already excludes, such as `*.test.ts`.
   - It leaves code where the patterns do not see it: in a file with another extension, such as `exec.TS`, or in a submodule or a linked folder. G4 refuses links and submodules on protected paths, but not elsewhere.
 
-  Today's collector refuses the first two, because it accepts one fixed `exclude` list, but it lies under `.superman/`, so the same spec PR may change it. After Step C the collector of ticket 72 refuses them ([architecture-restructuring.md](../architecture-restructuring.md) §9.1, choices 13 and 26), and it lies under `src/`, which a spec PR may not change. The last two stay open, at least in part.
+  Today's collector refuses the first two, because it accepts one fixed `exclude` list, but it lies under `.superman/`, so the same spec PR may change it. After Step C the collector of ticket 72 refuses them ([architecture-restructuring.md](../architecture-restructuring.md) §9.1, choices 13 and 26), and it lies under `src/`, which a spec PR may not change. That holds only as long as CI runs this collector: a spec PR may still change `.github/workflows/ci.yml`. The last two stay open, at least in part.
 - **Adding an inventory**, which `merge-ready` also refuses (`reported undeclared inventory`). Undoing Step C would run into it. No planned PR adds one.
 - **The pinned digests of the runtime manifests** (`58648649:src/mergeReady/runtimeIdentity.ts:351-354`). Step C leaves these four files where they are, so their digests do not change ([architecture-restructuring.md](../architecture-restructuring.md) §9.1, choice 3).
 
