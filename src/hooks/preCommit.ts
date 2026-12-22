@@ -34,6 +34,7 @@ const FORBIDDEN_ENV = [
   "LEFTHOOK_FORCE",
   "LEFTHOOK_ALL_FILES",
   "LEFTHOOK_STAGE_FIXED",
+  "LEFTHOOK_OTEL_METRICS",
 ] as const;
 function actualRuntime(options: HookOptions): { denoVersion?: string; channel?: string } {
   if (options.runtime) return options.runtime;

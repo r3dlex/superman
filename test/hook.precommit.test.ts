@@ -339,6 +339,14 @@ test.each(["LEFTHOOK", "LEFTHOOK_CONFIG", "LEFTHOOK_EXCLUDE"])(
   },
 );
 
+test.each(["1", "0"])("LEFTHOOK_OTEL_METRICS=%s is refused before Lefthook starts", async (value) => {
+  const fix = fastFixture();
+  const result = await fix.run({ env: { LEFTHOOK_OTEL_METRICS: value } });
+  expect(result.code).toBe(2);
+  expect(result.stderr).toContain("LEFTHOOK_OTEL_METRICS");
+  expect(fix.recorded).toEqual([]);
+});
+
 test("an unexpected local or discovered config fails closed", async () => {
   const fix = fastFixture();
   writeFileSync(join(fix.cwd, "lefthook-local.yml"), "pre-commit:\n  skip: true\n");
