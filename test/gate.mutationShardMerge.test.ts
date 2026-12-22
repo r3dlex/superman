@@ -5557,6 +5557,7 @@ type SlowFixtureOptions = {
   ci?: boolean;
   critical?: Array<{ id: string; module: string; case: string; runner: string }>;
   sharedOverrides?: Record<string, string | null>;
+  scopePatterns?: string[];
 };
 
 function setupSlowFixture(options?: SlowFixtureOptions): SlowFixture {
@@ -5581,7 +5582,7 @@ function setupSlowFixture(options?: SlowFixtureOptions): SlowFixture {
     policyInputs: [],
     quality: {
       mutation: {
-        scope: ["src/**/*.ts", "!**/*.test.ts"],
+        scope: options?.scopePatterns ?? ["src/**/*.ts", "!**/*.test.ts"],
         critical: options?.critical ?? CRITICAL_CASES,
       },
     },
@@ -6255,6 +6256,25 @@ describe("superman gate slow-merge D26 sharded PR g6-slow aggregation", () => {
     }
     expect([...seenChanged]).toEqual(["src/a.ts"]);
     expect([...seenNew]).toEqual(["src/new.ts"]);
+  });
+
+  test("ignores empty Git paths when tightening scope patterns match the empty path", async () => {
+    const fixture = setupSlowFixture({
+      k: 2,
+      scenario: "tightening",
+      scopePatterns: ["**/*", "!**/*.json", "!**/*.test.ts"],
+    });
+    writeSlowShards(fixture);
+    const result = await runSlowMergeCli(fixture);
+    expect(result.code, result.stderr).toBe(0);
+    const receipt = readSlowMerged(fixture);
+    expectSchemaValid(receipt);
+    const quality = receipt.quality as Record<string, unknown>;
+    expect(quality).toMatchObject({ lane: "slow", mode: "tightening", ratchetOk: true });
+    const shardMerge = quality.shardMerge as Record<string, unknown>;
+    const shards = shardMerge.shards as Array<Record<string, unknown>>;
+    expect(shards.flatMap((entry) => entry.changedOwnedFiles as string[]).sort()).toEqual(["src/a.ts"]);
+    expect(shards.flatMap((entry) => entry.newOwnedFiles as string[]).sort()).toEqual(["src/new.ts"]);
   });
 
   test("passes first-baseline initialization on a spec branch and omits floor", async () => {

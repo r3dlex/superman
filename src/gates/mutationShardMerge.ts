@@ -1372,7 +1372,7 @@ function validateCriticalEvidence(params: {
     if (!Array.isArray(ids) || !ids.every((entry): entry is string => typeof entry === "string" && entry.length > 0)) {
       return { ok: false, failure: criticalFail(`${label} critical acceptance case IDs must be a string array`) };
     }
-    if (ids.length > 0 || new Set(ids).size !== ids.length) {
+    if (ids.length > 0) {
       return {
         ok: false,
         failure: criticalFail(`${label} has undeclared critical acceptance case id ${String(ids[0])}`),
@@ -2233,13 +2233,19 @@ function validateSlowShard(
   const failedResult = firstFailedResult(results, `slow shard ${String(index)}`, fail);
   if (failedResult) return { ok: false, failure: failedResult };
   const g6Results = results.filter((entry) => entry.gate === "G6");
-  if (g6Results.length !== 1 || g6Results[0]?.status !== "pass") {
+  if (g6Results.length !== 1) {
     return {
       ok: false,
       failure: fail(`slow shard ${String(index)} must carry exactly one passing G6 result`),
     };
   }
   const g6Result = g6Results[0] as Record<string, unknown>;
+  if (g6Result.status !== "pass") {
+    return {
+      ok: false,
+      failure: fail(`slow shard ${String(index)} must carry exactly one passing G6 result`),
+    };
+  }
 
   const quality = asObject(receipt.quality) as Record<string, unknown>;
   if (quality.lane !== "slow") {
@@ -2572,9 +2578,9 @@ async function deriveTighteningExpectation(params: {
     runGit(root, target, ["ls-tree", "-r", "--name-only", "-z", identity.evaluatedSha]),
     runGit(root, target, ["diff", "--name-only", "-z", "--no-renames", diffBase, identity.evaluatedSha]),
   ]);
-  const baseSet = new Set(baseTree.split("\0"));
-  const candidateFiles = candidateTree.split("\0");
-  const changedSet = new Set(diffOut.split("\0"));
+  const baseSet = new Set(baseTree.split("\0").filter(Boolean));
+  const candidateFiles = candidateTree.split("\0").filter(Boolean);
+  const changedSet = new Set(diffOut.split("\0").filter(Boolean));
   const changedInScope = candidateFiles.filter((file) => inMutationScope(patterns, file) && changedSet.has(file));
   const changed = new Set<string>();
   const added = new Set<string>();
