@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, expect, test } from "vitest";
+import { afterAll, afterEach, beforeAll, expect, test } from "vitest";
 import { assemblePlatformBundle, assembleSourceBundle, embeddedSchemaDigests } from "../src/release/assemble.ts";
 import type { CompiledBinaryRecord } from "../src/release/compile.ts";
 import {
@@ -25,14 +25,119 @@ import {
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const COMMIT_SHA = "a".repeat(40);
 const tempDirs: string[] = [];
+const suiteTempDirs: string[] = [];
+
+type CachedPlatformArchive = {
+  binPath: string;
+  archive: ReturnType<typeof assemblePlatformBundle>;
+};
+
+type SharedProvenanceFixture = {
+  policy: LoadedReleasePolicy;
+  sourceArchive: ReturnType<typeof assembleSourceBundle>;
+  basePlatformArchives: Record<ReleasePlatform, CachedPlatformArchive>;
+  reversedPlatformInputs: Record<ReleasePlatform, PlatformArtifactInput>;
+  trivyPass: Record<string, { status: "pass"; digest: string }>;
+  plats: Record<ReleasePlatform, PlatformArtifactInput>;
+  clean: ReturnType<typeof buildReleaseProvenance>;
+};
+
+let sharedFixture: SharedProvenanceFixture | undefined;
+
+function getSharedFixture(): SharedProvenanceFixture {
+  if (!sharedFixture) throw new Error("shared provenance fixture not initialized");
+  return sharedFixture;
+}
+
+beforeAll(() => {
+  const policy = loadReleasePolicy(REPO_ROOT);
+  const sourceArchive = assembleSourceBundle({
+    policy,
+    version: "0.1.0",
+    sourceRoot: REPO_ROOT,
+    overlaySkills: ["ship", "adr-rule"],
+  });
+  const basePlatformArchives = Object.fromEntries(
+    RELEASE_PLATFORMS.map((platform: ReleasePlatform) => {
+      const binPath = join(makeTempDir(`superman-prov-${platform}-`, suiteTempDirs), "superman");
+      writeFileSync(binPath, Buffer.from(`bin-${platform}`), { mode: 0o755 });
+      const archive = assemblePlatformBundle({
+        policy,
+        version: "0.1.0",
+        platform,
+        sourceRoot: REPO_ROOT,
+        binaryPath: binPath,
+        overlaySkills: ["ship", "adr-rule"],
+        expectedEmbeddedSchemaDigests: embeddedSchemaDigests(),
+      });
+      return [platform, { binPath, archive }];
+    }),
+  ) as Record<ReleasePlatform, CachedPlatformArchive>;
+  const reversedSchemas = Object.fromEntries(Object.entries(embeddedSchemaDigests()).reverse()) as Record<
+    string,
+    string
+  >;
+  const reversedPlatformInputs = {
+    "darwin-arm64": makePlatformInput(
+      policy,
+      "darwin-arm64",
+      { embeddedSchemaDigests: reversedSchemas },
+      basePlatformArchives,
+    ),
+    "linux-x64": makePlatformInput(policy, "linux-x64", {}, basePlatformArchives),
+    "linux-arm64": makePlatformInput(policy, "linux-arm64", {}, basePlatformArchives),
+  } as Record<ReleasePlatform, PlatformArtifactInput>;
+  const trivyPass: Record<string, { status: "pass"; digest: string }> = {
+    [sourceArchive.archiveFile]: { status: "pass", digest: sourceArchive.archiveSha256 },
+  };
+  for (const p of RELEASE_PLATFORMS) {
+    const a = basePlatformArchives[p].archive;
+    trivyPass[a.archiveFile] = { status: "pass", digest: a.archiveSha256 };
+  }
+  const plats = Object.fromEntries(
+    RELEASE_PLATFORMS.map((p: ReleasePlatform) => [p, makePlatformInput(policy, p, {}, basePlatformArchives)]),
+  ) as Record<ReleasePlatform, PlatformArtifactInput>;
+  const clean = buildReleaseProvenance({
+    policy,
+    version: "0.1.0",
+    commitSha: COMMIT_SHA,
+    workflow: "release-build",
+    runId: "1",
+    runAttempt: "1",
+    sourceArchive,
+    sourceConformance: makeSourceConformance(sourceArchive.overlayHashes),
+    platformInputs: plats,
+    sourceMeasurement: {
+      status: "pass",
+      measuredCommitSha: COMMIT_SHA,
+      coverage: { lines: 95, statements: 95, branches: 95, functions: 95 },
+      mutation: { score: 100, killed: 10, survived: 0, timeout: 0, noCoverage: 0 },
+    },
+    trivyScans: trivyPass,
+  });
+  sharedFixture = {
+    policy,
+    sourceArchive,
+    basePlatformArchives,
+    reversedPlatformInputs,
+    trivyPass,
+    plats,
+    clean,
+  };
+});
 
 afterEach(() => {
   for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-function makeTempDir(prefix: string): string {
+afterAll(() => {
+  sharedFixture = undefined;
+  for (const dir of suiteTempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+function makeTempDir(prefix: string, dirList: string[] = tempDirs): string {
   const dir = mkdtempSync(join(tmpdir(), prefix));
-  tempDirs.push(dir);
+  dirList.push(dir);
   return dir;
 }
 
@@ -80,19 +185,29 @@ function makePlatformInput(
     embeddedSchemaDigests?: Record<string, string>;
     overlayHashes?: Record<string, string>;
   } = {},
+  cachedArchives?: Record<ReleasePlatform, CachedPlatformArchive>,
 ): PlatformArtifactInput {
   const target = policy.targetsByPlatform[platform];
-  const binPath = join(makeTempDir(`superman-prov-${platform}-`), "superman");
-  writeFileSync(binPath, Buffer.from(`bin-${platform}`), { mode: 0o755 });
-  const archive = assemblePlatformBundle({
-    policy,
-    version: overrides.archiveVersion ?? "0.1.0",
-    platform,
-    sourceRoot: REPO_ROOT,
-    binaryPath: binPath,
-    overlaySkills: ["ship", "adr-rule"],
-    expectedEmbeddedSchemaDigests: embeddedSchemaDigests(),
-  });
+  const version = overrides.archiveVersion ?? "0.1.0";
+  const cached = version === "0.1.0" ? (cachedArchives ?? sharedFixture?.basePlatformArchives)?.[platform] : undefined;
+  let binPath: string;
+  let archive: ReturnType<typeof assemblePlatformBundle>;
+  if (cached) {
+    binPath = cached.binPath;
+    archive = cached.archive;
+  } else {
+    binPath = join(makeTempDir(`superman-prov-${platform}-`), "superman");
+    writeFileSync(binPath, Buffer.from(`bin-${platform}`), { mode: 0o755 });
+    archive = assemblePlatformBundle({
+      policy,
+      version,
+      platform,
+      sourceRoot: REPO_ROOT,
+      binaryPath: binPath,
+      overlaySkills: ["ship", "adr-rule"],
+      expectedEmbeddedSchemaDigests: embeddedSchemaDigests(),
+    });
+  }
   const compiled: CompiledBinaryRecord = {
     platform: overrides.compiledPlatform ?? platform,
     denoTarget: target.denoTarget,
@@ -160,23 +275,8 @@ function makeSourceConformance(
   };
 }
 
-test("buildReleaseProvenance emits every required manifest field, propagates source unknowns, and validates release readiness", () => {
-  const policy = loadReleasePolicy(REPO_ROOT);
-  const sourceArchive = assembleSourceBundle({
-    policy,
-    version: "0.1.0",
-    sourceRoot: REPO_ROOT,
-    overlaySkills: ["ship", "adr-rule"],
-  });
-  const reversedSchemas = Object.fromEntries(Object.entries(embeddedSchemaDigests()).reverse()) as Record<
-    string,
-    string
-  >;
-  const platformInputs = {
-    "darwin-arm64": makePlatformInput(policy, "darwin-arm64", { embeddedSchemaDigests: reversedSchemas }),
-    "linux-x64": makePlatformInput(policy, "linux-x64"),
-    "linux-arm64": makePlatformInput(policy, "linux-arm64"),
-  } as Record<ReleasePlatform, PlatformArtifactInput>;
+test("buildReleaseProvenance emits every required manifest field and blocks release readiness while Trivy scans are omitted", () => {
+  const { policy, sourceArchive, reversedPlatformInputs: platformInputs } = getSharedFixture();
 
   const unverifiedTrivy = buildReleaseProvenance({
     policy,
@@ -217,16 +317,11 @@ test("buildReleaseProvenance emits every required manifest field, propagates sou
   expect(valUnverified.ok).toBe(true);
   expect(valUnverified.releaseReady).toBe(false);
   expect(valUnverified.blockingUnknowns.some((u: string) => u.includes("trivy"))).toBe(true);
+});
 
-  const trivyPass: Record<string, { status: "pass"; digest: string }> = {
-    [sourceArchive.archiveFile]: { status: "pass", digest: sourceArchive.archiveSha256 },
-  };
-  for (const p of RELEASE_PLATFORMS) {
-    const a = platformInputs[p].archive;
-    trivyPass[a.archiveFile] = { status: "pass", digest: a.archiveSha256 };
-  }
+test("buildReleaseProvenance yields releaseReady true when exact-digest Trivy scans pass at the 90 percent coverage boundary", () => {
+  const { policy, sourceArchive, reversedPlatformInputs: platformInputs, trivyPass } = getSharedFixture();
 
-  // Passing exact-digest Trivy scans + exact 90% coverage boundary yields releaseReady: true.
   const ready = buildReleaseProvenance({
     policy,
     version: "0.1.0",
@@ -255,8 +350,11 @@ test("buildReleaseProvenance emits every required manifest field, propagates sou
     issues: [],
     blockingUnknowns: [],
   });
+});
 
-  // Source conformance with ok: true but non-empty unknowns MUST set status: "unverified", propagate unknowns, and block releaseReady!
+test("buildReleaseProvenance marks source conformance unverified and blocks releaseReady when ok is true with non-empty unknowns", () => {
+  const { policy, sourceArchive, reversedPlatformInputs: platformInputs, trivyPass } = getSharedFixture();
+
   const nonNativeSource = buildReleaseProvenance({
     policy,
     version: "0.1.0",
@@ -283,8 +381,11 @@ test("buildReleaseProvenance emits every required manifest field, propagates sou
   const nonNativeVal = validateReleaseProvenance(nonNativeSource, policy);
   expect(nonNativeVal.releaseReady).toBe(false);
   expect(nonNativeVal.blockingUnknowns).toContain("sourceArchive.conformance status is unverified");
+});
 
-  // Explicit trivy status "unverified" with matching digest + explicit trivy digest mismatch (alone).
+test("buildReleaseProvenance blocks releaseReady on explicit unverified Trivy status and fails on Trivy digest mismatch alone", () => {
+  const { policy, sourceArchive, reversedPlatformInputs: platformInputs, trivyPass } = getSharedFixture();
+
   const trivyExplicitUnverified = buildReleaseProvenance({
     policy,
     version: "0.1.0",
@@ -332,9 +433,11 @@ test("buildReleaseProvenance emits every required manifest field, propagates sou
   });
   expect(trivyDigestMismatchOnly.trivyScans.status).toBe("fail");
   expect(trivyDigestMismatchOnly.failures).toContain(`trivy scan digest mismatch for ${sourceArchive.archiveFile}`);
+});
 
-  // sourceConformance with ok: true but non-empty failures MUST fail (never releaseReady: true),
-  // and platformConformance with ok: true + non-empty failures OR ok: false + empty failures MUST also fail.
+test("buildReleaseProvenance fails contradictory source or platform conformance ok and failures flags and deduplicates denort unknowns", () => {
+  const { policy, sourceArchive, trivyPass } = getSharedFixture();
+
   const contradictoryFailures = buildReleaseProvenance({
     policy,
     version: "0.1.0",
@@ -377,14 +480,8 @@ test("buildReleaseProvenance emits every required manifest field, propagates sou
   ).toHaveLength(1);
 });
 
-test("buildReleaseProvenance blocks on missing/skipped/cross-host legs, cross-binding mismatches, unverified denortZip, and NaN/bad source metrics", () => {
-  const policy = loadReleasePolicy(REPO_ROOT);
-  const sourceArchive = assembleSourceBundle({
-    policy,
-    version: "0.1.0",
-    sourceRoot: REPO_ROOT,
-    overlaySkills: ["ship", "adr-rule"],
-  });
+test("buildReleaseProvenance throws on invalid version, commitSha, workflow metadata, or sourceArchive mismatch", () => {
+  const { policy, sourceArchive } = getSharedFixture();
 
   expect(() =>
     buildReleaseProvenance({
@@ -446,8 +543,11 @@ test("buildReleaseProvenance blocks on missing/skipped/cross-host legs, cross-bi
       platformInputs: {},
     }),
   ).toThrow("sourceArchive kind/version mismatch");
+});
 
-  // Missing platform, skipped leg, cross-host leg, missing sourceConformance, missing sourceMeasurement.
+test("buildReleaseProvenance records failures and unknowns for missing, skipped, and cross-host legs and omitted source evidence", () => {
+  const { policy, sourceArchive } = getSharedFixture();
+
   const partial = buildReleaseProvenance({
     policy,
     version: "0.1.0",
@@ -481,8 +581,11 @@ test("buildReleaseProvenance blocks on missing/skipped/cross-host legs, cross-bi
   expect(
     partial.platformArtifacts.find((a: { platform: string }) => a.platform === "linux-x64")?.nativeConformance.status,
   ).toBe("fail");
+});
 
-  // Explicit sourceMeasurement status "missing".
+test("buildReleaseProvenance records missing status and unknown when sourceMeasurement status is explicitly missing", () => {
+  const { policy, sourceArchive } = getSharedFixture();
+
   const explicitMissingMeas = buildReleaseProvenance({
     policy,
     version: "0.1.0",
@@ -498,8 +601,10 @@ test("buildReleaseProvenance blocks on missing/skipped/cross-host legs, cross-bi
   expect(explicitMissingMeas.sourceMeasurement.distinctFromBinaryConformance).toBe(true);
   expect(explicitMissingMeas.sourceMeasurement.delegationInvalidated).toBe(false);
   expect(explicitMissingMeas.unknowns).toContain("canonical source coverage/mutation measurement is missing");
+});
 
-  // Single-fault sourceConformance route/schema/overlay mismatches each force status "fail" even when sc.ok is true.
+test("buildReleaseProvenance marks source conformance failed on single-fault route, schema, or overlay mismatches even when ok is true", () => {
+  const { policy, sourceArchive } = getSharedFixture();
   const baseSchemas = embeddedSchemaDigests();
   const oneBadValueSchema = { ...baseSchemas, "schema/receipt.v1.json": "2".repeat(64) };
   const subsetOverlay = {
@@ -526,8 +631,11 @@ test("buildReleaseProvenance blocks on missing/skipped/cross-host legs, cross-bi
     });
     expect(res.sourceArchive.conformance.status, label).toBe("fail");
   }
+});
 
-  // Single-fault platform archive/conformance mismatches (platform-only, routeKind-only, archive.platform-only, omitConformance).
+test("buildReleaseProvenance records single-fault platform archive and conformance mismatches and omitted conformance unknowns", () => {
+  const { policy, sourceArchive } = getSharedFixture();
+
   const platFaults = buildReleaseProvenance({
     policy,
     version: "0.1.0",
@@ -570,8 +678,16 @@ test("buildReleaseProvenance blocks on missing/skipped/cross-host legs, cross-bi
       .nativeHostVerified,
   ).toBe(false);
   expect(platFaults.unknowns).toContain("native conformance evidence is missing for linux-arm64");
+});
 
-  // Cross-binding failures: wrong source conformance route/schemas/overlay, wrong platform/version/binarySha/bytes, unverified denortZip, wrong conformance route/schemas/overlay, NaN metrics.
+test("buildReleaseProvenance detects cross-binding mismatches across source, platforms, denort pins, delegation, and NaN metrics", () => {
+  const { policy, sourceArchive } = getSharedFixture();
+  const baseSchemas = embeddedSchemaDigests();
+  const oneBadValueSchema = { ...baseSchemas, "schema/receipt.v1.json": "2".repeat(64) };
+  const subsetOverlay = {
+    "skills/adr-rule/SKILL.md": sourceArchive.overlayHashes["skills/adr-rule/SKILL.md"] as string,
+  };
+
   const mismatched = buildReleaseProvenance({
     policy,
     version: "0.1.0",
@@ -653,8 +769,11 @@ test("buildReleaseProvenance blocks on missing/skipped/cross-host legs, cross-bi
   expect(mismatched.failures.some((f: string) => f.includes("non-finite, survived, timed-out, or uncovered"))).toBe(
     true,
   );
+});
 
-  // Mutation survived/timeout/noCoverage each fail independently.
+test("buildReleaseProvenance fails independently on survived, timed-out, uncovered, zero-killed, zero-score, or above-100 mutation metrics", () => {
+  const { policy, sourceArchive } = getSharedFixture();
+
   for (const mut of [
     { score: 95, killed: 19, survived: 1, timeout: 0, noCoverage: 0 },
     { score: 95, killed: 19, survived: 0, timeout: 1, noCoverage: 0 },
@@ -681,8 +800,11 @@ test("buildReleaseProvenance blocks on missing/skipped/cross-host legs, cross-bi
     });
     expect(res.failures.some((f: string) => f.includes("non-finite, survived, timed-out, or uncovered"))).toBe(true);
   }
+});
 
-  // Unexpected Trivy entry alone forces trivyScans.status === "fail".
+test("buildReleaseProvenance fails trivyScans when an unexpected artifact entry is present", () => {
+  const { policy, sourceArchive } = getSharedFixture();
+
   const extraTrivyOnly = buildReleaseProvenance({
     policy,
     version: "0.1.0",
@@ -699,8 +821,11 @@ test("buildReleaseProvenance blocks on missing/skipped/cross-host legs, cross-bi
   });
   expect(extraTrivyOnly.failures.some((f: string) => f.includes("unexpected artifact entry"))).toBe(true);
   expect(extraTrivyOnly.trivyScans.status).toBe("fail");
+});
 
-  // Coverage above 100 and invalid-status Trivy entry fail closed in buildReleaseProvenance.
+test("buildReleaseProvenance fails closed on coverage above 100 and invalid Trivy scan status", () => {
+  const { policy, sourceArchive } = getSharedFixture();
+
   const badCovAndTrivy = buildReleaseProvenance({
     policy,
     version: "0.1.0",
@@ -722,8 +847,11 @@ test("buildReleaseProvenance blocks on missing/skipped/cross-host legs, cross-bi
   expect(badCovAndTrivy.failures.some((f: string) => f.includes("out of [90, 100] range"))).toBe(true);
   expect(badCovAndTrivy.failures.some((f: string) => f.includes("trivy scan has invalid status"))).toBe(true);
   expect(badCovAndTrivy.trivyScans.status).toBe("fail");
+});
 
-  // Missing coverage, mutation, and measuredCommitSha inside passing sourceMeasurement + failing Trivy scan.
+test("buildReleaseProvenance records missing coverage and mutation unknowns inside a passing sourceMeasurement and failing Trivy scan", () => {
+  const { policy, sourceArchive } = getSharedFixture();
+
   const noMetrics = buildReleaseProvenance({
     policy,
     version: "0.1.0",
@@ -753,50 +881,18 @@ test("buildReleaseProvenance blocks on missing/skipped/cross-host legs, cross-bi
   expect(noMetrics.trivyScans.status).toBe("fail");
 });
 
-test("validateReleaseProvenance rejects every tampered top-level, sourceArchive, sourceMeasurement, Trivy, and platform field", () => {
-  const policy = loadReleasePolicy(REPO_ROOT);
+test("validateReleaseProvenance rejects a non-object provenance payload", () => {
+  const { policy } = getSharedFixture();
   expect(validateReleaseProvenance(null, policy)).toEqual({
     ok: false,
     releaseReady: false,
     issues: ["provenance must be a JSON object"],
     blockingUnknowns: [],
   });
+});
 
-  const sourceArchive = assembleSourceBundle({
-    policy,
-    version: "0.1.0",
-    sourceRoot: REPO_ROOT,
-    overlaySkills: ["ship", "adr-rule"],
-  });
-  const plats = Object.fromEntries(
-    RELEASE_PLATFORMS.map((p: ReleasePlatform) => [p, makePlatformInput(policy, p)]),
-  ) as Record<ReleasePlatform, PlatformArtifactInput>;
-  const trivyAll: Record<string, { status: "pass"; digest: string }> = {
-    [sourceArchive.archiveFile]: { status: "pass", digest: sourceArchive.archiveSha256 },
-  };
-  for (const p of RELEASE_PLATFORMS) {
-    trivyAll[plats[p].archive.archiveFile] = { status: "pass", digest: plats[p].archive.archiveSha256 };
-  }
-  const clean = buildReleaseProvenance({
-    policy,
-    version: "0.1.0",
-    commitSha: COMMIT_SHA,
-    workflow: "release-build",
-    runId: "1",
-    runAttempt: "1",
-    sourceArchive,
-    sourceConformance: makeSourceConformance(sourceArchive.overlayHashes),
-    platformInputs: plats,
-    sourceMeasurement: {
-      status: "pass",
-      measuredCommitSha: COMMIT_SHA,
-      coverage: { lines: 95, statements: 95, branches: 95, functions: 95 },
-      mutation: { score: 100, killed: 10, survived: 0, timeout: 0, noCoverage: 0 },
-    },
-    trivyScans: trivyAll,
-  });
-
-  // Table-driven adversarial tampering against a valid clean provenance doc — EVERY single mutation MUST yield releaseReady: false!
+test("validateReleaseProvenance blocks releaseReady for every tampered top-level, source, measurement, Trivy, and platform field", () => {
+  const { policy, sourceArchive, plats, clean } = getSharedFixture();
   const tamperCases: Array<[string, (doc: Record<string, unknown>) => void, string, "issue" | "unknown"]> = [
     [
       "wrong schema",
@@ -2255,8 +2351,10 @@ test("validateReleaseProvenance rejects every tampered top-level, sourceArchive,
       ).toBe(true);
     }
   }
+});
 
-  // Missing sourceConformance (checks: []) produces blockingUnknowns only (ok: true, zero checks-non-empty issue).
+test("validateReleaseProvenance treats missing source conformance with empty checks as blockingUnknowns only while keeping ok true", () => {
+  const { policy, clean } = getSharedFixture();
   const missingSourceConfDoc = structuredClone(clean) as unknown as Record<string, unknown>;
   (missingSourceConfDoc.sourceArchive as Record<string, unknown>).conformance = {
     status: "missing",
@@ -2268,8 +2366,10 @@ test("validateReleaseProvenance rejects every tampered top-level, sourceArchive,
   expect(missingSourceConfVal.ok).toBe(true);
   expect(missingSourceConfVal.releaseReady).toBe(false);
   expect(missingSourceConfVal.blockingUnknowns).toContain("sourceArchive.conformance status is missing");
+});
 
-  // Missing or unverified nativeConformance keeps ok: true with blockingUnknowns only.
+test("validateReleaseProvenance treats missing or unverified nativeConformance as blockingUnknowns only while keeping ok true", () => {
+  const { policy, clean } = getSharedFixture();
   for (const status of ["missing", "unverified"] as const) {
     const doc = structuredClone(clean) as unknown as Record<string, unknown>;
     (
@@ -2283,15 +2383,19 @@ test("validateReleaseProvenance rejects every tampered top-level, sourceArchive,
     expect(res.releaseReady, status).toBe(false);
     expect(res.blockingUnknowns).toContain("darwin-arm64: native conformance not verified as pass");
   }
+});
 
-  // Invalid version + unsafe sourceArchive.archiveFile explicitly triggers sourceArchive.archiveFile is invalid.
+test("validateReleaseProvenance reports sourceArchive.archiveFile invalid even when provenance version is also invalid", () => {
+  const { policy, clean } = getSharedFixture();
   const badVerSrc = structuredClone(clean) as unknown as Record<string, unknown>;
   badVerSrc.version = "bad";
   (badVerSrc.sourceArchive as Record<string, unknown>).archiveFile = "../evil.tar.gz";
   const badVerSrcVal = validateReleaseProvenance(badVerSrc, policy);
   expect(badVerSrcVal.issues.some((i: string) => i.includes("sourceArchive.archiveFile is invalid"))).toBe(true);
+});
 
-  // Invalid archiveFile / archiveSha256 do not enqueue bogus undefined/invalid entries into expectedArchives for Trivy.
+test("validateReleaseProvenance does not enqueue bogus expectedArchives Trivy entries when archiveFile or archiveSha256 is invalid", () => {
+  const { policy, clean } = getSharedFixture();
   for (const [label, mutate] of [
     [
       "source empty archiveFile",

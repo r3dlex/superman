@@ -135,13 +135,6 @@
     "test/protectedFields.test.ts": 10,
     "test/provision.test.ts": 2,
     "test/receipt.ci.test.ts": 2,
-    "test/release-tree.test.ts": 17,
-    "test/release.assemble.test.ts": 25,
-    "test/release.compile.test.ts": 22,
-    "test/release.conformance.test.ts": 38,
-    "test/release.manifest.test.ts": 3,
-    "test/release.platform-inspect.process.test.ts": 9,
-    "test/release.provenance.test.ts": 19,
     "test/runtime.test.ts": 21,
     "test/scope.test.ts": 1,
     "test/skills-policy.test.ts": 25,
@@ -152,7 +145,6 @@
     "test/support/gateRepo.ts": 6,
     "test/support/git.ts": 2,
     "test/templates.test.ts": 3,
-    "test/vault.test.ts": 54,
-    "test/version.process.test.ts": 22
+    "test/vault.test.ts": 54
   }
 }

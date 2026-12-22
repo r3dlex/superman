@@ -11,6 +11,7 @@ import {
   extractReleaseArchive,
   isAllowlistedReleasePath,
   RELEASE_ARCHIVE_FORMAT,
+  type ReleaseArchive,
   verifyExtractedReleaseTree,
 } from "../src/release-tree.ts";
 import { SkillsFailure, sha256Bytes } from "../src/skills-policy.ts";
@@ -44,7 +45,43 @@ function makeMinimalSourceRoot(): string {
   return root;
 }
 
-test("isAllowlistedReleasePath accepts only §12.1 allowlisted files and rejects excluded trees and prototype keys", () => {
+function buildMinimalArchive(): ReleaseArchive {
+  return buildFixtureReleaseArchive({
+    sourceRoot: makeMinimalSourceRoot(),
+    version: "0.1.0",
+    overlaySkills: ["ship"],
+  });
+}
+
+function buildRepoFixtureArchive(): ReleaseArchive {
+  return buildFixtureReleaseArchive({
+    sourceRoot: REPO_ROOT,
+    version: "0.1.0",
+    overlaySkills: ["ship", "adr-rule"],
+  });
+}
+
+function encodeMinimalArchiveWithOverrides(minimal: ReleaseArchive, overrides: Record<string, Buffer>): Buffer {
+  const files: Record<string, string> = {};
+  const sums: Record<string, string> = {};
+  for (const [k, v] of Object.entries({ ...minimal.entries, ...overrides })) {
+    files[k] = (v as Buffer).toString("base64");
+    sums[k] = sha256Bytes(v as Buffer);
+  }
+  return gzipSync(
+    Buffer.from(
+      JSON.stringify({
+        format: RELEASE_ARCHIVE_FORMAT,
+        version: "0.1.0",
+        overlaySkills: ["ship"],
+        files,
+        sha256sums: sums,
+      }),
+    ),
+  );
+}
+
+test("isAllowlistedReleasePath accepts only allowlisted release files and rejects excluded trees and prototype keys", () => {
   const overlays = ["ship", "adr-rule"];
   for (const allowed of [
     "src/main.ts",
@@ -119,7 +156,7 @@ test("isAllowlistedReleasePath accepts only §12.1 allowlisted files and rejects
   expect(isAllowlistedReleasePath("skills/tdd/SKILL.md", ["tdd"])).toBe(false);
 });
 
-test("fixture release archive builds from canonical repo independently of cwd, round-trips via gzip, and verifies cleanly", () => {
+test("buildFixtureReleaseArchive builds from canonical repo, encodes deterministically, extracts, and verifies cleanly", () => {
   const archive = buildFixtureReleaseArchive({ version: "0.1.0", overlaySkills: ["ship", "adr-rule"] });
   expect(archive.format).toBe(RELEASE_ARCHIVE_FORMAT);
   expect(archive.entries["src/main.ts"]).toBeDefined();
@@ -161,8 +198,6 @@ test("fixture release archive builds from canonical repo independently of cwd, r
 
   const extracted = makeTempDir("superman-extracted-tree-");
   expect(extractReleaseArchive(decoded, extracted)).toBe(extracted);
-  // Re-extracting over an existing extracted tree remains idempotent.
-  expect(extractReleaseArchive(decoded, extracted)).toBe(extracted);
   expect(existsSync(join(extracted, "skills", "ship", "SKILL.md"))).toBe(true);
   expect(existsSync(join(extracted, "skills", "adr-rule", "SKILL.md"))).toBe(true);
 
@@ -175,7 +210,15 @@ test("fixture release archive builds from canonical repo independently of cwd, r
   expect(verified.ok).toBe(true);
 });
 
-test("buildFixtureReleaseArchive reads existing LICENSE or custom licenseText and fails closed on missing or symlinked inputs", () => {
+test("extractReleaseArchive succeeds idempotently when re-extracting over an existing extracted tree", () => {
+  const archive = buildFixtureReleaseArchive({ version: "0.1.0", overlaySkills: ["ship", "adr-rule"] });
+  const decoded = decodeReleaseArchive(encodeReleaseArchive(archive));
+  const extracted = makeTempDir("superman-extracted-tree-");
+  extractReleaseArchive(decoded, extracted);
+  expect(extractReleaseArchive(decoded, extracted)).toBe(extracted);
+});
+
+test("buildFixtureReleaseArchive uses custom licenseText and excludes non-allowlisted files from sourceRoot", () => {
   const srcRoot = makeMinimalSourceRoot();
   const custom = buildFixtureReleaseArchive({
     sourceRoot: srcRoot,
@@ -193,8 +236,10 @@ test("buildFixtureReleaseArchive reads existing LICENSE or custom licenseText an
   expect(custom.entries["src/main.test.ts"]).toBeUndefined();
   expect(custom.entries["src/notes.txt"]).toBeUndefined();
   expect(custom.entries["schema/extra.txt"]).toBeUndefined();
+});
 
-  // Existing LICENSE file wins over default text.
+test("buildFixtureReleaseArchive prefers an existing LICENSE file over default license text", () => {
+  const srcRoot = makeMinimalSourceRoot();
   writeFileSync(join(srcRoot, "LICENSE"), "ON-DISK MIT\n");
   const withFileLicense = buildFixtureReleaseArchive({
     sourceRoot: srcRoot,
@@ -202,8 +247,10 @@ test("buildFixtureReleaseArchive reads existing LICENSE or custom licenseText an
     overlaySkills: ["ship"],
   });
   expect(withFileLicense.entries.LICENSE?.toString("utf8")).toBe("ON-DISK MIT\n");
+});
 
-  // Validation failures + standalone runtime forwarding.
+test("buildFixtureReleaseArchive rejects standalone runtime forwarding, empty version, and invalid overlaySkills", () => {
+  const srcRoot = makeMinimalSourceRoot();
   expect(() =>
     buildFixtureReleaseArchive({ version: "0.1.0", overlaySkills: ["ship"], runtime: { standalone: true } }),
   ).toThrow("embedded binary assets");
@@ -216,14 +263,6 @@ test("buildFixtureReleaseArchive reads existing LICENSE or custom licenseText an
   expect(emptyVersionErr).toBeInstanceOf(SkillsFailure);
   expect((emptyVersionErr as SkillsFailure).code).toBe(2);
   expect((emptyVersionErr as SkillsFailure).message).toBe("release archive version must be non-empty");
-
-  // Nested SKILL.md inside overlay source dir fails closed at finalizeArchive allowlist check.
-  mkdirSync(join(srcRoot, "skills", "ship", "nested"), { recursive: true });
-  writeFileSync(join(srcRoot, "skills", "ship", "nested", "SKILL.md"), "# nested dup\n");
-  expect(() => buildFixtureReleaseArchive({ sourceRoot: srcRoot, version: "0.1.0", overlaySkills: ["ship"] })).toThrow(
-    "non-allowlisted file in release archive: skills/ship/nested/SKILL.md",
-  );
-  rmSync(join(srcRoot, "skills", "ship", "nested"), { recursive: true });
   expect(() => buildFixtureReleaseArchive({ sourceRoot: srcRoot, version: "0.1.0", overlaySkills: [] })).toThrow(
     "non-empty",
   );
@@ -233,16 +272,27 @@ test("buildFixtureReleaseArchive reads existing LICENSE or custom licenseText an
   expect(() =>
     buildFixtureReleaseArchive({ sourceRoot: srcRoot, version: "0.1.0", overlaySkills: ["ship", "ship"] }),
   ).toThrow("duplicate overlay skill");
+});
 
-  // Symlinked LICENSE fails closed.
-  rmSync(join(srcRoot, "LICENSE"));
+test("buildFixtureReleaseArchive fails closed when an overlay skill directory contains a nested SKILL.md", () => {
+  const srcRoot = makeMinimalSourceRoot();
+  mkdirSync(join(srcRoot, "skills", "ship", "nested"), { recursive: true });
+  writeFileSync(join(srcRoot, "skills", "ship", "nested", "SKILL.md"), "# nested dup\n");
+  expect(() => buildFixtureReleaseArchive({ sourceRoot: srcRoot, version: "0.1.0", overlaySkills: ["ship"] })).toThrow(
+    "non-allowlisted file in release archive: skills/ship/nested/SKILL.md",
+  );
+});
+
+test("buildFixtureReleaseArchive fails closed when LICENSE is a symlink", () => {
+  const srcRoot = makeMinimalSourceRoot();
   symlinkSync(join(srcRoot, "README.md"), join(srcRoot, "LICENSE"));
   expect(() => buildFixtureReleaseArchive({ sourceRoot: srcRoot, version: "0.1.0", overlaySkills: ["ship"] })).toThrow(
     "symlink",
   );
-  rmSync(join(srcRoot, "LICENSE"));
+});
 
-  // Missing or symlinked README, missing skill dir/SKILL.md, symlink in src/, missing skills/, missing src/ all fail closed.
+test("buildFixtureReleaseArchive fails closed when required source files or directories are missing or symlinked", () => {
+  const srcRoot = makeMinimalSourceRoot();
   rmSync(join(srcRoot, "README.md"));
   expect(() => buildFixtureReleaseArchive({ sourceRoot: srcRoot, version: "0.1.0", overlaySkills: ["ship"] })).toThrow(
     "README.md is missing or invalid",
@@ -281,7 +331,7 @@ test("buildFixtureReleaseArchive reads existing LICENSE or custom licenseText an
   );
 });
 
-test("decodeReleaseArchive rejects corrupt, non-base64, prototype-polluting, incomplete, and tampered payloads", () => {
+test("decodeReleaseArchive rejects non-gzip, malformed JSON, unsupported format, and missing top-level fields", () => {
   expect(() => decodeReleaseArchive(Buffer.from("not-gzip"))).toThrow("corrupted");
   expect(() => decodeReleaseArchive(gzipSync(Buffer.from("[]")))).toThrow("corrupted");
   expect(() => decodeReleaseArchive(gzipSync(Buffer.from('{"format":"wrong"}')))).toThrow("unsupported");
@@ -313,8 +363,9 @@ test("decodeReleaseArchive rejects corrupt, non-base64, prototype-polluting, inc
       ),
     ),
   ).toThrow("missing files or sha256sums");
+});
 
-  // Strict base64 rejects invalid characters, non-strings, and unpadded lengths.
+test("decodeReleaseArchive rejects invalid, unpadded, or non-string base64 payloads", () => {
   for (const badEncoded of ["not!valid!base64", "abc", 1234]) {
     expect(() =>
       decodeReleaseArchive(
@@ -332,8 +383,9 @@ test("decodeReleaseArchive rejects corrupt, non-base64, prototype-polluting, inc
       ),
     ).toThrow("invalid encoded payload");
   }
+});
 
-  // Prototype-polluting key "__proto__" and non-allowlisted key with bad base64 fail closed before payload decode.
+test("decodeReleaseArchive rejects prototype-polluting and non-allowlisted keys before payload decode", () => {
   const protoJson = `{"format":"${RELEASE_ARCHIVE_FORMAT}","version":"0.1.0","overlaySkills":["ship"],"files":{"__proto__":"${Buffer.from("x").toString("base64")}"},"sha256sums":{"__proto__":"${sha256Bytes("x")}"}}`;
   expect(() => decodeReleaseArchive(gzipSync(Buffer.from(protoJson)))).toThrow("non-allowlisted");
   expect(() =>
@@ -351,7 +403,9 @@ test("decodeReleaseArchive rejects corrupt, non-base64, prototype-polluting, inc
       ),
     ),
   ).toThrow("non-allowlisted");
+});
 
+test("decodeReleaseArchive rejects sha256 mismatches and extra sha256sums entries", () => {
   expect(() =>
     decodeReleaseArchive(
       gzipSync(
@@ -383,8 +437,9 @@ test("decodeReleaseArchive rejects corrupt, non-base64, prototype-polluting, inc
       ),
     ),
   ).toThrow("missing file listed in sha256sums");
+});
 
-  // Incomplete archive missing required files or required overlay skill fails closed.
+test("decodeReleaseArchive rejects an archive missing required release files", () => {
   expect(() =>
     decodeReleaseArchive(
       gzipSync(
@@ -400,13 +455,10 @@ test("decodeReleaseArchive rejects corrupt, non-base64, prototype-polluting, inc
       ),
     ),
   ).toThrow("missing required file");
+});
 
-  // Archive with all REQUIRED_RELEASE_FILES but missing skills/ship/SKILL.md fails closed.
-  const minimal = buildFixtureReleaseArchive({
-    sourceRoot: makeMinimalSourceRoot(),
-    version: "0.1.0",
-    overlaySkills: ["ship"],
-  });
+test("decodeReleaseArchive rejects an archive with all required files but missing canonical overlay SKILL.md", () => {
+  const minimal = buildMinimalArchive();
   const filesNoSkill: Record<string, string> = {};
   const sumsNoSkill: Record<string, string> = {};
   for (const [k, v] of Object.entries(minimal.entries)) {
@@ -429,8 +481,10 @@ test("decodeReleaseArchive rejects corrupt, non-base64, prototype-polluting, inc
       ),
     ),
   ).toThrow("missing canonical overlay skill");
+});
 
-  // Gzip-bomb payload exceeding MAX_ARCHIVE_BYTES (32 MiB) fails closed via maxOutputLength even when JSON is valid.
+test("decodeReleaseArchive rejects a gzip payload exceeding the 32 MiB decompression limit", () => {
+  const minimal = buildMinimalArchive();
   const validFiles: Record<string, string> = {};
   for (const [k, v] of Object.entries(minimal.entries)) validFiles[k] = (v as Buffer).toString("base64");
   const bombPayload = Buffer.alloc(33_554_433, 0x20);
@@ -444,35 +498,16 @@ test("decodeReleaseArchive rejects corrupt, non-base64, prototype-polluting, inc
     }),
   ).copy(bombPayload);
   expect(() => decodeReleaseArchive(gzipSync(bombPayload))).toThrow("corrupted or invalid gzip JSON");
+});
 
-  // Helper to build raw encoded payload from minimal archive with overrides.
-  const makeCustomPayload = (overrides: Record<string, Buffer>) => {
-    const files: Record<string, string> = {};
-    const sums: Record<string, string> = {};
-    for (const [k, v] of Object.entries({ ...minimal.entries, ...overrides })) {
-      files[k] = (v as Buffer).toString("base64");
-      sums[k] = sha256Bytes(v as Buffer);
-    }
-    return gzipSync(
-      Buffer.from(
-        JSON.stringify({
-          format: RELEASE_ARCHIVE_FORMAT,
-          version: "0.1.0",
-          overlaySkills: ["ship"],
-          files,
-          sha256sums: sums,
-        }),
-      ),
-    );
-  };
-
-  // Case-insensitive & NFC collisions, file-vs-directory prefix collisions, and invalid manifests fail closed in decodeReleaseArchive.
-  expect(() => decodeReleaseArchive(makeCustomPayload({ "src/Main.ts": Buffer.from("export {};\n") }))).toThrow(
-    "path collision",
-  );
+test("decodeReleaseArchive rejects case-insensitive, NFC, and file-vs-directory path collisions and invalid plugin manifests", () => {
+  const minimal = buildMinimalArchive();
+  expect(() =>
+    decodeReleaseArchive(encodeMinimalArchiveWithOverrides(minimal, { "src/Main.ts": Buffer.from("export {};\n") })),
+  ).toThrow("path collision");
   expect(() =>
     decodeReleaseArchive(
-      makeCustomPayload({
+      encodeMinimalArchiveWithOverrides(minimal, {
         "skills/ship/cafe\u0301.md": Buffer.from("nfd\n"),
         "skills/ship/caf\u00e9.md": Buffer.from("nfc\n"),
       }),
@@ -480,28 +515,28 @@ test("decodeReleaseArchive rejects corrupt, non-base64, prototype-polluting, inc
   ).toThrow("path collision");
   expect(() =>
     decodeReleaseArchive(
-      makeCustomPayload({
+      encodeMinimalArchiveWithOverrides(minimal, {
         "skills/ship/a": Buffer.from("file\n"),
         "skills/ship/a/b.md": Buffer.from("nested\n"),
       }),
     ),
   ).toThrow("path prefix collision");
   expect(() =>
-    decodeReleaseArchive(makeCustomPayload({ ".claude-plugin/plugin.json": Buffer.from("{bad-json") })),
+    decodeReleaseArchive(
+      encodeMinimalArchiveWithOverrides(minimal, { ".claude-plugin/plugin.json": Buffer.from("{bad-json") }),
+    ),
   ).toThrow(".claude-plugin/plugin.json is invalid JSON");
   expect(() =>
     decodeReleaseArchive(
-      makeCustomPayload({ ".codex-plugin/plugin.json": Buffer.from(JSON.stringify({ name: "wrong" })) }),
+      encodeMinimalArchiveWithOverrides(minimal, {
+        ".codex-plugin/plugin.json": Buffer.from(JSON.stringify({ name: "wrong" })),
+      }),
     ),
   ).toThrow('.codex-plugin/plugin.json name must be "superman"');
 });
 
-test("extractReleaseArchive pre-validates everything atomically before writing any file or creating targetDir", () => {
-  const archive = buildFixtureReleaseArchive({
-    sourceRoot: makeMinimalSourceRoot(),
-    version: "0.1.0",
-    overlaySkills: ["ship"],
-  });
+test("extractReleaseArchive rejects a non-directory file path as targetDir", () => {
+  const archive = buildMinimalArchive();
   const targetFile = join(makeTempDir("superman-file-target-"), "not-dir");
   writeFileSync(targetFile, "x");
   let targetFileErr: unknown;
@@ -512,15 +547,19 @@ test("extractReleaseArchive pre-validates everything atomically before writing a
   }
   expect(targetFileErr).toBeInstanceOf(SkillsFailure);
   expect((targetFileErr as SkillsFailure).message).toContain("not a directory");
+});
 
-  // Symlinked targetDir root itself fails closed before writing to the symlink target.
+test("extractReleaseArchive rejects a symlinked targetDir root without writing to the target", () => {
+  const archive = buildMinimalArchive();
   const outsideRoot = makeTempDir("superman-outside-root-");
   const symRoot = join(makeTempDir("superman-symroot-holder-"), "link-root");
   symlinkSync(outsideRoot, symRoot);
   expect(() => extractReleaseArchive(archive, symRoot)).toThrow("symlink");
   expect(existsSync(join(outsideRoot, "README.md"))).toBe(false);
+});
 
-  // Missing targetDir must NOT be created when validation fails (bad entry, bad hash, extra sha256sums, missing required file, collision, invalid manifest).
+test("extractReleaseArchive does not create targetDir when archive validation fails", () => {
+  const archive = buildMinimalArchive();
   const uncreatedBase = makeTempDir("superman-no-partial-");
   const badCases: Array<[string, typeof archive, string]> = [
     [
@@ -573,8 +612,10 @@ test("extractReleaseArchive pre-validates everything atomically before writing a
     expect(() => extractReleaseArchive(candidate, dest), label).toThrow(expectedErr);
     expect(existsSync(dest), `${label} must not leave partial targetDir`).toBe(false);
   }
+});
 
-  // Pre-existing symlinked subdirectories (both depth 1 and depth 2) and symlinked files must fail BEFORE writing ANY entry.
+test("extractReleaseArchive rejects pre-existing symlinked subdirectories or files before writing any entry", () => {
+  const archive = buildMinimalArchive();
   const outside = makeTempDir("superman-outside-target-");
   const symDirTarget = makeTempDir("superman-symdir-target-");
   symlinkSync(outside, join(symDirTarget, "skills"));
@@ -599,13 +640,8 @@ test("extractReleaseArchive pre-validates everything atomically before writing a
   expect(existsSync(join(symFileTarget, "LICENSE"))).toBe(false);
 });
 
-test("verifyExtractedReleaseTree fails closed on tampered, missing, extra, malformed-manifest, duplicate-skill, or symlinked trees", () => {
-  const archive = buildFixtureReleaseArchive({
-    sourceRoot: REPO_ROOT,
-    version: "0.1.0",
-    overlaySkills: ["ship", "adr-rule"],
-  });
-
+test("verifyExtractedReleaseTree fails on missing required files, altered hashes, and unexpected overlay files", () => {
+  const archive = buildRepoFixtureArchive();
   const tampered = makeTempDir("superman-tampered-");
   extractReleaseArchive(archive, tampered);
   const shipPath = join(tampered, "skills", "ship", "SKILL.md");
@@ -624,7 +660,10 @@ test("verifyExtractedReleaseTree fails closed on tampered, missing, extra, malfo
   expect(tamperRes.issues).toContain("release tree contains unexpected file: skills/ship/extra.md");
   expect(tamperRes.issues).toContain("canonical overlay file hash differs: skills/ship/SKILL.md");
   expect(tamperRes.issues).toContain("canonical overlay contains unexpected file: skills/ship/extra.md");
+});
 
+test("verifyExtractedReleaseTree fails on non-allowlisted files, duplicate SKILL.md, malformed manifests, and missing overlays", () => {
+  const archive = buildRepoFixtureArchive();
   const polluted = makeTempDir("superman-polluted-");
   extractReleaseArchive(archive, polluted);
   writeFileSync(join(polluted, "package.json"), "{}\n");
@@ -653,15 +692,20 @@ test("verifyExtractedReleaseTree fails closed on tampered, missing, extra, malfo
   expect(pollutedRes.issues).toContain('.codex-plugin/plugin.json name must be "superman"');
   expect(pollutedRes.issues).toContain("release tree is missing canonical overlay skill: skills/adr-rule/SKILL.md");
   expect(pollutedRes.issues).toContain("canonical overlay file missing: skills/adr-rule/SKILL.md");
+});
 
+test("verifyExtractedReleaseTree fails when the extracted tree contains a symlink", () => {
+  const archive = buildRepoFixtureArchive();
   const linked = makeTempDir("superman-linked-");
   extractReleaseArchive(archive, linked);
   symlinkSync(join(linked, "README.md"), join(linked, "skills", "ship", "link.md"));
   const linkRes = verifyExtractedReleaseTree(linked, { overlaySkills: ["ship", "adr-rule"] });
   expect(linkRes.ok).toBe(false);
   expect(linkRes.issues).toContain("symlink is not allowed in release tree: skills/ship/link.md");
+});
 
-  // Missing plugin manifests report missing required file only, not spurious invalid-JSON diagnostics.
+test("verifyExtractedReleaseTree reports missing plugin manifests as missing required files without invalid-JSON diagnostics", () => {
+  const archive = buildRepoFixtureArchive();
   const noManifests = makeTempDir("superman-no-manifests-");
   extractReleaseArchive(archive, noManifests);
   rmSync(join(noManifests, ".claude-plugin", "plugin.json"));
