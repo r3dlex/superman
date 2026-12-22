@@ -155,10 +155,12 @@ without an inherited `GH_TOKEN` or `GITHUB_TOKEN`. On the PR's current head:
      it. Otherwise the PR waits for a new dialog, whatever a newer review or
      comment of his says (AM17).
 
-   **(2026-12-22, decision AM25)** A record of a dialog answer has this form.
-   Its first words are a fixed label, `**Choice record: accepted.**`, or
-   `**Choice record: not accepted.**` for every other answer. The list is its
-   last section:
+   **(2026-12-22, decision AM25)** Three things in a record of a dialog answer
+   are fixed. Its first words are the label `**Choice record: accepted.**`, or
+   `**Choice record: not accepted.**` for every other answer. The list has the
+   heading `## Agent's choices for review`. It is the last section, and nothing
+   follows it. The head at the dialog, the question, the options, the selection
+   and the note have to be there too, in any layout. An example:
 
    ```markdown
    **Choice record: accepted.** André (@br4vesirrobin) answered the dialog on this PR's list on <date> at <time> UTC. This comment records the answer. It was given in a dialog of an agent session, not posted from André's account.
@@ -193,6 +195,10 @@ without an inherited `GH_TOKEN` or `GITHUB_TOKEN`. On the PR's current head:
      link and its time: `**First record:** <link>, <created_at>`.
    - "Newer than the record" above then means newer than that first record's
      `created_at`. Otherwise the new record would hide what André wrote.
+
+   If the section reads "none" but the PR has a record, compare that record
+   too: a list that was changed to "none" after André's answer needs a new
+   dialog (AM11, AM19).
 
    **(2026-12-22, decisions AM22 to AM24)** If the PR has no record of a dialog
    answer and nothing from André's account, a standing acceptance can take the
@@ -421,9 +427,9 @@ this section goes.
 
 The script compares the section line by line and ignores bullets, numbering,
 quote markers and spacing. An introductory sentence is part of the section. A
-section that reads `none` needs the quote, but no record. It does not pass if
-the latest record says that André did not accept the list (AM7). Without a
-record, an approval of the head by `br4vesirrobin` takes its place (AM20). A
+section that reads `none` needs the quote, but no record. If the PR has a
+record, that is compared all the same: a list that was changed to `none` after
+André's answer needs a new dialog (AM11, AM19). Without a record, an approval of the head by `br4vesirrobin` takes its place (AM20). A
 comment of the agent identity looks like a record if its first line contains
 "choice record" or if it has the heading of the list. If the latest such
 comment does not start with one of the three labels, the script refuses, so
@@ -487,6 +493,7 @@ function compare(listed, text, where) {
 }
 
 function checkRecord(record, records) {
+  if (!record.kind) refuse(`comment ${record.id} looks like a choice record, but does not start with a known label`);
   if (record.created_at !== record.updated_at) refuse(`record ${record.id} was edited`);
   if (record.kind === "not accepted") refuse(`record ${record.id} says that André did not accept the list`);
   if (record.kind === "standing acceptance" && records.some((other) => other.kind !== record.kind)) {
@@ -513,11 +520,8 @@ const records = read(`issues/${pr}/comments?per_page=100`)
   .map((comment) => ({ ...comment, kind: labels.find((label) => comment.body.startsWith(`**Choice record: ${label}.**`)) }))
   .sort(byTime("created_at"));
 const record = records.at(-1);
-if (record && !record.kind) refuse(`comment ${record.id} looks like a choice record, but does not start with a known label`);
-if (listed.join("\n") === "none") {
-  if (record?.kind === "not accepted") refuse(`the list reads "none" after record ${record.id}, which says that André did not accept it`);
-} else if (record) checkRecord(record, records);
-else if (!approvals.some((review) => review.user?.login === "br4vesirrobin")) {
+if (record) checkRecord(record, records);
+else if (listed.join("\n") !== "none" && !approvals.some((review) => review.user?.login === "br4vesirrobin")) {
   refuse("no comment of the agent identity looks like a choice record");
 }
 console.log(`choices agree: PR ${pr}, head ${head}`);
