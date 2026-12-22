@@ -433,11 +433,18 @@ The script compares the section line by line and ignores bullets, numbering,
 quote markers and spacing. An introductory sentence is part of the section. A
 section that reads `none` needs the quote, but no record. If the PR has a
 record, that is compared all the same: a list that was changed to `none` after
-André's answer needs a new dialog (AM11, AM19). Without a record, an approval of the head by `br4vesirrobin` takes its place (AM20). A
-comment of the agent identity looks like a record if its first line contains
-"choice record" or if it has the heading of the list. If the latest such
-comment does not start with one of the three labels, the script refuses, so
-that a mistyped refusal is not skipped.
+André's answer needs a new dialog (AM11, AM19). Without a record, an approval
+of the head by `br4vesirrobin` takes its place (AM20). In the approval and in
+the record no section may follow the list.
+
+A comment of the agent identity looks like a record if its first line contains
+"choice record" or if it has the heading of the list, at any level. If the
+latest such comment does not start with one of the three labels, the script
+refuses, so that a mistyped refusal is not skipped. For the same reason a
+standing acceptance does not count if any other such comment has the label of
+a dialog answer or none of the labels. The one exception is a comment whose
+first line says "standing acceptance": a mistyped record of a standing
+acceptance can be corrected by a new one.
 
 It reads only these three texts. Whether André has written something newer,
 whether the rest of the record is right, whether a standing acceptance covers
@@ -448,7 +455,8 @@ const [pr, head] = Deno.args;
 const heading = "## Agent's choices for review";
 const isHeading = (line) => /^ {0,3}##[ \t]+agent's choices for review[ \t]*#*[ \t]*$/i.test(line);
 const labels = ["accepted", "not accepted", "standing acceptance"];
-const looksLikeRecord = (text) => /^\s*.*choice record/i.test(text) || /^[>\s]*##[ \t]+agent's choices for review[ \t]*#*[ \t]*$/im.test(text);
+const looksLikeRecord = (text) => /^\s*.*choice record/i.test(text) || /^[>\s]*#+\s+agent.s choices for review/im.test(text);
+const saysStanding = (text) => /^\s*.*standing acceptance/i.test(text);
 
 function read(path) {
   const wrapper = `${Deno.env.get("HOME")}/.config/superman-reviewer/review-gh`;
@@ -488,6 +496,7 @@ function section(text, where, last = false) {
   if (items.length === 0) refuse(`the section in ${where} is empty`);
   return items;
 }
+
 function compare(listed, text, where, last = false) {
   const there = section(text, where, last);
   const at = Array.from({ length: Math.max(listed.length, there.length) }, (_, index) => index).find(
@@ -500,8 +509,9 @@ function checkRecord(record, records) {
   if (!record.kind) refuse(`comment ${record.id} looks like a choice record, but does not start with a known label`);
   if (record.created_at !== record.updated_at) refuse(`record ${record.id} was edited`);
   if (record.kind === "not accepted") refuse(`record ${record.id} says that André did not accept the list`);
-  if (record.kind === "standing acceptance" && records.some((other) => other.kind === "accepted" || other.kind === "not accepted")) {
-    refuse(`record ${record.id} is a standing acceptance, but the PR also has the record of a dialog`);
+  const answer = records.find((other) => (other.kind ? other.kind !== "standing acceptance" : !saysStanding(other.body)));
+  if (record.kind === "standing acceptance" && answer) {
+    refuse(`record ${record.id} is a standing acceptance, but comment ${answer.id} is or may be the record of a dialog`);
   }
   compare(listed, record.body, `record ${record.id}`, true);
 }
