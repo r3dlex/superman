@@ -44,19 +44,22 @@ Upstream v0.63.0 publishes darwin-arm64, linux-x64 and win32-x64 only (no linux-
 
 Archgate 0.63.0 bundles meriyah 7.4.3, whose parser rejects Annex B HTML-open comments (`<!--`) that 0.61.0 accepted. SUP-011 used `ctx.ast` only to harvest regex literals before its text scan, so a file containing `<!--` that no longer parses continues to the text scan without an AST regex inventory; files without `<!--` still fail closed on parse errors. Recorded in `.archgate/adrs/SUP-011-no-prose-comments.md`.
 
-### 4. Round 2, first part: the CI Node pin
+### 4. Round 2, first part: the CI Node pin and Lefthook
 
 | Tool | From | To | Published |
 | --- | --- | --- | --- |
 | node (CI `actions/setup-node`) | 26.14.0 | 26.15.0 | 2026-12-07 |
+| lefthook | 2.3.2 | 2.3.3 | 2026-12-14 |
 
-Node 26.15.0 is a security release. Node 26.15.1 (2026-12-17) is held for a follow-up pin round.
+Node 26.15.0 is a security release. Node 26.15.1 (2026-12-17) is not. It was past the 24-hour release-age window at PR #151's merge check on 2026-12-20, but that PR kept its reviewed scope and held it for a follow-up pin round.
 
-This part leaves `qualityInputsHash` unchanged, so it carries no ratchet refresh. The round's tsrs, typescript and knip moves change `.superman/ci/bootstrap.json`, `knip.json` and `pnpm-lock.yaml`, which are inputs of that hash; they land in their own spec-kind PR with the refresh. André approved the split on 2026-12-22.
+The Node and Lefthook moves leave `qualityInputsHash` unchanged, so they carry no ratchet refresh. The round's remaining moves, tsrs, typescript and knip, change `.superman/ci/bootstrap.json`, `knip.json` and `pnpm-lock.yaml`, which are inputs of that hash; they land in their own spec-kind PR with the refresh. André approved the split on 2026-12-22.
+
+**Reviewed temporary split of the Lefthook pin.** G4 keeps `src/**` and `test/**` out of a spec-kind PR and protected paths out of a ticket PR, so the pin moves in three PRs. Ticket 110 (`issues/110-hook-accepts-both-lefthook-pins.md`) comes first and lets `superman hook pre-commit` accept exactly the 2.3.2 and the 2.3.3 wrapper, each only with its own binary and dump. This decision's PR then moves `lefthook.yml`, `superman.lock.json`, `WRK-001` and `WRK-009`; ticket 74 (`issues/74-lefthook-2-3-3-templates-and-oracles.md`, `Kind: behavior`) moves `src/templates/**` and the `test/**` oracles directly after it and ends the acceptance of 2.3.2. Until ticket 74 merges, commits on main need the 2.3.3 binary, `superman init` still writes the 2.3.2 wrapper, and it reports this repository's own `lefthook.yml` as different.
 
 ### 5. vite 8.3.7 (security remediation for CVE-2026-140097)
 
-Trivy reported a CRITICAL in the transitive vite 8.3.5 (via vitest 5.1.2's declared range): vite RCE through the `__vite-browser-external` virtual module, fixed in 8.3.7 (published 2026-11-09). André chose the minimal fixed version. PR #148 merged the change on 2026-12-17: vite became a reviewed direct devDependency at 8.3.7, its four `protectedFields` pointers joined `superman.config.json`, its lockfile digest joined the pr-policy resolution profile, and `superman.ratchet.json` was refreshed with a citation of this decision, `.scratch/tool-pins-2026-12/spec.md#5`. This section is the record that citation names.
+Trivy reported a CRITICAL in the transitive vite 8.3.5 (via vitest 5.1.2's declared range): vite RCE through the `__vite-browser-external` virtual module, fixed in 8.3.7 (published 2026-11-09). André chose the minimal fixed version. PR #148 merged the change on 2026-12-17: vite became a reviewed direct devDependency at 8.3.7, its four `protectedFields` pointers joined `superman.config.json`, its lockfile digest joined the pr-policy resolution profile, and `superman.ratchet.json` was refreshed with a citation of this decision, `.scratch/tool-pins-2026-12/spec.md#5`. That refresh recomputed `qualityInputsHash` and carried `mutationScore` over from main without measuring it. This section is the record that citation names.
 
 ## Test seams
 
@@ -80,3 +83,5 @@ Acceptance for decision 4:
 
 - Both `actions/setup-node` steps in `.github/workflows/ci.yml` pin Node 26.15.0, and `.superman/deno-bootstrap/tests/transition.test.ts` asserts it.
 - `qualityInputsHash` recomputed on the head equals the value `superman.ratchet.json` records on main.
+- `lefthook.yml` and `superman.lock.json` pin Lefthook 2.3.3, and `WRK-001` and `WRK-009` record its measured behavior.
+- After ticket 74, `src/templates/**` and the `test/**` oracles name Lefthook 2.3.3, a commit through the hook passes with the 2.3.3 binary, and the hook refuses the 2.3.2 wrapper.
