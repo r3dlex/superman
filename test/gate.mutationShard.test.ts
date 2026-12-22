@@ -12,25 +12,123 @@ import {
   MUTATION_SHARD_ALGORITHM,
   MUTATION_SHARD_LEG_ORDER,
   NIGHTLY_SHARD_STRYKER_MS,
-  normalizeShardLegOrder,
-  normalizeShardWeights,
-  type PartitionBlobsInput,
-  parseMutationShardLegOrder,
   parseMutationShardSpec,
-  parseMutationShardWeights,
   parseTreeBlobSizes,
-  partitionMutationBlobs,
   partitionMutationCorpus,
-  type ShardCounts,
-  type ShardMergeEntry,
-  type ShardMergeMetadata,
-  SLOW_SHARD_JOB_CAP_MS,
-  SLOW_SHARD_STRYKER_MS,
   selectMutationShard,
 } from "../src/gates/mutationShard.ts";
 import { nodeHost, responderHost } from "./support/execHost.ts";
 
 type ShardEntry = { id: number; leg: string; wave: number; files: string[]; totalBytes: number };
+
+type ShardCounts = {
+  Killed: number;
+  Survived: number;
+  NoCoverage: number;
+  Timeout: number;
+  CompileError: number;
+  RuntimeError: number;
+  Ignored: number;
+  Pending: number;
+  excluded: number;
+  totalMutants: number;
+};
+
+type ShardMergeEntry = {
+  shardIndex: number;
+  job: string;
+  leg: string;
+  headSha: string;
+  baseSha: string;
+  testedMergeSha: string;
+  evaluatedSha: string;
+  runId: number;
+  attempt: number;
+  executionIdentity: Record<string, unknown>;
+  runtimeIdentity: Record<string, unknown>;
+  inputIntegrity: { status: string; scope: string };
+  tools: Record<string, unknown>;
+  ownedFiles: string[];
+  counts: ShardCounts;
+  totalMutants: number;
+  excluded: number;
+  criticalCaseIds: string[];
+  changedLineChecked?: boolean;
+  changedOwnedFiles?: string[];
+  newOwnedFiles?: string[];
+  changedLineBlockingSurvivors?: number;
+};
+
+type ShardMergeMetadata = {
+  algorithm: string;
+  shardCount: number;
+  partitionDigest: string;
+  shardWeights: number[];
+  legOrder: string[];
+  qualityInputsHash: string;
+  headSha: string;
+  baseSha: string;
+  testedMergeSha: string;
+  evaluatedSha: string;
+  prKind: "spec" | "ticket" | "chore";
+  runId: number;
+  attempt: number;
+  repository: string;
+  workflow: string;
+  mode: "proposed" | "tightening";
+  counts: ShardCounts;
+  totalMutants: number;
+  excluded: number;
+  mutationScore: number;
+  shards: ShardMergeEntry[];
+};
+
+type PartitionBlobsInput = {
+  blobs: readonly { path: string; size: number }[];
+  temporalFiles?: readonly string[];
+  evaluatedSha: string;
+  shardCount: number;
+  legOrder?: readonly string[];
+  shardWeights?: readonly number[];
+};
+
+type ShardPartitionView = {
+  algorithm: string;
+  evaluatedSha: string;
+  scope: string[];
+  shards: ShardEntry[];
+  partitionDigest: string;
+};
+
+type PartitionMutationBlobsResult = { ok: true; partition: ShardPartitionView } | { ok: false; reason: string };
+
+type Ticket102MutationShardExports = {
+  parseMutationShardLegOrder: (raw: string) => string[] | undefined;
+  parseMutationShardWeights: (raw: string) => number[] | undefined;
+  normalizeShardLegOrder: (
+    shardCount: number,
+    legOrder: readonly string[] | undefined,
+  ) => { ok: true; legs: string[] } | { ok: false; reason: string };
+  normalizeShardWeights: (
+    shardCount: number,
+    shardWeights: readonly number[] | undefined,
+  ) => { ok: true; weights: number[] } | { ok: false; reason: string };
+  partitionMutationBlobs: (input: PartitionBlobsInput) => PartitionMutationBlobsResult;
+};
+
+async function loadTicket102MutationShardExports(): Promise<Ticket102MutationShardExports> {
+  const mod = (await import("../src/gates/mutationShard.ts")) as unknown as Record<string, unknown>;
+  for (const name of [
+    "parseMutationShardLegOrder",
+    "parseMutationShardWeights",
+    "normalizeShardLegOrder",
+    "normalizeShardWeights",
+    "partitionMutationBlobs",
+  ]) {
+    expect(typeof mod[name], name).toBe("function");
+  }
+  return mod as unknown as Ticket102MutationShardExports;
+}
 
 const SHA_40 = "a".repeat(40);
 const SHA_64 = "b".repeat(64);
@@ -514,18 +612,22 @@ describe("ticket 102 parameterized lpt-blob-bytes/1 and shared shard merge contr
     shards: [entry],
   } satisfies ShardMergeMetadata;
 
-  test("exports shared ShardCounts, ShardMergeEntry, and ShardMergeMetadata types and the 45m/60m slow shard deadlines", () => {
+  test("exports shared ShardCounts, ShardMergeEntry, and ShardMergeMetadata types and the 45m/60m slow shard deadlines", async () => {
+    const mod = (await import("../src/gates/mutationShard.ts")) as unknown as Record<string, unknown>;
     expect(metadata.algorithm).toBe("lpt-blob-bytes/1");
     expect(metadata.shards[0]?.changedLineBlockingSurvivors).toBe(0);
-    expect(SLOW_SHARD_STRYKER_MS).toBe(2_700_000);
-    expect(SLOW_SHARD_STRYKER_MS).toBe(45 * 60_000);
-    expect(SLOW_SHARD_JOB_CAP_MS).toBe(3_600_000);
-    expect(SLOW_SHARD_JOB_CAP_MS).toBe(60 * 60_000);
-    expect(SLOW_SHARD_JOB_CAP_MS - SLOW_SHARD_STRYKER_MS).toBe(15 * 60_000);
-    expect(SLOW_SHARD_STRYKER_MS).toBeLessThan(SLOW_SHARD_JOB_CAP_MS);
+    expect(mod.SLOW_SHARD_STRYKER_MS).toBe(2_700_000);
+    expect(mod.SLOW_SHARD_STRYKER_MS).toBe(45 * 60_000);
+    expect(mod.SLOW_SHARD_JOB_CAP_MS).toBe(3_600_000);
+    expect(mod.SLOW_SHARD_JOB_CAP_MS).toBe(60 * 60_000);
+    const slowShardStrykerMs = mod.SLOW_SHARD_STRYKER_MS as number;
+    const slowShardJobCapMs = mod.SLOW_SHARD_JOB_CAP_MS as number;
+    expect(slowShardJobCapMs - slowShardStrykerMs).toBe(15 * 60_000);
+    expect(slowShardStrykerMs).toBeLessThan(slowShardJobCapMs);
   });
 
   test("pure in-memory entry point matches Git-tree partition and partitionDigest byte-for-byte", async () => {
+    const { partitionMutationBlobs } = await loadTicket102MutationShardExports();
     const repo = makeTempGitRepo({
       "src/a.ts": "export const a = 1;\n",
       "src/b.ts": "export const b = 22;\n",
@@ -545,7 +647,7 @@ describe("ticket 102 parameterized lpt-blob-bytes/1 and shared shard merge contr
       legOrder: ["linux-x64"],
       shardWeights: [3, 1],
     };
-    const fromGit = partitionMutationCorpus({
+    const fromGitInput = {
       evaluatedSha: repo.sha,
       scope,
       blobSizes: loaded.sizes,
@@ -553,7 +655,8 @@ describe("ticket 102 parameterized lpt-blob-bytes/1 and shared shard merge contr
       shardCount: options.shardCount,
       legOrder: options.legOrder,
       shardWeights: options.shardWeights,
-    });
+    };
+    const fromGit = partitionMutationCorpus(fromGitInput);
     const fromBlobs = partitionMutationBlobs({
       blobs,
       temporalFiles: options.temporalFiles,
@@ -570,18 +673,20 @@ describe("ticket 102 parameterized lpt-blob-bytes/1 and shared shard merge contr
     expect(fromBlobs.partition.shards.every((shard) => shard.leg === "linux-x64")).toBe(true);
   });
 
-  test("D25 defaults stay byte-for-byte identical with omitted legOrder/shardWeights and normalize weights to uniform ones", () => {
+  test("D25 defaults stay byte-for-byte identical with omitted legOrder/shardWeights and normalize weights to uniform ones", async () => {
+    const { normalizeShardWeights } = await loadTicket102MutationShardExports();
     const scope = ["src/a.ts", "src/b.ts", "src/c.ts", "src/d.ts", "src/e.ts", "src/f.ts"];
     const blobSizes = Object.fromEntries(scope.map((file, index) => [file, (scope.length - index) * 100]));
     const defaults = partitionMutationCorpus({ evaluatedSha: SHA_40, scope, blobSizes, shardCount: 6 });
-    const explicit = partitionMutationCorpus({
+    const explicitInput = {
       evaluatedSha: SHA_40,
       scope,
       blobSizes,
       shardCount: 6,
       legOrder: [...MUTATION_SHARD_LEG_ORDER],
       shardWeights: [1, 1, 1, 1, 1, 1],
-    });
+    };
+    const explicit = partitionMutationCorpus(explicitInput);
     const normalized = normalizeShardWeights(3, undefined);
     expect(normalized).toEqual({ ok: true, weights: [1, 1, 1] });
     expect(defaults.ok && explicit.ok).toBe(true);
@@ -597,7 +702,8 @@ describe("ticket 102 parameterized lpt-blob-bytes/1 and shared shard merge contr
     ]);
   });
 
-  test("homogeneous and cross-OS leg orders plus shardWeights apply assignedBytes / shardWeight to temporal pre-assignment and general LPT", () => {
+  test("homogeneous and cross-OS leg orders plus shardWeights apply assignedBytes / shardWeight to temporal pre-assignment and general LPT", async () => {
+    const { partitionMutationBlobs } = await loadTicket102MutationShardExports();
     const scope = ["src/f1.ts", "src/f2.ts", "src/f3.ts", "src/f4.ts"];
     const blobSizes = { "src/f1.ts": 100, "src/f2.ts": 100, "src/f3.ts": 100, "src/f4.ts": 100 };
     const weighted = partitionMutationBlobs({
@@ -649,6 +755,7 @@ describe("ticket 102 parameterized lpt-blob-bytes/1 and shared shard merge contr
   });
 
   test("CSV parsers reject unknown legs including raw macos-arm64 and empty tokens, and invalid weights", async () => {
+    const { parseMutationShardLegOrder, parseMutationShardWeights } = await loadTicket102MutationShardExports();
     expect(parseMutationShardLegOrder("linux-x64")).toEqual(["linux-x64"]);
     expect(parseMutationShardLegOrder("darwin-arm64,linux-x64,linux-arm64")).toEqual([
       "darwin-arm64",
@@ -714,7 +821,8 @@ describe("ticket 102 parameterized lpt-blob-bytes/1 and shared shard merge contr
     }
   });
 
-  test("normalizeShardLegOrder accepts leg orders up to and including shardCount and rejects longer ones", () => {
+  test("normalizeShardLegOrder accepts leg orders up to and including shardCount and rejects longer ones", async () => {
+    const { normalizeShardLegOrder, partitionMutationBlobs } = await loadTicket102MutationShardExports();
     expect(normalizeShardLegOrder(2, ["linux-x64", "darwin-arm64"])).toEqual({
       ok: true,
       legs: ["linux-x64", "darwin-arm64"],
@@ -741,7 +849,8 @@ describe("ticket 102 parameterized lpt-blob-bytes/1 and shared shard merge contr
     ]);
   });
 
-  test("fails closed on unknown legs, empty leg orders, legOrder.length > K, invalid weights, shardWeights.length !== K, and K > |S|", () => {
+  test("fails closed on unknown legs, empty leg orders, legOrder.length > K, invalid weights, shardWeights.length !== K, and K > |S|", async () => {
+    const { partitionMutationBlobs } = await loadTicket102MutationShardExports();
     const blobs = [
       { path: "src/a.ts", size: 100 },
       { path: "src/b.ts", size: 200 },
@@ -798,23 +907,23 @@ describe("ticket 102 parameterized lpt-blob-bytes/1 and shared shard merge contr
       const result = partitionMutationBlobs(input);
       expect(result.ok, label).toBe(false);
     }
-    const legacyApiExplicit = partitionMutationCorpus({
+    const legacyApiExplicitInput = {
       evaluatedSha: SHA_40,
       scope: ["src/a.ts"],
       blobSizes: { "src/a.ts": 10 },
       shardCount: 2,
       legOrder: ["linux-x64"],
-    });
+    };
+    const legacyApiExplicit = partitionMutationCorpus(legacyApiExplicitInput);
     expect(legacyApiExplicit.ok).toBe(false);
-    expect(
-      partitionMutationCorpus({
-        evaluatedSha: SHA_40,
-        scope: ["src/a.ts"],
-        blobSizes: { "src/a.ts": 10 },
-        shardCount: 2,
-        shardWeights: [1, 1],
-      }),
-    ).toEqual({
+    const shardWeightsInput = {
+      evaluatedSha: SHA_40,
+      scope: ["src/a.ts"],
+      blobSizes: { "src/a.ts": 10 },
+      shardCount: 2,
+      shardWeights: [1, 1],
+    };
+    expect(partitionMutationCorpus(shardWeightsInput)).toEqual({
       ok: false,
       reason: "G6: mutation shard count 2 exceeds declared scope size 1",
     });
@@ -851,21 +960,21 @@ describe("ticket 102 parameterized lpt-blob-bytes/1 and shared shard merge contr
       ok: false,
       reason: "G6: invalid mutation shard count: 1.5",
     });
-    expect(
-      partitionMutationCorpus({
-        evaluatedSha: SHA_40,
-        scope: ["src/a.ts"],
-        blobSizes: { "src/a.ts": 10 },
-        shardCount: 0,
-        legOrder: ["linux-x64"],
-      }),
-    ).toEqual({
+    const zeroShardCountWithLegOrderInput = {
+      evaluatedSha: SHA_40,
+      scope: ["src/a.ts"],
+      blobSizes: { "src/a.ts": 10 },
+      shardCount: 0,
+      legOrder: ["linux-x64"],
+    };
+    expect(partitionMutationCorpus(zeroShardCountWithLegOrderInput)).toEqual({
       ok: false,
       reason: "G6: invalid mutation shard count: 0",
     });
   });
 
-  test("normalizeShardWeights rejects invalid shard counts and non-number, non-finite, or non-positive weights", () => {
+  test("normalizeShardWeights rejects invalid shard counts and non-number, non-finite, or non-positive weights", async () => {
+    const { normalizeShardWeights } = await loadTicket102MutationShardExports();
     for (const badCount of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER + 1]) {
       expect(normalizeShardWeights(badCount, undefined)).toEqual({
         ok: false,
@@ -888,7 +997,8 @@ describe("ticket 102 parameterized lpt-blob-bytes/1 and shared shard merge contr
     }
   });
 
-  test("partitionMutationBlobs validates blob arrays, paths, sizes, evaluatedSha, and shardCount with exact errors", () => {
+  test("partitionMutationBlobs validates blob arrays, paths, sizes, evaluatedSha, and shardCount with exact errors", async () => {
+    const { partitionMutationBlobs } = await loadTicket102MutationShardExports();
     const validBlob = { path: "src/a.ts", size: 10 };
     const badBlobs = (value: unknown) => value as PartitionBlobsInput["blobs"];
     expect(
@@ -1002,7 +1112,8 @@ describe("ticket 102 parameterized lpt-blob-bytes/1 and shared shard merge contr
     }
   });
 
-  test("weights divide both shard 0 and later shard totals consistently during LPT assignment", () => {
+  test("weights divide both shard 0 and later shard totals consistently during LPT assignment", async () => {
+    const { partitionMutationBlobs } = await loadTicket102MutationShardExports();
     const scope = ["src/a.ts", "src/b.ts", "src/c.ts", "src/d.ts"];
     const result = partitionMutationBlobs({
       blobs: scope.map((path) => ({ path, size: 100 })),

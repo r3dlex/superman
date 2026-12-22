@@ -22,16 +22,62 @@ import { afterAll, expect, test, vi } from "vitest";
 import { mutantIdentity, sourceShape } from "../src/gates/mutationScope.ts";
 import type { GateStatusDeclaration } from "../src/gates/qualityPolicy.ts";
 import { computeSourceDigest, type QualityProfileRecord, sha256Hex } from "../src/gates/qualityRecord.ts";
-import {
-  executeStageG6,
-  inspectQualityRatchet,
-  inspectStrykerSlowLane,
-  parseBootstrapMutationPolicy,
-  type StageMutationContext,
-} from "../src/gates/stageMutation.ts";
+import { executeStageG6, inspectQualityRatchet, type StageMutationContext } from "../src/gates/stageMutation.ts";
 import { evaluateFullStageQuality } from "../src/gates/stageQuality.ts";
 import { configTemplate } from "../src/templates/config.ts";
 import { type Call, nodeHost, type Row, responderHost } from "./support/execHost.ts";
+
+async function loadStageMutationModule(): Promise<Record<string, unknown>> {
+  return (await import("../src/gates/stageMutation.ts")) as unknown as Record<string, unknown>;
+}
+
+type SlowLaneInspection =
+  | {
+      ok: true;
+      ratchet: { tightening: boolean; proposed?: Record<string, unknown> };
+      scope: string[];
+    }
+  | { ok: false; kind: string; reason: string };
+
+type SlowLaneInspectionParams = {
+  root: string;
+  baseSha: string;
+  evaluatedSha: string;
+  branch: string;
+  host?: StageMutationContext["host"];
+  env: Record<string, string | undefined>;
+  allowDiskBootstrapFallback?: boolean;
+};
+
+type InspectStrykerSlowLane = (params: SlowLaneInspectionParams) => Promise<SlowLaneInspection>;
+
+async function inspectStrykerSlowLane(params: SlowLaneInspectionParams): Promise<SlowLaneInspection> {
+  const mod = await loadStageMutationModule();
+  expect(typeof mod.inspectStrykerSlowLane).toBe("function");
+  const inspect = mod.inspectStrykerSlowLane as InspectStrykerSlowLane;
+  return inspect(params);
+}
+
+type BootstrapMutationPolicyShape = {
+  scope: string[];
+  pullRequestScope?: string[];
+  pullRequestSelection?: "changed-hunks" | "risk-affected";
+  concurrency?: number;
+  budget?: number;
+  critical: unknown[];
+};
+
+type BootstrapMutationPolicyParseResult =
+  { ok: true; policy: BootstrapMutationPolicyShape } | { ok: false; reason: string };
+
+type ParseBootstrapMutationPolicy = (raw: unknown) => BootstrapMutationPolicyParseResult;
+
+async function parseBootstrapMutationPolicy(raw: unknown): Promise<BootstrapMutationPolicyParseResult> {
+  const mod = await loadStageMutationModule();
+  expect(typeof mod.parseBootstrapMutationPolicy).toBe("function");
+  const parse = mod.parseBootstrapMutationPolicy as ParseBootstrapMutationPolicy;
+  return parse(raw);
+}
 
 const SRC_A = "export function add(a: number, b: number): number {\n  return a + b;\n}\n";
 const SRC_B = "export function mul(a: number, b: number): number {\n  return a * b;\n}\n";
@@ -6220,7 +6266,7 @@ test("ticket 98: nightly shard caps critical survivor summary at 20", async () =
 
 const RUNTIME_SHARD_LEG = `${process.platform}-${process.arch}`;
 
-function runtimeShardLegOrder(): NonNullable<StageMutationContext["shardLegOrder"]> {
+function runtimeShardLegOrder(): readonly string[] {
   if (
     RUNTIME_SHARD_LEG === "darwin-arm64" ||
     RUNTIME_SHARD_LEG === "linux-x64" ||
@@ -6277,7 +6323,7 @@ test("ticket 102: sharded g6-slow whole-scope refresh runs only ownedFiles, skip
     mutationShard: shardSpec,
     shardLegOrder: runtimeShardLegOrder(),
     shardWeights,
-  });
+  } as unknown as StageMutationContext);
   expect(outcome.result.status, outcome.result.reason).toBe("pass");
   const dryRuns = calls.filter((call) => call.args.includes("stryker") && call.args.includes("--dryRunOnly"));
   const measuredRuns = calls.filter((call) => call.args.includes("stryker") && !call.args.includes("--dryRunOnly"));
@@ -6354,7 +6400,7 @@ test("ticket 102: sharded g6-slow derives discovery and healthy controls from me
     }),
     mutationShard: { shardIndex: 0, shardCount: 2 },
     shardLegOrder: runtimeShardLegOrder(),
-  });
+  } as unknown as StageMutationContext);
   expect(noCoverage.result.status, noCoverage.result.reason).toBe("pass");
   expect(noCoverage.quality?.controls).toEqual({
     discoveryPassed: true,
@@ -6394,7 +6440,7 @@ test("ticket 102: sharded g6-slow derives discovery and healthy controls from me
     }),
     mutationShard: { shardIndex: 0, shardCount: 2 },
     shardLegOrder: runtimeShardLegOrder(),
-  });
+  } as unknown as StageMutationContext);
   expect(timeout.result.status, timeout.result.reason).toBe("pass");
   expect(timeoutHost.calls.filter(isTimeoutReplay).length).toBeGreaterThan(0);
   expect(timeout.quality?.controls).toEqual({
@@ -6430,7 +6476,7 @@ test("ticket 102: sharded g6-slow enforces the 45m deadline and replays inside t
     }),
     mutationShard: { shardIndex: 0, shardCount: 2 },
     shardLegOrder: runtimeShardLegOrder(),
-  });
+  } as unknown as StageMutationContext);
   expect(exceeded.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
   expect(exceeded.result.reason).toContain("exceeded aggregate mutation deadline");
   expect(exceeded.quality?.shard).toMatchObject({
@@ -6479,7 +6525,7 @@ test("ticket 102: sharded g6-slow enforces the 45m deadline and replays inside t
     }),
     mutationShard: { shardIndex: 0, shardCount: 2 },
     shardLegOrder: runtimeShardLegOrder(),
-  });
+  } as unknown as StageMutationContext);
   expect(replayHost.calls.filter(isTimeoutReplay)).toHaveLength(1);
   expect(replayExceeded.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
   expect(replayExceeded.result.reason).toContain("exceeded aggregate mutation deadline");
@@ -6560,7 +6606,7 @@ test("ticket 102: sharded g6-slow tightening enforces changed-line/new-file bloc
     ...makeCtx(dir, passHost.host, baseOverrides),
     mutationShard: { shardIndex: 0, shardCount: 1 },
     shardLegOrder: runtimeShardLegOrder(),
-  });
+  } as unknown as StageMutationContext);
   expect(passed.result.status, passed.result.reason).toBe("pass");
   expect(passed.quality?.shard).toMatchObject({
     shardIndex: 0,
@@ -6593,7 +6639,7 @@ test("ticket 102: sharded g6-slow tightening enforces changed-line/new-file bloc
     ...makeCtx(dir, nonBlockingHost.host, baseOverrides),
     mutationShard: { shardIndex: 0, shardCount: 1 },
     shardLegOrder: runtimeShardLegOrder(),
-  });
+  } as unknown as StageMutationContext);
   expect(nonBlocking.result.status, nonBlocking.result.reason).toBe("pass");
   expect(nonBlocking.quality?.shard).toMatchObject({
     changedLineChecked: true,
@@ -6624,7 +6670,7 @@ test("ticket 102: sharded g6-slow tightening enforces changed-line/new-file bloc
     ...makeCtx(dir, changedLineBlockHost.host, baseOverrides),
     mutationShard: { shardIndex: 0, shardCount: 1 },
     shardLegOrder: runtimeShardLegOrder(),
-  });
+  } as unknown as StageMutationContext);
   expect(changedLineBlocked.result).toMatchObject({ gate: "G6", status: "fail", kind: "mutation-survivor" });
   expect(changedLineBlocked.result.reason).toContain("changed-line/new-file");
   expect(changedLineBlocked.quality?.shard).toMatchObject({
@@ -6656,7 +6702,7 @@ test("ticket 102: sharded g6-slow tightening enforces changed-line/new-file bloc
     ...makeCtx(dir, newFileBlockHost.host, baseOverrides),
     mutationShard: { shardIndex: 0, shardCount: 1 },
     shardLegOrder: runtimeShardLegOrder(),
-  });
+  } as unknown as StageMutationContext);
   expect(newFileBlocked.result).toMatchObject({ gate: "G6", status: "fail", kind: "mutation-survivor" });
   expect(newFileBlocked.quality?.shard).toMatchObject({
     changedLineChecked: true,
@@ -6685,7 +6731,7 @@ test("ticket 102: sharded g6-slow verifies the assigned canonical leg strictly a
     }),
     mutationShard: { shardIndex: 0, shardCount: 2 },
     shardLegOrder: [wrongLeg],
-  });
+  } as unknown as StageMutationContext);
   expect(outcome.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
   expect(outcome.result.reason).toContain(wrongLeg);
   expect(outcome.result.reason).toContain(RUNTIME_SHARD_LEG);
@@ -6711,7 +6757,7 @@ test("ticket 102: sharded g6-slow refuses non-Stryker engines and ordinary chang
     ...makeCtx(dir, makeHost(dir).host, { ...baseOverrides, mutationEngine: "muex" }),
     mutationShard: { shardIndex: 0, shardCount: 2 },
     shardLegOrder: runtimeShardLegOrder(),
-  });
+  } as unknown as StageMutationContext);
   expect(nonStryker.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
   expect(nonStryker.result.reason).toContain("Stryker");
 
@@ -6719,7 +6765,7 @@ test("ticket 102: sharded g6-slow refuses non-Stryker engines and ordinary chang
     ...makeCtx(dir, makeHost(dir).host, { ...baseOverrides, env: { SUPERMAN_MUTATION_ENGINE: "cargo-mutants" } }),
     mutationShard: { shardIndex: 0, shardCount: 2 },
     shardLegOrder: runtimeShardLegOrder(),
-  });
+  } as unknown as StageMutationContext);
   expect(envEngine.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
   expect(envEngine.result.reason).toContain("Stryker");
 
@@ -6730,7 +6776,7 @@ test("ticket 102: sharded g6-slow refuses non-Stryker engines and ordinary chang
     }),
     mutationShard: { shardIndex: 0, shardCount: 2 },
     shardLegOrder: runtimeShardLegOrder(),
-  });
+  } as unknown as StageMutationContext);
   expect(configuredEngine.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
   expect(configuredEngine.result.reason).toContain("muex");
 
@@ -6745,7 +6791,7 @@ test("ticket 102: sharded g6-slow refuses non-Stryker engines and ordinary chang
     }),
     mutationShard: { shardIndex: 0, shardCount: 2 },
     shardLegOrder: runtimeShardLegOrder(),
-  });
+  } as unknown as StageMutationContext);
   expect(changedLine.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
   expect(changedLine.result.reason).toContain("whole-scope");
   expect(makeHost(dir).calls.some((call) => call.args.includes("stryker"))).toBe(false);
@@ -6897,7 +6943,7 @@ test("ticket 102: evaluateFullStageQuality binds sharded g6-slow meta/executionI
     host,
     env: { SUPERMAN_LEG: spoofLeg },
     now: () => new Date(FIXED_TIME),
-  });
+  } as unknown as Parameters<typeof evaluateFullStageQuality>[0]);
   expect(success.code, success.stderr).toBe(0);
   expect(success.verdict).toBe("partial-feedback");
   expect(success.satisfiesFullBar).toBe(false);
@@ -6929,7 +6975,7 @@ test("ticket 102: evaluateFullStageQuality binds sharded g6-slow meta/executionI
     host: mismatchHost,
     env: { SUPERMAN_LEG: RUNTIME_SHARD_LEG },
     now: () => new Date(FIXED_TIME),
-  });
+  } as unknown as Parameters<typeof evaluateFullStageQuality>[0]);
   expect(mismatch.code).toBe(1);
   expect(mismatch.verdict).toBe("fail");
   expect(mismatch.satisfiesFullBar).toBe(false);
@@ -7070,7 +7116,7 @@ test("ticket 102: sharded whole-scope scope excludes negated test paths from own
     }),
     mutationShard: { shardIndex: 0, shardCount: 2 },
     shardLegOrder: runtimeShardLegOrder(),
-  });
+  } as unknown as StageMutationContext);
   expect(outcome.result.status, outcome.result.reason).toBe("pass");
   const shard = outcome.quality?.shard as Record<string, unknown>;
   const ownedFiles = shard.ownedFiles as string[];
@@ -7699,12 +7745,12 @@ test("G6 slow-lane inspection caches repeated blobs and stays Git-tree-only over
     policyInputs: [],
     tools: {},
     mutationPolicy: { scope: ["src/**/*.ts"], critical: [] },
-    readGitBlob: async (_sha, path) =>
+    readGitBlob: async (_sha: string, path: string) =>
       path === "superman.ratchet.json"
         ? slowRatchetJson(slowLaneHash({ tools: {}, policies: {}, mutationScope: ["src/**/*.ts"] }))
         : undefined,
     gitOnly: true,
-  });
+  } as unknown as Parameters<typeof inspectQualityRatchet>[1]);
   expect(direct.ok, direct.ok ? "" : direct.result.reason).toBe(true);
 });
 
@@ -7931,7 +7977,7 @@ function slowShardRun(
   ctx: StageMutationContext,
   controls: {
     mutationShard: { shardIndex: number; shardCount: number };
-    shardLegOrder: NonNullable<StageMutationContext["shardLegOrder"]>;
+    shardLegOrder: readonly string[];
   },
 ) {
   return executeStageG6({ ...ctx, ...controls });
@@ -8332,7 +8378,7 @@ test("G6 shard arguments require mutation-shard, reject nightly parameters, and 
     { shardLeg: ["linux-x64"] },
     { legOrder: ["linux-x64"] },
     { shardWeights: [1] },
-  ];
+  ] as unknown as Partial<StageMutationContext>[];
   for (const params of rejected) {
     const outcome = await executeStageG6(makeCtx(dir, makeHost(dir).host, params));
     expect(outcome.result).toEqual({
@@ -8348,7 +8394,7 @@ test("G6 shard arguments require mutation-shard, reject nightly parameters, and 
       stage: "nightly",
       branch: "main",
       shardWeights: [1, 1],
-    }),
+    } as unknown as Partial<StageMutationContext>),
     { mutationShard: { shardIndex: 0, shardCount: 2 }, shardLegOrder: runtimeShardLegOrder() },
   );
   expect(nightlyParams.result).toEqual({
@@ -8479,7 +8525,7 @@ test("G6 slow-lane engine validation accepts Stryker declarations and refuses mi
     mutationShard: { shardIndex: 0, shardCount: 2 },
     shardLegOrder: runtimeShardLegOrder(),
     shardWeights: [1],
-  });
+  } as unknown as StageMutationContext);
   expect(invalidWeights.result).toMatchObject({
     gate: "G6",
     status: "fail",
@@ -8543,12 +8589,12 @@ test("ticket 102: evaluateFullStageQuality uses an explicit leg when a sharded s
   expect(outcome.executionIdentity.leg).toBe(explicitLeg);
 });
 
-test("G6 parseBootstrapMutationPolicy validates critical entries, selection, concurrency, and budget", () => {
+test("G6 parseBootstrapMutationPolicy validates critical entries, selection, concurrency, and budget", async () => {
   const critical = [
     { id: "c1", module: "src/a.ts", case: "test/a.test.ts", runner: "vitest" },
     { id: "c2", module: "src/b.ts", case: "test/b.test.ts", runner: "node-test" },
   ];
-  const valid = parseBootstrapMutationPolicy({
+  const valid = await parseBootstrapMutationPolicy({
     critical,
     pullRequestScope: ["src/**/*.ts"],
     pullRequestSelection: "changed-hunks",
@@ -8576,39 +8622,39 @@ test("G6 parseBootstrapMutationPolicy validates critical entries, selection, con
     { id: "c1", module: "src/a.ts", case: "test/a.test.ts", runner: "other" },
   ];
   for (const entry of malformedEntries) {
-    expect(parseBootstrapMutationPolicy({ critical: [entry] })).toEqual({
+    expect(await parseBootstrapMutationPolicy({ critical: [entry] })).toEqual({
       ok: false,
       reason: "policy-refusal: malformed quality.mutation.critical entry",
     });
   }
 
-  const selectionOf = (value: unknown) => {
-    const result = parseBootstrapMutationPolicy({ pullRequestSelection: value });
+  const selectionOf = async (value: unknown) => {
+    const result = await parseBootstrapMutationPolicy({ pullRequestSelection: value });
     return result.ok ? result.policy.pullRequestSelection : "unexpected-failure";
   };
-  expect(selectionOf("changed-hunks")).toBe("changed-hunks");
-  expect(selectionOf("risk-affected")).toBe("risk-affected");
-  expect(selectionOf("changed-files")).toBeUndefined();
-  expect(selectionOf("bogus")).toBeUndefined();
-  expect(selectionOf(undefined)).toBeUndefined();
+  expect(await selectionOf("changed-hunks")).toBe("changed-hunks");
+  expect(await selectionOf("risk-affected")).toBe("risk-affected");
+  expect(await selectionOf("changed-files")).toBeUndefined();
+  expect(await selectionOf("bogus")).toBeUndefined();
+  expect(await selectionOf(undefined)).toBeUndefined();
 
-  const concurrencyOf = (value: unknown) => {
-    const result = parseBootstrapMutationPolicy({ concurrency: value });
+  const concurrencyOf = async (value: unknown) => {
+    const result = await parseBootstrapMutationPolicy({ concurrency: value });
     return result.ok ? result.policy.concurrency : "unexpected-failure";
   };
-  expect(concurrencyOf(4)).toBe(4);
-  expect(concurrencyOf(0)).toBeUndefined();
-  expect(concurrencyOf(-1)).toBeUndefined();
-  expect(concurrencyOf(1.5)).toBeUndefined();
-  expect(concurrencyOf("4")).toBeUndefined();
+  expect(await concurrencyOf(4)).toBe(4);
+  expect(await concurrencyOf(0)).toBeUndefined();
+  expect(await concurrencyOf(-1)).toBeUndefined();
+  expect(await concurrencyOf(1.5)).toBeUndefined();
+  expect(await concurrencyOf("4")).toBeUndefined();
 
-  const budgetOf = (value: unknown) => {
-    const result = parseBootstrapMutationPolicy({ budget: value });
+  const budgetOf = async (value: unknown) => {
+    const result = await parseBootstrapMutationPolicy({ budget: value });
     return result.ok ? result.policy.budget : "unexpected-failure";
   };
-  expect(budgetOf(300)).toBe(300);
-  expect(budgetOf("300")).toBeUndefined();
-  expect(budgetOf(undefined)).toBeUndefined();
+  expect(await budgetOf(300)).toBe(300);
+  expect(await budgetOf("300")).toBeUndefined();
+  expect(await budgetOf(undefined)).toBeUndefined();
 });
 
 test("G6 inspectQualityRatchet reads policy inputs from disk when not git-only and rejects symlinks", async () => {
@@ -8720,15 +8766,15 @@ test("G6 inspectQualityRatchet reads Git-only checker blobs, handles missing rea
     policyInputs: [],
     tools: { stryker: "10.1.1", typescript: "5.9.3" },
     mutationPolicy: { scope: ["src/**/*.ts", "!**/*.test.ts"], critical: [] },
-    readGitBlob: async (_sha, path) => (path === "superman.ratchet.json" ? gitRatchet : undefined),
-    readGitBlobInfo: async (_sha, path) => {
+    readGitBlob: async (_sha: string, path: string) => (path === "superman.ratchet.json" ? gitRatchet : undefined),
+    readGitBlobInfo: async (_sha: string, path: string) => {
       if (path === ".superman/deno-bootstrap/quality.ts") return { content: qualityText, mode: "100644" };
       if (path === ".superman/deno-bootstrap/replay.ts") return { content: replayText, mode: "100644" };
       if (Object.hasOwn(fixedTexts, path)) return { content: fixedTexts[path], mode: "100644" };
       return undefined;
     },
     gitOnly: true,
-  });
+  } as unknown as Parameters<typeof inspectQualityRatchet>[1]);
   expect(gitOnly.ok, gitOnly.ok ? "" : gitOnly.result.reason).toBe(true);
 
   const policyMissing = await inspectQualityRatchet("G6", {
@@ -8742,10 +8788,10 @@ test("G6 inspectQualityRatchet reads Git-only checker blobs, handles missing rea
     policyInputs: [],
     tools: { stryker: "10.1.1", typescript: "5.9.3" },
     mutationPolicy: { scope: ["src/**/*.ts", "!**/*.test.ts"], critical: [] },
-    readGitBlob: async (_sha, path) =>
+    readGitBlob: async (_sha: string, path: string) =>
       path === "superman.ratchet.json" ? slowRatchetJson("0".repeat(64)) : '{"testRunner":"vitest"}',
     gitOnly: true,
-  });
+  } as unknown as Parameters<typeof inspectQualityRatchet>[1]);
   expect(policyMissing).toMatchObject({
     ok: false,
     result: {

@@ -4001,7 +4001,7 @@ describe("runStageGate — D26 sharded g6-slow CLI/runner validation, prKind, an
       shardLegOrder: ["linux-x64"],
       host,
       now: FIXED_NOW,
-    });
+    } as unknown as Parameters<typeof rawRunStageGate>[0]);
     expect(orphanLeg.code).toBe(2);
     expect(orphanLeg.stderr).toContain("--shard-leg");
     const orphanWeights = await runStageGate({
@@ -4012,7 +4012,7 @@ describe("runStageGate — D26 sharded g6-slow CLI/runner validation, prKind, an
       shardWeights: [1, 2],
       host,
       now: FIXED_NOW,
-    });
+    } as unknown as Parameters<typeof rawRunStageGate>[0]);
     expect(orphanWeights.code).toBe(2);
     expect(orphanWeights.stderr).toContain("--shard-weights");
     const badLeg = await runStageGate({
@@ -4021,10 +4021,10 @@ describe("runStageGate — D26 sharded g6-slow CLI/runner validation, prKind, an
       gate: "G6",
       mutationLane: "slow",
       mutationShard: validShard,
-      shardLegOrder: ["macos-arm64"] as unknown as Parameters<typeof rawRunStageGate>[0]["shardLegOrder"],
+      shardLegOrder: ["macos-arm64"],
       host,
       now: FIXED_NOW,
-    });
+    } as unknown as Parameters<typeof rawRunStageGate>[0]);
     expect(badLeg.code).toBe(2);
     expect(badLeg.stderr).toContain("unknown mutation shard leg");
     const tooLongLegs = await runStageGate({
@@ -4036,7 +4036,7 @@ describe("runStageGate — D26 sharded g6-slow CLI/runner validation, prKind, an
       shardLegOrder: ["darwin-arm64", "linux-x64", "linux-arm64"],
       host,
       now: FIXED_NOW,
-    });
+    } as unknown as Parameters<typeof rawRunStageGate>[0]);
     expect(tooLongLegs.code).toBe(2);
     expect(tooLongLegs.stderr).toContain("exceeds shard count");
     const badWeights = await runStageGate({
@@ -4048,7 +4048,7 @@ describe("runStageGate — D26 sharded g6-slow CLI/runner validation, prKind, an
       shardWeights: [1, 0],
       host,
       now: FIXED_NOW,
-    });
+    } as unknown as Parameters<typeof rawRunStageGate>[0]);
     expect(badWeights.code).toBe(2);
     expect(badWeights.stderr).toContain("positive finite");
     const nonStrykerFlag = await runStageGate({
@@ -4070,7 +4070,7 @@ describe("runStageGate — D26 sharded g6-slow CLI/runner validation, prKind, an
       shardLegOrder: ["linux-x64"],
       host,
       now: FIXED_NOW,
-    });
+    } as unknown as Parameters<typeof rawRunStageGate>[0]);
     expect(nightlyLeg.code).toBe(2);
     expect(nightlyLeg.stderr).toContain("--shard-leg");
     const nightlyWeights = await runStageGate({
@@ -4080,7 +4080,7 @@ describe("runStageGate — D26 sharded g6-slow CLI/runner validation, prKind, an
       shardWeights: [1, 1, 1, 1, 1, 1],
       host,
       now: FIXED_NOW,
-    });
+    } as unknown as Parameters<typeof rawRunStageGate>[0]);
     expect(nightlyWeights.code).toBe(2);
     expect(nightlyWeights.stderr).toContain("--shard-weights");
   });
@@ -4098,7 +4098,7 @@ describe("runStageGate — D26 sharded g6-slow CLI/runner validation, prKind, an
       host: nodeHost(),
       env: envFast,
       now: FIXED_NOW,
-    });
+    } as unknown as Parameters<typeof rawRunStageGate>[0]);
     expect(envRefused.code).toBe(2);
     expect(envRefused.stderr).toContain("Stryker");
     const config = JSON.parse(readFileSync(join(cwd, "superman.config.json"), "utf8")) as {
@@ -4121,7 +4121,7 @@ describe("runStageGate — D26 sharded g6-slow CLI/runner validation, prKind, an
       host: nodeHost(),
       env: { PATH: process.env.PATH ?? "" },
       now: FIXED_NOW,
-    });
+    } as unknown as Parameters<typeof rawRunStageGate>[0]);
     expect(configRefused.code).toBe(2);
     expect(configRefused.stderr).toContain("Stryker");
   });
@@ -4193,7 +4193,7 @@ describe("runStageGate — D26 sharded g6-slow CLI/runner validation, prKind, an
         GITHUB_REPOSITORY: "r3dlex/demo",
       },
       now: FIXED_NOW,
-    });
+    } as unknown as Parameters<typeof rawRunStageGate>[0]);
     expect(result.code).toBe(2);
     expect(result.receipt).toBeUndefined();
     expect(result.stderr).toContain("whole-scope");
@@ -4334,7 +4334,7 @@ describe("runStageGate — D26 sharded g6-slow CLI/runner validation, prKind, an
         SUPERMAN_LEG: spoofLeg,
       },
       now: FIXED_NOW,
-    });
+    } as unknown as Parameters<typeof rawRunStageGate>[0]);
     expect(result.code, result.stderr).toBe(0);
     const receipt = JSON.parse(readFileSync(result.receipt as string, "utf8")) as {
       kind: string;
@@ -4461,7 +4461,7 @@ describe("runStageGate — D26 sharded g6-slow CLI/runner validation, prKind, an
         GITHUB_REPOSITORY: "r3dlex/demo",
       },
       now: FIXED_NOW,
-    });
+    } as unknown as Parameters<typeof rawRunStageGate>[0]);
     expect(result.code).toBe(2);
     expect(result.receipt).toBeUndefined();
     expect(result.stderr).toContain("exceeds declared scope size 1");
@@ -4606,7 +4606,7 @@ describe("runStageGate — scoped prKind fallback and shard option validation br
       mutationEngine: "muex",
       host,
       now: FIXED_NOW,
-    });
+    } as unknown as Parameters<typeof rawRunStageGate>[0]);
     expect(orderedInvalidEngine.code).toBe(2);
     expect(orderedInvalidEngine.stderr).toContain("requires the Stryker mutation engine");
 
