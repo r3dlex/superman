@@ -344,7 +344,7 @@ describe("change-aware gate scopes (ticket 13)", () => {
     const full = await runGate(repo, ["pre-pr", "--affected", "--gate", "G1"], { ARCHGATE_BIN: bin("archgate-full") });
 
     expect(full.code, full.stderr).toBe(0);
-    expect(full.recorded).toContain(`${bin("archgate-full")} check --strict --output json`);
+    expect(full.recorded).toContain(`${bin("archgate-full")} check --base HEAD --strict --verbose --output json`);
     expect(scopeOf(full, "G1")).toEqual({
       mode: "full",
       cache: "never",

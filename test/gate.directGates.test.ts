@@ -9,7 +9,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterAll, describe, expect, test } from "vitest";
 import {
   type DirectGateContext,
@@ -2619,5 +2619,178 @@ describe("directGates mutation-killing edge assertions", () => {
     } finally {
       chmodSync(unreadableBin, 0o644);
     }
+  });
+});
+
+describe("G1 checks that every Archgate rule ran", () => {
+  function archgateReporting(root: string, report: Record<string, unknown>) {
+    return responderHost(
+      [
+        [({ args }) => args.includes("--version"), { stdout: "0.61.0\n" }],
+        [({ args }) => args.includes("check"), { status: 0, stdout: JSON.stringify(report) }],
+      ],
+      root,
+    );
+  }
+
+  function adr(frontMatter: string): string {
+    return `---\n${frontMatter}\n---\n\nA decision.\n`;
+  }
+
+  function passingReport(...adrIds: string[]) {
+    const results = adrIds.map((adrId) => ({ adrId, ruleId: "holds", status: "pass" }));
+    return { pass: true, totalViolations: 0, total: results.length, results };
+  }
+
+  test("a passing report without the rules of one ADR is refused and names that ADR alone", async () => {
+    const root = makeRepo({
+      ".archgate/adrs/FIX-001-ran.md": adr("id: FIX-001\nrules: true"),
+      ".archgate/adrs/FIX-001-ran.rules.ts": "export default { rules: {} };\n",
+      ".archgate/adrs/FIX-002-skipped.md": adr("id: FIX-002\nrules: true"),
+      ".archgate/adrs/FIX-003-prose.md": adr("id: FIX-003\nrules: false"),
+    });
+    const { host } = archgateReporting(root, passingReport("FIX-001"));
+
+    expect(await runG1Archgate(baseCtx(root, host))).toEqual({
+      gate: "G1",
+      status: "fail",
+      kind: "incomplete-report",
+      reason: "G1: archgate did not run the rules of FIX-002",
+      toolVersion: "0.61.0",
+    });
+  });
+
+  test("every ADR whose rules did not run is named in the order of the ids", async () => {
+    const root = makeRepo({
+      ".archgate/adrs/a.md": adr("id: FIX-002\nrules: true"),
+      ".archgate/adrs/b.md": adr("id: FIX-001\nrules: true"),
+    });
+    const { host } = archgateReporting(root, passingReport("FIX-003"));
+
+    expect(await runG1Archgate(baseCtx(root, host))).toMatchObject({
+      kind: "incomplete-report",
+      reason: "G1: archgate did not run the rules of FIX-001, FIX-002",
+    });
+  });
+
+  test.each([
+    ["rules: True", "id: FIX-001\nrules: True"],
+    ["a comment after rules: true", "id: FIX-001\nrules: true # armed"],
+    ["an id in double quotes", 'id: "FIX-001"\nrules: true'],
+    ["an id in single quotes", "id: 'FIX-001'\nrules: true"],
+    ["a comment after the id", "id: FIX-001 # the first\nrules: true"],
+    ["no rules field", "id: FIX-001"],
+  ])("an ADR with %s passes when its rules ran and is named when they did not", async (_form, frontMatter) => {
+    const root = makeRepo({ ".archgate/adrs/FIX-001-fixture.md": adr(frontMatter) });
+
+    const ran = archgateReporting(root, passingReport("FIX-001"));
+    expect(await runG1Archgate(baseCtx(root, ran.host))).toMatchObject({ status: "pass", evidence: { rulesRun: 1 } });
+
+    const skipped = archgateReporting(root, passingReport("FIX-002"));
+    expect(await runG1Archgate(baseCtx(root, skipped.host))).toMatchObject({
+      kind: "incomplete-report",
+      reason: "G1: archgate did not run the rules of FIX-001",
+    });
+  });
+
+  test.each([
+    ["rules: false", "id: FIX-001\nrules: false"],
+    ["rules: False", "id: FIX-001\nrules: False"],
+    ["a comment after rules: false", "id: FIX-001\nrules: false # prose only"],
+  ])("an ADR with %s is not asked for", async (_form, frontMatter) => {
+    const root = makeRepo({ ".archgate/adrs/FIX-001-fixture.md": adr(frontMatter) });
+    const { host } = archgateReporting(root, passingReport("FIX-002"));
+
+    expect(await runG1Archgate(baseCtx(root, host))).toMatchObject({ status: "pass", evidence: { rulesRun: 1 } });
+  });
+
+  test.each([
+    ["no id", adr("rules: true")],
+    ["an empty id", adr('id: ""\nrules: true')],
+    ["no front matter", "A decision.\n"],
+    ["front matter that never ends", "---\nid: FIX-001\nrules: true\n"],
+    ["front matter that is not YAML", adr("id: FIX-001\nrules: [")],
+  ])("an ADR with %s is named by its file", async (_form, content) => {
+    const root = makeRepo({ ".archgate/adrs/FIX-001-fixture.md": content });
+    const { host } = archgateReporting(root, passingReport("FIX-001"));
+
+    expect(await runG1Archgate(baseCtx(root, host))).toMatchObject({
+      status: "fail",
+      kind: "incomplete-report",
+      reason: "G1: archgate did not run the rules of FIX-001-fixture.md",
+    });
+  });
+
+  test.each([
+    ["no results", {}],
+    ["a result that is no object", { results: [null] }],
+  ])("a passing report with %s is refused when an ADR has rules", async (_form, fields) => {
+    const root = makeRepo({ ".archgate/adrs/FIX-001-fixture.md": adr("id: FIX-001\nrules: true") });
+    const { host } = archgateReporting(root, { pass: true, totalViolations: 0, total: 1, ...fields });
+
+    expect(await runG1Archgate(baseCtx(root, host))).toMatchObject({
+      kind: "incomplete-report",
+      reason: "G1: archgate did not run the rules of FIX-001",
+    });
+  });
+
+  test("Archgate gets no Git variable of the caller and may not search above the folder that G1 reads", async () => {
+    const root = makeRepo({});
+    const { host, calls } = archgateReporting(root, passingReport("FIX-001"));
+
+    await runG1Archgate(
+      baseCtx(root, host, {
+        env: {
+          PATH: "/usr/bin",
+          HOME: "/home/dev",
+          GIT_DIR: "/elsewhere/.git",
+          GIT_CEILING_DIRECTORIES: "/elsewhere",
+          GIT_CONFIG_COUNT: "0",
+        },
+      }),
+    );
+
+    const check = calls.find(({ args }) => args.includes("check"));
+    expect(check?.args.slice(-7)).toEqual(["check", "--base", "HEAD", "--strict", "--verbose", "--output", "json"]);
+    expect(check?.env).toMatchObject({ HOME: "/home/dev", ARCHGATE_TELEMETRY: "0" });
+    expect(Object.entries(check?.env ?? {}).filter(([name]) => name.startsWith("GIT_"))).toEqual([
+      ["GIT_CEILING_DIRECTORIES", dirname(root)],
+    ]);
+  });
+
+  test.each([
+    [
+      "a failed rule",
+      { pass: false },
+      { kind: "failed-command", reason: "G1: archgate check --strict reported pass=false, totalViolations=0" },
+    ],
+    [
+      "an undeclared unarmed rule",
+      { unarmed: ["SUP-009"] },
+      { kind: "policy-refusal", reason: "G1: SUP-009: undeclared unarmed rule for pre-pr/darwin-arm64" },
+    ],
+  ])("%s keeps its own reason when an ADR did not run either", async (_title, fields, refusal) => {
+    const root = makeRepo({ ".archgate/adrs/FIX-001-skipped.md": adr("id: FIX-001\nrules: true") });
+    const { host } = archgateReporting(root, { ...passingReport("FIX-002"), ...fields });
+
+    expect(await runG1Archgate(baseCtx(root, host))).toMatchObject({ status: "fail", ...refusal });
+  });
+
+  test("the count of rules stands beside a rule that is declared unarmed", async () => {
+    const root = makeRepo({});
+    const { host } = archgateReporting(root, { pass: true, totalViolations: 0, total: 24, unarmed: ["SUP-009"] });
+
+    const result = await runG1Archgate(
+      baseCtx(root, host, {
+        ruleDeclarations: [{ rule: "SUP-009", stage: "pre-pr", leg: "darwin-arm64", reason: "activates in ticket 12" }],
+      }),
+    );
+
+    expect(result).toEqual({
+      gate: "G1",
+      status: "pass",
+      toolVersion: "0.61.0",
+      evidence: { rulesRun: 24, unarmed: [{ rule: "SUP-009", reason: "activates in ticket 12" }] },
+    });
   });
 });

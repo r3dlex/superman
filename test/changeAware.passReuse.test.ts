@@ -97,7 +97,7 @@ describe("cached-pass reuse seam (ticket 13 AC 9)", () => {
     });
     expect(run.recorded).toEqual(
       expect.arrayContaining([
-        "pnpm exec archgate check --strict --output json",
+        "pnpm exec archgate check --base HEAD --strict --verbose --output json",
         expect.stringMatching(
           /^pnpm exec vitest run --config vitest\.config\.ts --no-cache --reporter=json .*test\/crit-a\.test\.ts$/u,
         ),
