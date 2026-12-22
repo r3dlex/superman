@@ -190,8 +190,8 @@ without an inherited `GH_TOKEN` or `GITHUB_TOKEN`. On the PR's current head:
      identity is newer than it. This read shows the agent identity as
      `r3dlex-superman-bot`, without the `[bot]` that the other reads show. A
      deletion without an author's login ends the instruction too.
-   - Its end has not come: the date has not passed, or the PR that it names as
-     its end is open. Closed without a `merged_at` means paused, with a
+   - Its end has not come: the date has not passed in UTC, or the PR that it
+     names as its end is open. Closed without a `merged_at` means paused, with a
      `merged_at` ended. Whoever reopens that PR makes the instruction count
      again.
 
@@ -336,8 +336,9 @@ without an inherited `GH_TOKEN` or `GITHUB_TOKEN`. On the PR's current head:
    value. It then names each PR merged this way, links its record, and states
    every item that splits a ticket, changes an earlier decision or gives up a
    protection. If André objects, open a follow-up ticket or PR, and do not use
-   the instruction again until André has said in a session that it still holds
-   (spec §9.3, condition 6, *After the merge*).
+   the instruction again until André has said in a session that it still
+   holds. Other sessions go on until a stop notice or a comment of André's on
+   the register ends it (spec §9.3, condition 6, *After the merge*).
 
 When a condition fails, leave the PR unmerged. A finding raised later, or a
 head that moved (a fix, or a rebase onto a moved base), sends the PR back to
