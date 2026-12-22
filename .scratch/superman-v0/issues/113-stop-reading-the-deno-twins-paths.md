@@ -2,7 +2,7 @@
 
 **Milestone:** M7e (architecture restructuring)
 
-**What to build:** Remove the last code in the gates that reads files of the Deno twin, `.superman/deno-bootstrap/`. Step C (`spec/superman-v0-deno-bootstrap-retire-activate`) deletes that directory, so afterwards these branches can only run in a repository that puts files there again. Citations name their commit, `main` at `79a91790` or `d1cca515`, because in this ticket's own PR G8 checks a citation without a commit against the changed tree (`79a91790:src/gates/gateRunner.ts:427`, `:628`). Later merges shift the lines. Three places read the twin's files:
+**What to build:** Remove the last code in the gates that reads files of the Deno twin, `.superman/deno-bootstrap/`. Step C (`spec/superman-v0-deno-bootstrap-retire-activate`) deletes everything in that directory but the four runtime manifests (`runtime-*.json`). Afterwards the first two places below can only run in a repository that puts files there again, and the third only where `.superman/ci/tool-assets.json` names no `runtime-config`; this repository's file names one. Citations name their commit, `main` at `79a91790` or `d1cca515`, because in this ticket's own PR G8 checks a citation without a commit against the changed tree (`79a91790:src/gates/gateRunner.ts:427`, `:628`). Later merges shift the lines. Three places read the twin's files:
 
 1. `79a91790:src/gates/mutation.ts:27-28` and `:1073-1076`: a critical case under `.superman/deno-bootstrap/critical/` runs with the twin's own Vitest configuration if that file exists. Every Vitest case then runs with `vitest.config.ts`.
 2. `79a91790:src/gates/stageMutation.ts:346-350` and `:389-390`: the hash of the measurement inputs takes in the twin's `quality.ts` and `replay.ts` if both exist, and only then demands all seven fixed inputs (`:206-214`). Since ticket 102 (`d1cca515`) the same function can also read the two files from the Git tree; that read goes as well. The two files then no longer count, both fields always hold `superman-cli`, and only the tracked fixed inputs go into the hash, as for every repository without the twin.
@@ -35,6 +35,6 @@
 - [ ] **Anchored text stays.** Every text that `.superman/ci/critical-campaign.json` anchors in `src/gates/stageQuality.ts` stays unchanged, unique and in its file.
 - [ ] No assertion changes or goes beyond those named above, no protected path changes, and no file gains a prose comment.
 
-**Not in this ticket:** `79a91790:src/gates/effectiveConfig.ts:95` also accepts the twin's location of the runtime manifests. That file carries 44 reviewed dispositions, and `79a91790:test/effectiveConfig.test.ts:729-753` pins the form. No ticket removes it.
+**Not in this ticket:** `79a91790:src/gates/effectiveConfig.ts:95` also accepts the twin's location of the runtime manifests. The four files stay there after Step C, so this repository needs it. That file carries 44 reviewed dispositions, and `79a91790:test/effectiveConfig.test.ts:729-753` pins the form. No ticket removes it.
 
 Start with the three red assertions, then remove the three places one by one.
