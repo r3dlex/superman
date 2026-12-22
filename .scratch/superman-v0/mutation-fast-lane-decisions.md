@@ -135,3 +135,221 @@ André answered Q1, Q2 and Q3 above and nothing else. Every mechanic below is th
 | 105 | `merge-ready` Forge shard-job, `baseSha` profile/tool/tree, and `quality.shardMerge` verification | 102 |
 
 Ticket `103` is reserved by the concurrent brought `test/gateCache.*.test.ts` speedup refactor PR (`ticket/superman-v0-103`, Q1 option `(2)`), so D26 tickets are numbered `102, 104, 105`. Workflow, runner-slot profile, transition-test, ADR 0015, and `WORKFLOW.md` activation lands in the separate protected-path follow-up `spec/superman-v0-corpus-sharding-activate` after tickets 98, 99, 102, 104, and 105 merge (or D25 nightly may activate standalone via `spec/superman-v0-nightly-corpus-activation` once tickets 98 and 99 merge).
+
+## Round 9 — Decisions D27 and D28 (2026-12-21, cheaper baseline refreshes)
+
+One AskUserQuestion dialog, asked 2026-12-21T22:58:17Z and answered 2026-12-21T22:59:56Z. Question and options verbatim:
+
+**Question:** "A mutation baseline refresh needs two 4-hour runs because the measured score must exactly equal the recorded one. Should I draft a spec PR that changes this rule?"
+
+- **Floor and narrower hash (Recommended):** "One run is enough when the score is at or above the recorded one, and tools like knip no longer trigger a refresh."
+- **Floor only:** "One run is enough, but any lockfile or bootstrap.json change still triggers the 4-hour run, apart from two speed settings."
+- **Keep the exact rule:** "Each refresh keeps needing two runs with nothing merged in between."
+
+**André selected:** "Floor and narrower hash (Recommended)".
+
+| # | What the selection decides | Effect |
+|---|---|---|
+| D27 | When a baseline refresh passes | The measured whole-scope score must be at or above the recorded one, so one whole-scope run is enough. Ticket 108 replaces D26's exact `proposed` comparison |
+| D28 | Which changes move `qualityInputsHash` | Named inputs that cannot alter a mutant's result, such as the knip pin, no longer move the identity. Some knip bumps still do, through a lockfile entry that shares its package name with a kept one. Extends D24 |
+
+### What the agent wrote and André did not
+
+André's acts are the selection above and the answers at the end of this round (2026-12-22): the approval of tickets 108 and 109 and the acceptance of the agent's ten choices. Every mechanic below is the agent's own design for carrying the selection out; the PR description's `Agent's choices for review` lists it, and André accepted that list (spec §9.3 condition 6). Statements marked *(inferred)* were not verified in code or in a receipt; everything else was, at `b36bcaed`, and for tickets 99 and 102 at `d1cca515`.
+
+**Follows PR #202 (`spec/superman-v0-architecture-resume`).** That PR took the `superman.bootstrap-quality/4` recipe out of ticket 72, its row in spec §14 and [architecture-restructuring.md](architecture-restructuring.md), and left it to a ticket of its own. That is ticket 109.
+
+#### D27 — the floor
+
+**What exactness protected.** A refresh PR types a score into `superman.ratchet.json`. Exact equality proved that the number came from the tree under review, in both directions: a number that is too high claims quality the tree lacks, and a number that is too low opens room for a later drop. A floor keeps the first proof by itself. The second needs a rule, because today nothing compares the proposed score with the approved one: a refresh may record any lower score as long as it cites a decision and measures equal.
+
+**The rule.** `approved` is the score on the base, `recorded` the candidate's, `measured` the whole-scope result:
+
+```text
+refresh          passes when  measured >= recorded  and  recorded >= approved
+lowering         passes when  measured >= recorded  and  measured < approved
+                              and gap <= 0.10 points  and  André's decision to lower is cited
+first baseline   passes when  measured >= recorded  and  gap <= 0.10 points
+gap = measured - recorded
+```
+
+| Recorded score | Measured score | Result |
+|---|---|---|
+| At or above the approved score | At or above the recorded one | Pass, one whole-scope run |
+| Any | Below the recorded one | Refused, as today |
+| Below the approved score | At or above the approved score | Refused: nothing justifies a lower record |
+| Below the approved score | Below the approved score, at most 0.10 points above the recorded one | Pass as a lowering, with André's decision to lower |
+| Below the approved score | Below the approved score, more than 0.10 points above the recorded one | Refused |
+
+- **No downward drift.** A record can fall only when the measured score is itself below the approved one, so repeated refreshes of an unchanged tree cannot walk it down.
+- **How the 0.10 points are compared.** Both scores are JSON numbers, and in JavaScript `99.2 - 99.1 <= 0.10` is false. The gap is therefore compared as a whole number of millionths of a point: `Math.round((measured - recorded) * 1e6) <= 100_000`. One mutant is far larger than a millionth of a point, about 0.0016 points at 64,000 counted mutants, so rounding cannot hide one. `measured >= recorded` and `recorded >= approved` compare the numbers as they are.
+- **A refresh keeps the approved score by default.** Its author does not need to know the result in advance. Raising the record is allowed, in a refresh or later through the existing whole-scope tightening path, but nobody has to do it.
+- **What that costs.** The gap between the recorded and the real score can hide a later loss of the same size, for as long as nobody raises the record, and it has no upper limit. On 2026-12-12 the gap was 0.074 points, or about 24 of 32,153 mutants. The changed-line lane still judges every selected mutant, but it does not see unchanged lines, nodes that reach past a changed line, or a mutant that a disposition accepts. The whole-scope judgement is the only one for those.
+- **Measured below recorded.** The refresh is refused. Then either tickets add the missing kills, or André decides a lowering. Both cost one more run. An agent never lowers a score on its own. The gate checks that a decision is cited, not what it says; the reviewer checks that it approves the lowering. A lowering exists only inside a refresh, as today: with an unchanged hash a lower score is refused.
+- **Which receipts show the numbers.** The recorded, approved and measured scores, the gap, `Killed` and the total appear on a pass and on a refusal for the score, so nobody measures again to learn the number. On a single-leg run they also appear when a timeout replay fails after Stryker's report was read. A sharded run cannot promise that: `slow-merge` refuses a failed shard before it adds the counts (ticket 104). An unresolved critical case keeps its present receipt.
+- **Mutant counts and per-file data.** The ratchet on `main` is the four-key record (`jscpdPct`, `mutationScore`, `qualityInputsHash`, `decision`) and holds neither; D27 adds neither. The counts stay in the receipt. If a versioned record (spec §5.3) later carries counts or per-file data, they are evidence of one named run and stay exact; only the score is a floor. Such a record needs `validateProfileReadBack` in `src/gates/qualityRecord.ts` changed first: it refuses a score that differs from the record's own counts by more than 0.01 points.
+- **Unchanged.** Only a spec-kind PR may refresh, it must cite a decision, and the recorded identity must equal the computed one, all before Stryker starts. `jscpdPct` on a refresh stays exact, because G5 measures it in seconds. The nightly and tightening floors, the 0.01-point comparison for muex and cargo-mutants, and the retiring Deno twin's own comparison do not change.
+
+**What the floor does not solve.** `main` accepts only up-to-date branches, so a merge to `main` during the run still forces a new run: one frozen run instead of two. D26's sharding is what shortens it. A run that dies before it has a score also still costs its time; see the next table.
+
+**`main`'s true score is unknown.**
+
+| Evidence | Whole-scope result |
+|---|---|
+| Record on `main`: 99.03298628659995, set by `40cb6c9b` (2026-12-12, 94 files) | 29,392 of 29,679 mutants killed *(inferred: the only fraction with a total from 20,000 to 40,000 that gives this score)* |
+| Nightly run `49000333433`, 2026-12-12, `linux-arm64` | 99.10739277827885, 31,866 of 32,153: the last measured whole-scope score found |
+| PR #91 and PR #148 | Carried the record forward to a new hash; each merged with all four checks failed. PR #148's `g6-slow` died in Stryker's dry run after 4 minutes |
+| Nightlies of 2026-12-13, 12-14 and 12-18 | G6 died before a score on every leg whose receipt was read |
+| PR #151, run `50658491704`, 2026-12-20 | Measured 90,766 mutants in 3h56m, then died on a timeout replay without a score. Ticket 106 (PR #193) has since fixed that replay |
+
+The first floor refresh can therefore fail. The order that spends the fewest runs:
+
+1. **Measure for free.** The first complete sharded nightly on `main` (tickets 98 and 99 plus their activation) reports the score and the counts even when it is below the floor. No refresh opens before it, unless one cannot wait.
+2. **At or above 99.03298628659995:** nothing to do. The first refresh keeps the approved score and passes with one run, provided `linux-x64` agrees with the nightly.
+3. **Below it:** André decides before the first refresh opens, either tickets for the listed survivors or a lowering. The lowering rides on that refresh, so it adds no run, unless the refresh then measures at or above the approved score: a lowering is refused there, and keeping the approved score needs another run.
+4. **If a refresh cannot wait:** its own run is the measurement. If it fails on the score, step 3 follows at the cost of one more run.
+
+#### D28 — the narrower identity
+
+**Criterion.** An input stays when it can change which mutants are made or selected, which tests run against them, what those tests execute, or how the results are counted. An input leaves only when the first table names it; every other field, including one added later, stays. D24's two fields change timing, so they could in principle turn a slow kill into a timeout; D24 accepted that, and D28 does not reopen it.
+
+**Two inputs that were never there.** Product source and test files are not in the identity today, and D28 does not add them. The identity names the measuring instrument, not the code under measurement: a ticket PR changes tests and cannot refresh the baseline. The changed-line lane and the nightly floor judge their effect. Deno is not in it either, although product tests start it; this record notes that gap and does not close it.
+
+| Leaves | Why it cannot change a mutant's result |
+|---|---|
+| `tools.knip`, `knip.json` | Only G3 runs knip. No product test was found that does; ticket 109 proves it by running the suite without knip |
+| `tools.c8` | Only the coverage collector (G2) loads it |
+| `tools.trivy` | Only G11 runs it |
+| `stages`, `requiredChecks`, `declarations`, `delegations`, `broadAudit` in `.superman/ci/bootstrap.json` | They say which gate runs where and which `n/a` is allowed. The Stryker run never reads them |
+| `.superman/ci/mutation-dispositions.json` | A disposition changes the verdict on a mutant, never its status or the counts; the score is `100 * Killed / total` over raw statuses, so no disposition can raise it |
+| `.superman/deno-bootstrap/{quality,replay}.ts` | CI's G6 runs `src/main.ts`, not the twin. No product test runs these two files; two tests hash them as part of the live identity (see the table of live reads below), and under `/4` they are no longer part of it. The critical campaign does run twin code, but fresh in every G6 run, and it never changes the score. If they stayed, Step C's deletion of the twin would force a whole-scope refresh by itself |
+| `quality.mutation.concurrency`, Stryker's `timeoutFactor` | D24, now omitted instead of rewritten to `4` and `2` |
+| Entries of `pnpm-lock.yaml` that only knip or c8 reach | See the projection below |
+
+| Stays | Reason |
+|---|---|
+| `tools.node`, `tools.pnpm`, `.npmrc` | They run and install everything else |
+| `tools.stryker`, `tools.vitest`, `stryker.config.json` (without `timeoutFactor`), `vitest.config.ts`, `vitest.config.stryker.ts` | They make, order, run and judge the mutants |
+| `tools.typescript`, `tools.tsrs`, `tsconfig.json` | G6 refuses a report from another TypeScript version; tsrs embeds that same version and moves with it; the transform reads `tsconfig.json` *(inferred)* |
+| `tools.coverageV8` | A peer of Vitest that moves with it |
+| `tools.biome`, `biome.json`, `tools.archgate`, `tools.jscpd` | Product tests run the real binaries: `test/biome.plugin.process.test.ts`, `test/overlay-skills.test.ts`, `test/gate.jscpd.test.ts` |
+| `.jscpd.json`, `quality.duplication` | They decide `jscpdPct`, which the same record holds. D27 and D28 do not change `minTokens` (50) or `minLines` (5) |
+| `quality.mutation` without `concurrency`: scope, pull-request scope, selection, critical cases, `budget` | They select what is measured. `budget` only routes lanes, but existing tests use it as the control that a sibling field still moves the hash |
+| `.superman/ci/critical-campaign.json`, `.superman/ci/coverage.json`, `quality.advisories`, `.gitignore`, `.ignore` | No effect on a mutant was found, but taking them out would have saved none of the ten moves below |
+| Everything else in `pnpm-lock.yaml` | See the projection below |
+
+**`pnpm-lock.yaml` can be projected, at a price.** Without a projection the knip pin cannot leave, because every knip bump edits this file.
+
+- **Rule.** Start from every direct dependency except knip and c8, follow `dependencies` and `optionalDependencies`, and keep each entry reached. Also keep every other section of the file, pnpm's own first document, and each unreached entry whose package name also occurs among the reached ones, because pnpm may hoist either version.
+- **Fail closed.** An unknown lockfile version, an unrecognised line, a missing target or a second importer hashes the whole file, as today. A format change then costs a refresh and never hides a change.
+- **Checked with a scratch prototype on `b36bcaed`:** 300 of 389 entries stay and 89 leave. A changed knip, `oxc-parser`, `unbash`, c8 or `test-exclude` entry keeps the hash when nothing else changes with it; a changed zod, jiti, yaml, picomatch, `@oxc-project/types`, vite, `cross-spawn`, `@babel/core`, TypeScript, jscpd or archgate entry, or a changed setting, moves it.
+- **Cost.** The product has no reader for this file, so ticket 109 writes a strict one for pnpm's 9.0 layout. None of the three first-parent lockfile changes since 2026-12-02 was a knip or c8 bump alone, so the projection saved none of the ten moves below; its gain lies in some future bumps. A security pin inside the test stack, such as vite in PR #148, still needs a refresh.
+- **Some knip bumps still force a run.** Entries that share a package name with a kept one stay. knip brings jiti and yaml, and vite lists both as optional peers, so the lockfile resolves vite against them. knip's `oxc-parser` brings its own version of `@oxc-project/types`, and its `oxc-resolver` brings `@emnapi/core`, `@emnapi/runtime` and `@napi-rs/wasm-runtime`; rolldown uses all four names. A knip bump that brings a new `oxc-parser`, a new `oxc-resolver` with other versions of those three WebAssembly packages, or a new version of a shared package such as jiti, yaml or picomatch therefore moves the hash. In the scratch projection the bump from 6.43.0 to 6.56.0 (`2e829a53`), taken alone, would have moved it, through `@oxc-project/types@0.162.0` only. The bump from 6.56.0 to 6.56.2 in PR #151 would not; this simulated step is the only evidence that a knip bump gets cheaper.
+- **Remaining risk.** A kept package could import something it does not declare and that only knip or c8 brings. Ticket 109 rules this out by running the product suite in a clone without knip and c8 that keeps jiti and yaml.
+
+**Effect on real history.** Replaying both recipes over the 175 first-parent commits from `8be212f2` to `b36bcaed` (the prototype's `/3` value equals the recorded `449d50f3…`): the identity moved 10 times and would have moved 5 times. None of the five saved moves comes from a knip bump. Two of the five saved moves changed only dispositions among the inputs that matter (`18fb216b`, `b85c9e28`). Keeping dispositions in would leave 7 moves.
+
+**What the narrower identity weakens.** Eight product tests read a leaving input from the live checkout:
+
+| Test | Leaving inputs it reads |
+|---|---|
+| `test/gate.inventories.test.ts:1181` | `mutation-dispositions.json` and `bootstrap.json` |
+| `test/effectiveConfig.test.ts:1499` | `bootstrap.json`, `knip.json`, `mutation-dispositions.json` and `pnpm-lock.yaml` |
+| `test/gate.pathPolicy.test.ts:930` | The same four, from the commit at `HEAD`, through `evaluatePathPolicy` |
+| `test/gate.mutationEngine.test.ts:1336` | `bootstrap.json` |
+| `test/mergeReady.g13Required.test.ts:890` | `bootstrap.json` |
+| `test/changeAware.gateScopes.test.ts:312` | `bootstrap.json` |
+| `test/gate.ciParity.test.ts:2077` and `test/gate.qualityInputsIdentity.test.ts:84` | Every input of the hash, the two twin files included, because they recompute the live hash |
+
+A mutant that only such a test kills could change its result with the live file while the hash stays the same. Ticket 109 therefore gives the first six a fixture case. The last two recompute the live hash and get none; instead, tests on fixture data must kill every mutant in the recipe and in the lockfile projection with those two excluded. Two more tests, `test/affected.tsProvider.test.ts:561` and `test/gate.comments.tsjs.test.ts:647`, read repository files but return early in a Stryker run, so they kill nothing there. Tests that read only a staying field, such as `tools.jscpd` or `tools.archgate`, are not affected.
+
+G4 keeps checking the live policy files on spec-kind PRs. `/4` also applies to every other repository the CLI gates; the evidence that knip and c8 reach no product test covers this repository only.
+
+**Transition: no whole-scope run.** The recipe's name changes from `superman.bootstrap-quality/3` to `/4`, so the hash moves once.
+
+1. Ticket 109 adds `/4` beside `/3`. The gate accepts a recorded hash that equals either value for the tree. A ticket PR may tighten the ratchet but not change its hash, so the record stays `/3`: 0 runs.
+2. `spec/superman-v0-quality-identity-rekey` writes the `/4` hash. This **re-key** needs no measurement when the tree's `/3` value still equals the approved hash, its `/4` value equals the recorded one, and both metrics are unchanged: together they prove that no input moved since the approval. 0 runs. It says nothing new about the score.
+3. If a real refresh comes first, it records `/4` itself and the re-key is dropped. The only run is the refresh's own.
+
+Receipts and the broad audit use the value of the recipe that the record names, and `/4` when there is no record. Otherwise a knip bump that keeps the `/4` value would invalidate an accepted audit although the record stays valid.
+
+After the re-key the Deno twin, which knows only `/3`, refuses G5 and G6 on this repository *(inferred from its code)*. CI runs neither, and Step C deletes it. `/3` verification stays in the CLI, because another repository may still record a `/3` hash. The re-key should precede `spec/superman-v0-broad-audit`, because an accepted audit is tied to the hash.
+
+#### Interaction with earlier decisions and open tickets
+
+| Decision or ticket | Effect |
+|---|---|
+| D24 | Kept. `/4` omits the two fields D24 rewrites |
+| D25, tickets 98 and 99 | No change. The nightly merge is already a floor, and it supplies `main`'s true score |
+| D26, ticket 102 | No change to its text. `slow-plan` and the shards call the shared ratchet inspection, and `slow-plan` prints `mode=sharded-refresh` only for a proposed baseline or a tightening. Ticket 109 makes the inspection report a re-key as neither, so it prints `mode=single` |
+| D26, ticket 104 | Landed as written (PR #200), with the exact `proposed` comparison. Ticket 108 comes after it and replaces that comparison |
+| D26, ticket 105 | No change. By its text it checks `ratchetOk` and the counts, not equality of the score |
+| Ticket 72 | Edits the same file as 108 and 109. Landing it first is preferred, but it is not a blocker. It changes neither the hash recipe nor `runWholeScopeRatchetVerification` |
+| Ticket 113 | After Step C it removes the gates' reads of the twin's `quality.ts` and `replay.ts`. `/3` keeps its two fields, with the value `superman-cli`; `/4` has neither. By their texts 109 and 113 can land in either order, because 109's tests assert only the `/4` value for these two files |
+| Step C | Needs one refresh. Under `/4` the deleted twin files, the stage lists and `knip.json` no longer move the hash, but `quality.mutation.critical`, `.superman/ci/critical-campaign.json`, `.superman/ci/coverage.json` and `.gitignore` do |
+| Rest of PR #151 (tsrs, TypeScript, knip) | One refresh, because the tsrs and TypeScript pins stay in the hash. One run is enough only if it measures at least the recorded score; below it, more kills or a lowering cost another run. That refresh records `/4`, so the re-key is dropped. Like any first refresh, it waits for the first complete sharded nightly unless it cannot wait. The knip bump alone would need no run |
+
+**Glossary.** Adds **Re-key** and states D27's floor under **Ratchet** (`GLOSSARY.md`).
+
+| # | Ticket (D27, D28) | Blocked by |
+|---|---|---|
+| 108 | Baseline refresh passes at or above the recorded mutation score | 104 |
+| 109 | Measurement identity `superman.bootstrap-quality/4` and the run-free re-key | 108 |
+
+Ticket `107` is left free for a docs PR that is expected to use it.
+
+**André's answers on tickets 108 and 109 and on the agent's choices.**
+
+Asked 2026-12-22T05:59Z, answered 2026-12-22T06:26Z, in one dialog of the session that wrote this PR. Questions, options and selections are verbatim. A fourth question, on sharding, does not concern this PR and is not recorded here. There was no note.
+
+**Tickets**
+
+> Do you approve these two tickets and the places where they are tested?
+>
+> 108: One run per baseline refresh. A refresh passes when the measured score is at or above the recorded one. Lowering the record gets new limits. Receipts show the scores and counts.
+> Kind: behavior. Blocked by: 104. Tested through: the G5 and G6 stages and the `slow-merge` command.
+>
+> 109: Narrower hash. Changes that cannot affect a mutant, such as some knip bumps, no longer force a run. A later spec PR switches this repository without a run.
+> Kind: behavior. Blocked by: 108. Tested through: the hash on sample repositories and lockfiles, the G5 and G6 stages, `slow-plan`, `slow-merge`, the nightly stage's broad-audit check, and sample-data cases for six tests that read live files.
+>
+> - Approve both (Recommended): Both tickets go in as described, with these test places.
+> - Approve 108 only: The hash stays; the PR is then reworked and shown again.
+> - Change something: Say what should be different. The PR waits.
+>
+> Selected: Approve both (Recommended)
+
+**Floor 1 to 4**
+
+> The PR for cheaper baseline refreshes: you chose "Floor and narrower hash (Recommended)" on 2026-12-21, the agent chose these details. Do you accept items 1 to 4 of 10?
+>
+> Approved score = what main holds; recorded = what the refresh writes; measured = what the full run finds. Hash = fingerprint of the run's inputs; if it changes, a refresh is needed. D24 = Stryker's concurrency and timeoutFactor. Single-leg = run on one machine.
+>
+> 1. Score limits: a refresh never records less than the approved score, except as a lowering when the measured score is itself below the approved one; a lowering and a first baseline may record at most 0.10 points less than they measured, compared in millionths of a point. The gate checks only that a decision is cited; that it is André's approval of the lowering is checked by the reviewer alone.
+> 2. No duty to raise the record: a refresh keeps the approved score, so the gap to the real score can hide a later loss of the same size until someone raises it, and that gap has no upper limit.
+> 3. Receipts: the scores and counts appear on a pass, on a refusal for the score and, on single-leg runs only, on a failed timeout replay, while `jscpdPct` stays exact.
+> 4. What leaves the hash: the knip, c8 and trivy pins, `knip.json`, the `stages`, `requiredChecks`, `declarations`, `delegations` and `broadAudit` fields of `bootstrap.json`, the Deno twin's `quality.ts` and `replay.ts`, D24's two speed settings, and the `pnpm-lock.yaml` entries that only knip or c8 reach. Entries that share a package name with a kept one stay. A knip bump that brings a new `oxc-parser`, a new `oxc-resolver` with other WebAssembly packages, or a new version of a shared package such as jiti, yaml or picomatch therefore still forces a run: 6.43.0 to 6.56.0 would have, 6.56.0 to 6.56.2 would not. The option André chose did not mention that.
+>
+> - Accept 1 to 4 (Recommended): With items 5 to 10 accepted too, the PR opens after PR #202, once the full local gate has passed.
+> - Change something: Name the items; the PR waits and you get a new list.
+> - Do not accept: The PR stays unmerged until the list is reworked.
+>
+> Selected: Accept 1 to 4 (Recommended)
+
+**Floor 5 to 10**
+
+> The same list, items 5 to 10 of 10. Do you accept them?
+>
+> /3 and /4 = today's and the new hash recipe. Re-key = a PR that swaps the recorded hash without a run. Deno twin = the old second copy of the gates; Step C deletes it.
+>
+> 5. `mutation-dispositions.json` leaves too: it changes the verdict on a mutant but never the score, and keeping it in would leave 7 instead of 5 of the last 10 hash moves.
+> 6. What stays: everything else, unknown fields included, and the whole lockfile whenever the new strict reader does not recognise it.
+> 7. Scope of `/4`: it applies to every repository the CLI gates, although the evidence that knip and c8 reach no product test covers this one only.
+> 8. Move to `/4`: new refreshes and first baselines record `/4`, and a new `/3` one is refused; existing `/3` records stay valid, receipts and the broad audit follow the recipe that the record names (`/4` when there is no record), and a re-key PR switches this repository without a run, before the broad audit is activated. The re-key needs a cited decision and no change to any `/3` input, the score or `jscpdPct`; it confirms no score; and after it the Deno twin refuses G5 and G6 locally until Step C deletes the twin.
+> 9. Tests: eight product tests read a leaving input from the live checkout. Six get a fixture case. The other two recompute the live hash and get none; tests on fixture data must kill every mutant in the recipe and the projection without them. Three proofs run in scratch clones.
+> 10. Tickets and order: 108 (blocked by 104) and 109 (blocked by 108) take `/4` over from ticket 72 and preferably land after it; number 107 is left free for a docs PR. The first refresh waits for the first complete sharded nightly, which measures `main`'s true score at no extra cost, unless a refresh cannot wait; the rest of PR #151 waits with it.
+>
+> - Accept 5 to 10 (Recommended): With items 1 to 4 accepted too, the PR merges when its checks and both reviews are green.
+> - Change something: Name the items; the PR waits and you get a new list.
+> - Do not accept: The PR stays unmerged until the list is reworked.
+>
+> Selected: Accept 5 to 10 (Recommended)
