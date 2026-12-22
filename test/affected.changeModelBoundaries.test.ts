@@ -1101,6 +1101,7 @@ describe("affected/providers glob, projects, links, and provider resolution", ()
       typecheck: { mode: "verified-projects", projects: [] },
     });
     const projectsP = resolveProviders(cfg).find((p: { id: string }) => p.id === "projects") as AffectedProvider;
+    expect(projectsP.version).toBe("superman 0.1.0");
     expect(await projectsP.detect(makeRepoCtx(makeConfig(), [], []))).toBe(false);
     expect(
       await projectsP.detect(

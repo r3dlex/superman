@@ -215,7 +215,7 @@ describe("Haskell provider — package selection, Cabal/Stack argv, and miss fix
     expect(coreModel.typecheckFallback).toBeNull();
     expect(coreModel.providers).toContainEqual({
       id: "haskell",
-      version: "superman 0.0.0",
+      version: "superman 0.1.0",
       precision: "package",
       confidence: "exact",
       status: "ok",

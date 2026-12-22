@@ -1062,7 +1062,7 @@ describe("rust provider: missing graph evidence forces all required targets (AC 
     expect(model.providers).toEqual([
       {
         id: "rust",
-        version: "superman 0.0.0",
+        version: "superman 0.1.0",
         precision: "project",
         confidence: "heuristic",
         status: "error",

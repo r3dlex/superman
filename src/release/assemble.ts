@@ -8,6 +8,7 @@ import {
   validateClaudePluginManifest,
   validateCodexPluginManifest,
 } from "../harness.ts";
+import { validateRootPluginManifest, validateSourceTreeReleaseVersion } from "../releaseVersion.ts";
 import { embeddedSchemaDigests, verifyEmbeddedSchemaParity } from "../schema.ts";
 import {
   inspectDirectoryRoot,
@@ -17,6 +18,7 @@ import {
   sortedRecord,
   walkRegularFiles,
 } from "../skills-policy.ts";
+import { RELEASE_VERSION } from "../version.ts";
 import { assertSafeRelPath, assertValidVersion, failPolicy, sha256Hex } from "./common.ts";
 import type { LoadedReleasePolicy, ReleasePlatform } from "./manifest.ts";
 import { decodeTarGz, encodeTarGz, type TarEntry } from "./tar.ts";
@@ -307,10 +309,18 @@ function collectExtraExactEntries(
     }
 }
 
+function assertCanonicalReleaseVersion(sourceRoot: string, version: string, policy: LoadedReleasePolicy): void {
+  const repo = policy.manifest.product.repository;
+  const owner = repo.split("/")[0] as string;
+  const checked = validateSourceTreeReleaseVersion(sourceRoot, version, repo, owner);
+  if (!checked.ok) failPolicy(checked.issues.join("; "));
+}
+
 export function assembleSourceBundle(input: AssembleSourceBundleInput): AssembledArchive {
   assertValidVersion(input.version);
   const overlaySkills = validateOverlaySelection(input.policy, input.overlaySkills);
   const sourceRoot = resolveReleaseRoot({ releaseRoot: input.sourceRoot });
+  assertCanonicalReleaseVersion(sourceRoot, input.version, input.policy);
   const entriesMap = new Map<string, TarEntry>();
   collectWalkedFiles(sourceRoot, "src", (rel) => rel.endsWith(".ts") && !rel.endsWith(".test.ts"), entriesMap);
   collectSharedReleaseEntries(sourceRoot, input.version, input.policy, overlaySkills, entriesMap);
@@ -344,6 +354,7 @@ export function assemblePlatformBundle(input: AssemblePlatformBundleInput): Asse
   if (!target) failPolicy(`unknown release platform: ${String(input.platform)}`);
   const overlaySkills = validateOverlaySelection(input.policy, input.overlaySkills);
   const sourceRoot = resolveReleaseRoot({ releaseRoot: input.sourceRoot });
+  assertCanonicalReleaseVersion(sourceRoot, input.version, input.policy);
   const schemaParity = verifyEmbeddedSchemaParity(sourceRoot, input.expectedEmbeddedSchemaDigests);
   if (!schemaParity.ok) failPolicy(schemaParity.issues.join("\n"));
 
@@ -384,14 +395,20 @@ export function assemblePlatformBundle(input: AssemblePlatformBundleInput): Asse
   };
 }
 
-function validateManifestJsonFile(root: string, relPath: string, validator: (raw: unknown) => string[]): string[] {
+function readAndValidateManifest(
+  root: string,
+  relPath: string,
+  validator: (raw: unknown) => string[],
+): { issues: string[]; version?: string } {
   let parsed: unknown;
   try {
     parsed = JSON.parse(readFileSync(join(root, relPath), "utf8"));
   } catch {
-    return [`${relPath} is invalid JSON`];
+    return { issues: [`${relPath} is invalid JSON`] };
   }
-  return validator(parsed);
+  const issues = validator(parsed);
+  if (issues.length > 0) return { issues };
+  return { issues, version: (parsed as { version: string }).version };
 }
 
 function compareOverlayDigests(observed: Record<string, string>, expected: Record<string, string>): string[] {
@@ -436,6 +453,37 @@ export function extractVerifiedTarGz(
   return verifyExtractedBundleTree(root, options);
 }
 
+function validateBundleManifests(root: string, files: Record<string, string>): string[] {
+  const issues: string[] = [];
+  const rootManifest = Object.hasOwn(files, "plugin.json")
+    ? readAndValidateManifest(root, "plugin.json", validateRootPluginManifest)
+    : undefined;
+  const claudeManifest = Object.hasOwn(files, ".claude-plugin/plugin.json")
+    ? readAndValidateManifest(root, ".claude-plugin/plugin.json", validateClaudePluginManifest)
+    : undefined;
+  const codexManifest = Object.hasOwn(files, ".codex-plugin/plugin.json")
+    ? readAndValidateManifest(root, ".codex-plugin/plugin.json", validateCodexPluginManifest)
+    : undefined;
+  if (rootManifest) issues.push(...rootManifest.issues);
+  if (claudeManifest) issues.push(...claudeManifest.issues);
+  if (codexManifest) issues.push(...codexManifest.issues);
+  const rootVersion = rootManifest?.version;
+  if (rootVersion) {
+    if (rootVersion !== RELEASE_VERSION) {
+      issues.push(`plugin.json version "${rootVersion}" disagrees with release version "${RELEASE_VERSION}"`);
+    }
+    for (const [rel, manifest] of [
+      [".claude-plugin/plugin.json", claudeManifest],
+      [".codex-plugin/plugin.json", codexManifest],
+    ] as const) {
+      if (manifest?.version && manifest.version !== rootVersion) {
+        issues.push(`${rel} version "${manifest.version}" disagrees with plugin.json version "${rootVersion}"`);
+      }
+    }
+  }
+  return issues;
+}
+
 export function verifyExtractedBundleTree(rootDir: string, options: VerifyBundleOptions): VerifiedExtractedBundle {
   const overlaySkills = validateOverlaySelection(options.policy, options.overlaySkills);
   const root = resolveReleaseRoot({ releaseRoot: rootDir });
@@ -478,12 +526,7 @@ export function verifyExtractedBundleTree(rootDir: string, options: VerifyBundle
       issues.push(`platform binary is not executable: ${binPath}`);
     }
   }
-  if (Object.hasOwn(files, ".claude-plugin/plugin.json")) {
-    issues.push(...validateManifestJsonFile(root, ".claude-plugin/plugin.json", validateClaudePluginManifest));
-  }
-  if (Object.hasOwn(files, ".codex-plugin/plugin.json")) {
-    issues.push(...validateManifestJsonFile(root, ".codex-plugin/plugin.json", validateCodexPluginManifest));
-  }
+  issues.push(...validateBundleManifests(root, files));
   if (options.expectedOverlayHashes) {
     issues.push(...compareOverlayDigests(overlayHashes, options.expectedOverlayHashes));
   }

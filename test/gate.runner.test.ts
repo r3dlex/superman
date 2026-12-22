@@ -1961,7 +1961,7 @@ describe("runStageGate — fast unit branch & mutant coverage via responderHost"
     expect(npRes.code, npRes.stderr).toBe(0);
     const npReceipt = JSON.parse(readFileSync(npRes.receipt as string, "utf8"));
     expect(npReceipt.baseSha).toBe(prevSha);
-    expect(npReceipt.tools).toEqual({ superman: "0.0.0", node: process.versions.node, biome: "2.4.10" });
+    expect(npReceipt.tools).toEqual({ superman: "0.1.0", node: process.versions.node, biome: "2.4.10" });
 
     // 2. Nightly WITH explicit --base uses that base ref (not HEAD^1^{commit})
     const nightlyExplicit = setupVirtualRunner({
@@ -2369,7 +2369,7 @@ describe("runStageGate — fast unit branch & mutant coverage via responderHost"
       expect(receipt.stage).toBe("scoped");
       expect(receipt.scope).toEqual(["G4"]);
       expect(receipt.satisfiesFullBar).toBe(false);
-      expect(receipt.tools).toEqual({ superman: "0.0.0", deno: "2.9.8" });
+      expect(receipt.tools).toEqual({ superman: "0.1.0", deno: "2.9.8" });
       expect(Object.hasOwn(receipt.tools, "node")).toBe(false);
     } finally {
       if (prevRuntime === undefined) delete runtimeHolder[runtimeKey];

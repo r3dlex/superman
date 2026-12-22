@@ -1,4 +1,5 @@
 import { CODEGRAPH_PIN } from "../codegraph.ts";
+import { RELEASE_VERSION } from "../version.ts";
 import { DENO_VERSION } from "./runtime.ts";
 
 export function lockTemplate(options?: { codegraph?: boolean; cargoMutantsVersion?: string }): string {
@@ -23,7 +24,7 @@ export function lockTemplate(options?: { codegraph?: boolean; cargoMutantsVersio
     },
     overlay: {
       repo: "r3dlex/superman",
-      version: "0.1.0",
+      version: RELEASE_VERSION,
       files: {},
     },
     tools,

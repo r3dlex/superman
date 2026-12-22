@@ -23,6 +23,7 @@ import {
   writeReceipt,
 } from "../receipt.ts";
 import { loadRepoConfig } from "../repoConfig.ts";
+import { RELEASE_VERSION } from "../version.ts";
 import { isRegularFileMode, lsTreeEntries, type TreeObjectEntry } from "./effectiveConfig.ts";
 import { type CachedPassLookup, freshPolicyScope, withScope } from "./gateScopes.ts";
 import { validatePolicyInventories } from "./inventories.ts";
@@ -1074,7 +1075,7 @@ export async function runStageGate(options: GateRunnerOptions): Promise<GateRunn
   }
 
   const receiptKind = options.stage === "ci" ? "gate.ci" : options.stage === "nightly" ? "gate.nightly" : "gate.pre-pr";
-  const tools = { superman: "0.0.0", ...runtimeToolsEntry(), ...(evaluation.tools ?? {}) };
+  const tools = { superman: RELEASE_VERSION, ...runtimeToolsEntry(), ...(evaluation.tools ?? {}) };
   const receiptInput: ReceiptInput = {
     kind: receiptKind,
     stage: evaluation.stage,

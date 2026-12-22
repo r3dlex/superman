@@ -82,6 +82,7 @@ function createFakeCodegraphBinary(dir: string, options: { mode: "healthy" | "ha
           "    },",
           "    allEnv: { ...process.env },",
           "    requestMethod: req.method,",
+          "    clientInfo: req.params && req.params.clientInfo,",
           "    events,",
           "  }, null, 2));",
           "  process.exit(0);",
@@ -225,11 +226,13 @@ describe("Ticket 31 — fake-executable stdio session smoke and gate non-partici
       argv: string[];
       env: Record<string, string>;
       requestMethod: string;
+      clientInfo: { name: string; version: string };
       events: string[];
     };
     expect(recorded.argv).toEqual(["serve", "--mcp", "--no-watch", "--path", canonicalRoot]);
     expect(recorded.env).toEqual(CODEGRAPH_OPT_OUT_ENV);
     expect(recorded.requestMethod).toBe("initialize");
+    expect(recorded.clientInfo).toEqual({ name: "superman-doctor", version: "0.1.0" });
     expect(recorded.events).toEqual(["started", "stdin-eof", "ignored-index-write", "initialized", "shutdown-clean"]);
 
     // Ignored index write succeeded and stays untracked/ignored in git status.

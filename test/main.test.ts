@@ -44,7 +44,7 @@ async function runEntry(
 }
 
 test("the Deno entry writes the reviewed version through its host and exits 0", async () => {
-  expect(await runEntry(["--version"])).toEqual({ stdout: "superman 0.0.0\n", stderr: "", code: 0 });
+  expect(await runEntry(["--version"])).toEqual({ stdout: "superman 0.1.0\n", stderr: "", code: 0 });
 });
 
 test("the Deno entry writes a refused argument's usage to stderr and exits 2", async () => {

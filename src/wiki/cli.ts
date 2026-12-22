@@ -7,6 +7,7 @@ import { line } from "../line.ts";
 import { type ReceiptInput, receiptDirectory as resolveReceiptDirectory, writeReceipt } from "../receipt.ts";
 import { loadRepoConfig } from "../repoConfig.ts";
 import { embeddedSchemaDigests } from "../schema.ts";
+import { RELEASE_VERSION } from "../version.ts";
 import { evaluateWikiCheck } from "./check.ts";
 
 const WIKI_USAGE = "usage: superman wiki check [--base <ref>] [--staged] [--full] [--pr <number>] [--receipt <path>]\n";
@@ -187,7 +188,7 @@ export async function runWikiCheckCommand(
 
   const denoVersion = hostRuntimeVersion();
   const tools = {
-    superman: "0.0.0",
+    superman: RELEASE_VERSION,
     ...(denoVersion ? { deno: denoVersion } : { node: process.versions.node }),
   };
 

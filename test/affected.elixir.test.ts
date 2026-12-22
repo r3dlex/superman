@@ -257,7 +257,7 @@ describe("Elixir provider: umbrella graph, reverse dependents, and conservative 
     expect(model.providers).toEqual([
       {
         id: "elixir",
-        version: expect.stringContaining(RECORDED_ELIXIR_VERSION),
+        version: `superman 0.1.0 (recorded Elixir ${RECORDED_ELIXIR_VERSION})`,
         precision: "package",
         confidence: "exact",
         status: "ok",
@@ -423,7 +423,7 @@ describe("Elixir provider: umbrella graph, reverse dependents, and conservative 
     expect(model.providers).toEqual([
       {
         id: "elixir",
-        version: expect.stringContaining(RECORDED_ELIXIR_VERSION),
+        version: `superman 0.1.0 (recorded Elixir ${RECORDED_ELIXIR_VERSION})`,
         precision: "package",
         confidence: "exact",
         status: "ok",

@@ -2,6 +2,7 @@ import { posix } from "node:path";
 import { type SupermanConfig, typecheckArgvs } from "../config.ts";
 import { exec } from "../exec.ts";
 import { asObject } from "../json.ts";
+import { RELEASE_VERSION } from "../version.ts";
 import {
   isSafeElixirPathSegment,
   lexElixir,
@@ -14,7 +15,7 @@ import { compareText, expandChangedPaths, normalizeRepoPath, type PathTouch } fr
 import type { AffectedProvider, AffectedProviderInput, ProviderOutput, ProviderTarget, RepoContext } from "./types.ts";
 
 const RECORDED_ELIXIR_VERSION = "1.20.5";
-const PROVIDER_VERSION = `superman 0.0.0 (recorded Elixir ${RECORDED_ELIXIR_VERSION})`;
+const PROVIDER_VERSION = `superman ${RELEASE_VERSION} (recorded Elixir ${RECORDED_ELIXIR_VERSION})`;
 const ELIXIR_TIMEOUT_MS = 60_000;
 const MAX_XREF_BYTES = 16_777_216;
 

@@ -430,11 +430,11 @@ describe("nightly corpus merge aggregate receipt schema", () => {
           },
         },
         superman: {
-          version: "0.0.0",
+          version: "0.1.0",
           status: "accepted",
           approval: "gate1#1",
           "darwin-arm64": {
-            url: "https://github.com/r3dlex/superman/releases/download/v0.0.0/superman-darwin-arm64.zip",
+            url: "https://github.com/r3dlex/superman/releases/download/v0.1.0/superman-darwin-arm64.zip",
             sha256: archiveSha,
             binarySha256: "6".repeat(64),
             buildRecipeSha256: "7".repeat(64),
@@ -487,7 +487,7 @@ describe("nightly corpus merge aggregate receipt schema", () => {
         testedMergeSha: sha,
         evaluatedSha: sha,
         branch: "main",
-        tools: { superman: "0.0.0", deno: "2.9.9", node: "v26.14.0", stryker: "10.1.1", typescript: "5.9.3" },
+        tools: { superman: "0.1.0", deno: "2.9.9", node: "v26.14.0", stryker: "10.1.1", typescript: "5.9.3" },
         results: [
           {
             gate: "G6",
@@ -808,7 +808,7 @@ describe("slow g6-slow merge aggregate receipt schema", () => {
       totalMutants: 2,
     };
     const tools = {
-      superman: "0.0.0",
+      superman: "0.1.0",
       deno: "2.9.9",
       node: "v26.14.0",
       pnpm: "12.29.0",

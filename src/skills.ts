@@ -40,6 +40,7 @@ import {
   validateSkillsConfig,
   walkRegularFiles,
 } from "./skills-policy.ts";
+import { RELEASE_VERSION } from "./version.ts";
 
 const POCOCK_GIT_URL = "https://github.com/mattpocock/skills.git";
 const GIT_TIMEOUT_MS = 30_000;
@@ -319,10 +320,10 @@ function buildUpdatedLock(input: LockBuildInput): Lock {
   const overlay = overlayFiles
     ? {
         repo: input.existing?.overlay.repo ?? input.skills.catalog.repo,
-        version: input.existing?.overlay.version ?? "0.0.0",
+        version: input.existing?.overlay.version ?? RELEASE_VERSION,
         files: overlayFiles,
       }
-    : (input.existing?.overlay ?? { repo: input.skills.catalog.repo, version: "0.0.0", files: {} });
+    : (input.existing?.overlay ?? { repo: input.skills.catalog.repo, version: RELEASE_VERSION, files: {} });
   return {
     version: 1,
     pocock: { repo: POCOCK_REPO, sha: input.sha, files: input.pocockHashes },

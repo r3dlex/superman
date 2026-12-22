@@ -173,6 +173,7 @@ test("a passing gate reports ok and records a plausible duration (a ceiling, not
   expect(result.code, result.stderr).toBe(0);
   expect(result.stdout).toContain("gate pre-commit: ok");
   const entry = receipt(cwd);
+  expect(entry.tools).toMatchObject({ superman: "0.1.0" });
   expect(entry.durationMs).toBe(25);
   expect(entry.durationMs as number).toBeLessThan(DURATION_CEILING_MS);
   expect(entry.headSha).toBe(git(cwd, "rev-parse", "HEAD"));

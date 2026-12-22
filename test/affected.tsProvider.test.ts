@@ -227,6 +227,7 @@ describe("reverse import closure and explicit gates.test argv", () => {
     expect(model.forceFull).toBeNull();
     expect(model.providers.find((p: { id: string }) => p.id === "ts")).toMatchObject({
       id: "ts",
+      version: "superman 0.1.0",
       precision: "file",
       confidence: "exact",
       status: "ok",
