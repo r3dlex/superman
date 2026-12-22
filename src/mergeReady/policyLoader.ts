@@ -47,7 +47,7 @@ function parseJsonObject(rawText: string, path: string): PolicyLoadResult {
   }
 }
 
-async function readProtectedPolicyJson(
+export async function readProtectedPolicyJson(
   context: ForgeContext,
   baseSha: string,
   path: string,

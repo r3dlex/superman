@@ -23,6 +23,7 @@ import {
 } from "../gates/qualityPolicy.ts";
 import { asObject, nonEmptyText } from "../json.ts";
 import { validateReceiptCoverage, validateReplayAndQuality } from "./coverageReplay.ts";
+import type { CoverageRetirementDecision } from "./coverageRetirement.ts";
 import type { PolicyLoadResult } from "./policyLoader.ts";
 import {
   isCommitSha,
@@ -38,6 +39,7 @@ import {
 export type QualityAccountingContext = {
   bootstrap: Record<string, unknown>;
   coveragePolicy: PolicyLoadResult;
+  coverageRetirement?: CoverageRetirementDecision;
   commentsConfig?: CommentsGateConfig;
   prKind?: "spec" | "ticket" | "chore";
   ticketKind?: TicketKind;
@@ -682,6 +684,7 @@ type AccountingContext = {
   g11Delegations: readonly G11DelegationDeclaration[];
   slowJobName: string;
   coveragePolicy?: CoverageInventoryPolicy;
+  coverageRetirement: CoverageRetirementDecision;
   requireCoverage: boolean;
   prKind?: "spec" | "ticket" | "chore";
   ticketKind?: TicketKind;
@@ -859,7 +862,7 @@ function validateLegAccounting(
     }
   }
   validateRuleUnarmedList(receipt, ctx.ruleDeclarations, leg, job.name, reasons);
-  validateReceiptCoverage(receipt, job.name, ctx.coveragePolicy, ctx.requireCoverage, reasons);
+  validateReceiptCoverage(receipt, job.name, ctx.coveragePolicy, ctx.requireCoverage, reasons, ctx.coverageRetirement);
   const g9Pass = results.some((entry) => entry.gate === "G9" && entry.status === "pass");
   validateReplayAndQuality(
     { receipt, jobName: job.name, requiredReplay: g9Pass ? ctx.ticketKind : undefined },
@@ -900,6 +903,7 @@ export function evaluateQualityAccounting(input: QualityAccountingContext): stri
     g11Delegations: parseG11Delegations(input.bootstrap.delegations, reasons),
     slowJobName: nonEmptyText(input.bootstrap.g6SlowJob) ?? SLOW_JOB,
     coveragePolicy,
+    coverageRetirement: input.coverageRetirement ?? { inventories: [] },
     requireCoverage,
     prKind: input.prKind,
     ticketKind: input.ticketKind,
