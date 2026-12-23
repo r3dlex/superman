@@ -2,7 +2,7 @@ import { canonicalJson } from "../canonicalJson.ts";
 import type { ProtectedField } from "../config.ts";
 import { type GitTarget, mergeParents, type StagedEntry, showBlob, stagedMode, treeMode } from "../git.ts";
 import { asObject } from "../json.ts";
-import { PROTECTED_PACKAGE_POINTERS } from "../templates/config.ts";
+import { PROTECTED_PACKAGE_POINTERS } from "../policy/defaults.ts";
 
 type Json = Record<string, unknown>;
 type ParsedJson = { state: "absent"; value?: undefined } | { state: "object"; value: Json } | { state: "invalid" };
