@@ -45,7 +45,14 @@ function sha(text: string): string {
 function createDoctorFixture(withMixExs: boolean): { root: string; key: string; denoBin: string } {
   const root = mkdtempSync(join(tmpdir(), "superman-doctor-elixir-"));
   directories.push(root);
-  writeFileSync(join(root, "superman.config.json"), validConfig, "utf8");
+  const cfg = JSON.parse(validConfig) as {
+    affected: { enabled: boolean; cache: { local: boolean; actions: boolean } };
+  };
+  cfg.affected.enabled = false;
+  cfg.affected.cache.local = false;
+  cfg.affected.cache.actions = false;
+  writeFileSync(join(root, "superman.config.json"), JSON.stringify(cfg), "utf8");
+  mkdirSync(join(root, ".git"), { recursive: true });
   writeFileSync(
     join(root, "superman.lock.json"),
     JSON.stringify({
@@ -137,6 +144,7 @@ function doctorRows(elixirRow?: Row): Row[] {
     [(c) => c.program === "node" && c.args[0] === "--version", { stdout: "v26.0.0\n" }],
     [(c) => c.program === "node" && c.args[0] === "-p", { stdout: "undefined\n" }],
     [(c) => c.program === "git" && c.args[1] === "--git-path", { stdout: ".git/superman/receipts\n" }],
+    [(c) => c.program === "git" && c.args.includes("--git-common-dir"), { stdout: ".git\n" }],
     [
       (c) => c.program === "git" && c.args[0] === "rev-parse" && c.args[1] === "HEAD",
       { stdout: `${"a".repeat(40)}\n` },

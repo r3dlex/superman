@@ -2,8 +2,11 @@ import { existsSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseElixirVersion, supportsXrefJson } from "./affected/elixir.ts";
 import { inspectRemoteCacheDoctor } from "./cache/remoteDoctor.ts";
+import type { LatestTrustedAuditIdentity } from "./cache/safetyLedgerEnvelope.ts";
+import { resolveLocalCacheDirectory } from "./cache/store.ts";
 import { inspectCodegraphDoctor } from "./codegraphProbe.ts";
 import { loadConfigOrFail } from "./config.ts";
+import { recordAffectedSafetyDoctorChecks } from "./doctorAffected.ts";
 import { type ExecHost, type ExecResult, exec } from "./exec.ts";
 import { CARGO_MUTANTS_ENGINE_NAME, readCargoMutantsInstalledVersion } from "./gates/cargoMutantsEngine.ts";
 import { MUEX_ENGINE_NAME, readMuexInstalledVersion } from "./gates/muexEngine.ts";
@@ -32,6 +35,7 @@ export type DoctorOptions = {
   env?: Record<string, string | undefined>;
   http?: Http;
   now?: () => number;
+  latestTrustedAudit?: LatestTrustedAuditIdentity;
 };
 
 export type DoctorResult = { code: 0 | 1 | 2; stdout: string; stderr: string; receipt?: string };
@@ -424,9 +428,9 @@ export async function runDoctor(options: DoctorOptions): Promise<DoctorResult> {
     results.push({ gate, status: "fail", reason });
     if (tool) toolError = true;
   };
-  const unarmed = (gate: string, reason: string) => {
+  const unarmed = (gate: string, reason: string, evidence?: Record<string, unknown>) => {
     diagnostics.push(`doctor: ${reason}`);
-    results.push({ gate, status: "unarmed", reason });
+    results.push({ gate, status: "unarmed", reason, ...(evidence ? { evidence } : {}) });
   };
 
   pass("config");
@@ -665,6 +669,22 @@ export async function runDoctor(options: DoctorOptions): Promise<DoctorResult> {
       evidence: { mode: "off", detail: remoteCache.detail },
     });
   }
+
+  const localCache = await resolveLocalCacheDirectory(cwd, { host, env });
+  await recordAffectedSafetyDoctorChecks({
+    cwd,
+    config: typed,
+    lock,
+    env,
+    now,
+    localCache,
+    latestTrustedAudit: options.latestTrustedAudit,
+    tools,
+    results,
+    pass,
+    fail,
+    unarmed,
+  });
 
   let receiptPath: string | undefined;
   if (gitPath.error || gitPath.status !== 0 || !headSha) {

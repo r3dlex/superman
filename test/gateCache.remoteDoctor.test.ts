@@ -41,8 +41,13 @@ function makeDoctorRepo(patchConfig: (cfg: Record<string, unknown>) => void) {
   const root = mkdtempSync(join(tmpdir(), "superman-remote-doctor-"));
   dirs.push(root);
   const cfg = JSON.parse(VALID_CONFIG) as Record<string, unknown>;
+  const affected = cfg.affected as { enabled: boolean; cache: { local: boolean; actions: boolean } };
+  affected.enabled = false;
+  affected.cache.local = false;
+  affected.cache.actions = false;
   patchConfig(cfg);
   writeFileSync(join(root, "superman.config.json"), `${JSON.stringify(cfg, null, 2)}\n`);
+  mkdirSync(join(root, ".git"), { recursive: true });
   writeFileSync(
     join(root, "superman.lock.json"),
     JSON.stringify({
@@ -101,6 +106,7 @@ function makeFakeDoctorHost(denoBin: string): ExecHost {
     { program: "node", args: ["--version"], stdout: "v26.0.0\n" },
     { program: "node", args: ["-p", "typeof Deno"], stdout: "undefined\n" },
     { program: "git", args: ["rev-parse", "--git-path", "superman/receipts"], stdout: ".git/superman/receipts\n" },
+    { program: "git", args: ["rev-parse", "--path-format=absolute", "--git-common-dir"], stdout: ".git\n" },
     { program: "git", args: ["rev-parse", "HEAD"], stdout: `${"a".repeat(40)}\n` },
   ];
   const stream = (value: string) =>

@@ -36,6 +36,10 @@ function makeDoctorRepo(lockTools: Record<string, string>): {
   const root = mkdtempSync(join(tmpdir(), "superman-doc-cm-"));
   directories.push(root);
   const config = JSON.parse(validConfigText) as Record<string, unknown>;
+  const affected = config.affected as { enabled: boolean; cache: { local: boolean; actions: boolean } };
+  affected.enabled = false;
+  affected.cache.local = false;
+  affected.cache.actions = false;
   const gates = {
     ...(config.gates as Record<string, unknown>),
     mutation: {
@@ -44,6 +48,7 @@ function makeDoctorRepo(lockTools: Record<string, string>): {
     },
   };
   writeFileSync(join(root, "superman.config.json"), JSON.stringify({ ...config, gates }));
+  mkdirSync(join(root, ".git"), { recursive: true });
   writeFileSync(
     join(root, "superman.lock.json"),
     JSON.stringify({
@@ -135,6 +140,7 @@ function makeDoctorHost(denoBin: string, cargoMutantsReply: Reply): ExecHost {
       ({ program, args }) => program === "git" && args[1] === "--git-path",
       { status: 0, stdout: ".git/superman/receipts\n" },
     ],
+    [({ program, args }) => program === "git" && args.includes("--git-common-dir"), { status: 0, stdout: ".git\n" }],
     [({ program, args }) => program === "git" && args[1] === "HEAD", { status: 0, stdout: `${"a".repeat(40)}\n` }],
     [({ program }) => program === "trivy", { status: 0, stdout: "Version: 0.76.1\n" }],
     [

@@ -65,6 +65,7 @@ function ownConfig(loaded: LoadedProject): Record<string, unknown> {
 }
 
 function resolveOption(file: ConfigFile, ownDir: string, value: string): string {
+  if (value.startsWith("/")) return value;
   return value.startsWith(CONFIG_DIR)
     ? posix.join(ownDir, value.slice(CONFIG_DIR.length))
     : posix.join(posix.dirname(file.path), value);
@@ -214,7 +215,7 @@ function outputRules(loaded: LoadedProject, candidateFiles: readonly string[]): 
     ];
   });
   const sourceDirs = new Set(
-    candidateFiles.filter((file) => file.startsWith(`${ownDir}/`)).map((file) => posix.dirname(file)),
+    candidateFiles.filter((file) => ownDir === "." || file.startsWith(`${ownDir}/`)).map((file) => posix.dirname(file)),
   );
   const beside = [...sourceDirs].map(
     (dir): OutputRule => ({
@@ -226,9 +227,17 @@ function outputRules(loaded: LoadedProject, candidateFiles: readonly string[]): 
   return [...located, ...beside];
 }
 
+function escapesRepoRoot(path: string): boolean {
+  return path.startsWith("/") || path === ".." || path.startsWith("../");
+}
+
 function outputRefusal(loaded: LoadedProject, checkout: Checkout): Refusal {
   const { id } = loaded.project;
   const rules = outputRules(loaded, checkout.candidateFiles);
+  const escaping = rules.find((rule) => escapesRepoRoot(rule.dir));
+  if (escaping) {
+    return `compiler project ${id} output path ${escaping.dir} escapes repository root`;
+  }
   const present = workingTreeEntries(
     checkout.root,
     rules.map((rule) => rule.dir),
