@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
-import { lstatSync, readFileSync, realpathSync } from "node:fs";
-import { join, posix, sep } from "node:path";
+import { posix } from "node:path";
+import { readRegularFileInRoot } from "../core/fsSafe.ts";
+import { SHA256_HEX } from "../core/hash.ts";
 import { asObject } from "../core/json.ts";
 import { type EngineReviewedDisposition, validateEngineDispositions } from "./mutationEngine.ts";
 
@@ -24,7 +25,6 @@ const COVERAGE_PATH = ".superman/ci/coverage.json";
 const BIOME_PATH = "biome.json";
 
 const GATE_ID = /^G(?:[1-9]|1[0-3])$/u;
-const SHA256_HEX = /^[a-f0-9]{64}$/u;
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/u;
 const DISPOSITION_TEXT_FIELDS = ["behaviour", "domain", "argument", "evidence"] as const;
 const REQUIRED_STAGES = ["pre-commit", "pre-pr", "ci", "nightly"] as const;
@@ -43,19 +43,6 @@ const ADVISORY_CEILINGS = [
   ["functionLines", 50],
   ["parameters", 4],
 ] as const;
-
-function defaultReader(root: string): Reader {
-  return (relativePath: string): Buffer | undefined => {
-    try {
-      const canonicalRoot = realpathSync(root);
-      const target = join(canonicalRoot, relativePath);
-      if (!lstatSync(target).isFile()) return undefined;
-      const resolved = realpathSync(target);
-      if (resolved.startsWith(`${canonicalRoot}${sep}`)) return readFileSync(resolved);
-    } catch {}
-    return undefined;
-  };
-}
 
 function nonEmptyString(value: unknown): string | undefined {
   return typeof value === "string" && value.trim().length > 0 ? value : undefined;
@@ -665,7 +652,7 @@ function validateBiome(readFile: Reader, errors: string[]): void {
 }
 
 export function validatePolicyInventories(options: InventoryValidationOptions): InventoryValidationResult {
-  const readFile = options.readFile ?? defaultReader(options.root);
+  const readFile = options.readFile ?? ((path) => readRegularFileInRoot(options.root, path));
   const errors: string[] = [];
   validateBootstrap(readFile, errors);
   validateCriticalCampaign(readFile, errors);
