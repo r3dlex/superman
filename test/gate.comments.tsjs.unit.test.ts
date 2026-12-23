@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 import { scanJsonComments } from "../src/core/syntax/jsonc.ts";
+import { scanYamlComments } from "../src/core/syntax/yamlScanner.ts";
 import {
   type CommentDirective,
   filterProseComments,
@@ -10,7 +11,6 @@ import {
   isInlineSuppression,
 } from "../src/gates/commentDirectives.ts";
 import { evaluateCommentSnapshot } from "../src/gates/commentGate.ts";
-import { scanYamlComments } from "../src/gates/commentScanner.ts";
 import { scanTsJsComments } from "../src/gates/commentTsScanner.ts";
 
 const tempDirs: string[] = [];

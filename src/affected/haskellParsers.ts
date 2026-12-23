@@ -1,3 +1,4 @@
+import { stripStackYamlComment } from "../core/syntax/yamlScanner.ts";
 import { compareText, normalizeRepoPath } from "./forceFull.ts";
 
 const ARCHIVE_SUFFIXES = [".tar.gz", ".tgz", ".zip", ".tar.bz2", ".tar.xz"];
@@ -106,25 +107,6 @@ type StackSectionKind = "packages" | "extra-deps" | "ghc-options" | "other";
 
 function isCabalCommentLine(rawLine: string): boolean {
   return rawLine.trimStart().startsWith("--");
-}
-
-function stripYamlComment(rawLine: string): string {
-  let quote: "" | "'" | '"' = "";
-  const chars = [...rawLine];
-  for (const [i, ch] of chars.entries()) {
-    if (quote) {
-      if (ch === quote) quote = "";
-      continue;
-    }
-    if (ch === "'" || ch === '"') {
-      quote = ch;
-      continue;
-    }
-    if (ch === "#" && (i === 0 || /\s/u.test(chars[i - 1] as string))) {
-      return chars.slice(0, i).join("");
-    }
-  }
-  return rawLine;
 }
 
 function lineIndent(rawLine: string, context: string): number {
@@ -457,7 +439,7 @@ export function parseStackYaml(text: string): ParsedStackYaml {
   let seenDocStart = false;
 
   for (const rawLine of text.split(/\r?\n/u)) {
-    const stripped = stripYamlComment(rawLine);
+    const stripped = stripStackYamlComment(rawLine);
     const trimmed = stripped.trim();
     if (!trimmed) continue;
     if (trimmed === "---") {

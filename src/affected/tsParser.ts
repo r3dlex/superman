@@ -1,3 +1,10 @@
+import {
+  KEYWORDS_BEFORE_CONTROL_PAREN,
+  KEYWORDS_BEFORE_REGEX,
+  readTemplateSegment,
+  skipWhitespace,
+} from "../core/syntax/tsLexer.ts";
+
 export type ImportKind = "import" | "require" | "type";
 
 type StaticSpecifier = { specifier: string; kind: ImportKind };
@@ -37,33 +44,14 @@ const REGEX_PREV_PUNCT = [
   ">",
 ] as const;
 
-const REGEX_PREV_KW = [
-  "return",
-  "case",
-  "default",
-  "throw",
-  "typeof",
-  "void",
-  "delete",
-  "in",
-  "of",
-  "await",
-  "yield",
-  "else",
-  "do",
-  "new",
-] as const;
-
-const CTRL_PAREN_KW = ["if", "while", "for", "with"] as const;
+const REGEX_PREV_KW: ReadonlySet<string> = new Set([...KEYWORDS_BEFORE_REGEX, "default"]);
 
 type LexRegexes = {
   dq: RegExp;
   sq: RegExp;
-  tpl: RegExp;
   regex: RegExp;
   word: RegExp;
   num: RegExp;
-  ws: RegExp;
   jsxTag: RegExp;
   jsxAttr: RegExp;
 };
@@ -91,7 +79,7 @@ function canPrecedeRegex(state: LexState): boolean {
     return before?.kind === "id" && (before.value === "from" || before.value === "import");
   }
   if (prev.kind === "punct") return (REGEX_PREV_PUNCT as readonly string[]).includes(prev.value);
-  return prev.kind === "id" && (REGEX_PREV_KW as readonly string[]).includes(prev.value);
+  return prev.kind === "id" && REGEX_PREV_KW.has(prev.value);
 }
 
 function isExprBraceStart(state: LexState): boolean {
@@ -108,28 +96,26 @@ function isExprBraceStart(state: LexState): boolean {
       (REGEX_PREV_PUNCT as readonly string[]).includes(prev.value)
     );
   }
-  return prev.kind === "id" && prev.value !== "else" && (REGEX_PREV_KW as readonly string[]).includes(prev.value);
+  return prev.kind === "id" && prev.value !== "else" && REGEX_PREV_KW.has(prev.value);
 }
 
 function unescapeString(raw: string): string {
   return raw.replace(/\\(.)/gu, "$1");
 }
 
-function lexTemplate(source: string, start: number, state: LexState, isStart: boolean, tplRe: RegExp): number {
-  tplRe.lastIndex = start + 1;
-  const match = tplRe.exec(source);
-  if (!match) {
+function lexTemplate(source: string, start: number, state: LexState, isStart: boolean): number {
+  const segment = readTemplateSegment(source, start + 1);
+  if (!segment) {
     state.issues.push({ kind: "syntax-error", detail: "unterminated template literal" });
     return source.length;
   }
-  const body = match[0];
-  const end = start + 1 + body.length;
-  if (body.endsWith("${")) {
+  const { end, opensExpression } = segment;
+  if (opensExpression) {
     pushToken(state, { kind: "tpl-dyn", value: "" });
     state.open.push("`");
     return end;
   }
-  if (isStart) pushToken(state, { kind: "str", value: unescapeString(body.slice(0, -1)) });
+  if (isStart) pushToken(state, { kind: "str", value: unescapeString(source.slice(start + 1, end - 1)) });
   return end;
 }
 
@@ -174,12 +160,6 @@ function lexSlash(source: string, i: number, state: LexState, regexRe: RegExp): 
   return i + 1;
 }
 
-function skipWs(source: string, pos: number, wsRe: RegExp): number {
-  wsRe.lastIndex = pos;
-  const match = wsRe.exec(source);
-  return pos + (match ? match[0].length : 0);
-}
-
 function lexJsxOpenStart(source: string, i: number, state: LexState, tagRe: RegExp): number | undefined {
   if (source[i + 1] === ">") {
     state.jsxTags.push("");
@@ -218,9 +198,9 @@ function lexJsxTagStep(source: string, i: number, state: LexState, regexes: LexR
     state.issues.push({ kind: "syntax-error", detail: "ambiguous or invalid JSX tag syntax" });
     return undefined;
   }
-  let pos = skipWs(source, i + attr[0].length, regexes.ws);
+  let pos = skipWhitespace(source, i + attr[0].length);
   if (source[pos] !== "=") return pos;
-  pos = skipWs(source, pos + 1, regexes.ws);
+  pos = skipWhitespace(source, pos + 1);
   const valCh = source[pos];
   if (valCh === '"' || valCh === "'") {
     const close = source.indexOf(valCh, pos + 1);
@@ -244,7 +224,7 @@ function lexJsxChildStep(source: string, i: number, state: LexState, regexes: Le
     regexes.jsxTag.lastIndex = i + 2;
     const match = regexes.jsxTag.exec(source);
     const closeName = match ? match[0] : "";
-    const pos = skipWs(source, i + 2 + closeName.length, regexes.ws);
+    const pos = skipWhitespace(source, i + 2 + closeName.length);
     const expected = state.jsxTags.pop();
     state.open.pop();
     if (closeName !== expected || source[pos] !== ">") {
@@ -285,7 +265,7 @@ function lexStep(source: string, i: number, state: LexState, regexes: LexRegexes
     pushToken(state, { kind: "str", value: unescapeString(match[0].slice(1, -1)) });
     return i + match[0].length;
   }
-  if (ch === "`") return lexTemplate(source, i, state, true, regexes.tpl);
+  if (ch === "`") return lexTemplate(source, i, state, true);
   if (ch === "{") {
     state.open.push(isExprBraceStart(state) ? "{expr" : "{");
     pushToken(state, { kind: "punct", value: "{" });
@@ -293,13 +273,13 @@ function lexStep(source: string, i: number, state: LexState, regexes: LexRegexes
   }
   if (ch === "}") {
     const opened = state.open.pop();
-    if (opened === "`") return lexTemplate(source, i, state, false, regexes.tpl);
+    if (opened === "`") return lexTemplate(source, i, state, false);
     pushToken(state, { kind: opened === "{expr" ? "rbrace-expr" : "punct", value: "}" });
     return i + 1;
   }
   if (ch === "(") {
     const prev = state.tokens.at(-1);
-    state.parenStack.push(prev?.kind === "id" && (CTRL_PAREN_KW as readonly string[]).includes(prev.value));
+    state.parenStack.push(prev?.kind === "id" && KEYWORDS_BEFORE_CONTROL_PAREN.has(prev.value));
     pushToken(state, { kind: "punct", value: "(" });
     return i + 1;
   }
@@ -341,11 +321,9 @@ function lexTs(source: string, jsx: boolean): LexState {
   const regexes: LexRegexes = {
     dq: /"(?:\\[^\r\n]|[^"\\\r\n])*"/uy,
     sq: /'(?:\\[^\r\n]|[^'\\\r\n])*'/uy,
-    tpl: /(?:\\[\s\S]|[^\\`$]|\$(?!\{))*(?:`|\$\{)/uy,
     regex: /\/(?:\\[^\r\n]|\[(?:\\[^\r\n]|[^\]\\\r\n])*\]|[^/\\\r\n])+\/[a-z]*/uy,
     word: /[A-Za-z_$][A-Za-z0-9_$]*/uy,
     num: /\d[\w.]*/uy,
-    ws: /\s+/uy,
     jsxTag: /[A-Za-z_$][\w$.:-]*/uy,
     jsxAttr: /[A-Za-z_$][\w$:-]*/uy,
   };

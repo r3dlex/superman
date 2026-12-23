@@ -1,4 +1,10 @@
 import type { ScannedComment } from "../core/syntax/jsonc.ts";
+import {
+  KEYWORDS_BEFORE_CONTROL_PAREN,
+  KEYWORDS_BEFORE_REGEX,
+  readTemplateSegment,
+  skipWhitespace,
+} from "../core/syntax/tsLexer.ts";
 
 export type TsJsScanOptions = {
   jsx: boolean;
@@ -51,7 +57,6 @@ type ScannerRegexes = {
   lineRest: RegExp;
   dqStr: RegExp;
   sqStr: RegExp;
-  tplSeg: RegExp;
   regex: RegExp;
   jsxDq: RegExp;
   jsxSq: RegExp;
@@ -91,7 +96,6 @@ function createScannerRegexes(): ScannerRegexes {
     lineRest: /[^\r\n\u2028\u2029]*/uy,
     dqStr: /"(?:\\(?:\r\n|[\s\S])|[^"\\\r\n])*"/uy,
     sqStr: /'(?:\\(?:\r\n|[\s\S])|[^'\\\r\n])*'/uy,
-    tplSeg: /(?:\\[\s\S]|[^\\`$]|\$(?!\{))*(?:`|\$\{)/uy,
     regex:
       /\/(?:\\[^\r\n\u2028\u2029]|\[(?:\\[^\r\n\u2028\u2029]|[^\]\\\r\n\u2028\u2029])*\]|[^/\\[\r\n\u2028\u2029])+\//uy,
     jsxDq: /"[^"]*"/uy,
@@ -104,25 +108,13 @@ function createScannerRegexes(): ScannerRegexes {
   };
 }
 
-const REGEX_PREV_KW = new Set([
-  "return",
-  "case",
+const REGEX_PREV_KW: ReadonlySet<string> = new Set([
+  ...KEYWORDS_BEFORE_REGEX,
   "default",
-  "throw",
-  "typeof",
-  "void",
-  "delete",
-  "in",
   "instanceof",
-  "new",
-  "await",
-  "yield",
-  "else",
-  "do",
   "debugger",
   "break",
   "continue",
-  "of",
   "as",
   "satisfies",
 ]);
@@ -143,7 +135,6 @@ const EXPR_OPERATOR_KW = new Set([
   "satisfies",
 ]);
 
-const CTRL_PAREN_KW = new Set(["if", "while", "for", "with"]);
 const NON_REGEX_PUNCT = new Set([")", "]", "++", "--", "."]);
 const STMT_BOUNDARY_PUNCT = new Set([";", "{", "=>", ":"]);
 const TYPE_ASSERTION_KEEP_PUNCT = new Set(["|", "&", "<", ".", "[", "("]);
@@ -277,17 +268,15 @@ function scanStringLiteral(cursor: ScanCursor, quote: '"' | "'"): number {
   return cursor.index + match[0].length;
 }
 
-function matchTemplateSegment(cursor: ScanCursor): { end: number; opensExpr: boolean } {
-  const start = cursor.index + 1;
-  cursor.regexes.tplSeg.lastIndex = start;
-  const match = cursor.regexes.tplSeg.exec(cursor.text);
-  if (!match) throw new Error("Unterminated template literal");
-  return { end: start + match[0].length, opensExpr: match[0].endsWith("${") };
+function matchTemplateSegment(cursor: ScanCursor): { end: number; opensExpression: boolean } {
+  const segment = readTemplateSegment(cursor.text, cursor.index + 1);
+  if (!segment) throw new Error("Unterminated template literal");
+  return segment;
 }
 
 function scanTemplateSegment(cursor: ScanCursor): number {
-  const { end, opensExpr } = matchTemplateSegment(cursor);
-  if (opensExpr) {
+  const { end, opensExpression } = matchTemplateSegment(cursor);
+  if (opensExpression) {
     cursor.beforeCode = false;
     cursor.atLineStart = false;
     cursor.prevPrevToken = undefined;
@@ -313,12 +302,6 @@ function tryWsOrComment(cursor: ScanCursor): number | undefined {
   if (cursor.text.startsWith("//", cursor.index)) return scanLineComment(cursor);
   if (cursor.text.startsWith("/*", cursor.index)) return scanBlockComment(cursor);
   return undefined;
-}
-
-function skipWsOnly(text: string, pos: number, wsRe: RegExp): number {
-  wsRe.lastIndex = pos;
-  const match = wsRe.exec(text);
-  return match ? pos + match[0].length : pos;
 }
 
 function readJsxTagToken(text: string, pos: number, tagRe: RegExp): string {
@@ -356,10 +339,10 @@ function findMatchingParen(text: string, openParenPos: number, regexes: ScannerR
 }
 
 function isTsGenericCallSignature(text: string, tagName: string, gtPos: number, regexes: ScannerRegexes): boolean {
-  const afterGt = skipWsOnly(text, gtPos + 1, regexes.ws);
+  const afterGt = skipWhitespace(text, gtPos + 1);
   if (text[afterGt] !== "(") return false;
   const closeParen = findMatchingParen(text, afterGt, regexes);
-  const afterParen = skipWsOnly(text, closeParen + 1, regexes.ws);
+  const afterParen = skipWhitespace(text, closeParen + 1);
   if (text.startsWith("=>", afterParen)) return true;
   return text[afterParen] === ":" && !text.includes(`</${tagName}`);
 }
@@ -367,16 +350,16 @@ function isTsGenericCallSignature(text: string, tagName: string, gtPos: number, 
 function isTsGenericArrowStart(cursor: ScanCursor, openAngleIndex: number): boolean {
   const { text, regexes } = cursor;
   const first = readJsxTagToken(text, openAngleIndex + 1, regexes.jsxTag);
-  let pos = skipWsOnly(text, openAngleIndex + 1 + first.length, regexes.ws);
+  let pos = skipWhitespace(text, openAngleIndex + 1 + first.length);
   if (first === "const" && regexes.jsxStart.test(text[pos] ?? "")) {
     const second = readJsxTagToken(text, pos, regexes.jsxTag);
-    pos = skipWsOnly(text, pos + second.length, regexes.ws);
+    pos = skipWhitespace(text, pos + second.length);
   }
   const next = text[pos];
   if (next === "," || next === "=") return true;
   if (next === ">") return isTsGenericCallSignature(text, first, pos, regexes);
   if (text.startsWith("extends", pos)) {
-    const afterExtends = skipWsOnly(text, pos + 7, regexes.ws);
+    const afterExtends = skipWhitespace(text, pos + 7);
     if (afterExtends > pos + 7) {
       const ch = text[afterExtends];
       return ch !== undefined && ch !== "=" && ch !== ">" && ch !== "/";
@@ -386,8 +369,8 @@ function isTsGenericArrowStart(cursor: ScanCursor, openAngleIndex: number): bool
 }
 
 function scanTypeTemplateSegment(cursor: ScanCursor, templateBraces: number[]): number {
-  const { end, opensExpr } = matchTemplateSegment(cursor);
-  if (opensExpr) templateBraces.push(0);
+  const { end, opensExpression } = matchTemplateSegment(cursor);
+  if (opensExpression) templateBraces.push(0);
   return end;
 }
 
@@ -433,7 +416,7 @@ function stepJsxTypeArg(cursor: ScanCursor, frame: Extract<ContextFrame, { kind:
 function enterJsxOpen(cursor: ScanCursor): number {
   cursor.beforeCode = false;
   const start = cursor.index + 1;
-  const afterWs = skipWsOnly(cursor.text, start, cursor.regexes.ws);
+  const afterWs = skipWhitespace(cursor.text, start);
   if (cursor.text[afterWs] === ">") {
     cursor.contexts.push({ kind: "jsx-tag", tagName: "", phase: "children" });
     return afterWs + 1;
@@ -582,7 +565,7 @@ function stepParen(cursor: ScanCursor, ch: "(" | ")"): number {
   if (ch === "(") {
     const prev = cursor.prevToken;
     const isForAwait = prev?.value === "await" && cursor.prevPrevToken?.value === "for";
-    const isCtrl = (prev?.kind === "kw" && CTRL_PAREN_KW.has(prev.value)) || isForAwait;
+    const isCtrl = (prev?.kind === "kw" && KEYWORDS_BEFORE_CONTROL_PAREN.has(prev.value)) || isForAwait;
     const isForHeader = (prev?.kind === "kw" && prev.value === "for") || isForAwait;
     cursor.parens.push({
       isCtrl,
@@ -640,7 +623,7 @@ function classifyIdentifier(cursor: ScanCursor, word: string): TokenKind {
     if (isValuePositionBeforeDecl(cursor, word)) cursor.pendingDeclExprDepth = cursor.parens.length;
     return "kw";
   }
-  return REGEX_PREV_KW.has(word) || CTRL_PAREN_KW.has(word) ? "kw" : "id";
+  return REGEX_PREV_KW.has(word) || KEYWORDS_BEFORE_CONTROL_PAREN.has(word) ? "kw" : "id";
 }
 
 function stepTypeAssertionAngle(cursor: ScanCursor, c: string): number | undefined {
@@ -751,7 +734,7 @@ function stepSinglePunct(cursor: ScanCursor, c: string): number {
 
 function shouldStartJsx(cursor: ScanCursor): boolean {
   if (!cursor.jsx || !canPrecedeRegex(cursor)) return false;
-  const afterWs = skipWsOnly(cursor.text, cursor.index + 1, cursor.regexes.ws);
+  const afterWs = skipWhitespace(cursor.text, cursor.index + 1);
   if (cursor.text[afterWs] === ">") return true;
   const next = cursor.text[cursor.index + 1];
   if (next === undefined || !cursor.regexes.jsxStart.test(next)) return false;

@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
 import { run as runCli } from "../src/cli.ts";
+import { scanYamlComments } from "../src/core/syntax/yamlScanner.ts";
 import type { ExecHost } from "../src/exec.ts";
-import { scanYamlComments } from "../src/gates/commentScanner.ts";
 import { type CiProfile, ciProfileErrors, ciTemplate, requiredChecks } from "../src/templates/ci.ts";
 import { isLogin } from "../src/templates/identity.ts";
 import { lockTemplate } from "../src/templates/lock.ts";
