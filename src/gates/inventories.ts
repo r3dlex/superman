@@ -596,7 +596,7 @@ function validateCoverage(readFile: Reader, errors: string[]): void {
       errors.push(`${COVERAGE_PATH}: ${field} must be a non-empty string array`);
     }
   }
-  validateDenoCoverage(doc.deno, readFile, errors);
+  if (Object.hasOwn(doc, "deno")) validateDenoCoverage(doc.deno, readFile, errors);
 }
 
 function validateBiomeAdvisory(

@@ -989,6 +989,14 @@ describe("validatePolicyInventories — coverage.json", () => {
     }
   });
 
+  it("accepts a coverage policy without a deno inventory when the other inventories are valid", () => {
+    expect(
+      mutateCoverage((d) => {
+        delete d.deno;
+      }),
+    ).toMatchObject({ ok: true });
+  });
+
   it("validates product, node, tests, exclude, and deno coverage inventories", () => {
     for (const field of ["product", "node", "tests", "exclude"]) {
       expect(

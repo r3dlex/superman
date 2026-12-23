@@ -326,10 +326,23 @@ describe("change-aware gate scopes (ticket 13)", () => {
       tests: { mode: "affected", targets: [], argvs: [] },
       critical: { mode: "full", cache: "never", targets: cases.map((entry) => entry.id).sort() },
     });
-    const criticalRuns = docsOnly.recorded.filter((argv) =>
-      argv.startsWith("pnpm exec vitest run --config .superman/deno-bootstrap/critical/vitest.config.mjs --no-cache"),
+    const twinCases = ".superman/deno-bootstrap/critical/";
+    const criticalRuns = docsOnly.recorded.filter((argv) => argv.startsWith("pnpm exec vitest run --config "));
+    expect(
+      criticalRuns.map((argv) => {
+        const words = argv.split(" ");
+        return { config: words[5], cached: !words.includes("--no-cache"), case: words.at(-1) };
+      }),
+    ).toEqual(
+      expect.arrayContaining(
+        cases.map((entry) => ({
+          config: entry.case.startsWith(twinCases) ? `${twinCases}vitest.config.mjs` : "vitest.config.ts",
+          cached: false,
+          case: entry.case,
+        })),
+      ),
     );
-    expect(criticalRuns.map((argv) => argv.split(" ").at(-1)).sort()).toEqual(cases.map((entry) => entry.case).sort());
+    expect(criticalRuns).toHaveLength(cases.length);
   });
 
   test("AC 4/5: G1 keeps the full Archgate check under --affected, and a report that evaluated zero rules blocks instead of passing", async () => {
