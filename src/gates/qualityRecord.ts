@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { canonicalJson } from "../canonicalJson.ts";
-import { asObject, nonEmptyText } from "../json.ts";
+import { asObject, nonEmptyText } from "../core/json.ts";
 import { isSafeRelativePath } from "./mutationEngine.ts";
 
 export type QualityProfileKind = "bounded" | "product" | "broad";

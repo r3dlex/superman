@@ -1,5 +1,6 @@
 import { chmodSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { sortedRecord } from "../core/canonicalJson.ts";
 import { matchesAny } from "../glob.ts";
 import {
   renderClaudePluginManifest,
@@ -14,7 +15,6 @@ import {
   inspectNestedDirectory,
   inspectOptionalRegularFile,
   sha256Bytes,
-  sortedRecord,
   walkRegularFiles,
 } from "../skills-policy.ts";
 import { assertSafeRelPath, assertValidVersion, failPolicy, sha256Hex } from "./common.ts";

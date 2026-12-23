@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { hostname } from "node:os";
-import { asObject } from "./json.ts";
+import { parseJsonObject } from "./core/json.ts";
 
 export type ClaimRecord = {
   schema: "superman.claim/1";
@@ -23,14 +23,6 @@ export type ClaimLiveness = "live" | "stale" | "unknown";
 
 function isPositiveSafeInt(value: unknown): value is number {
   return Number.isSafeInteger(value) && (value as number) >= 1;
-}
-
-function parseJsonObject(raw: string): Record<string, unknown> | undefined {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {}
-  return asObject(parsed);
 }
 
 export function parseClaimRecord(raw: string): ClaimRecord | undefined {

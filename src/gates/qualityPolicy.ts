@@ -1,4 +1,4 @@
-import { nonEmptyText } from "../json.ts";
+import { nonEmptyText } from "../core/json.ts";
 
 export type PolicyStage = "pre-commit" | "pre-pr" | "ci" | "nightly";
 

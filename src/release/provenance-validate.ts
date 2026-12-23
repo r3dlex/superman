@@ -1,4 +1,4 @@
-import { asObject, nonEmptyText } from "../json.ts";
+import { asObject, nonEmptyText } from "../core/json.ts";
 import { SCHEMA_NAMES } from "../schema.ts";
 import { isCommitSha } from "../skills-policy.ts";
 import { isAllowlistedBundlePath } from "./assemble.ts";

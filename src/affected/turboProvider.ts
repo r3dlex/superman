@@ -1,6 +1,6 @@
 import { posix } from "node:path";
+import { asObject, nonEmptyText } from "../core/json.ts";
 import { matchesAny } from "../glob.ts";
-import { asObject, nonEmptyText } from "../json.ts";
 import { normalizeRepoPath } from "./forceFull.ts";
 import {
   assertSupportedGlobPattern,

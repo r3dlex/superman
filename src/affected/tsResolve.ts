@@ -1,7 +1,7 @@
 import { posix } from "node:path";
+import { asObject, text } from "../core/json.ts";
 import { parseJsonc } from "../gates/effectiveConfig.ts";
 import { matchesAny } from "../glob.ts";
-import { asObject, text } from "../json.ts";
 import { compareText, normalizeRepoPath } from "./forceFull.ts";
 import type { ImportKind } from "./tsParser.ts";
 

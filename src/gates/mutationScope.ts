@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { asObject, nonEmptyText } from "../json.ts";
+import { asObject, nonEmptyText } from "../core/json.ts";
 
 export type SourceToken = { text: string; kind: "word" | "literal" | "punct"; start: number; end: number };
 

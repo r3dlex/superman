@@ -1,4 +1,4 @@
-import { asObject, nonEmptyText } from "../json.ts";
+import { asObject, nonEmptyText } from "../core/json.ts";
 
 type ToolAssetStatus = "candidate" | "accepted";
 

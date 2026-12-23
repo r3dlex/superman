@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { isAbsolute, join, relative } from "node:path";
+import { asObject } from "../core/json.ts";
 import type { ExecHost } from "../exec.ts";
-import { asObject } from "../json.ts";
 import { runTool } from "../runTool.ts";
 
 type JscpdLocation = {
