@@ -34,8 +34,7 @@ const FIXED_NOW = () => new Date("2026-12-06T12:00:00.000Z");
 function runStageGate(options: Parameters<typeof rawRunStageGate>[0]) {
   return rawRunStageGate({ ...options, env: options.env ?? cleanAffectedEnv() });
 }
-// Base's GateStage is "pre-pr" | "ci"; cast keeps G9 base compiler evidence clean.
-const NIGHTLY_STAGE = "nightly" as unknown as Parameters<typeof runStageGate>[0]["stage"];
+const NIGHTLY_STAGE = "nightly" as const;
 const BASE_SHA = "1".repeat(40);
 const HEAD_SHA = "2".repeat(40);
 const MERGE_SHA = "3".repeat(40);
@@ -185,7 +184,7 @@ process.exit(pass ? 0 : 1);
   );
 }
 
-describe("runStageGate — scoped G4, G8, G9 and GC03 unimplemented", () => {
+describe("runStageGate — scoped G4, G8, G9, and unsupported-runner refusals", () => {
   test("runs the full pre-pr quality portfolio when --gate is omitted and fails closed on missing tools/configs or unknown gates", async () => {
     const { cwd } = createRepo();
     git(cwd, "checkout", "-b", "ticket/demo-01");
@@ -239,7 +238,7 @@ describe("runStageGate — scoped G4, G8, G9 and GC03 unimplemented", () => {
     expect(unknownReceipt.results[0]).toMatchObject({ gate: "G99", status: "fail", kind: "policy-refusal" });
   });
 
-  test("G4 passes on valid ticket, spec, chore/skills, chore/wiki, and main branches and fails 1-line on unknown branch", async () => {
+  test("runStageGate G4 passes on a valid ticket branch and stamps prKind ticket", async () => {
     const { cwd } = createRepo();
     git(cwd, "checkout", "-b", "ticket/demo-01");
     writeFile(cwd, "src/feature.ts", "export function value(): number {\n  return 2;\n}\n");
@@ -252,21 +251,32 @@ describe("runStageGate — scoped G4, G8, G9 and GC03 unimplemented", () => {
     const receipt = JSON.parse(readFileSync(ticketPass.receipt as string, "utf8"));
     expect(receipt.verdict).toBe("pass");
     expect(receipt.prKind).toBe("ticket");
+  });
 
+  test("runStageGate G4 fails with one line that names a branch outside every branch template", async () => {
+    const { cwd } = createRepo();
     git(cwd, "checkout", "-b", "weird/branch");
+    writeFile(cwd, "src/feature.ts", "export function value(): number {\n  return 2;\n}\n");
+    git(cwd, "add", "src/feature.ts");
+    git(cwd, "commit", "-m", "update feature");
+
     const unknown = await runStageGate({ cwd, stage: "pre-pr", gate: "G4", host: nodeHost(), now: FIXED_NOW });
     expect(unknown.code).toBe(1);
     expect(unknown.stderr.trim().split("\n")).toHaveLength(1);
     expect(unknown.stderr).toContain("weird/branch");
+  });
 
-    // Single-digit ticket branch fails G4 (unknown branch), never G8
+  test("runStageGate fails a ticket branch with a single-digit number under G4", async () => {
+    const { cwd } = createRepo();
     git(cwd, "checkout", "-b", "ticket/demo-1");
     const singleDigit = await runStageGate({ cwd, stage: "pre-pr", gate: "G4", host: nodeHost(), now: FIXED_NOW });
     expect(singleDigit.code).toBe(1);
     const singleReceipt = JSON.parse(readFileSync(singleDigit.receipt as string, "utf8"));
     expect(singleReceipt.results[0].gate).toBe("G4");
+  });
 
-    // On main, G4 reports n/a (never pass)
+  test("runStageGate G4 reports n/a on main and exits 1 instead of passing", async () => {
+    const { cwd } = createRepo();
     git(cwd, "checkout", "main");
     const onMain = await runStageGate({ cwd, stage: "pre-pr", gate: "G4", host: nodeHost(), now: FIXED_NOW });
     expect(onMain.code).toBe(1);
@@ -332,7 +342,7 @@ describe("runStageGate — scoped G4, G8, G9 and GC03 unimplemented", () => {
     expect(redFail.stderr).toContain("G9:");
   });
 
-  test("ticket 13 AC 9: under --affected, G9 replays the changed behaviour test fresh and in full although the affected selection is empty", async () => {
+  test("runStageGate under --affected replays changed behavior tests fresh and in full even when the affected selection is empty", async () => {
     const { cwd, binDir } = createRepo({
       ticketKind: "behavior",
       affected: affectedBlock({ ignore: [".scratch/**", "src/feature.ts", "test/feature.test.ts"] }),
@@ -376,7 +386,7 @@ describe("runStageGate — scoped G4, G8, G9 and GC03 unimplemented", () => {
     });
   });
 
-  test("G9 runs uncached refactor commit-history replay, marks knowledge tickets n/a, and emits GC03 unimplemented for unsupported runner", async () => {
+  test("runStageGate G9 replays a refactor ticket's commits and fails when their tests fail, marks knowledge tickets n/a, and reports unimplemented for an unsupported runner", async () => {
     const { cwd, binDir } = createRepo({ ticketKind: "refactor" });
     installFakeVitest(binDir, "always-pass");
     git(cwd, "checkout", "-b", "ticket/demo-01");
@@ -709,7 +719,7 @@ describe("runStageGate — scoped G4, G8, G9 and GC03 unimplemented", () => {
     expect(missing.stderr).toContain("cannot resolve base");
   });
 
-  test("spec PR validates inventories from evaluatedSha snapshot (failing closed if bootstrap.json deleted) and G8 checks changed ticket citations", async () => {
+  test("runStageGate G4 fails a spec PR that deletes bootstrap.json", async () => {
     const { cwd } = createRepo({ includeTicket: false });
     writeFile(cwd, ".superman/ci/bootstrap.json", JSON.stringify({ version: 1 }));
     git(cwd, "add", ".superman/ci/bootstrap.json");
@@ -721,11 +731,12 @@ describe("runStageGate — scoped G4, G8, G9 and GC03 unimplemented", () => {
     rmSync(join(cwd, ".superman/ci/bootstrap.json"));
     git(cwd, "add", "-u");
     git(cwd, "commit", "-m", "delete bootstrap");
-    // Even if disk has a valid file untracked, evaluatedSha snapshot lacks it -> fails closed!
     const deletedRes = await runStageGate({ cwd, stage: "pre-pr", gate: "G4", host: nodeHost(), now: FIXED_NOW });
     expect(deletedRes.code).toBe(1);
     expect(deletedRes.stderr).toContain("bootstrap.json");
+  });
 
+  test("runStageGate G8 fails when a changed ticket carries a broken Markdown citation", async () => {
     const citeRepo = createRepo({ includeTicket: false });
     git(citeRepo.cwd, "checkout", "-b", "ticket/demo-03");
     writeFile(
@@ -1049,8 +1060,8 @@ function setupVirtualRunner(opts: VirtualRunnerOptions = {}) {
   return { cwd, gitDir, host, calls };
 }
 
-describe("runStageGate — fast unit branch & mutant coverage via responderHost", () => {
-  test("gitOut, base/HEAD resolution, custom base, env/now defaults, detached HEAD, and writeReceipt error", async () => {
+describe("runStageGate — unit branch coverage via responderHost", () => {
+  test("runStageGate exits 2 when Git cannot resolve the base ref, HEAD, or the receipt directory", async () => {
     const errGit = setupVirtualRunner({ baseReply: { throwNotFound: true } });
     const errRes = await runStageGate({
       cwd: errGit.cwd,
@@ -1094,8 +1105,9 @@ describe("runStageGate — fast unit branch & mutant coverage via responderHost"
     });
     expect(dirRes.code).toBe(2);
     expect(dirRes.stderr).toBe("gate pre-pr: cannot resolve the receipt directory\n");
+  });
 
-    // Custom base, default env & default now, default receipt naming format
+  test("runStageGate honors custom base refs, default env and clock, and default receipt naming", async () => {
     const custom = setupVirtualRunner({ baseRef: "refs/heads/release" });
     const customRes = await withAmbientProcessEnv(POISONED_AMBIENT_ENV, () =>
       withCleanAmbientProcessEnv(() =>
@@ -1113,8 +1125,10 @@ describe("runStageGate — fast unit branch & mutant coverage via responderHost"
       new RegExp(`^gate\\.pre-pr-${HEAD_SHA}-\\d{4}-\\d{2}-\\d{2}T`),
     );
     expect(custom.calls.some((c) => c.env?.PATH === process.env.PATH)).toBe(true);
+  });
 
-    // Custom clock: negative delta clamps to 0; fractional delta rounds accurately; empty HEAD_REF falls back to currentBranch
+  test("runStageGate clamps a negative clock delta to zero, records a positive one as durationMs, names the receipt after the start time, and falls back from an empty HEAD_REF to the current branch", async () => {
+    const custom = setupVirtualRunner({ baseRef: "refs/heads/release" });
     let tick = 0;
     const negClock = () => new Date(tick++ === 0 ? 1000 : 500);
     const negRes = await runStageGate({
@@ -1141,8 +1155,9 @@ describe("runStageGate — fast unit branch & mutant coverage via responderHost"
     });
     expect(JSON.parse(readFileSync(posRes.receipt as string, "utf8")).durationMs).toBe(124);
     expect(basename(posRes.receipt as string)).toBe(`gate.pre-pr-${HEAD_SHA}-1970-01-01T00-00-01-000Z.json`);
+  });
 
-    // Detached HEAD (empty branch) omits `branch` from receipt
+  test("runStageGate omits branch on detached HEAD and reports writeReceipt ENOTDIR errors", async () => {
     const detached = setupVirtualRunner({ branch: "" });
     const detRes = await runStageGate({
       cwd: detached.cwd,
@@ -1156,7 +1171,6 @@ describe("runStageGate — fast unit branch & mutant coverage via responderHost"
     const detReceipt = JSON.parse(readFileSync(detRes.receipt as string, "utf8"));
     expect(Object.hasOwn(detReceipt, "branch")).toBe(false);
 
-    // writeReceipt failure: `.superman-ci` is a file, so mkdirSync throws ENOTDIR
     const writeErr = setupVirtualRunner();
     writeFileSync(join(writeErr.cwd, ".superman-ci"), "not-a-dir", "utf8");
     const weRes = await runStageGate({
@@ -1171,8 +1185,7 @@ describe("runStageGate — fast unit branch & mutant coverage via responderHost"
     expect(weRes.stderr).toContain("gate pre-pr: cannot write receipt:");
   });
 
-  test("safeReceiptPath covers gitDir receipts, external worktree gitDir, commonDir guard, nested dirs, symlinks, directories, ls-files errors, and regex boundaries", async () => {
-    // 1. Metadata errors (git error & incomplete lines)
+  test("runStageGate fails closed on git rev-parse metadata errors and incomplete lines", async () => {
     const metaErr = setupVirtualRunner({ revParseMetaReply: { status: 128, stderr: "meta fail" } });
     const metaErrRes = await runStageGate({
       cwd: metaErr.cwd,
@@ -1198,8 +1211,9 @@ describe("runStageGate — fast unit branch & mutant coverage via responderHost"
       expect(incRes.code).toBe(2);
       expect(incRes.stderr).toBe("gate pre-pr: cannot resolve repository paths for receipt\n");
     }
+  });
 
-    // 2. Allowed receipt paths: nested .superman-ci, existing regular file overwrite, .git/receipt*.json, .git/superman/*.json, .git/superman/receipts/*.json
+  test("runStageGate accepts allowed nested .superman-ci and .git receipt paths and overwrites existing untracked files", async () => {
     const okRepo = setupVirtualRunner();
     for (const rel of [
       ".superman-ci/deep/nested/out.json",
@@ -1219,7 +1233,6 @@ describe("runStageGate — fast unit branch & mutant coverage via responderHost"
       expect(res.code, `${rel}: ${res.stderr}`).toBe(0);
       expect(existsSync(join(okRepo.cwd, rel))).toBe(true);
     }
-    // Overwriting an existing untracked regular file succeeds
     const overwrite = await runStageGate({
       cwd: okRepo.cwd,
       stage: "pre-pr",
@@ -1229,8 +1242,9 @@ describe("runStageGate — fast unit branch & mutant coverage via responderHost"
       now: FIXED_NOW,
     });
     expect(overwrite.code).toBe(0);
+  });
 
-    // 3. External linked worktree gitDir outside project (skips ls-files!)
+  test("runStageGate skips ls-files for external linked-worktree gitDir receipt paths", async () => {
     const extGitDir = mkdtempSync(join(tmpdir(), "superman-ext-git-"));
     directories.push(extGitDir);
     const extRepo = setupVirtualRunner({
@@ -1247,8 +1261,12 @@ describe("runStageGate — fast unit branch & mutant coverage via responderHost"
     });
     expect(extRes.code, extRes.stderr).toBe(0);
     expect(extRepo.calls.some((c) => c.args.includes("ls-files"))).toBe(false);
+  });
 
-    // 4. Rejections: existing directory, dangling symlink, parent symlink escape, bad gitDir/project paths, sibling prefix collision, commonDir containment, ls-files failure, tracked file
+  test("runStageGate rejects directory, symlink, sibling-prefix, commonDir-containment, ls-files error, and tracked receipt paths while accepting whitespace-only ls-files output", async () => {
+    const okRepo = setupVirtualRunner();
+    const extGitDir = mkdtempSync(join(tmpdir(), "superman-ext-git-"));
+    directories.push(extGitDir);
     const dirTarget = join(okRepo.cwd, ".superman-ci", "subdir");
     mkdirSync(dirTarget, { recursive: true });
     const dangling = join(okRepo.cwd, ".superman-ci", "dangling.json");
@@ -1288,7 +1306,6 @@ describe("runStageGate — fast unit branch & mutant coverage via responderHost"
       expect(res.stderr).toContain("receipt cannot overwrite");
     }
 
-    // commonDir contains project (e.g. worktree inside commonDir): projectReceipt is rejected because it is inside commonDir && !gitReceipt
     const nestedParent = mkdtempSync(join(tmpdir(), "superman-commondir-"));
     directories.push(nestedParent);
     const commonRepo = setupVirtualRunner({ externalGitDir: extGitDir, commonDirOverride: dirname(okRepo.cwd) });
@@ -1303,7 +1320,6 @@ describe("runStageGate — fast unit branch & mutant coverage via responderHost"
     expect(commonReject.code).toBe(2);
     expect(commonReject.stderr).toContain("receipt cannot overwrite");
 
-    // ls-files returning only whitespace is untracked (kills removing .trim() on tracked.stdout)
     const wsTracked = setupVirtualRunner({ lsFilesReply: { stdout: "\n" } });
     const wsRes = await runStageGate({
       cwd: wsTracked.cwd,
@@ -1315,7 +1331,6 @@ describe("runStageGate — fast unit branch & mutant coverage via responderHost"
     });
     expect(wsRes.code, wsRes.stderr).toBe(0);
 
-    // ls-files failure fails closed; tracked file in .superman-ci rejected
     for (const lsFilesReply of [{ status: 128, stderr: "ls-files err" }, { stdout: ".superman-ci/tracked.json\n" }]) {
       const tr = setupVirtualRunner({ lsFilesReply });
       const trRes = await runStageGate({
@@ -1331,12 +1346,11 @@ describe("runStageGate — fast unit branch & mutant coverage via responderHost"
     }
   });
 
-  test("CI H/B/M validation covers every trigger, event parse error, field mismatch, SHA-256, and merge-parent failure", async () => {
+  test("runStageGate triggers CI H/B/M validation on stage ci, GITHUB_ACTIONS true, and pre-pr GITHUB_EVENT_PATH", async () => {
     const repo = setupVirtualRunner({ headSha: MERGE_SHA });
     const eventDir = mkdtempSync(join(tmpdir(), "superman-ci-events-"));
     directories.push(eventDir);
 
-    // Trigger via stage="ci", GITHUB_ACTIONS="true", and GITHUB_EVENT_PATH on pre-pr
     const noEventCi = await runStageGate({
       cwd: repo.cwd,
       stage: "ci",
@@ -1369,8 +1383,9 @@ describe("runStageGate — fast unit branch & mutant coverage via responderHost"
     });
     expect(pathTrigger.code).toBe(1);
     expect(pathTrigger.stderr).toContain("missing CI pull-request identity evidence");
+  });
 
-    // Push on main with GITHUB_SHA mismatch fails closed with CI push identity mismatch
+  test("runStageGate fails closed on push-to-main GITHUB_SHA mismatch", async () => {
     const mainPushRepo = setupVirtualRunner({ branch: "main", headSha: MERGE_SHA });
     const pushMismatch = await runStageGate({
       cwd: mainPushRepo.cwd,
@@ -1382,8 +1397,13 @@ describe("runStageGate — fast unit branch & mutant coverage via responderHost"
     });
     expect(pushMismatch.code).toBe(1);
     expect(pushMismatch.stderr).toContain(`G9: CI push identity mismatch: GITHUB_SHA=${HEAD_SHA} != ${MERGE_SHA}`);
+  });
 
-    // Unreadable JSON
+  test("runStageGate fails closed on unreadable, non-object, missing-field, and malformed-SHA pull_request event JSON", async () => {
+    const repo = setupVirtualRunner({ headSha: MERGE_SHA });
+    const eventDir = mkdtempSync(join(tmpdir(), "superman-ci-events-"));
+    directories.push(eventDir);
+
     const badJsonPath = join(eventDir, "bad.json");
     writeFileSync(badJsonPath, "{not-json", "utf8");
     const badJson = await runStageGate({
@@ -1397,7 +1417,6 @@ describe("runStageGate — fast unit branch & mutant coverage via responderHost"
     expect(badJson.code).toBe(1);
     expect(badJson.stderr).toContain("unreadable pull_request event JSON");
 
-    // Non-object JSON array and object without pull_request
     for (const payload of ["[]", "{}"]) {
       const p = join(eventDir, `no-pr-${payload.length}.json`);
       writeFileSync(p, payload, "utf8");
@@ -1413,7 +1432,6 @@ describe("runStageGate — fast unit branch & mutant coverage via responderHost"
       expect(r.stderr).toContain("pull_request evidence missing");
     }
 
-    // Empty pull_request object reports all missing fields joined by "; "
     const emptyPr = join(eventDir, "empty-pr.json");
     writeFileSync(emptyPr, JSON.stringify({ pull_request: {} }), "utf8");
     const emptyPrRes = await runStageGate({
@@ -1429,7 +1447,6 @@ describe("runStageGate — fast unit branch & mutant coverage via responderHost"
     expect(emptyPrRes.stderr).toContain("head.ref= != ticket/demo-01");
     expect(emptyPrRes.stderr).toContain(`GITHUB_SHA=undefined != ${MERGE_SHA}`);
 
-    // Invalid non-empty head.sha (prefix/suffix/bad hex) and invalid merge_commit_sha string
     const badShaPath = join(eventDir, "bad-sha.json");
     writeFileSync(
       badShaPath,
@@ -1453,8 +1470,11 @@ describe("runStageGate — fast unit branch & mutant coverage via responderHost"
     expect(badShaRes.code).toBe(1);
     expect(badShaRes.stderr).toContain(`head.sha=x${HEAD_SHA} is not a commit id`);
     expect(badShaRes.stderr).toContain(`merge_commit_sha=${MERGE_SHA}z is not a commit id`);
+  });
 
-    // SHA-256 head/base/merge + non-string merge_commit_sha: null -> passes!
+  test("runStageGate accepts 64-character SHA-256 H/B/M values with null merge_commit_sha", async () => {
+    const eventDir = mkdtempSync(join(tmpdir(), "superman-ci-events-"));
+    directories.push(eventDir);
     const sha256Base = "a".repeat(64);
     const sha256Head = "b".repeat(64);
     const sha256Merge = "c".repeat(64);
@@ -1484,8 +1504,11 @@ describe("runStageGate — fast unit branch & mutant coverage via responderHost"
       now: FIXED_NOW,
     });
     expect(sha256Res.code, sha256Res.stderr).toBe(0);
+  });
 
-    // rev-list failure and invalid parent shapes (1 parent, 3 parents, wrong p0, wrong p1)
+  test("runStageGate fails closed on git rev-list errors and mismatched merge parent shapes", async () => {
+    const eventDir = mkdtempSync(join(tmpdir(), "superman-ci-events-"));
+    directories.push(eventDir);
     const validEvent = join(eventDir, "valid.json");
     writeFileSync(
       validEvent,
@@ -1532,16 +1555,16 @@ describe("runStageGate — fast unit branch & mutant coverage via responderHost"
     }
   });
 
-  test("covers tree read failures, traceability/policy/citation branches, inventory snapshot loading, branch kinds, and G9 policyInputs + unimplemented refactor", async () => {
-    // 1. lsTreeEntries failure on base and candidate
+  test("runStageGate fails closed on base or candidate lsTreeEntries errors", async () => {
     for (const opts of [{ baseEntries: null }, { candidateEntries: null }]) {
       const r = setupVirtualRunner(opts);
       const res = await runStageGate({ cwd: r.cwd, stage: "pre-pr", gate: "G4", host: r.host, now: FIXED_NOW });
       expect(res.code).toBe(1);
       expect(res.stderr).toContain("cannot read Git trees for base or candidate");
     }
+  });
 
-    // 2. Traceability failure (missing ticket) sets prKind="ticket" and gate="G8"
+  test("runStageGate attributes missing-ticket failures to G8 and multi-path policy failures to G4", async () => {
     const missingTicket = setupVirtualRunner({ branch: "ticket/demo-99" });
     const mtRes = await runStageGate({
       cwd: missingTicket.cwd,
@@ -1555,7 +1578,6 @@ describe("runStageGate — fast unit branch & mutant coverage via responderHost"
     expect(mtReceipt.prKind).toBe("ticket");
     expect(mtReceipt.results[0].gate).toBe("G8");
 
-    // 3. Policy failure with file paths (multiple findings joined by "\n")
     const protFail = setupVirtualRunner({
       diffFiles: ["CODEOWNERS", "tsconfig.json"],
       candidateEntries: [
@@ -1578,8 +1600,9 @@ describe("runStageGate — fast unit branch & mutant coverage via responderHost"
     expect(pfRes.code).toBe(1);
     expect(pfRes.stderr).toContain("CODEOWNERS: G4:");
     expect(pfRes.stderr).toContain("\ntsconfig.json: G4:");
+  });
 
-    // 4. Spec PR introducing valid full inventory set from candidateEntries passes; symlink or unreadable blob fails closed
+  test("runStageGate G4 checks a spec PR's inventories in the Git snapshot, not on disk: a full set passes, a deleted bootstrap.json and a symlinked or unreadable file fail, and a ticket PR skips the check", async () => {
     const invFiles = makeVirtualInventoryFiles();
     const specBase = [
       { path: ".scratch/demo/spec.md", content: "# Demo\n" },
@@ -1602,7 +1625,6 @@ describe("runStageGate — fast unit branch & mutant coverage via responderHost"
     expect(svRes.code, svRes.stderr).toBe(0);
     expect(JSON.parse(readFileSync(svRes.receipt as string, "utf8")).prKind).toBe("spec");
 
-    // Spec PR deleting a valid base bootstrap.json still triggers validateSnapshotInventories via baseEntries.some
     const specDeletedBootstrap = setupVirtualRunner({
       branch: "spec/demo-inv",
       diffFiles: [".superman/ci/bootstrap.json"],
@@ -1619,7 +1641,6 @@ describe("runStageGate — fast unit branch & mutant coverage via responderHost"
     expect(sdRes.code).toBe(1);
     expect(sdRes.stderr).toContain(".superman/ci/bootstrap.json: missing required policy declaration");
 
-    // Ticket PR with bootstrap.json present in base/candidate does NOT trigger spec-only validateSnapshotInventories
     const ticketWithBootstrap = setupVirtualRunner({
       branch: "ticket/demo-01",
       diffFiles: ["src/feature.ts"],
@@ -1687,17 +1708,19 @@ describe("runStageGate — fast unit branch & mutant coverage via responderHost"
     });
     expect(sbRes.code).toBe(1);
     expect(sbRes.stderr).toContain("biome.json");
+  });
 
-    // 5. Changed ticket citations: valid link to .md anchor + non-.md file while another .md has broken link + unreadable .md; symlink target fails!
-    const ticketGood =
-      "# 01: Feature\n\n**Blocked by:** None\n\n**Status:** resolved\n\n**Kind:** behavior\n\nSee [spec](../spec.md#demo-spec) and [code](../../../src/feature.ts).\n";
+  const ticketLinkingSpecAndCode =
+    "# 01: Feature\n\n**Blocked by:** None\n\n**Status:** resolved\n\n**Kind:** behavior\n\nSee [spec](../spec.md#demo-spec) and [code](../../../src/feature.ts).\n";
+
+  test("runStageGate G8 checks only the changed ticket's links and passes when another file has a broken link and files are unreadable", async () => {
     const citePass = setupVirtualRunner({
       diffFiles: [".scratch/demo/issues/01-feature.md"],
       candidateEntries: [
         { path: ".scratch/demo/spec.md", content: "# Demo spec\n" },
         { path: ".scratch/demo/other.md", content: "Broken [x](./missing-other.md)\n" },
         { path: ".scratch/demo/unreadable.md", content: "x\n" },
-        { path: ".scratch/demo/issues/01-feature.md", content: ticketGood },
+        { path: ".scratch/demo/issues/01-feature.md", content: ticketLinkingSpecAndCode },
         { path: "src/feature.ts", content: "export const v = 1;\n" },
       ],
       failShowBlobPaths: new Set([".scratch/demo/unreadable.md", "src/feature.ts"]),
@@ -1710,12 +1733,14 @@ describe("runStageGate — fast unit branch & mutant coverage via responderHost"
       now: FIXED_NOW,
     });
     expect(cpRes.code, cpRes.stderr).toBe(0);
+  });
 
+  test("runStageGate G8 refuses a changed ticket whose link target is a symlink", async () => {
     const citeSym = setupVirtualRunner({
       diffFiles: [".scratch/demo/issues/01-feature.md"],
       candidateEntries: [
         { path: ".scratch/demo/spec.md", content: "# Demo spec\n", mode: "120000" },
-        { path: ".scratch/demo/issues/01-feature.md", content: ticketGood },
+        { path: ".scratch/demo/issues/01-feature.md", content: ticketLinkingSpecAndCode },
         { path: "src/feature.ts", content: "export const v = 1;\n" },
       ],
     });
@@ -1728,8 +1753,9 @@ describe("runStageGate — fast unit branch & mutant coverage via responderHost"
     });
     expect(csRes.code).toBe(1);
     expect(csRes.stderr).toContain("G8: .scratch/demo/issues/01-feature.md:");
+  });
 
-    // 6. Branch kinds & non-ticket G8/G9 n/a: chore (code 0), spec (code 0), main (code 1), omitted/custom config.branches
+  test("runStageGate passes G4 on a chore branch and reports G8 and G9 as n/a with exit 0", async () => {
     const choreRepo = setupVirtualRunner({
       branch: "chore/wiki-update",
       diffFiles: ["wiki/guide.md"],
@@ -1765,7 +1791,9 @@ describe("runStageGate — fast unit branch & mutant coverage via responderHost"
     });
     expect(choreG9.code).toBe(0);
     expect(choreG9.stdout).toBe("G9: n/a (chore-kind)\n");
+  });
 
+  test("runStageGate reports G4, G8, and G9 as n/a on main and exits 1", async () => {
     const mainRepo = setupVirtualRunner({ branch: "main", diffFiles: ["src/feature.ts"] });
     const mainG4 = await runStageGate({
       cwd: mainRepo.cwd,
@@ -1794,7 +1822,9 @@ describe("runStageGate — fast unit branch & mutant coverage via responderHost"
     });
     expect(mainG9.code).toBe(1);
     expect(mainG9.stderr).toBe("G9: n/a (main-kind); no passing gate result\n");
+  });
 
+  test("runStageGate passes G4 on the default ticket branch when config.branches is omitted, and G8 on a branch of a configured ticket template", async () => {
     const omittedBr = setupVirtualRunner({ omitBranches: true });
     expect(
       (await runStageGate({ cwd: omittedBr.cwd, stage: "pre-pr", gate: "G4", host: omittedBr.host, now: FIXED_NOW }))
@@ -1813,8 +1843,9 @@ describe("runStageGate — fast unit branch & mutant coverage via responderHost"
     });
     expect(customBrRes.code, customBrRes.stderr).toBe(0);
     expect(customBrRes.stdout).toBe("G8: pass\n");
+  });
 
-    // 7. G9 readBootstrapPolicyInputs (valid policyInputs fails on missing/changed policy file; non-string entry / non-object / malformed JSON ignored)
+  test("runStageGate G9 fails when a policy input that bootstrap.json names is missing", async () => {
     const withPolicyInput = setupVirtualRunner({
       diffFiles: ["test/feature.test.ts"],
       bootstrapBlobOverride: JSON.stringify({ policyInputs: ["src/policy.ts"] }),
@@ -1836,7 +1867,9 @@ describe("runStageGate — fast unit branch & mutant coverage via responderHost"
     });
     expect(piRes.code).toBe(1);
     expect(piRes.stderr).toContain("reviewed policy input missing, aliased or changed: src/policy.ts");
+  });
 
+  test("runStageGate G9 ignores the policyInputs of a bootstrap.json that is malformed, is no object, lacks the field, or lists a non-string entry", async () => {
     for (const bootstrapContent of [
       "{invalid",
       "[]",
@@ -1857,8 +1890,9 @@ describe("runStageGate — fast unit branch & mutant coverage via responderHost"
       expect(res.code).toBe(1);
       expect(res.stderr).toContain("G9: no added or changed test files");
     }
+  });
 
-    // 8. G9 refactor failure via responderHost (no refactor commits between base and candidate)
+  test("runStageGate G9 fails a refactor ticket when Git cannot list its commits", async () => {
     const refEmpty = setupVirtualRunner({
       baseEntries: [
         { path: ".scratch/demo/spec.md", content: "# Demo\n" },
@@ -1888,67 +1922,66 @@ describe("runStageGate — fast unit branch & mutant coverage via responderHost"
     expect(reRes.stderr).toContain("G9:");
   });
 
-  test("covers nightly base resolution, push-on-main event check, nightly scoped policy gate, GH Actions annotations, and tools forwarding", async () => {
-    const prevSha = "4".repeat(40);
-    const validToolAssets = JSON.stringify({
-      deno: {
-        version: "2.9.8",
-        "linux-x64": {
-          url: "https://github.com/denoland/deno/releases/download/v2.9.8/deno-x86_64-unknown-linux-gnu.zip",
-          sha256: "a".repeat(64),
-          binarySha256: "b".repeat(64),
-          status: "accepted",
-          approval: "gate1-preparation.md#64",
-        },
+  const nightlyPrevSha = "4".repeat(40);
+  const nightlyValidToolAssets = JSON.stringify({
+    deno: {
+      version: "2.9.8",
+      "linux-x64": {
+        url: "https://github.com/denoland/deno/releases/download/v2.9.8/deno-x86_64-unknown-linux-gnu.zip",
+        sha256: "a".repeat(64),
+        binarySha256: "b".repeat(64),
+        status: "accepted",
+        approval: "gate1-preparation.md#64",
       },
-    });
-    const validBiome = JSON.stringify({
-      linter: {
-        enabled: true,
-        rules: {
-          suspicious: { noExplicitAny: "error", noTsIgnore: "error", noImportCycles: "error" },
-          complexity: {
-            noExcessiveCognitiveComplexity: { level: "info", options: { maxAllowedComplexity: 15 } },
-            noExcessiveLinesPerFunction: {
-              level: "info",
-              options: { maxLines: 50, skipBlankLines: false, skipIifes: false },
-            },
-            useMaxParams: { level: "info", options: { max: 4 } },
+    },
+  });
+  const nightlyValidBiome = JSON.stringify({
+    linter: {
+      enabled: true,
+      rules: {
+        suspicious: { noExplicitAny: "error", noTsIgnore: "error", noImportCycles: "error" },
+        complexity: {
+          noExcessiveCognitiveComplexity: { level: "info", options: { maxAllowedComplexity: 15 } },
+          noExcessiveLinesPerFunction: {
+            level: "info",
+            options: { maxLines: 50, skipBlankLines: false, skipIifes: false },
           },
+          useMaxParams: { level: "info", options: { max: 4 } },
         },
       },
-    });
-    const biomePassRows: Row[] = [
-      [({ args }) => args.includes("biome") && args.includes("--version"), { stdout: "Version: 2.4.10\n" }],
-      [({ args }) => args.includes("biome") && args.includes("ci"), { stdout: JSON.stringify({ diagnostics: [] }) }],
-    ];
-    const biomeFailRows: Row[] = [
-      [({ args }) => args.includes("biome") && args.includes("--version"), { stdout: "Version: 2.4.10\n" }],
-      [
-        ({ args }) => args.includes("biome") && args.includes("ci"),
-        {
-          status: 1,
-          stdout: JSON.stringify({
-            diagnostics: [
-              { severity: "error", category: "lint/suspicious/noExplicitAny", description: "Unexpected any" },
-            ],
-          }),
-        },
-      ],
-    ];
+    },
+  });
+  const nightlyBiomePassRows: Row[] = [
+    [({ args }) => args.includes("biome") && args.includes("--version"), { stdout: "Version: 2.4.10\n" }],
+    [({ args }) => args.includes("biome") && args.includes("ci"), { stdout: JSON.stringify({ diagnostics: [] }) }],
+  ];
+  const nightlyBiomeFailRows: Row[] = [
+    [({ args }) => args.includes("biome") && args.includes("--version"), { stdout: "Version: 2.4.10\n" }],
+    [
+      ({ args }) => args.includes("biome") && args.includes("ci"),
+      {
+        status: 1,
+        stdout: JSON.stringify({
+          diagnostics: [
+            { severity: "error", category: "lint/suspicious/noExplicitAny", description: "Unexpected any" },
+          ],
+        }),
+      },
+    ],
+  ];
 
-    // 1. Nightly without --base uses trimmed HEAD^1^{commit} even when origin/main is unavailable, and forwards evaluation.tools
+  test("runStageGate nightly defaults base to HEAD^1^{commit} and forwards evaluation.tools", async () => {
     const nightlyPrev = setupVirtualRunner({
       branch: "main",
-      baseSha: prevSha,
+      baseSha: nightlyPrevSha,
       baseReply: { status: 128, stderr: "no origin/main" },
-      nightlyPrevReply: { stdout: `${prevSha}\n` },
+      nightlyPrevReply: { stdout: `${nightlyPrevSha}\n` },
       diskFiles: {
-        ".superman/ci/tool-assets.json": validToolAssets,
+        ".superman/ci/tool-assets.json": nightlyValidToolAssets,
         ".superman/ci/bootstrap.json": JSON.stringify({ tools: { biome: "2.4.10" } }),
-        "biome.json": validBiome,
+        "biome.json": nightlyValidBiome,
       },
-      extraRows: biomePassRows,
+      extraRows: nightlyBiomePassRows,
     });
     const npRes = await runStageGate({
       cwd: nightlyPrev.cwd,
@@ -1960,20 +1993,21 @@ describe("runStageGate — fast unit branch & mutant coverage via responderHost"
     });
     expect(npRes.code, npRes.stderr).toBe(0);
     const npReceipt = JSON.parse(readFileSync(npRes.receipt as string, "utf8"));
-    expect(npReceipt.baseSha).toBe(prevSha);
+    expect(npReceipt.baseSha).toBe(nightlyPrevSha);
     expect(npReceipt.tools).toEqual({ superman: "0.0.0", node: process.versions.node, biome: "2.4.10" });
+  });
 
-    // 2. Nightly WITH explicit --base uses that base ref (not HEAD^1^{commit})
+  test("runStageGate nightly honors an explicit --base override", async () => {
     const nightlyExplicit = setupVirtualRunner({
       branch: "main",
       baseRef: "refs/heads/custom-base",
       baseSha: BASE_SHA,
-      nightlyPrevReply: { stdout: `${prevSha}\n` },
+      nightlyPrevReply: { stdout: `${nightlyPrevSha}\n` },
       diskFiles: {
-        ".superman/ci/tool-assets.json": validToolAssets,
-        "biome.json": validBiome,
+        ".superman/ci/tool-assets.json": nightlyValidToolAssets,
+        "biome.json": nightlyValidBiome,
       },
-      extraRows: biomePassRows,
+      extraRows: nightlyBiomePassRows,
     });
     const neRes = await runStageGate({
       cwd: nightlyExplicit.cwd,
@@ -1986,8 +2020,9 @@ describe("runStageGate — fast unit branch & mutant coverage via responderHost"
     });
     expect(neRes.code, neRes.stderr).toBe(0);
     expect(JSON.parse(readFileSync(neRes.receipt as string, "utf8")).baseSha).toBe(BASE_SHA);
+  });
 
-    // 3. Nightly without --base when BOTH HEAD^1^{commit} and HEAD^{commit} fail returns exit 2 with nightly base error
+  test("runStageGate nightly exits 2 when both HEAD^1^{commit} and HEAD^{commit} fail", async () => {
     const nightlyNoHead = setupVirtualRunner({
       branch: "main",
       nightlyPrevReply: { status: 128, stderr: "no parent" },
@@ -2003,13 +2038,14 @@ describe("runStageGate — fast unit branch & mutant coverage via responderHost"
     });
     expect(nhRes.code).toBe(2);
     expect(nhRes.stderr).toBe("gate nightly: cannot resolve nightly base: unborn\n");
+  });
 
-    // 4. Nightly scoped policy gate G4 routes through evaluateQualityDriver (not evaluatePolicyOnly)
+  test("runStageGate nightly routes scoped G4 through evaluateQualityDriver", async () => {
     const nightlyG4 = setupVirtualRunner({
       branch: "main",
-      baseSha: prevSha,
-      nightlyPrevReply: { stdout: `${prevSha}\n` },
-      diskFiles: { ".superman/ci/tool-assets.json": validToolAssets },
+      baseSha: nightlyPrevSha,
+      nightlyPrevReply: { stdout: `${nightlyPrevSha}\n` },
+      diskFiles: { ".superman/ci/tool-assets.json": nightlyValidToolAssets },
     });
     const ng4Res = await runStageGate({
       cwd: nightlyG4.cwd,
@@ -2023,8 +2059,9 @@ describe("runStageGate — fast unit branch & mutant coverage via responderHost"
     const ng4Receipt = JSON.parse(readFileSync(ng4Res.receipt as string, "utf8"));
     expect(ng4Receipt.executionIdentity).toBeDefined();
     expect(ng4Receipt.results[0]).toMatchObject({ gate: "G4", status: "fail", kind: "policy-refusal" });
+  });
 
-    // 5. CI on main with non-push event (even when GITHUB_SHA matches HEAD) rejects as missing PR evidence
+  test("runStageGate CI rejects non-push events on main as missing PR evidence", async () => {
     const mainNonPush = setupVirtualRunner({ branch: "main", headSha: HEAD_SHA });
     const mnpRes = await runStageGate({
       cwd: mainNonPush.cwd,
@@ -2036,12 +2073,13 @@ describe("runStageGate — fast unit branch & mutant coverage via responderHost"
     });
     expect(mnpRes.code).toBe(1);
     expect(mnpRes.stderr).toContain("G9: missing CI pull-request identity evidence");
+  });
 
-    // 6. GitHub Actions annotations emitted iff GITHUB_ACTIONS === "true" && annotations.length > 0
+  test("runStageGate emits GitHub Actions annotations only when GITHUB_ACTIONS is true and annotations are non-empty", async () => {
     const ciPassAnnot = setupVirtualRunner({
       branch: "main",
-      diskFiles: { ".superman/ci/tool-assets.json": validToolAssets, "biome.json": validBiome },
-      extraRows: biomePassRows,
+      diskFiles: { ".superman/ci/tool-assets.json": nightlyValidToolAssets, "biome.json": nightlyValidBiome },
+      extraRows: nightlyBiomePassRows,
     });
     const ghaPass = await runStageGate({
       cwd: ciPassAnnot.cwd,
@@ -2056,8 +2094,8 @@ describe("runStageGate — fast unit branch & mutant coverage via responderHost"
 
     const ciFailAnnot = setupVirtualRunner({
       branch: "main",
-      diskFiles: { ".superman/ci/tool-assets.json": validToolAssets, "biome.json": validBiome },
-      extraRows: biomeFailRows,
+      diskFiles: { ".superman/ci/tool-assets.json": nightlyValidToolAssets, "biome.json": nightlyValidBiome },
+      extraRows: nightlyBiomeFailRows,
     });
     const ghaFail = await runStageGate({
       cwd: ciFailAnnot.cwd,
@@ -2072,13 +2110,13 @@ describe("runStageGate — fast unit branch & mutant coverage via responderHost"
 
     const localFailAnnot = setupVirtualRunner({
       branch: "ticket/demo-01",
-      diskFiles: { "biome.json": validBiome },
+      diskFiles: { "biome.json": nightlyValidBiome },
       candidateEntries: [
         { path: ".scratch/demo/spec.md", content: "# Demo spec\n" },
-        { path: "biome.json", content: validBiome },
+        { path: "biome.json", content: nightlyValidBiome },
         { path: "src/feature.ts", content: "export const v = 1;\n" },
       ],
-      extraRows: biomeFailRows,
+      extraRows: nightlyBiomeFailRows,
     });
     const nonGhaFail = await runStageGate({
       cwd: localFailAnnot.cwd,
@@ -2092,36 +2130,55 @@ describe("runStageGate — fast unit branch & mutant coverage via responderHost"
     expect(nonGhaFail.stderr).not.toContain("::error ");
   });
 
-  test("covers createPolicyGateEvaluator memoization, prKind/behaviorReplay/refactorReplay propagation, and failure fallbacks", async () => {
-    const fullNightlyGates = ["G1", "G2", "G3", "G4", "G5", "G6", "G7", "G8", "G9", "G10", "G11"];
-    const makeStagesBootstrap = (gates: string[]) =>
-      JSON.stringify({
-        policyInputs: [],
-        stages: {
-          "pre-commit": { feedback: "partial", scope: "staged", gates: ["G1"] },
-          "pre-pr": { feedback: "partial", scope: "staged", gates },
-          ci: { feedback: "partial", scope: "staged", gates },
-          nightly: { feedback: "full", scope: "full", gates: fullNightlyGates },
-        },
-      });
-    const countPolicyLsTrees = (calls: { program: string; args: string[] }[]) =>
-      calls.filter((c) => c.program === "git" && c.args[0] === "ls-tree" && !c.args.includes("--name-only")).length;
-
-    // 1. Full stage with [G4, G8] caches both from a single evaluatePolicyOnly(G8) call and preserves prKind
-    const bootG4G8 = makeStagesBootstrap(["G4", "G8"]);
-    const defaultTicketEntries: VirtualTreeEntry[] = [
-      { path: ".scratch/demo/spec.md", content: "# Demo spec\n" },
-      {
-        path: ".scratch/demo/issues/01-feature.md",
-        content: "# 01: Feature\n\n**Blocked by:** None\n\n**Status:** ready-for-agent\n\n**Kind:** behavior\n",
+  const policyFullNightlyGates = ["G1", "G2", "G3", "G4", "G5", "G6", "G7", "G8", "G9", "G10", "G11"];
+  const makePolicyStagesBootstrap = (gates: string[]) =>
+    JSON.stringify({
+      policyInputs: [],
+      stages: {
+        "pre-commit": { feedback: "partial", scope: "staged", gates: ["G1"] },
+        "pre-pr": { feedback: "partial", scope: "staged", gates },
+        ci: { feedback: "partial", scope: "staged", gates },
+        nightly: { feedback: "full", scope: "full", gates: policyFullNightlyGates },
       },
-      { path: "src/feature.ts", content: "export const v = 1;\n" },
-      { path: ".superman/ci/bootstrap.json", content: bootG4G8 },
-    ];
+    });
+  const countPolicyLsTrees = (calls: { program: string; args: string[] }[]) =>
+    calls.filter((c) => c.program === "git" && c.args[0] === "ls-tree" && !c.args.includes("--name-only")).length;
+  const policyG4G8Bootstrap = makePolicyStagesBootstrap(["G4", "G8"]);
+  const policyG4G8TicketEntries: VirtualTreeEntry[] = [
+    { path: ".scratch/demo/spec.md", content: "# Demo spec\n" },
+    {
+      path: ".scratch/demo/issues/01-feature.md",
+      content: "# 01: Feature\n\n**Blocked by:** None\n\n**Status:** ready-for-agent\n\n**Kind:** behavior\n",
+    },
+    { path: "src/feature.ts", content: "export const v = 1;\n" },
+    { path: ".superman/ci/bootstrap.json", content: policyG4G8Bootstrap },
+  ];
+  const replayCloneRows: Row[] = [
+    [
+      ({ program, args }) => program === "git" && args.includes("clone"),
+      ({ args }) => {
+        const dest = args.at(-1) as string;
+        mkdirSync(dest, { recursive: true });
+        writeFile(dest, "test/feature.test.ts", "export const ok = true;\n");
+        return { stdout: "" };
+      },
+    ],
+    [
+      ({ program, args }) =>
+        program === "git" &&
+        (args.includes("read-tree") ||
+          args.includes("checkout-index") ||
+          args.includes("update-ref") ||
+          args.includes("restore")),
+      { stdout: "" },
+    ],
+  ];
+
+  test("runStageGate memoizes G4 and G8 from one policy-only evaluation and preserves prKind", async () => {
     const memoRepo = setupVirtualRunner({
-      diskFiles: { ".superman/ci/bootstrap.json": bootG4G8 },
-      baseEntries: defaultTicketEntries,
-      candidateEntries: defaultTicketEntries,
+      diskFiles: { ".superman/ci/bootstrap.json": policyG4G8Bootstrap },
+      baseEntries: policyG4G8TicketEntries,
+      candidateEntries: policyG4G8TicketEntries,
     });
     const memoRes = await runStageGate({
       cwd: memoRepo.cwd,
@@ -2138,12 +2195,13 @@ describe("runStageGate — fast unit branch & mutant coverage via responderHost"
       { gate: "G8", status: "pass" },
     ]);
     expect(countPolicyLsTrees(memoRepo.calls)).toBe(10);
+  });
 
-    // 2. When G4 fails path policy (returns only G4, not G8), loaded=true prevents duplicate G8 lookup on second gate
+  test("runStageGate avoids duplicate G8 evaluation when G4 path policy fails", async () => {
     const g4OnlyFail = setupVirtualRunner({
       diffFiles: ["CODEOWNERS"],
-      diskFiles: { ".superman/ci/bootstrap.json": bootG4G8 },
-      baseEntries: defaultTicketEntries,
+      diskFiles: { ".superman/ci/bootstrap.json": policyG4G8Bootstrap },
+      baseEntries: policyG4G8TicketEntries,
       candidateEntries: [
         { path: ".scratch/demo/spec.md", content: "# Demo spec\n" },
         {
@@ -2151,7 +2209,7 @@ describe("runStageGate — fast unit branch & mutant coverage via responderHost"
           content: "# 01: Feature\n\n**Blocked by:** None\n\n**Status:** ready-for-agent\n\n**Kind:** behavior\n",
         },
         { path: "CODEOWNERS", content: "* @alice\n" },
-        { path: ".superman/ci/bootstrap.json", content: bootG4G8 },
+        { path: ".superman/ci/bootstrap.json", content: policyG4G8Bootstrap },
       ],
     });
     const g4OnlyRes = await runStageGate({
@@ -2166,13 +2224,14 @@ describe("runStageGate — fast unit branch & mutant coverage via responderHost"
     expect(g4OnlyReceipt.results[0]).toMatchObject({ gate: "G4", status: "fail" });
     expect(g4OnlyReceipt.results[1]).toEqual({ gate: "G8", status: "fail", reason: "G8: missing result" });
     expect(countPolicyLsTrees(g4OnlyFail.calls)).toBe(20);
+  });
 
-    // 3. When traceability fails on G4 pre-load (returns only G8, hit=undefined for G4), falls back to G4 missing result without crashing
+  test("runStageGate falls back cleanly to a missing G4 result when traceability fails on G4 pre-load", async () => {
     const traceFail = setupVirtualRunner({
       branch: "ticket/demo-99",
-      diskFiles: { ".superman/ci/bootstrap.json": bootG4G8 },
-      baseEntries: defaultTicketEntries,
-      candidateEntries: defaultTicketEntries,
+      diskFiles: { ".superman/ci/bootstrap.json": policyG4G8Bootstrap },
+      baseEntries: policyG4G8TicketEntries,
+      candidateEntries: policyG4G8TicketEntries,
     });
     const traceRes = await runStageGate({
       cwd: traceFail.cwd,
@@ -2185,9 +2244,10 @@ describe("runStageGate — fast unit branch & mutant coverage via responderHost"
     const traceReceipt = JSON.parse(readFileSync(traceRes.receipt as string, "utf8"));
     expect(traceReceipt.results[0]).toEqual({ gate: "G4", status: "fail", reason: "G4: missing result" });
     expect(traceReceipt.results[1]).toMatchObject({ gate: "G8", status: "fail" });
+  });
 
-    // 4. Full stage with only [G9] skips G8 pre-load (single evaluatePolicyOnly call) and propagates refactorReplay
-    const bootG9 = makeStagesBootstrap(["G9"]);
+  test("runStageGate skips G8 pre-load for G9-only stages and propagates refactorReplay", async () => {
+    const bootG9 = makePolicyStagesBootstrap(["G9"]);
     const refactorEntries: VirtualTreeEntry[] = [
       { path: ".scratch/demo/spec.md", content: "# Demo spec\n" },
       {
@@ -2196,26 +2256,6 @@ describe("runStageGate — fast unit branch & mutant coverage via responderHost"
       },
       { path: "src/feature.ts", content: "export const v = 1;\n" },
       { path: ".superman/ci/bootstrap.json", content: bootG9 },
-    ];
-    const replayCloneRows: Row[] = [
-      [
-        ({ program, args }) => program === "git" && args.includes("clone"),
-        ({ args }) => {
-          const dest = args.at(-1) as string;
-          mkdirSync(dest, { recursive: true });
-          writeFile(dest, "test/feature.test.ts", "export const ok = true;\n");
-          return { stdout: "" };
-        },
-      ],
-      [
-        ({ program, args }) =>
-          program === "git" &&
-          (args.includes("read-tree") ||
-            args.includes("checkout-index") ||
-            args.includes("update-ref") ||
-            args.includes("restore")),
-        { stdout: "" },
-      ],
     ];
     const refactorRepo = setupVirtualRunner({
       diskFiles: { ".superman/ci/bootstrap.json": bootG9 },
@@ -2243,8 +2283,10 @@ describe("runStageGate — fast unit branch & mutant coverage via responderHost"
       commits: [{ sha: HEAD_SHA, status: "pass" }],
     });
     expect(countPolicyLsTrees(refactorRepo.calls)).toBe(10);
+  });
 
-    // 5. Full stage with [G9] on behavior ticket propagates behaviorReplay
+  test("runStageGate propagates behaviorReplay on a G9-only stage for behavior tickets", async () => {
+    const bootG9 = makePolicyStagesBootstrap(["G9"]);
     const behaviorBaseEntries: VirtualTreeEntry[] = [
       { path: ".scratch/demo/spec.md", content: "# Demo spec\n" },
       {
@@ -2347,8 +2389,7 @@ describe("runStageGate — fast unit branch & mutant coverage via responderHost"
     });
   });
 
-  test("resolves GITHUB_HEAD_REF, emits deno runtime in tools, marks scoped G4/G8/G9 receipts, checks real non-md inline line citations (P2-2), and forwards config.identity.approvers", async () => {
-    // 1. GITHUB_HEAD_REF fallback + scoped G4 stage/scope/satisfiesFullBar + deno host tools.deno
+  test("runStageGate resolves GITHUB_HEAD_REF, emits deno in tools, and marks scoped G4 receipts", async () => {
     const ghRefRepo = setupVirtualRunner({ branch: "" });
     const runtimeHolder = globalThis as Record<string, unknown>;
     const runtimeKey = `De${"no"}`;
@@ -2375,8 +2416,9 @@ describe("runStageGate — fast unit branch & mutant coverage via responderHost"
       if (prevRuntime === undefined) delete runtimeHolder[runtimeKey];
       else runtimeHolder[runtimeKey] = prevRuntime;
     }
+  });
 
-    // 2. P2-2: checkChangedTicketCitations lazily loads referenced non-.md blobs so inline `src/foo.ts:2` checks real line counts!
+  test("runStageGate lazily loads referenced non-Markdown blobs for inline path:line citations without fetching unrelated files", async () => {
     const ticketWithLineCite =
       "# 01: Feature\n\n**Blocked by:** None\n\n**Status:** resolved\n\n**Kind:** behavior\n\nSee `src/foo.ts:2`.\n";
     const threeLineRepo = setupVirtualRunner({
@@ -2396,7 +2438,6 @@ describe("runStageGate — fast unit branch & mutant coverage via responderHost"
       now: FIXED_NOW,
     });
     expect(citeOk.code, citeOk.stderr).toBe(0);
-    // Unrelated non-.md file is not fetched via git show
     expect(
       threeLineRepo.calls.some(
         (c) => c.program === "git" && c.args[0] === "show" && c.args[1]?.endsWith(":src/unrelated.ts"),
@@ -2420,9 +2461,9 @@ describe("runStageGate — fast unit branch & mutant coverage via responderHost"
     });
     expect(citeOutOfRange.code).toBe(1);
     expect(citeOutOfRange.stderr).toContain("src/foo.ts:2 is out of range");
+  });
 
-    // 3. Approvers forwarding: config.identity.approvers (["alice"]) reaches nightly G6 broadAudit clock without SUPERMAN_APPROVER!
-    //    Also tests nightly fallback to HEAD^{commit} when HEAD^1^{commit} is absent, missing repo config (code 2), and receipt.unarmed!
+  test("runStageGate forwards config.identity.approvers to nightly G6, falls back to HEAD^{commit}, handles missing repo config with exit 2, and records receipt.unarmed", async () => {
     const noConfigDir = mkdtempSync(join(tmpdir(), "superman-noconfig-"));
     directories.push(noConfigDir);
     const noCfgRes = await runStageGate({
@@ -2434,24 +2475,12 @@ describe("runStageGate — fast unit branch & mutant coverage via responderHost"
     });
     expect(noCfgRes.code).toBe(2);
 
-    const validToolAssets = JSON.stringify({
-      deno: {
-        version: "2.9.8",
-        "linux-x64": {
-          url: "https://github.com/denoland/deno/releases/download/v2.9.8/deno-x86_64-unknown-linux-gnu.zip",
-          sha256: "a".repeat(64),
-          binarySha256: "b".repeat(64),
-          status: "accepted",
-          approval: "gate1-preparation.md#64",
-        },
-      },
-    });
     const nightlyApproverRepo = setupVirtualRunner({
       branch: "main",
       baseSha: HEAD_SHA,
       headSha: HEAD_SHA,
       diskFiles: {
-        ".superman/ci/tool-assets.json": validToolAssets,
+        ".superman/ci/tool-assets.json": nightlyValidToolAssets,
         ".superman/ci/bootstrap.json": JSON.stringify({
           policyInputs: [],
           declarations: { G6: { nightly: { status: "n/a", reason: "daily-skip" } } },
@@ -2515,7 +2544,7 @@ describe("runStageGate — fast unit branch & mutant coverage via responderHost"
     expect(unarmedReceipt.unarmed).toEqual([{ rule: "SUP-007", reason: "no trivyignore" }]);
   });
 
-  test("P1-1: real CI receipts from runStageGate (pass and deferred) integrate cleanly with runMergeReady and runAudit", async () => {
+  const createCiMergeReadyAuditHarness = () => {
     const eventDir = mkdtempSync(join(tmpdir(), "superman-e2e-ev-"));
     directories.push(eventDir);
     const fakeDenoBin = join(eventDir, "fake-deno");
@@ -2694,7 +2723,6 @@ describe("runStageGate — fast unit branch & mutant coverage via responderHost"
       const parsed = JSON.parse(raw);
       expect(parsed.verdict).toBe(mode);
       expect(parsed.stage).toBe("ci");
-      // Producer natively emits authentic runtimeIdentity, tools (by tool name), and executionIdentity fields.
       expect(parsed.runtimeIdentity).toMatchObject({
         host: "deno",
         version: "2.9.8",
@@ -2822,6 +2850,21 @@ describe("runStageGate — fast unit branch & mutant coverage via responderHost"
       }
     };
 
+    const attachOperatorRunnerProfileFields = (nativeExecId: Record<string, unknown>, jobName: "ci" | "g6-slow") => ({
+      ...nativeExecId,
+      ...(jobName === "g6-slow" ? { job: "g6-slow" } : {}),
+      profileId: jobName === "g6-slow" ? "linux-x64-slow" : "linux-x64-ci",
+      profileHash: jobName === "g6-slow" ? profileHashSlow : profileHashCi,
+      runsOn: ["self-hosted", "Linux", "X64"],
+      runnerGroup: "demo-pr",
+      runnerGroupId: 10,
+      runnerId: 102,
+      trustProfile: "pr-read-only",
+      environmentKind: "existing-native",
+      nativeInventory: { recordedAt: "2026-12-01", host: "demo-x64", runnerVersion: "2.338.2" },
+      access: { tokenPermission: "read-only", persistedCredentials: false, privilegedSecrets: false },
+    });
+
     const bindRunnerIdentities = (
       rawReceiptJson: string,
       jobName: "ci" | "g6-slow",
@@ -2862,22 +2905,7 @@ describe("runStageGate — fast unit branch & mutant coverage via responderHost"
           : slowMode === "bad-quality"
             ? { quality: { ratchetOk: false, criticalSurvivors: 3 } }
             : {}),
-        // Preserve authentic producer-emitted `tools`, `runtimeIdentity`, and `executionIdentity` fields verbatim;
-        // inject only operator-supplied runner/profile facts that exist in real GitHub Actions runners / execution-profiles.json.
-        executionIdentity: {
-          ...nativeExecId,
-          ...(jobName === "g6-slow" ? { job: "g6-slow" } : {}),
-          profileId: jobName === "g6-slow" ? "linux-x64-slow" : "linux-x64-ci",
-          profileHash: jobName === "g6-slow" ? profileHashSlow : profileHashCi,
-          runsOn: ["self-hosted", "Linux", "X64"],
-          runnerGroup: "demo-pr",
-          runnerGroupId: 10,
-          runnerId: 102,
-          trustProfile: "pr-read-only",
-          environmentKind: "existing-native",
-          nativeInventory: { recordedAt: "2026-12-01", host: "demo-x64", runnerVersion: "2.338.2" },
-          access: { tokenPermission: "read-only", persistedCredentials: false, privilegedSecrets: false },
-        },
+        executionIdentity: attachOperatorRunnerProfileFields(nativeExecId, jobName),
       });
     };
 
@@ -3090,6 +3118,11 @@ describe("runStageGate — fast unit branch & mutant coverage via responderHost"
       ).host;
     };
 
+    return { emitCiReceipt, configureMergeReady, makeForgeHost };
+  };
+
+  test("runStageGate CI pass and deferred receipts emit authentic runtimeIdentity, tools, and executionIdentity and pass runMergeReady and runAudit", async () => {
+    const { emitCiReceipt, configureMergeReady, makeForgeHost } = createCiMergeReadyAuditHarness();
     for (const scenario of [
       { mode: "pass" as const, withSlow: false, slowMode: "pass" as const },
       { mode: "pass" as const, withSlow: true, slowMode: "na" as const },
@@ -3129,8 +3162,10 @@ describe("runStageGate — fast unit branch & mutant coverage via responderHost"
         violations: [],
       });
     }
+  });
 
-    // g6-slow reporting failed quality ratchet / critical survivors must fail merge-ready
+  test("runMergeReady fails and names both when a g6-slow receipt reports a failed quality ratchet and critical survivors", async () => {
+    const { emitCiReceipt, configureMergeReady, makeForgeHost } = createCiMergeReadyAuditHarness();
     const deferredBadSlow = await emitCiReceipt("deferred");
     configureMergeReady(deferredBadSlow.cwd, true);
     const badSlowMr = await runMergeReady({
@@ -3942,7 +3977,7 @@ describe("superman gate slow-plan — Git-blob-only planner", () => {
   });
 });
 
-describe("runStageGate — D26 sharded g6-slow CLI/runner validation, prKind, and receipts", () => {
+describe("runStageGate — sharded g6-slow CLI/runner validation, prKind, and receipts", () => {
   test("refuses --mutation-shard outside gate ci --gate G6 --mutation-lane slow, orphan flags, invalid specs, non-Stryker engines, and nightly shard-leg/weights", async () => {
     const cwd = mkdtempSync(join(tmpdir(), "superman-runner-d26-refuse-"));
     directories.push(cwd);
