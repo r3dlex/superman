@@ -16,15 +16,11 @@ import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 import { run } from "../src/cli.ts";
-import {
-  buildCodegraphLaunchSpec,
-  CODEGRAPH_OPT_OUT_ENV,
-  CODEGRAPH_PIN,
-  mergeHostMcpConfig,
-} from "../src/codegraph.ts";
+import { buildCodegraphLaunchSpec, CODEGRAPH_OPT_OUT_ENV, mergeHostMcpConfig } from "../src/codegraph.ts";
 import { inspectCodegraphDoctor, probeCodegraphMcpSession } from "../src/codegraphProbe.ts";
 import type { ExecHost } from "../src/exec.ts";
 import type { Http } from "../src/identity.ts";
+import { CODEGRAPH_PIN } from "../src/policy/defaults.ts";
 
 const directories: string[] = [];
 afterEach(() => {
