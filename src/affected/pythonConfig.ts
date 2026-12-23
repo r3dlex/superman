@@ -1,3 +1,4 @@
+import { scanTomlLine, splitTomlList, type TomlQuoteState, walkTomlText } from "../core/syntax/toml.ts";
 import { escapeRegex } from "../remote.ts";
 import { normalizeRepoPath } from "./forceFull.ts";
 
@@ -20,7 +21,6 @@ const UNSUPPORTED_ADDOPTS = new Set([
 export type PythonConfigResult = { ok: true; roots: string[]; pythonFiles: string[] } | { ok: false; reason: string };
 
 type TomlEntry = { section: string; key: string; value: string };
-type TomlQuoteState = { quote: "'" | '"' | null; triple: boolean };
 
 type PytestOptionsBucket = {
   roots: Set<string>;
@@ -202,69 +202,6 @@ export function checkAddoptsTokens(tokens: readonly string[], sourceFile: string
   return undefined;
 }
 
-function walkTomlText(
-  text: string,
-  onChar: (ch: string, inQuote: boolean, index: number) => boolean | undefined,
-  initialState?: TomlQuoteState,
-): TomlQuoteState {
-  const chars = [...text];
-  const state: TomlQuoteState = initialState
-    ? { quote: initialState.quote, triple: initialState.triple }
-    : { quote: null, triple: false };
-  let skip = 0;
-  for (const [index, ch] of chars.entries()) {
-    if (skip > 0) {
-      onChar(ch, true, index);
-      skip -= 1;
-      continue;
-    }
-    if (state.quote) {
-      onChar(ch, true, index);
-      if (state.quote === '"' && ch === "\\") {
-        skip = 1;
-      } else if (state.triple) {
-        if (ch === state.quote && chars[index + 1] === state.quote && chars[index + 2] === state.quote) {
-          state.quote = null;
-          state.triple = false;
-          skip = 2;
-        }
-      } else if (ch === state.quote) {
-        state.quote = null;
-      }
-      continue;
-    }
-    if (onChar(ch, false, index) === false) break;
-    if (ch === '"' || ch === "'") {
-      state.quote = ch;
-      if (chars[index + 1] === ch && chars[index + 2] === ch) {
-        state.triple = true;
-        skip = 2;
-      }
-    }
-  }
-  return state;
-}
-
-function splitTopLevelCommas(raw: string): string[] {
-  const items: string[] = [];
-  let depth = 0;
-  let current = "";
-  walkTomlText(raw, (ch, inQuote) => {
-    if (!inQuote && ch === "{") depth += 1;
-    else if (!inQuote && ch === "}") depth -= 1;
-    if (!inQuote && ch === "," && depth === 0) {
-      items.push(current.trim());
-      current = "";
-    } else {
-      current += ch;
-    }
-    return undefined;
-  });
-  const tail = current.trim();
-  if (tail) items.push(tail);
-  return items;
-}
-
 const TOML_BASIC_ESCAPES = new Map<string, string>([
   ["\\", "\\"],
   ['"', '"'],
@@ -336,7 +273,7 @@ function parseTomlStringOrList(raw: string): string[] | undefined {
   if (single !== undefined) return [single];
   if (!raw.startsWith("[")) return undefined;
   const out: string[] = [];
-  for (const item of splitTopLevelCommas(raw.slice(1, -1))) {
+  for (const item of splitTomlList(raw.slice(1, -1))) {
     const parsed = parseTomlQuotedString(item);
     if (parsed === undefined) return undefined;
     out.push(parsed);
@@ -347,7 +284,7 @@ function parseTomlStringOrList(raw: string): string[] | undefined {
 function parseTomlInlineTable(raw: string): Record<string, string> | undefined {
   if (!raw.startsWith("{")) return undefined;
   const result: Record<string, string> = {};
-  for (const pair of splitTopLevelCommas(raw.slice(1, -1))) {
+  for (const pair of splitTomlList(raw.slice(1, -1))) {
     const eq = pair.indexOf("=");
     if (eq <= 0) return undefined;
     const rawKey = pair.slice(0, eq).trim();
@@ -466,7 +403,7 @@ function applyPoetryEntry(section: string, key: string, value: string, buildRoot
   }
   if (section !== "tool.poetry" || key !== "packages") return undefined;
   if (!value.startsWith("[") || !value.endsWith("]")) return "unsupported poetry packages config in pyproject.toml";
-  for (const item of splitTopLevelCommas(value.slice(1, -1))) {
+  for (const item of splitTomlList(value.slice(1, -1))) {
     const table = parseTomlInlineTable(item);
     if (!table) return "unsupported poetry packages entry in pyproject.toml";
     const err = applyPoetryPackageTable(table, buildRoots);
@@ -547,28 +484,6 @@ type TomlCollector = {
   tripleQuote: "'" | '"' | null;
   entries: TomlEntry[];
 };
-
-function scanTomlLine(
-  rawLine: string,
-  tripleQuote: "'" | '"' | null,
-): { cleaned: string; delta: number; endState: TomlQuoteState } {
-  let cleaned = "";
-  let delta = 0;
-  const endState = walkTomlText(
-    rawLine,
-    (ch, inQuote) => {
-      if (!inQuote && ch === "#") return false;
-      cleaned += ch;
-      if (!inQuote) {
-        if (ch === "[" || ch === "{") delta += 1;
-        else if (ch === "]" || ch === "}") delta -= 1;
-      }
-      return true;
-    },
-    tripleQuote ? { quote: tripleQuote, triple: true } : undefined,
-  );
-  return { cleaned, delta, endState };
-}
 
 function pushTomlEntry(col: TomlCollector, rawKey: string, value: string): string | undefined {
   const segs = splitTomlKeySegments(rawKey);

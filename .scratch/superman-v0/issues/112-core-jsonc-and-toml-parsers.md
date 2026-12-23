@@ -6,7 +6,7 @@
 
 **Blocked by:** 111
 
-**Status:** blocked
+**Status:** resolved
 
 **Kind:** refactor
 
