@@ -1,8 +1,9 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 
+import type { ExecHost } from "../src/exec.ts";
 import { preCommit } from "../src/gates/preCommit.ts";
 import { type Call, responderHost } from "./support/execHost.ts";
 
@@ -131,4 +132,65 @@ test("preCommit strips inherited process.env GIT_* overrides when options.env is
     if (previousArchgateBin === undefined) delete process.env.ARCHGATE_BIN;
     else process.env.ARCHGATE_BIN = previousArchgateBin;
   }
+});
+
+async function recordPreCommitTimeouts(cwd: string, timeoutMs?: number): Promise<Map<string, number | undefined>> {
+  const base = preCommitHost(cwd, "M\0src/a.ts\0A\0test/a.test.ts\0");
+  const recorded = new Map<string, number | undefined>();
+  let lastKey: string | undefined;
+  const wrappedHost: ExecHost = {
+    ...base.host,
+    Command: class {
+      private readonly inner: InstanceType<ExecHost["Command"]>;
+      private readonly key: string;
+      constructor(program: string, options: { args: string[] }) {
+        this.inner = new base.host.Command(program, options as never);
+        this.key = program === "node" ? `${program}:${options.args[1] ?? ""}` : program;
+      }
+      spawn() {
+        lastKey = this.key;
+        return this.inner.spawn();
+      }
+    } as unknown as ExecHost["Command"],
+  };
+  const realSetTimeout = globalThis.setTimeout;
+  const spy = vi.spyOn(globalThis, "setTimeout").mockImplementation(((
+    fn: (...args: unknown[]) => void,
+    delay?: number,
+    ...rest: unknown[]
+  ) => {
+    if (lastKey !== undefined) {
+      recorded.set(lastKey, delay);
+      lastKey = undefined;
+    }
+    return realSetTimeout(fn, delay, ...rest);
+  }) as typeof globalThis.setTimeout);
+  try {
+    const result = await preCommit(cwd, {
+      host: wrappedHost,
+      env: { ...process.env, ARCHGATE_BIN: undefined },
+      timeoutMs,
+    });
+    expect(result.code, result.stderr).toBe(0);
+  } finally {
+    spy.mockRestore();
+  }
+  return recorded;
+}
+
+test("preCommit uses 600s default timeout for test commands, 120s for other tools, and honors explicit timeoutMs", async () => {
+  const cwd = fastPreCommitFixture();
+  const defaults = await recordPreCommitTimeouts(cwd);
+  expect(defaults.get("node:test")).toBe(600_000);
+  expect(defaults.get("node:testRelated")).toBe(600_000);
+  expect(defaults.get("node:typecheck")).toBe(120_000);
+  expect(defaults.get("node:lint")).toBe(120_000);
+  expect(defaults.get("archgate")).toBe(120_000);
+
+  const explicit = await recordPreCommitTimeouts(cwd, 45_000);
+  expect(explicit.get("node:test")).toBe(45_000);
+  expect(explicit.get("node:testRelated")).toBe(45_000);
+  expect(explicit.get("node:typecheck")).toBe(45_000);
+  expect(explicit.get("node:lint")).toBe(45_000);
+  expect(explicit.get("archgate")).toBe(45_000);
 });
