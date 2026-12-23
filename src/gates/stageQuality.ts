@@ -21,6 +21,7 @@ import type { MatchedExecutionProfileInput } from "../cache/stageInputs.ts";
 import type { GateCacheRuntimeOptions } from "../cache/types.ts";
 import { canonicalJson } from "../canonicalJson.ts";
 import type { CommentsGateConfig, SupermanConfig, TypecheckCommands } from "../config.ts";
+import { locateRegularFileInRoot } from "../core/fsSafe.ts";
 import { asObject, nonEmptyText } from "../core/json.ts";
 import {
   type ExecHost,
@@ -1556,12 +1557,7 @@ function hashIfRegularFile(path: string): string | undefined {
 }
 
 function safeRegularFileInRoot(scanRoot: string, relPath: string): string | undefined {
-  const canonicalRoot = realpathSync(scanRoot);
-  const candidate = resolve(canonicalRoot, relPath);
-  const stat = lstatSync(candidate, { throwIfNoEntry: false });
-  if (!stat?.isFile()) return undefined;
-  const canonicalFile = realpathSync(candidate);
-  return canonicalFile.startsWith(`${canonicalRoot}${sep}`) ? canonicalFile : undefined;
+  return locateRegularFileInRoot(realpathSync(scanRoot), relPath).path;
 }
 
 function readJsonFileInRoot(scanRoot: string, relPath: string): Record<string, unknown> | undefined {
