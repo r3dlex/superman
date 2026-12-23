@@ -2650,7 +2650,7 @@ describe("ts provider, model forceFullReasons, and gitDiff OID blob reader edge 
     }
   });
 
-  test("bootstrap-process rule with omitted sourceDependencies defaults to src/, .superman/deno-bootstrap/, .superman/ci/, and .superman/hooks/", async () => {
+  test("bootstrap-process rule with omitted sourceDependencies defaults to src/, .superman/ci/, and .superman/hooks/", async () => {
     const provider = createTsProvider();
     const cfg = makeConfig({
       pathsTests: ["test/**/*.test.ts", "src/**/*.test.ts", ".superman/deno-bootstrap/tests/**/*.test.ts"],
@@ -2691,13 +2691,11 @@ describe("ts provider, model forceFullReasons, and gitDiff OID blob reader edge 
 
     const expectedBootFiles = [
       ".superman/ci/bootstrap.json",
-      ".superman/deno-bootstrap/raw-gates.ts",
       ".superman/hooks/pre-commit.sh",
       "src/app.ts",
       "test/boot-default.test.ts",
     ];
 
-    // Editing the bootstrap-process test directly populates files with all 4 default prefixes (excluding tests & testSupport & unrelated paths)
     const directOut = await provider.affected({
       changed: [{ path: "test/boot-default.test.ts", status: "M" }],
       base: "BASE",
@@ -2709,13 +2707,7 @@ describe("ts provider, model forceFullReasons, and gitDiff OID blob reader edge 
       expectedBootFiles,
     );
 
-    // Editing any file under each of the 4 default prefixes selects glob:boot-default with source change reason & full 4-prefix inputs
-    for (const defaultPath of [
-      "src/app.ts",
-      ".superman/deno-bootstrap/raw-gates.ts",
-      ".superman/ci/bootstrap.json",
-      ".superman/hooks/pre-commit.sh",
-    ]) {
+    for (const defaultPath of ["src/app.ts", ".superman/ci/bootstrap.json", ".superman/hooks/pre-commit.sh"]) {
       const out = await provider.affected({
         changed: [{ path: defaultPath, status: "M" }],
         base: "BASE",
@@ -2737,10 +2729,10 @@ describe("ts provider, model forceFullReasons, and gitDiff OID blob reader edge 
       }
     }
 
-    // Excluded paths (tests, testSupport, unrelated .superman/vault, scripts/) must not trigger bootstrap-process default
     for (const nonDefaultPath of [
       "src/in-src.test.ts",
       "src/support/helper.ts",
+      ".superman/deno-bootstrap/raw-gates.ts",
       ".superman/deno-bootstrap/tests/boot.test.ts",
       ".superman/vault/note.md",
       "scripts/unrelated.ts",

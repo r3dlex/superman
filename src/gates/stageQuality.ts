@@ -62,6 +62,7 @@ import {
   runG11Trivy,
   runG12Wiki,
 } from "./directGates.ts";
+import { parseStrictJsonObject } from "./effectiveConfig.ts";
 import { applyProfileIdentity, loadExecutionProfiles } from "./executionProfiles.ts";
 import { buildG2UnitsFromScopes } from "./g2Units.ts";
 import { type CachedPassLookup, type G2Scopes, type GateScopePlan, planGateScopes, withScope } from "./gateScopes.ts";
@@ -421,8 +422,7 @@ function loadBootstrapPolicy(
       g11Delegations: parseDelegationsMap(raw?.delegations),
       duplication: {
         corpus: typeof dup?.corpus === "string" ? dup.corpus : "src/**/*.ts",
-        minTokens: typeof dup?.minTokens === "number" ? dup.minTokens : 50,
-        minLines: typeof dup?.minLines === "number" ? dup.minLines : 5,
+        ...parseCloneFloors(raw),
       },
       mutation: mutationRes.policy,
       broadAudit: broadAuditRes.policy,
@@ -1091,7 +1091,40 @@ function makeReadGitBlob(d: GateDispatchContext): (sha: string, path: string) =>
   };
 }
 
+type CloneFloors = { minTokens: number; minLines: number };
+
+function parseCloneFloors(policy: Record<string, unknown> | undefined): CloneFloors {
+  const duplication = asObject(asObject(policy?.quality)?.duplication);
+  return {
+    minTokens: typeof duplication?.minTokens === "number" ? duplication.minTokens : 50,
+    minLines: typeof duplication?.minLines === "number" ? duplication.minLines : 5,
+  };
+}
+
+async function refuseChangedCloneFloors(d: GateDispatchContext): Promise<ReceiptResultInput | undefined> {
+  const policyPath = ".superman/ci/bootstrap.json";
+  if (!d.baseFiles.includes(policyPath)) return undefined;
+  const refuse = (reason: string): ReceiptResultInput => ({
+    gate: "G5",
+    status: "fail",
+    kind: "policy-refusal",
+    reason: `G5: ${reason}`,
+  });
+  const approvedPolicy = parseStrictJsonObject(await makeReadGitBlob(d)(d.options.baseSha, policyPath));
+  if (!approvedPolicy) return refuse(`cannot read the approved clone floors from the base ${policyPath}`);
+  const approved = parseCloneFloors(approvedPolicy);
+  const declared = d.policy.duplication;
+  if (declared.minTokens !== approved.minTokens || declared.minLines !== approved.minLines) {
+    return refuse(
+      `the declared clone floors changed from ${approved.minTokens} tokens, ${approved.minLines} lines to ${declared.minTokens} tokens, ${declared.minLines} lines`,
+    );
+  }
+  return undefined;
+}
+
 async function runStageG5(d: GateDispatchContext): Promise<ReceiptResultInput> {
+  const changedFloors = await refuseChangedCloneFloors(d);
+  if (changedFloors) return changedFloors;
   const corpusFiles = d.candidateFiles.filter((f) => matchesAny([d.policy.duplication.corpus], f));
   if (corpusFiles.length === 0) {
     return enforceDeclaredOutcome(

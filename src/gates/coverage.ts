@@ -59,8 +59,8 @@ export type DenoSourceMapCheckInput = {
   mappedCounts: { statements: number; functions: number; branches: number };
 };
 
-const METRICS: readonly CoverageMetricName[] = ["lines", "statements", "branches", "functions"];
-const SOURCE_EXT = /\.[cm]?[jt]sx?$/u;
+export const METRICS: readonly CoverageMetricName[] = ["lines", "statements", "branches", "functions"];
+export const SOURCE_EXT = /\.[cm]?[jt]sx?$/u;
 const SUPPRESSION_PATTERN =
   /\/[/*]\*?\s*(?:(?:[cv]8|istanbul)\s+ignore\b|node:coverage\s+(?:ignore|disable|enable)\b|deno-coverage-ignore\b)|(?:[cv]8|istanbul|node:coverage)\s+ignore\s+(?:start|stop)\b/u;
 const SOURCE_MAP_DIRECTIVE = /(?:\/\/[#@]?|\/\*[#@]?)\s*sourceMappingURL\s*=/u;
@@ -69,7 +69,7 @@ function isFiniteInRange(value: unknown, min: number, max: number): value is num
   return Number.isFinite(value) && (value as number) >= min && (value as number) <= max;
 }
 
-function isStringArray(value: unknown, allowEmpty: boolean): value is string[] {
+export function isStringArray(value: unknown, allowEmpty: boolean): value is string[] {
   return (
     Array.isArray(value) && (allowEmpty || value.length > 0) && value.every((item) => nonEmptyText(item) !== undefined)
   );
@@ -236,7 +236,7 @@ function validatePolicyFloors(policy: CoverageInventoryPolicy, errors: string[])
   }
 }
 
-function checkSourceDirectives(file: string, content: string | undefined, errors: string[]): void {
+export function checkSourceDirectives(file: string, content: string | undefined, errors: string[]): void {
   if (content === undefined) {
     errors.push(`coverage: unreadable inventoried file ${file}`);
     return;
@@ -279,7 +279,7 @@ function checkFreshOutputDir(outputDir: string, errors: string[]): void {
   }
 }
 
-function isValidMetricCounts(counts: CoverageMetricCount | undefined): counts is CoverageMetricCount {
+export function isValidMetricCounts(counts: CoverageMetricCount | undefined): counts is CoverageMetricCount {
   return (
     counts !== undefined &&
     [counts.total, counts.covered, counts.skipped].every(Number.isSafeInteger) &&

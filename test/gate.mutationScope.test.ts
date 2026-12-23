@@ -317,6 +317,14 @@ describe("buildStrykerArgs and validateStrykerConfig", () => {
     ).toThrow(/unsupported/i);
   });
 
+  it.each([{ disableBail: true, flags: ["--disableBail"] }, { disableBail: false, flags: [] }, { flags: [] }])(
+    "passes $flags to Stryker when disableBail is $disableBail",
+    ({ flags, ...choice }) => {
+      const options = { selectors: ["src/a.ts"], ...choice };
+      expect(buildStrykerArgs(options).filter((arg) => arg === "--disableBail")).toEqual(flags);
+    },
+  );
+
   it("appends sorted unique --testFiles only for usable test file paths", () => {
     const scopedOptions = {
       selectors: ["src/a.ts"],

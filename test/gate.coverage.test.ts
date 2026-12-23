@@ -573,9 +573,11 @@ describe("Unified four-metric coverage inventory, unloaded denominators, and Den
       expect(parsedRepo.policy.version).toBe(1);
       expect(parsedRepo.policy.target).toBe(100);
       expect(parsedRepo.policy.minimum).toEqual({ lines: 90, statements: 90, branches: 90, functions: 90 });
-      expect(Object.keys(parsedRepo.policy.inventories).sort()).toEqual(["deno", "node", "product"]);
+      expect(Object.keys(parsedRepo.policy.inventories).sort()).toEqual(
+        Object.hasOwn(repoJson, "deno") ? ["deno", "node", "product"] : ["node", "product"],
+      );
       expect(parsedRepo.policy.inventories.product).toEqual(["src/**/*.ts"]);
-      expect(parsedRepo.policy.inventories.deno).toEqual([".superman/deno-bootstrap/**/*.ts"]);
+      expect(parsedRepo.policy.inventories.deno).toEqual(repoJson.deno?.patterns);
       expect(parsedRepo.policy.exclude.length).toBeGreaterThan(0);
       expect(parsedRepo.policy.inventoryFloors).toBeUndefined();
     }
@@ -792,6 +794,20 @@ describe("Unified four-metric coverage inventory, unloaded denominators, and Den
       expect(res.ok, label).toBe(false);
       if (!res.ok) expect(res.errors.join("\n"), label).toContain(expected);
     }
+  });
+
+  test("parseCoverageInventoryPolicy keeps the deno inventory's patterns beside node and product when a policy declares it", () => {
+    const parsed = parseCoverageInventoryPolicy({
+      node: ["scripts/**/*.ts"],
+      product: ["src/**/*.ts"],
+      deno: { root: "tools/deno", patterns: ["tools/deno/**/*.ts"], members: ["tools/deno/main.ts"] },
+    });
+    expect(parsed).toMatchObject({
+      ok: true,
+      policy: {
+        inventories: { node: ["scripts/**/*.ts"], product: ["src/**/*.ts"], deno: ["tools/deno/**/*.ts"] },
+      },
+    });
   });
 
   test("rejects nightly cached reuse, aliased/symlinked output dir, skipped counts, and cross-inventory duplicates", () => {

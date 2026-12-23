@@ -471,6 +471,7 @@ export type StrykerArgOptions = {
   incremental?: boolean;
   declaredOptions?: readonly string[];
   testFiles?: readonly string[];
+  disableBail?: boolean;
 };
 
 export function isUsableStrykerTestFile(file: unknown): file is string {
@@ -533,6 +534,7 @@ export function buildStrykerArgs(options: StrykerArgOptions): string[] {
     args.push("--since", options.since);
   }
   if (testFiles.length > 0) args.push("--testFiles", testFiles.join(","));
+  if (options.disableBail) args.push("--disableBail");
   return args;
 }
 

@@ -43,6 +43,7 @@ import {
   evaluateMutationComparison,
   evaluateSlowLaneEntry,
   executeFreshCriticalCases,
+  judgeNamedFaults,
   type MutationBudgetTracker,
   type MutationLaneKind,
   type MutationMeasurement,
@@ -1617,6 +1618,7 @@ async function runSingleStrykerMeasurement(
     allowOmittedZeroMutantFiles?: boolean;
     timeoutCapMs?: number;
     testFiles?: readonly string[];
+    disableBail?: boolean;
     strykerEnv: Record<string, string>;
     selection?: Record<string, readonly ChangedLineRange[]>;
     incremental?: boolean;
@@ -1640,6 +1642,7 @@ async function runSingleStrykerMeasurement(
     concurrency: params.concurrency ?? ctx.mutationPolicy.concurrency ?? 3,
     allowRangeSelectors: true,
     ...(params.testFiles?.length ? { testFiles: params.testFiles } : {}),
+    disableBail: params.disableBail,
     ...(params.incremental ? { incremental: true } : {}),
     ...(ctx.declaredStrykerOptions?.length ? { declaredOptions: ctx.declaredStrykerOptions } : {}),
   });
@@ -1692,7 +1695,7 @@ type TimeoutConfirmParams = {
   strykerEnv: Record<string, string>;
 };
 
-function readPrimaryMutationReport(ctx: StageMutationContext, reportPath: string): Buffer {
+function readPrimaryMutationReport(ctx: StageMutationContext, reportPath: string, nextRun: string): Buffer {
   try {
     return readFileSync(reportPath);
   } catch (error) {
@@ -1700,7 +1703,7 @@ function readPrimaryMutationReport(ctx: StageMutationContext, reportPath: string
       gate: "G6",
       status: "fail",
       kind: "incomplete-report",
-      reason: `G6: failed to read primary Stryker report before timeout replay: ${(error as Error).message}`,
+      reason: `G6: failed to read primary Stryker report before ${nextRun}: ${(error as Error).message}`,
       toolVersion: ctx.tools.stryker,
     };
     throw Object.assign(new Error(failure.reason), { replayFailure: failure });
@@ -1767,7 +1770,7 @@ function restorePrimaryMutationReport(
 async function runTimeoutReplay(
   ctx: StageMutationContext,
   params: TimeoutConfirmParams,
-  target: { range: string; timeoutMs: number; testFiles?: readonly string[] },
+  target: { range: string; timeoutMs: number; testFiles?: readonly string[]; disableBail?: boolean },
 ): Promise<MutationMeasurement> {
   const file = target.range.slice(0, target.range.indexOf(":"));
   const replayed = await runSingleStrykerMeasurement(ctx, {
@@ -1782,6 +1785,7 @@ async function runTimeoutReplay(
     concurrency: 1,
     timeoutCapMs: target.timeoutMs,
     ...(target.testFiles?.length ? { testFiles: target.testFiles } : {}),
+    disableBail: target.disableBail,
     strykerEnv: params.strykerEnv,
   });
   if (!replayed.ok) {
@@ -1799,6 +1803,7 @@ async function confirmMeasurementTimeouts(
   let savedReport: Buffer | undefined;
   let testFileById: PrimaryReportTestFiles | undefined;
   let outcome: ReceiptResultInput | undefined;
+  let run = "timeout replay";
   try {
     const res = await confirmTimeouts({
       mutants: measurement.mutants,
@@ -1807,23 +1812,39 @@ async function confirmMeasurementTimeouts(
       now: () => ctx.now().getTime(),
       replayMutant: (range, timeoutMs, mutant) => {
         if (savedReport === undefined) {
-          savedReport = readPrimaryMutationReport(ctx, reportPath);
+          savedReport = readPrimaryMutationReport(ctx, reportPath, run);
           testFileById = parsePrimaryReportTestFiles(savedReport);
         }
         const testFiles = coveringReplayTestFiles(mutant, testFileById);
         return runTimeoutReplay(ctx, params, { range, timeoutMs, ...(testFiles ? { testFiles } : {}) });
       },
     });
-    outcome = res.ok
-      ? undefined
-      : { gate: "G6", status: "fail", kind: res.kind, reason: res.reason, toolVersion: ctx.tools.stryker };
+    const verdict = res.ok
+      ? await judgeNamedFaults({
+          mutants: measurement.mutants,
+          campaign: params.campaign,
+          budget: params.budget,
+          now: () => ctx.now().getTime(),
+          replayFault: (range, timeoutMs, criticalCase) => {
+            run = "the run of a named fault's own critical test";
+            savedReport ??= readPrimaryMutationReport(ctx, reportPath, run);
+            return runTimeoutReplay(ctx, params, { range, timeoutMs, testFiles: [criticalCase], disableBail: true });
+          },
+        })
+      : res;
+    if (verdict.ok) {
+      for (const { mutant, namedFault } of verdict.judged) mutant.namedFault = namedFault;
+    } else {
+      const { kind, reason } = verdict;
+      outcome = { gate: "G6", status: "fail", kind, reason, toolVersion: ctx.tools.stryker };
+    }
   } catch (error) {
     const replayFailure = (error as { replayFailure?: ReceiptResultInput }).replayFailure;
     outcome = replayFailure ?? {
       gate: "G6",
       status: "fail",
       kind: "failed-command",
-      reason: `G6: timeout replay failed: ${error instanceof Error ? error.message : String(error)}`,
+      reason: `G6: ${run} failed: ${error instanceof Error ? error.message : String(error)}`,
       toolVersion: ctx.tools.stryker,
     };
   } finally {

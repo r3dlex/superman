@@ -3020,4 +3020,297 @@ describe("exhaustive boundary, schema, control, attribution, timeout, and compar
       expect(critOmitted.reason).toContain("critical campaign file src/guard.ts produced zero mutants");
     }
   });
+
+  const anchoredSource = [
+    'import { log } from "./log.ts";',
+    "export function guard(flag: boolean): boolean {",
+    "  if (flag) return true;",
+    "  return false;",
+    "}",
+    "export { log };",
+    "",
+  ].join("\n");
+
+  const validateOmittedAnchoredFile = (options: {
+    anchors?: string[];
+    selection?: Record<string, { start: number; end: number }[]>;
+    source?: string;
+  }) => {
+    const peerSource = "export const peer = (n: number) => n > 0;\n";
+    const selectors = ["src/guard.ts:1-1", "src/peer.ts"];
+    return validateStrykerReport({
+      report: {
+        schemaVersion: "1.0",
+        framework: { name: "StrykerJS", version: "10.1.1", dependencies: { typescript: "5.9.3" } },
+        projectRoot: "/repo",
+        thresholds: { high: 80, low: 60, break: null },
+        config: {
+          inPlace: true,
+          force: true,
+          incremental: false,
+          dryRunOnly: false,
+          testRunner: "vitest",
+          mutate: selectors,
+          mutator: { excludedMutations: ["StringLiteral"] },
+        },
+        testFiles: { "test/guard.test.ts": { tests: [{ id: "t1", name: "guard" }] } },
+        files: { "src/peer.ts": { language: "typescript", source: peerSource, mutants: [] } },
+      },
+      projectRoot: "/repo",
+      expectedFiles: ["src/guard.ts", "src/peer.ts"],
+      originals: new Map([
+        ["src/guard.ts", options.source ?? anchoredSource],
+        ["src/peer.ts", peerSource],
+      ]),
+      expectedSelectors: selectors,
+      pins: { stryker: "10.1.1", typescript: "5.9.3" },
+      excludedMutations: ["StringLiteral"],
+      campaign:
+        options.anchors &&
+        validateCriticalCampaign({
+          version: 1,
+          root: "src",
+          groups: [
+            {
+              id: "guard-critical",
+              case: "test/guard.test.ts",
+              name: "guard",
+              platform: "all",
+              spans: options.anchors.map((anchor) => ({ module: "guard.ts", anchor })),
+            },
+          ],
+        }),
+      allowOmittedZeroMutantFiles: true,
+      selection: options.selection,
+    });
+  };
+
+  const ONE_LINE_ANCHOR = "if (flag) return true;";
+  const TWO_LINE_ANCHOR = "if (flag) return true;\n  return false;";
+
+  it.each([
+    { anchor: ONE_LINE_ANCHOR, ranges: [{ start: 1, end: 1 }], where: "an import line above a one-line anchor" },
+    { anchor: ONE_LINE_ANCHOR, ranges: [{ start: 1, end: 2 }], where: "lines that end just above a one-line anchor" },
+    { anchor: ONE_LINE_ANCHOR, ranges: [{ start: 4, end: 6 }], where: "lines that start just below a one-line anchor" },
+    { anchor: TWO_LINE_ANCHOR, ranges: [{ start: 5, end: 6 }], where: "lines that start just below a two-line anchor" },
+    {
+      anchor: TWO_LINE_ANCHOR,
+      ranges: [
+        { start: 1, end: 2 },
+        { start: 5, end: 5 },
+      ],
+      where: "lines on both sides of a two-line anchor",
+    },
+  ])("accepts a changed critical campaign file without mutants when it adds only $where", ({ anchor, ranges }) => {
+    const res = validateOmittedAnchoredFile({ anchors: [anchor], selection: { "src/guard.ts": ranges } });
+    expect(res).toMatchObject({ ok: true, measurement: { files: ["src/guard.ts", "src/peer.ts"], totalMutants: 0 } });
+  });
+
+  it.each([
+    { anchor: ONE_LINE_ANCHOR, ranges: [{ start: 3, end: 3 }], where: "the anchored line" },
+    { anchor: ONE_LINE_ANCHOR, ranges: [{ start: 1, end: 3 }], where: "lines that end on the anchored line" },
+    { anchor: ONE_LINE_ANCHOR, ranges: [{ start: 3, end: 6 }], where: "lines that start on the anchored line" },
+    { anchor: TWO_LINE_ANCHOR, ranges: [{ start: 3, end: 3 }], where: "the first line of a two-line anchor" },
+    { anchor: TWO_LINE_ANCHOR, ranges: [{ start: 4, end: 4 }], where: "the last line of a two-line anchor" },
+    {
+      anchor: ONE_LINE_ANCHOR,
+      ranges: [
+        { start: 1, end: 1 },
+        { start: 3, end: 3 },
+      ],
+      where: "an import line and the anchored line",
+    },
+  ])("refuses a changed critical campaign file without mutants when it adds $where", ({ anchor, ranges }) => {
+    const res = validateOmittedAnchoredFile({ anchors: [anchor], selection: { "src/guard.ts": ranges } });
+    expect(res).toEqual({
+      ok: false,
+      kind: "policy-refusal",
+      reason: "G6: critical campaign file src/guard.ts produced zero mutants; a spec-kind PR must redeclare it",
+    });
+  });
+
+  it.each([
+    {
+      state: "is gone",
+      anchor: ONE_LINE_ANCHOR,
+      source: anchoredSource.replace(ONE_LINE_ANCHOR, "if (!flag) return false;"),
+    },
+    {
+      state: "occurs twice",
+      anchor: ONE_LINE_ANCHOR,
+      source: `${anchoredSource}export const copy = "${ONE_LINE_ANCHOR}";\n`,
+    },
+    {
+      state: "lost one of its lines to a deletion",
+      anchor: TWO_LINE_ANCHOR,
+      source: anchoredSource.replace("  return false;\n", ""),
+    },
+  ])("refuses a changed critical campaign file without mutants when its anchor $state", ({ anchor, source }) => {
+    const res = validateOmittedAnchoredFile({
+      anchors: [anchor],
+      selection: { "src/guard.ts": [{ start: 1, end: 1 }] },
+      source,
+    });
+    expect(res).toEqual({
+      ok: false,
+      kind: "policy-refusal",
+      reason: "G6: campaign anchor missing/ambiguous in src/guard.ts",
+    });
+  });
+
+  it("accepts a whole file without mutants when no critical campaign is declared", () => {
+    expect(validateOmittedAnchoredFile({})).toMatchObject({ ok: true, measurement: { totalMutants: 0 } });
+  });
+
+  it("refuses a changed critical campaign file without mutants when it adds a line of only one of its two anchors", () => {
+    const res = validateOmittedAnchoredFile({
+      anchors: [ONE_LINE_ANCHOR, "export { log };"],
+      selection: { "src/guard.ts": [{ start: 3, end: 3 }] },
+    });
+    expect(res).toMatchObject({ ok: false, kind: "policy-refusal" });
+  });
+
+  it("refuses a whole-file critical campaign file without mutants when only another file is measured by changed lines", () => {
+    const res = validateOmittedAnchoredFile({
+      anchors: [ONE_LINE_ANCHOR],
+      selection: { "src/peer.ts": [{ start: 1, end: 1 }] },
+    });
+    expect(res).toMatchObject({ ok: false, kind: "policy-refusal" });
+  });
+
+  const flagLocation = { start: { line: 3, column: 7 }, end: { line: 3, column: 11 } };
+  const trueLocation = { start: { line: 3, column: 20 }, end: { line: 3, column: 24 } };
+  const killedMutant = (id: string, over: Record<string, unknown> = {}) => ({
+    id,
+    mutatorName: "ConditionalExpression",
+    replacement: "false",
+    location: flagLocation,
+    status: "Killed",
+    killedBy: ["t1"],
+    testsCompleted: 1,
+    ...over,
+  });
+  const flagFault = {
+    replaced: "flag",
+    mutatorName: "ConditionalExpression",
+    replacement: "false",
+    case: "a cleared flag is refused",
+  };
+  const trueFault = {
+    replaced: "true",
+    mutatorName: "BooleanLiteral",
+    replacement: "false",
+    case: "a raised flag is accepted",
+  };
+
+  const validateDeclaredFaults = (options: {
+    groups: { id: string; faults: Record<string, string>[] }[];
+    mutants: Record<string, unknown>[];
+    selector?: string;
+  }) => {
+    const selectors = [options.selector ?? "src/guard.ts"];
+    return validateStrykerReport({
+      report: {
+        schemaVersion: "1.0",
+        framework: { name: "StrykerJS", version: "10.1.1", dependencies: { typescript: "5.9.3" } },
+        projectRoot: "/repo",
+        thresholds: { high: 80, low: 60, break: null },
+        config: {
+          inPlace: true,
+          force: true,
+          incremental: false,
+          dryRunOnly: false,
+          testRunner: "vitest",
+          mutate: selectors,
+          mutator: { excludedMutations: ["BooleanLiteral"] },
+        },
+        testFiles: { "test/guard.test.ts": { tests: [{ id: "t1", name: flagFault.case }] } },
+        files: { "src/guard.ts": { language: "typescript", source: anchoredSource, mutants: options.mutants } },
+      },
+      projectRoot: "/repo",
+      expectedFiles: ["src/guard.ts"],
+      originals: new Map([["src/guard.ts", anchoredSource]]),
+      expectedSelectors: selectors,
+      pins: { stryker: "10.1.1", typescript: "5.9.3" },
+      excludedMutations: ["BooleanLiteral"],
+      campaign: validateCriticalCampaign({
+        version: 1,
+        root: "src",
+        groups: options.groups.map((group) => ({
+          id: group.id,
+          case: "test/guard.test.ts",
+          name: group.id,
+          platform: "all",
+          spans: [{ module: "guard.ts", anchor: ONE_LINE_ANCHOR, faults: group.faults }],
+        })),
+      }),
+    });
+  };
+
+  it.each([
+    { mutants: [], state: "holds no mutant" },
+    { mutants: [killedMutant("m1", { mutatorName: "LogicalOperator" })], state: "holds only another mutator's mutant" },
+    { mutants: [killedMutant("m1", { replacement: "true" })], state: "holds only another replacement" },
+    { mutants: [killedMutant("m1", { location: trueLocation })], state: "holds the mutant only at other text" },
+  ])("refuses a declared fault by name when the wholly measured file $state", ({ mutants }) => {
+    const res = validateDeclaredFaults({ groups: [{ id: "guard-group", faults: [flagFault] }], mutants });
+    expect(res).toEqual({
+      ok: false,
+      kind: "policy-refusal",
+      reason:
+        'G6: campaign group guard-group declares a fault that matches no mutant in src/guard.ts: ConditionalExpression of "flag" to "false"',
+    });
+  });
+
+  it("refuses the one declared fault that only an excluded mutator would generate when its neighbour matches", () => {
+    const res = validateDeclaredFaults({
+      groups: [{ id: "guard-group", faults: [flagFault, trueFault] }],
+      mutants: [
+        killedMutant("m1"),
+        {
+          id: "m2",
+          mutatorName: "BooleanLiteral",
+          replacement: "false",
+          location: trueLocation,
+          status: "Ignored",
+          statusReason: 'Ignored because of excluded mutation "BooleanLiteral"',
+        },
+      ],
+    });
+    expect(res).toEqual({
+      ok: false,
+      kind: "policy-refusal",
+      reason:
+        'G6: campaign group guard-group declares a fault that matches no mutant in src/guard.ts: BooleanLiteral of "true" to "false"',
+    });
+  });
+
+  it("refuses a fault that a second group declares again when the first group already owns its mutant", () => {
+    const res = validateDeclaredFaults({
+      groups: [
+        { id: "guard-group", faults: [flagFault] },
+        { id: "shadowed-group", faults: [flagFault] },
+      ],
+      mutants: [killedMutant("m1")],
+    });
+    expect(res).toMatchObject({ ok: false, kind: "policy-refusal" });
+    expect(res).toHaveProperty("reason", expect.stringContaining("campaign group shadowed-group declares a fault"));
+  });
+
+  it("accepts a wholly measured file when every declared fault matches a mutant", () => {
+    const res = validateDeclaredFaults({
+      groups: [{ id: "guard-group", faults: [flagFault] }],
+      mutants: [killedMutant("m1")],
+    });
+    expect(res).toMatchObject({ ok: true, measurement: { totalMutants: 1 } });
+  });
+
+  it("accepts a declared fault without a mutant when only some lines of the file were measured", () => {
+    const res = validateDeclaredFaults({
+      groups: [{ id: "guard-group", faults: [flagFault] }],
+      mutants: [],
+      selector: "src/guard.ts:1-1",
+    });
+    expect(res).toMatchObject({ ok: true, measurement: { totalMutants: 0 } });
+  });
 });

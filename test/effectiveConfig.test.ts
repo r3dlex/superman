@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -1498,10 +1499,13 @@ describe("collectProtectedRevisions", () => {
 
   test("live repository HEAD configs and Deno runtime manifests pass cleanly", async () => {
     const liveRoot = process.env.SUPERMAN_REPO_ROOT?.trim() || process.cwd();
+    const manifest = JSON.parse(
+      execFileSync("git", ["-C", liveRoot, "show", "HEAD:.superman/release/manifest.json"], { encoding: "utf8" }),
+    ) as { toolchain: { runtimeManifests: { declaration: string } } };
     const live = await collectProtectedRevisions(liveRoot, ["HEAD"], undefined, nodeHost());
     expect(live.errors).toEqual([]);
     expect(live.paths).toContain("vitest.config.ts");
     expect(live.paths).toContain("vitest.config.stryker.ts");
-    expect(live.paths).toContain(".superman/deno-bootstrap/runtime-declaration.json");
+    expect(live.paths).toContain(manifest.toolchain.runtimeManifests.declaration);
   });
 });

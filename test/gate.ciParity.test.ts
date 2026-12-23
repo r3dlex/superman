@@ -9042,6 +9042,117 @@ describe("ticket 48 — G6 cutover parity (worker TMPDIR, headroom, nightly sing
     expect(res.result.reason).toContain("critical campaign file src/crit.ts produced zero mutants");
   });
 
+  test("G6 accepts a changed critical campaign file whose only added line is an import without mutants", async () => {
+    const dir = makeDir("superman-anchored-import-");
+    const anchored =
+      'import { log } from "./log.ts";\nexport function guard(x: boolean): boolean {\n  return log(x);\n}\n';
+    const changed = "export function add(a: number, b: number): number {\n  return a + b;\n}\n";
+    writeFile(dir, "src/crit.ts", anchored);
+    writeFile(dir, "src/ok.ts", changed);
+    writeFile(
+      dir,
+      "stryker.config.json",
+      JSON.stringify({ testRunner: "vitest", incremental: false, mutator: { excludedMutations: ["StringLiteral"] } }),
+    );
+    writeFile(
+      dir,
+      ".superman/ci/critical-campaign.json",
+      JSON.stringify({
+        version: 1,
+        root: "src",
+        groups: [
+          {
+            id: "crit-guard",
+            case: "test/crit.test.ts",
+            name: "guard",
+            platform: "all",
+            spans: [{ module: "crit.ts", anchor: "return log(x);" }],
+          },
+        ],
+      }),
+    );
+    const { host } = responderHost(
+      [
+        [
+          ({ args }) => args.includes("stryker") && args.includes("--dryRunOnly"),
+          { stdout: "Instrumented 2 source file(s) with 1 mutant(s)\n" },
+        ],
+        [
+          ({ args }) => args.includes("stryker"),
+          (c) => {
+            writeFile(
+              c.cwd ?? dir,
+              ".superman-ci/mutation.json",
+              JSON.stringify({
+                schemaVersion: "1.0",
+                framework: { name: "StrykerJS", version: "10.1.1", dependencies: { typescript: "5.9.3" } },
+                projectRoot: realpathSync(c.cwd ?? dir),
+                thresholds: { high: 80, low: 60, break: null },
+                config: {
+                  inPlace: true,
+                  force: true,
+                  incremental: false,
+                  dryRunOnly: false,
+                  testRunner: "vitest",
+                  mutate: c.args[c.args.indexOf("--mutate") + 1].split(","),
+                  mutator: { excludedMutations: ["StringLiteral"] },
+                },
+                testFiles: { "test/ok.test.ts": { tests: [{ id: "t1", name: "ok" }] } },
+                files: {
+                  "src/ok.ts": {
+                    language: "typescript",
+                    source: changed,
+                    mutants: [
+                      {
+                        id: "m1",
+                        mutatorName: "ArithmeticOperator",
+                        replacement: "a - b",
+                        location: { start: { line: 2, column: 10 }, end: { line: 2, column: 15 } },
+                        status: "Killed",
+                        killedBy: ["t1"],
+                        testsCompleted: 1,
+                      },
+                    ],
+                  },
+                },
+              }),
+            );
+            return { stdout: "" };
+          },
+        ],
+      ],
+      dir,
+    );
+    const files = ["src/crit.ts", "src/ok.ts", "stryker.config.json"];
+    const res = await executeStageG6({
+      root: dir,
+      scanRoot: dir,
+      stage: "ci",
+      leg: "linux-x64",
+      branch: "ticket/demo-48",
+      baseSha: "a".repeat(40),
+      headSha: "b".repeat(40),
+      testedMergeSha: "c".repeat(40),
+      evaluatedSha: "c".repeat(40),
+      baseFiles: files,
+      candidateFiles: files,
+      changedFiles: ["src/crit.ts", "src/ok.ts"],
+      policyInputs: ["stryker.config.json"],
+      tools: { stryker: "10.1.1", typescript: "5.9.3" },
+      mutationPolicy: { scope: ["src/**/*.ts"], pullRequestSelection: "changed-hunks", budget: 40, critical: [] },
+      gateDeclarations: [],
+      host,
+      env: {},
+      now: FIXED_NOW,
+      readGitBlob: async () => undefined,
+      readUnifiedDiff: async (file) =>
+        file === "src/crit.ts"
+          ? '@@ -0,0 +1,1 @@\n+import { log } from "./log.ts";\n'
+          : "@@ -2,1 +2,1 @@\n-  return a;\n+  return a + b;\n",
+    });
+    expect(res.result, JSON.stringify(res.result)).toMatchObject({ gate: "G6", status: "pass" });
+  });
+
   test("Ticket 38 producer alignment: authentic runtimeIdentity disk/permission/nodeHost probes, executionIdentity os/arch/runnerEnvironment, and canonical tool-name inventory", async () => {
     const dir = makeDir("superman-t38-align-");
     const outsideDir = makeDir("superman-t38-out-");

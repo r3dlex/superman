@@ -16,7 +16,7 @@ Citations are to `main` at `79a91790` and name that commit, because in this tick
 
 **Blocked by:** spec/superman-v0-architecture-resume
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 **Kind:** behavior
 

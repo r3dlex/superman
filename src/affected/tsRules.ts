@@ -25,12 +25,7 @@ export function isExcludedFromGraph(path: string, config: SupermanConfig): boole
   return matchesAny(config.affected?.ignore ?? DEFAULT_AFFECTED_IGNORE, path);
 }
 
-const DEFAULT_BOOTSTRAP_PROCESS_PREFIXES = [
-  "src/",
-  ".superman/deno-bootstrap/",
-  ".superman/ci/",
-  ".superman/hooks/",
-] as const;
+const DEFAULT_BOOTSTRAP_PROCESS_PREFIXES = ["src/", ".superman/ci/", ".superman/hooks/"] as const;
 
 function isDefaultProcessSource(
   kind: "cli-process" | "bootstrap-process",

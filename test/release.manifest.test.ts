@@ -25,6 +25,11 @@ import {
 } from "../src/release/manifest.ts";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const RUNTIME_MANIFESTS = (
+  JSON.parse(readFileSync(join(REPO_ROOT, ".superman/release/manifest.json"), "utf8")) as {
+    toolchain: { runtimeManifests: { config: string; capabilities: string; env: string; declaration: string } };
+  }
+).toolchain.runtimeManifests;
 const tempDirs: string[] = [];
 
 afterEach(() => {
@@ -42,10 +47,10 @@ function clonePolicyFixture(): string {
   const files = [
     ".superman/release/manifest.json",
     ".superman/ci/tool-assets.json",
-    ".superman/deno-bootstrap/runtime-config.json",
-    ".superman/deno-bootstrap/runtime-capabilities.json",
-    ".superman/deno-bootstrap/runtime-env.json",
-    ".superman/deno-bootstrap/runtime-declaration.json",
+    RUNTIME_MANIFESTS.config,
+    RUNTIME_MANIFESTS.capabilities,
+    RUNTIME_MANIFESTS.env,
+    RUNTIME_MANIFESTS.declaration,
   ];
   for (const rel of files) {
     const dest = join(root, rel);
@@ -373,7 +378,7 @@ test("loadReleasePolicy fails closed on target schema, tool-assets pin, and runt
   expect(() => loadReleasePolicy(missingDigests)).toThrow("deno.digests must be an array");
 
   const tamperedRuntime = clonePolicyFixture();
-  mutateJson(tamperedRuntime, ".superman/deno-bootstrap/runtime-config.json", (c: Record<string, unknown>) => {
+  mutateJson(tamperedRuntime, RUNTIME_MANIFESTS.config, (c: Record<string, unknown>) => {
     c.denoVersion = "2.9.7";
   });
   expect(() => loadReleasePolicy(tamperedRuntime)).toThrow("runtime manifest digest mismatch");
@@ -381,10 +386,10 @@ test("loadReleasePolicy fails closed on target schema, tool-assets pin, and runt
 
 test("loadReleasePolicy rejects runtime-config denoVersion disagreement even when tool-assets digest is rehashed", () => {
   const tamperedRuntime = clonePolicyFixture();
-  mutateJson(tamperedRuntime, ".superman/deno-bootstrap/runtime-config.json", (c: Record<string, unknown>) => {
+  mutateJson(tamperedRuntime, RUNTIME_MANIFESTS.config, (c: Record<string, unknown>) => {
     c.denoVersion = "2.9.7";
   });
-  rehashRuntimeManifestInToolAssets(tamperedRuntime, ".superman/deno-bootstrap/runtime-config.json");
+  rehashRuntimeManifestInToolAssets(tamperedRuntime, RUNTIME_MANIFESTS.config);
   expect(() => loadReleasePolicy(tamperedRuntime)).toThrow("runtime-config.json denoVersion disagrees");
 });
 
@@ -434,10 +439,10 @@ test("loadReleasePolicy enforces compile capabilities, env -i startup neutraliza
     [
       "runtime-capabilities allowNet disagrees with manifest",
       (r: string) => {
-        mutateJson(r, ".superman/deno-bootstrap/runtime-capabilities.json", (c: Record<string, unknown>) => {
+        mutateJson(r, RUNTIME_MANIFESTS.capabilities, (c: Record<string, unknown>) => {
           ((c.profiles as Record<string, unknown>).forgeCli as Record<string, unknown>).allowNet = ["other.example"];
         });
-        rehashRuntimeManifestInToolAssets(r, ".superman/deno-bootstrap/runtime-capabilities.json");
+        rehashRuntimeManifestInToolAssets(r, RUNTIME_MANIFESTS.capabilities);
       },
       "capabilities.allowNet must be exactly [api.github.com]",
     ],
@@ -726,10 +731,10 @@ test("loadReleasePolicy enforces compile capabilities, env -i startup neutraliza
     [
       "runtime-env.json allowlist permits mandatory forbidden env var",
       (r: string) => {
-        mutateJson(r, ".superman/deno-bootstrap/runtime-env.json", (envObj: Record<string, unknown>) => {
+        mutateJson(r, RUNTIME_MANIFESTS.env, (envObj: Record<string, unknown>) => {
           (envObj.allowlist as string[]).push("LD_PRELOAD");
         });
-        rehashRuntimeManifestInToolAssets(r, ".superman/deno-bootstrap/runtime-env.json");
+        rehashRuntimeManifestInToolAssets(r, RUNTIME_MANIFESTS.env);
       },
       "runtime-env.json allowlist must not permit forbidden env var: LD_PRELOAD",
     ],

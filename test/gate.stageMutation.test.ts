@@ -18,7 +18,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterAll, expect, test, vi } from "vitest";
+import { afterAll, describe, expect, test, vi } from "vitest";
 import { mutantIdentity, sourceShape } from "../src/gates/mutationScope.ts";
 import type { GateStatusDeclaration } from "../src/gates/qualityPolicy.ts";
 import { computeSourceDigest, type QualityProfileRecord, sha256Hex } from "../src/gates/qualityRecord.ts";
@@ -117,7 +117,8 @@ type MutantOverride = {
   id?: string;
   mutatorName?: string;
   replacement?: string;
-  status?: "Killed" | "Survived" | "NoCoverage" | "Timeout";
+  status?: "Killed" | "Survived" | "NoCoverage" | "Timeout" | "RuntimeError";
+  static?: boolean;
   statusReason?: string;
   killedBy?: string[];
   coveredBy?: string[];
@@ -134,6 +135,7 @@ function makeMutant(index: number, ov?: MutantOverride): Record<string, unknown>
     location: ov?.location ?? { start: { line: 2, column: 10 }, end: { line: 2, column: 15 } },
     status,
   };
+  if (ov?.static !== undefined) base.static = ov.static;
   if (ov?.statusReason !== undefined) base.statusReason = ov.statusReason;
   if (status === "Killed") {
     base.killedBy = ov?.killedBy ?? ["t1"];
@@ -3795,6 +3797,652 @@ test("ticket 59: reports restore I/O errors on passing replays without masking f
     status: "fail",
     kind: "failed-command",
     reason: "G6: Stryker run failed: replay-oom",
+  });
+});
+
+const FAULT_CASE_FILE = "test/critical/add.critical.test.ts";
+const FAULT_TEST_FILES = {
+  "test/a.test.ts": { tests: [{ id: "t1", name: "adds numbers" }] },
+  [FAULT_CASE_FILE]: {
+    tests: [
+      { id: "own", name: "a wrong sum is refused" },
+      { id: "sibling", name: "a healthy sum is accepted" },
+    ],
+  },
+};
+
+function writeFaultCampaign(dir: string, moduleFile = "a.ts"): void {
+  writeFile(
+    dir,
+    ".superman/ci/critical-campaign.json",
+    JSON.stringify({
+      version: 1,
+      root: "src",
+      groups: [
+        {
+          id: "faultless-neighbour",
+          case: "test/critical/neighbour.critical.test.ts",
+          name: "a neighbour is safe",
+          platform: "all",
+          spans: [{ module: moduleFile, anchor: "export function add" }],
+        },
+        {
+          id: "sum-safety",
+          case: FAULT_CASE_FILE,
+          name: "a wrong sum is refused",
+          platform: "all",
+          spans: [
+            {
+              module: moduleFile,
+              anchor: "return a + b;",
+              faults: [
+                {
+                  replaced: "a + b",
+                  mutatorName: "ArithmeticOperator",
+                  replacement: "a - b",
+                  case: "a wrong sum is refused",
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    }),
+  );
+}
+
+function strykerFlag(call: Call, flag: string): string {
+  return call.args[call.args.indexOf(flag) + 1];
+}
+
+function isFaultReplay(call: Call): boolean {
+  return call.args.includes("stryker") && call.args.includes("--disableBail");
+}
+
+function faultHost(
+  dir: string,
+  runs: { primary: MutantOverride; own?: MutantOverride | "not-regenerated" | "crash"; timeout?: MutantOverride },
+) {
+  return makeHost(dir, {
+    onRun: (call, parsed) => {
+      const file = parsed.files[0];
+      if (isFaultReplay(call)) {
+        if (runs.own === "crash") return { status: 1, stderr: "fault-run-crash" };
+        const mutants = runs.own === "not-regenerated" ? [] : [makeMutant(1, runs.own)];
+        return { testFiles: FAULT_TEST_FILES, mutantsByFile: { [file]: mutants } };
+      }
+      const isTimeoutReplay = strykerFlag(call, "--concurrency") === "1";
+      return {
+        testFiles: FAULT_TEST_FILES,
+        mutantsByFile: { [file]: [makeMutant(1, isTimeoutReplay ? runs.timeout : runs.primary)] },
+      };
+    },
+  });
+}
+
+test("G6 accepts a named fault that another test killed first when its own critical test alone kills it", async () => {
+  const dir = setupRepo();
+  writeFaultCampaign(dir);
+  const { host, calls } = faultHost(dir, { primary: { killedBy: ["t1"] }, own: { killedBy: ["sibling", "own"] } });
+  const outcome = await executeStageG6(makeCtx(dir, host));
+  expect(outcome.result.status, outcome.result.reason).toBe("pass");
+  const replays = calls.filter(isFaultReplay);
+  expect(replays).toHaveLength(1);
+  expect(strykerFlag(replays[0], "--testFiles")).toBe(FAULT_CASE_FILE);
+  expect(strykerFlag(replays[0], "--mutate")).toBe("src/a.ts:2:9-2:14");
+  expect(strykerFlag(replays[0], "--concurrency")).toBe("1");
+  const report = JSON.parse(readFileSync(join(dir, ".superman-ci/mutation.json"), "utf8"));
+  expect(report.config.mutate).toEqual(["src/a.ts"]);
+});
+
+test.each([
+  { own: { status: "Survived" as const }, result: "survives its own critical test" },
+  { own: { killedBy: ["sibling"] }, result: "is killed only by a sibling of its own critical test" },
+  { own: { status: "Timeout" as const }, result: "times out under its own critical test" },
+  { own: { status: "NoCoverage" as const }, result: "is not covered by its own critical test" },
+  { own: "not-regenerated" as const, result: "is not generated again" },
+])("G6 refuses a named fault that another test killed first when it $result", async ({ own }) => {
+  const dir = setupRepo();
+  writeFaultCampaign(dir);
+  const { host, calls } = faultHost(dir, { primary: { killedBy: ["t1"] }, own });
+  const outcome = await executeStageG6(makeCtx(dir, host));
+  expect(calls.filter(isFaultReplay)).toHaveLength(1);
+  expect(outcome.result).toMatchObject({ gate: "G6", status: "fail", kind: "critical-survivor" });
+});
+
+test("G6 refuses a named fault that another test killed first when its second run ends in a runtime error", async () => {
+  const dir = setupRepo();
+  writeFaultCampaign(dir);
+  const { host } = faultHost(dir, { primary: { killedBy: ["t1"] }, own: { status: "RuntimeError" } });
+  const outcome = await executeStageG6(makeCtx(dir, host));
+  expect(outcome.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+  expect(outcome.result.reason).toContain("incomplete or error mutation outcomes");
+});
+
+test.each([
+  {
+    static: true,
+    reason: 'G6: static fault cannot be measured again in src/a.ts: ArithmeticOperator of "a + b" to "a - b"',
+  },
+  { static: false, reason: undefined },
+])("G6 refuses a second run by name exactly when Stryker marks the named fault static: $static", async (fault) => {
+  const dir = setupRepo();
+  writeFaultCampaign(dir);
+  const { host, calls } = faultHost(dir, {
+    primary: { killedBy: ["t1"], static: fault.static },
+    own: { killedBy: ["own"] },
+  });
+  const outcome = await executeStageG6(makeCtx(dir, host));
+  expect(outcome.result.reason).toBe(fault.reason);
+  expect(outcome.result).toMatchObject(fault.static ? { status: "fail", kind: "policy-refusal" } : { status: "pass" });
+  expect(calls.filter(isFaultReplay)).toHaveLength(fault.static ? 0 : 1);
+});
+
+test("G6 accepts a static named fault that its own critical test killed in the primary run", async () => {
+  const dir = setupRepo();
+  writeFaultCampaign(dir);
+  const { host } = faultHost(dir, { primary: { killedBy: ["own"], static: true } });
+  const outcome = await executeStageG6(makeCtx(dir, host));
+  expect(outcome.result.status, outcome.result.reason).toBe("pass");
+});
+
+test("G6 accepts a second run that generates only its own named fault when the file declares another one", async () => {
+  const dir = setupRepo();
+  const source =
+    "export function add(a: number, b: number): number {\n  return a + b;\n}\nexport const product = (a: number, b: number) => a * b;\n";
+  writeFile(dir, "src/a.ts", source);
+  const span = (anchor: string, replaced: string, replacement: string) => ({
+    module: "a.ts",
+    anchor,
+    faults: [{ replaced, mutatorName: "ArithmeticOperator", replacement, case: "a wrong sum is refused" }],
+  });
+  const group = { id: "sum-safety", case: FAULT_CASE_FILE, name: "a wrong sum is refused", platform: "all" };
+  const spans = [span("return a + b;", "a + b", "a - b"), span("=> a * b;", "a * b", "a / b")];
+  writeFile(
+    dir,
+    ".superman/ci/critical-campaign.json",
+    JSON.stringify({ version: 1, root: "src", groups: [{ ...group, spans }] }),
+  );
+  const product = { start: { line: 4, column: 50 }, end: { line: 4, column: 55 } };
+  const { host, calls } = makeHost(dir, {
+    dryRun: { stdout: "Instrumented 1 source file(s) with 2 mutant(s)\n" },
+    onRun: (call) => {
+      const killedBy = [isFaultReplay(call) ? "own" : "t1"];
+      const sum = makeMutant(1, { killedBy });
+      const quotient = makeMutant(2, { killedBy, replacement: "a / b", location: product });
+      if (!isFaultReplay(call)) return { testFiles: FAULT_TEST_FILES, mutantsByFile: { "src/a.ts": [sum, quotient] } };
+      const own = strykerFlag(call, "--mutate").startsWith("src/a.ts:4") ? quotient : sum;
+      return { testFiles: FAULT_TEST_FILES, mutantsByFile: { "src/a.ts": [own] } };
+    },
+  });
+  const outcome = await executeStageG6(makeCtx(dir, host));
+  expect(outcome.result.status, outcome.result.reason).toBe("pass");
+  expect(calls.filter(isFaultReplay)).toHaveLength(2);
+});
+
+test("G6 blocks only on the timed-out mutant when its replay does not generate the file's named fault", async () => {
+  const dir = setupRepo();
+  writeFaultCampaign(dir);
+  const { host } = makeHost(dir, {
+    dryRun: { stdout: "Instrumented 1 source file(s) with 2 mutant(s)\n" },
+    onRun: (call) => {
+      const isReplay = strykerFlag(call, "--concurrency") === "1";
+      const statusReason = isReplay ? "Hit limit reached (500/500)" : "Timed out";
+      const loop = makeMutant(2, { status: "Timeout", statusReason, replacement: "a * b" });
+      const mutants = isReplay ? [loop] : [makeMutant(1, { killedBy: ["own"] }), loop];
+      return { testFiles: FAULT_TEST_FILES, mutantsByFile: { "src/a.ts": mutants } };
+    },
+  });
+  const outcome = await executeStageG6(makeCtx(dir, host));
+  expect(outcome.result.kind, outcome.result.reason).toBe("critical-survivor");
+  expect(outcome.result.reason).toMatch(
+    /^G6: unresolved mandatory critical mutant\(s\): sum-safety:[^,]+:a \+ b->a \* b$/u,
+  );
+});
+
+test("G6 refuses a named fault that survives its own critical test when that test kills another mutant at the same text", async () => {
+  const dir = setupRepo();
+  writeFaultCampaign(dir);
+  const { host } = makeHost(dir, {
+    onRun: (call) => ({
+      testFiles: FAULT_TEST_FILES,
+      mutantsByFile: {
+        "src/a.ts": isFaultReplay(call)
+          ? [makeMutant(1, { status: "Survived" }), makeMutant(2, { replacement: "a * b", killedBy: ["own"] })]
+          : [makeMutant(1, { killedBy: ["t1"] })],
+      },
+    }),
+  });
+  const outcome = await executeStageG6(makeCtx(dir, host));
+  expect(outcome.result).toMatchObject({ gate: "G6", status: "fail", kind: "critical-survivor" });
+});
+
+test("G6 refuses a named fault that only another named fault's kill at a different place would excuse", async () => {
+  const dir = setupRepo();
+  writeFile(dir, "src/a.ts", "export function add(a: number, b: number): number {\n  return a + b + (a + b);\n}\n");
+  writeFile(
+    dir,
+    ".superman/ci/critical-campaign.json",
+    JSON.stringify({
+      version: 1,
+      root: "src",
+      groups: [
+        {
+          id: "sum-safety",
+          case: FAULT_CASE_FILE,
+          name: "a wrong sum is refused",
+          platform: "all",
+          spans: [
+            {
+              module: "a.ts",
+              anchor: "return a + b + (a + b);",
+              faults: [
+                {
+                  replaced: "a + b",
+                  mutatorName: "ArithmeticOperator",
+                  replacement: "a - b",
+                  case: "a wrong sum is refused",
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    }),
+  );
+  const second = { start: { line: 2, column: 19 }, end: { line: 2, column: 24 } };
+  const { host } = makeHost(dir, {
+    onRun: (call) => ({
+      testFiles: FAULT_TEST_FILES,
+      mutantsByFile: {
+        "src/a.ts": isFaultReplay(call)
+          ? [makeMutant(1, { status: "Survived" }), makeMutant(2, { location: second, killedBy: ["own"] })]
+          : [makeMutant(1, { killedBy: ["t1"] }), makeMutant(2, { location: second, killedBy: ["own"] })],
+      },
+    }),
+  });
+  const outcome = await executeStageG6(makeCtx(dir, host));
+  expect(outcome.result).toMatchObject({ gate: "G6", status: "fail", kind: "critical-survivor" });
+});
+
+test("G6 stops before a named fault's own critical test when a timeout stays unexplained", async () => {
+  const dir = setupRepo();
+  writeFaultCampaign(dir);
+  const unexplained = { status: "Timeout" as const, statusReason: "Timed out", coveredBy: ["t1"] };
+  const { host, calls } = faultHost(dir, { primary: unexplained, timeout: unexplained, own: { killedBy: ["own"] } });
+  const outcome = await executeStageG6(makeCtx(dir, host));
+  expect(outcome.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
+  expect(calls.filter(isFaultReplay)).toHaveLength(0);
+});
+
+test("G6 accepts a named fault that timed out among all tests when its own critical test alone kills it", async () => {
+  const dir = setupRepo();
+  writeFaultCampaign(dir);
+  const { host, calls } = faultHost(dir, {
+    primary: { status: "Timeout", statusReason: "Timed out", coveredBy: ["t1"] },
+    timeout: { status: "Timeout", statusReason: "Hit limit reached (500/500)" },
+    own: { killedBy: ["own"] },
+  });
+  const outcome = await executeStageG6(makeCtx(dir, host));
+  expect(outcome.result.status, outcome.result.reason).toBe("pass");
+  expect(calls.filter(isFaultReplay)).toHaveLength(1);
+  const report = JSON.parse(readFileSync(join(dir, ".superman-ci/mutation.json"), "utf8"));
+  expect(report.config.mutate).toEqual(["src/a.ts"]);
+});
+
+test.each([
+  { primary: { killedBy: ["own"] }, status: "pass", state: "its own critical test already killed it" },
+  { primary: { status: "Survived" as const }, status: "fail", state: "it survived every test" },
+  { primary: { status: "NoCoverage" as const }, status: "fail", state: "no test covers it" },
+])("G6 judges a named fault without a second run when $state", async ({ primary, status }) => {
+  const dir = setupRepo();
+  writeFaultCampaign(dir);
+  const { host, calls } = faultHost(dir, { primary, own: { killedBy: ["own"] } });
+  const outcome = await executeStageG6(makeCtx(dir, host));
+  expect(outcome.result.status, outcome.result.reason).toBe(status);
+  expect(calls.filter(isFaultReplay)).toHaveLength(0);
+});
+
+test("G6 judges an anchored mutant that is no named fault by any test and without a second run", async () => {
+  const dir = setupRepo();
+  writeCampaign(dir, "sum-safety", "a.ts");
+  const { host, calls } = faultHost(dir, { primary: { killedBy: ["t1"] } });
+  const outcome = await executeStageG6(makeCtx(dir, host));
+  expect(outcome.result.status, outcome.result.reason).toBe("pass");
+  expect(calls.filter(isFaultReplay)).toHaveLength(0);
+});
+
+test("G6 fails and restores the primary report when the run of a named fault's own critical test crashes", async () => {
+  const dir = setupRepo();
+  writeFaultCampaign(dir);
+  const { host } = faultHost(dir, { primary: { killedBy: ["t1"] }, own: "crash" });
+  const outcome = await executeStageG6(makeCtx(dir, host));
+  expect(outcome.result).toMatchObject({
+    gate: "G6",
+    status: "fail",
+    kind: "failed-command",
+    reason: "G6: Stryker run failed: fault-run-crash",
+  });
+  const report = JSON.parse(readFileSync(join(dir, ".superman-ci/mutation.json"), "utf8"));
+  expect(report.config.mutate).toEqual(["src/a.ts"]);
+});
+
+test("G6 names the run of a named fault's own critical test when that run throws", async () => {
+  const dir = setupRepo();
+  writeFaultCampaign(dir);
+  const { host } = faultHost(dir, { primary: { killedBy: ["t1"] } });
+  const throwing = interceptCommand(host as NonNullable<StageMutationContext["host"]>, (opts, delegate) => {
+    if (opts.args.includes("--disableBail")) throw new Error("fault-run-boom");
+    return delegate();
+  });
+  const outcome = await executeStageG6(makeCtx(dir, throwing));
+  expect(outcome.result).toMatchObject({
+    gate: "G6",
+    status: "fail",
+    kind: "failed-command",
+    reason: "G6: the run of a named fault's own critical test failed: fault-run-boom",
+  });
+});
+
+test("G6 names the run of a named fault's own critical test when the primary report is missing before it", async () => {
+  const dir = setupRepo();
+  writeFaultCampaign(dir);
+  const reportPath = join(dir, ".superman-ci/mutation.json");
+  const { host, calls } = faultHost(dir, { primary: { killedBy: ["t1"] } });
+  let ticksAfterPrimary = 0;
+  const now = () => {
+    if (existsSync(reportPath) && ++ticksAfterPrimary === 2) rmSync(reportPath);
+    return new Date(FIXED_TIME);
+  };
+  const outcome = await executeStageG6(makeCtx(dir, host, { now }));
+  expect(calls.filter(isFaultReplay)).toHaveLength(0);
+  expect(outcome.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
+  expect(outcome.result.reason).toContain(
+    "G6: failed to read primary Stryker report before the run of a named fault's own critical test: ENOENT",
+  );
+});
+
+test("G6 counts the run of a named fault's own critical test against the lane as replay time", async () => {
+  const dir = setupRepo();
+  writeFaultCampaign(dir);
+  let clockMs = Date.parse(FIXED_TIME);
+  const { host } = makeHost(dir, {
+    onRun: (call) => {
+      if (isFaultReplay(call)) clockMs += 7_000;
+      return {
+        testFiles: FAULT_TEST_FILES,
+        mutantsByFile: { "src/a.ts": [makeMutant(1, { killedBy: [isFaultReplay(call) ? "own" : "t1"] })] },
+      };
+    },
+  });
+  const outcome = await executeStageG6(makeCtx(dir, host, { now: () => new Date(clockMs) }));
+  expect(outcome.result.status, outcome.result.reason).toBe("pass");
+  expect(outcome.quality?.phases).toMatchObject({ replays: 7_000 });
+});
+
+test.each(["changed-line", "nightly shard"])(
+  "G6 accepts a named fault that another test killed first in the %s lane when its own critical test kills it",
+  async (lane) => {
+    const shard = lane === "nightly shard" ? setupMultiFileShardRepo() : undefined;
+    const dir = shard?.dir ?? setupRepo();
+    writeFaultCampaign(dir, shard ? "f0.ts" : "a.ts");
+    const { host, calls } = makeHost(dir, {
+      onRun: (call, parsed) => ({
+        testFiles: FAULT_TEST_FILES,
+        mutantsByFile: Object.fromEntries(
+          parsed.files.map((file, index) => [
+            file,
+            [makeMutant(index + 1, { killedBy: [isFaultReplay(call) ? "own" : "t1"] })],
+          ]),
+        ),
+      }),
+    });
+    const outcome = await executeStageG6(
+      shard
+        ? {
+            ...makeCtx(dir, host, {
+              stage: "nightly",
+              branch: "main",
+              baseFiles: shard.files,
+              candidateFiles: shard.files,
+              changedFiles: [],
+            }),
+            ...withShard({ shardIndex: 0, shardCount: 1 }, async () => ({ ok: true, sizes: shard.sizes })),
+          }
+        : makeCtx(dir, host, {
+            stage: "ci",
+            branch: "ticket/demo-01",
+            mutationPolicy: {
+              scope: ["src/**/*.ts"],
+              pullRequestSelection: "changed-hunks",
+              budget: 300,
+              critical: [],
+            },
+            readUnifiedDiff: async () => "@@ -2,1 +2,1 @@\n-  return a;\n+  return a + b;\n",
+          }),
+    );
+    expect(outcome.result.status, outcome.result.reason).toBe("pass");
+    expect(calls.filter(isFaultReplay)).toHaveLength(1);
+  },
+);
+
+const omitFileFromReport = (parsed: { files: string[] }, omitted: string): RunHookResult => {
+  parsed.files.splice(0, parsed.files.length, ...parsed.files.filter((file) => file !== omitted));
+  return { testFiles: FAULT_TEST_FILES };
+};
+
+test.each([
+  {
+    source: 'import "./log.ts";\nexport const add = (a: number) => a;\n',
+    change: "deletes its anchored guard",
+    reason: "G6: campaign anchor missing/ambiguous in src/a.ts",
+  },
+  {
+    source: `import "./log.ts";\n${SRC_A}${SRC_A.replace("add", "sum")}`,
+    change: "repeats its anchored text",
+    reason: "G6: campaign anchor missing/ambiguous in src/a.ts",
+  },
+  { source: `import "./log.ts";\n${SRC_A}`, change: "leaves its anchored text alone", reason: undefined },
+])("G6 judges an anchored file by its anchors when a PR adds one line without a mutant and $change", async (change) => {
+  const dir = setupRepo();
+  writeFile(dir, "src/a.ts", change.source);
+  writeFaultCampaign(dir);
+  const { host } = changedLineHost(dir, { selected: 0, whole: 1 }, (parsed) => omitFileFromReport(parsed, "src/a.ts"));
+  const readUnifiedDiff = async () => '@@ -0,0 +1,1 @@\n+import "./log.ts";\n';
+  const outcome = await executeStageG6(changedLineCtx(dir, host, { readUnifiedDiff }));
+  expect(outcome.result.reason).toBe(change.reason);
+  expect(outcome.result).toMatchObject(change.reason ? { status: "fail", kind: "policy-refusal" } : { status: "pass" });
+});
+
+test.each([
+  { file: "src/a.ts", baseFiles: ["src/a.ts"], scope: "only on changed lines", verdict: "accepts", status: "pass" },
+  { file: "src/new.ts", baseFiles: [], scope: "whole because it is new", verdict: "refuses", status: "fail" },
+])("G6 $verdict a declared fault without a mutant when the file is measured $scope", async (measured) => {
+  const dir = setupRepo();
+  writeFile(dir, measured.file, SRC_A);
+  writeFaultCampaign(dir, measured.file.slice("src/".length));
+  const { host } = changedLineHost(dir, { selected: 1, whole: 1 }, () => ({
+    testFiles: FAULT_TEST_FILES,
+    mutantsByFile: { [measured.file]: [makeMutant(1, { replacement: "a * b" })] },
+  }));
+  const outcome = await executeStageG6(
+    changedLineCtx(dir, host, {
+      baseFiles: measured.baseFiles,
+      candidateFiles: [measured.file],
+      changedFiles: [measured.file],
+    }),
+  );
+  expect(outcome.result.status, outcome.result.reason).toBe(measured.status);
+  if (measured.status === "fail") {
+    expect(outcome.result.kind).toBe("policy-refusal");
+    expect(outcome.result.reason).toContain("declares a fault that matches no mutant in src/new.ts");
+  }
+});
+
+function ownedFilesOf({ quality }: Awaited<ReturnType<typeof executeStageG6>>): string[] {
+  return (quality?.shard as { ownedFiles?: string[] } | undefined)?.ownedFiles ?? [];
+}
+
+function byOwnershipOfF0<Shard extends { ownedFiles: string[] }>(shards: Shard[]) {
+  const owner = shards.find((shard) => shard.ownedFiles.includes("src/f0.ts"));
+  const neighbour = shards.find((shard) => !shard.ownedFiles.includes("src/f0.ts"));
+  if (!owner || !neighbour) throw new Error("src/f0.ts must belong to exactly one of the two shards");
+  return { owner, neighbour };
+}
+
+async function runTwoShards(
+  repo: { dir: string; files: string[]; sizes: Map<string, number> },
+  onRun: NonNullable<HostOptions["onRun"]>,
+) {
+  const shards = [];
+  for (const shardIndex of [0, 1]) {
+    const { host, calls } = makeHost(repo.dir, { onRun });
+    const outcome = await executeStageG6({
+      ...makeCtx(repo.dir, host, {
+        stage: "nightly",
+        branch: "main",
+        baseFiles: repo.files,
+        candidateFiles: repo.files,
+        changedFiles: [],
+      }),
+      ...withShard({ shardIndex, shardCount: 2 }, async () => ({ ok: true, sizes: repo.sizes })),
+    });
+    shards.push({ outcome, ownedFiles: ownedFilesOf(outcome), faultReplays: calls.filter(isFaultReplay) });
+  }
+  return byOwnershipOfF0(shards);
+}
+
+function shardFaultRuns(ownTest: MutantOverride, primary: MutantOverride = {}): NonNullable<HostOptions["onRun"]> {
+  return (call, parsed) => ({
+    testFiles: FAULT_TEST_FILES,
+    mutantsByFile: Object.fromEntries(
+      parsed.files.map((file, index) => [
+        file,
+        [makeMutant(index + 1, isFaultReplay(call) ? ownTest : file === "src/f0.ts" ? primary : {})],
+      ]),
+    ),
+  });
+}
+
+test("G6 on two shards judges a named fault by its own critical test only in the shard that owns its file", async () => {
+  const repo = setupMultiFileShardRepo();
+  writeFaultCampaign(repo.dir, "f0.ts");
+  const { owner, neighbour } = await runTwoShards(repo, shardFaultRuns({ killedBy: ["own"] }));
+  expect(owner.outcome.result.status, owner.outcome.result.reason).toBe("pass");
+  expect(owner.faultReplays.map((call) => strykerFlag(call, "--mutate"))).toEqual(["src/f0.ts:2:9-2:14"]);
+  expect(neighbour.outcome.result.status, neighbour.outcome.result.reason).toBe("pass");
+  expect(neighbour.ownedFiles).not.toHaveLength(0);
+  expect(neighbour.faultReplays).toEqual([]);
+});
+
+test.each([
+  { own: { status: "Survived" as const }, result: "survives its own critical test" },
+  { own: { status: "Timeout" as const }, result: "times out under its own critical test" },
+  { own: { killedBy: ["sibling"] }, result: "is killed only by a sibling of its own critical test" },
+])("G6 on two shards fails the owning shard as a critical survivor when a named fault $result", async ({ own }) => {
+  const repo = setupMultiFileShardRepo();
+  writeFaultCampaign(repo.dir, "f0.ts");
+  const { owner, neighbour } = await runTwoShards(repo, shardFaultRuns(own));
+  expect(owner.outcome.result).toMatchObject({ gate: "G6", status: "fail", kind: "critical-survivor" });
+  expect(owner.outcome.result.survivors).toMatchObject([{ file: "src/f0.ts", line: 2 }]);
+  expect(owner.outcome.quality?.shard).toMatchObject({ counts: { Killed: 3, totalMutants: 3 } });
+  expect(neighbour.outcome.result.status, neighbour.outcome.result.reason).toBe("pass");
+});
+
+test("G6 on two shards refuses a declared fault without a mutant only in the shard that owns its file", async () => {
+  const repo = setupMultiFileShardRepo();
+  writeFaultCampaign(repo.dir, "f0.ts");
+  const { owner, neighbour } = await runTwoShards(repo, shardFaultRuns({}, { replacement: "a * b" }));
+  expect(owner.outcome.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+  expect(owner.outcome.result.reason).toContain("declares a fault that matches no mutant in src/f0.ts");
+  expect(neighbour.outcome.result.status, neighbour.outcome.result.reason).toBe("pass");
+});
+
+test("G6 on two shards refuses an anchored file that Stryker omits only in the shard that owns it", async () => {
+  const repo = setupMultiFileShardRepo();
+  writeFaultCampaign(repo.dir, "f0.ts");
+  const { owner, neighbour } = await runTwoShards(repo, (_call, parsed) => omitFileFromReport(parsed, "src/f0.ts"));
+  expect(owner.outcome.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+  expect(owner.outcome.result.reason).toContain("critical campaign file src/f0.ts produced zero mutants");
+  expect(neighbour.outcome.result.status, neighbour.outcome.result.reason).toBe("pass");
+});
+
+async function runTwoSlowShards(
+  mode: "refresh" | "tightening",
+  repo: { dir: string; files: string[]; sizes: Map<string, number> },
+  onRun: NonNullable<HostOptions["onRun"]>,
+) {
+  const ratchet = mode === "refresh" ? proposedSlowRatchet() : tighteningSlowRatchet();
+  const tracked = [...repo.files, "superman.ratchet.json"];
+  const shards = [];
+  for (const shardIndex of [0, 1]) {
+    const { host, calls } = makeHost(repo.dir, { onRun });
+    const outcome = await executeStageG6({
+      ...makeCtx(repo.dir, host, {
+        stage: "ci",
+        mutationLane: "slow",
+        branch: mode === "refresh" ? "spec/demo-102" : "ticket/demo-102",
+        policyInputs: [],
+        baseFiles: tracked,
+        candidateFiles: tracked,
+        changedFiles: mode === "refresh" ? ["superman.ratchet.json"] : ["src/f0.ts", "superman.ratchet.json"],
+        readGitBlob: ratchetBlobReader(ratchet.base, ratchet.candidate),
+        readTreeBlobSizes: async () => ({ ok: true, sizes: repo.sizes }),
+        readUnifiedDiff: async (file: string) =>
+          file === "src/f0.ts" ? "@@ -2,1 +2,1 @@\n-  return a;\n+  return a + b;\n" : undefined,
+      }),
+      mutationShard: { shardIndex, shardCount: 2 },
+      shardLegOrder: runtimeShardLegOrder(),
+    });
+    shards.push({ outcome, ownedFiles: ownedFilesOf(outcome), faultReplays: calls.filter(isFaultReplay) });
+  }
+  return byOwnershipOfF0(shards);
+}
+
+describe.each(["refresh", "tightening"] as const)("G6 on two slow shards in a %s", (mode) => {
+  test("judges a named fault by its own critical test only in the owning shard", async () => {
+    const repo = setupMultiFileShardRepo();
+    writeFaultCampaign(repo.dir, "f0.ts");
+    const { owner, neighbour } = await runTwoSlowShards(mode, repo, shardFaultRuns({ killedBy: ["own"] }));
+    expect(owner.outcome.result.status, owner.outcome.result.reason).toBe("pass");
+    expect(owner.faultReplays.map((call) => strykerFlag(call, "--mutate"))).toEqual(["src/f0.ts:2:9-2:14"]);
+    expect(neighbour.outcome.result.status, neighbour.outcome.result.reason).toBe("pass");
+    expect(neighbour.faultReplays).toEqual([]);
+    if (mode === "tightening") {
+      expect(owner.outcome.quality?.shard).toMatchObject({
+        changedOwnedFiles: ["src/f0.ts"],
+        changedLineBlockingSurvivors: 0,
+      });
+    }
+  });
+  test.each([
+    { own: { status: "Survived" as const }, result: "survives its own critical test" },
+    { own: { status: "Timeout" as const }, result: "times out under its own critical test" },
+    { own: { killedBy: ["sibling"] }, result: "is killed only by a sibling of its own critical test" },
+  ])("fails the owning shard as a critical survivor when the fault $result", async ({ own }) => {
+    const repo = setupMultiFileShardRepo();
+    writeFaultCampaign(repo.dir, "f0.ts");
+    const { owner, neighbour } = await runTwoSlowShards(mode, repo, shardFaultRuns(own));
+    expect(owner.outcome.result).toMatchObject({ status: "fail", kind: "critical-survivor" });
+    expect(neighbour.outcome.result.status, neighbour.outcome.result.reason).toBe("pass");
+  });
+  test("refuses a declared fault without a mutant only in the owning shard", async () => {
+    const repo = setupMultiFileShardRepo();
+    writeFaultCampaign(repo.dir, "f0.ts");
+    const { owner, neighbour } = await runTwoSlowShards(mode, repo, shardFaultRuns({}, { replacement: "a * b" }));
+    expect(owner.outcome.result).toMatchObject({ status: "fail", kind: "policy-refusal" });
+    expect(owner.outcome.result.reason).toContain("declares a fault that matches no mutant in src/f0.ts");
+    expect(neighbour.outcome.result.status, neighbour.outcome.result.reason).toBe("pass");
+  });
+  test("refuses an omitted anchored file only in the owning shard", async () => {
+    const repo = setupMultiFileShardRepo();
+    writeFaultCampaign(repo.dir, "f0.ts");
+    const { owner, neighbour } = await runTwoSlowShards(mode, repo, (_call, parsed) =>
+      omitFileFromReport(parsed, "src/f0.ts"),
+    );
+    expect(owner.outcome.result).toMatchObject({ status: "fail", kind: "policy-refusal" });
+    expect(owner.outcome.result.reason).toContain("critical campaign file src/f0.ts produced zero mutants");
+    expect(neighbour.outcome.result.status, neighbour.outcome.result.reason).toBe("pass");
   });
 });
 

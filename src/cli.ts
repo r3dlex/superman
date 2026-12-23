@@ -5,6 +5,7 @@ import { init } from "./commands/init.ts";
 import { runCommentsRecord } from "./comments.ts";
 import { runDoctor } from "./doctor.ts";
 import type { ExecHost } from "./exec.ts";
+import { COVERAGE_MODES, collectCoverage } from "./gates/coverage/collector.ts";
 import { type GateRunnerOptions, type GateStage, runSlowPlan, runStageGate } from "./gates/gateRunner.ts";
 import {
   parseMutationShardLegOrder,
@@ -444,6 +445,12 @@ function parseStageFlags(stage: GateStage, rest: readonly string[]): StageFlags 
   return parsed;
 }
 
+function parseCoverageMode(rest: readonly string[]): (typeof COVERAGE_MODES)[number] | undefined {
+  if (rest.length === 0) return "full";
+  const [flag, value] = rest;
+  return rest.length === 2 && flag === "--mode" ? COVERAGE_MODES.find((mode) => mode === value) : undefined;
+}
+
 function dispatchGate(args: readonly string[], options: RunOptions): Promise<RunResult> | undefined {
   const nowFn = options.now;
   const dateNow = nowFn ? () => new Date(nowFn()) : undefined;
@@ -481,6 +488,13 @@ function dispatchGate(args: readonly string[], options: RunOptions): Promise<Run
         env: options.env,
         now: dateNow,
       }),
+    );
+  }
+  if (args[0] === "gate" && args[1] === "coverage") {
+    const mode = parseCoverageMode(args.slice(2));
+    if (!mode) return Promise.resolve({ code: 2, stdout: "", stderr: USAGE });
+    return guarded("gate coverage", () =>
+      collectCoverage({ cwd: options.cwd, mode, host: options.host, env: options.env }),
     );
   }
   if (args[0] === "gate" && args[1] === "nightly-merge") {

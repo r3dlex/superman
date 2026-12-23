@@ -3028,6 +3028,128 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
     expect(customDupRes.code, customDupRes.stderr).toBe(0);
   });
 
+  type CloneFloorStage = VirtualStageOpts & { approved?: string; declared: Record<string, unknown> };
+
+  const duplicationPolicy = (duplication: Record<string, unknown>) => JSON.stringify({ quality: { duplication } });
+
+  const runG5WithCloneFloors = async ({ approved, declared, ...opts }: CloneFloorStage) => {
+    const stage = setupVirtualStage({
+      ...opts,
+      files: {
+        ".jscpd.json": JSON.stringify({ minTokens: declared.minTokens ?? 50, minLines: declared.minLines ?? 5 }),
+        ".superman/ci/bootstrap.json": duplicationPolicy(declared),
+        ...opts.files,
+      },
+      ...(approved === undefined ? {} : { baseBlobs: { ".superman/ci/bootstrap.json": approved } }),
+    });
+    const outcome = await evaluateFullStageQuality({
+      root: stage.root,
+      stage: "ci",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_HEAD,
+      branch: "spec/demo",
+      leg: "linux-x64",
+      gate: "G5",
+      host: stage.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    return { outcome, scanned: stage.calls.some((call) => call.args.includes("jscpd")) };
+  };
+
+  test.each([
+    { change: "a lowered token floor", declared: { minTokens: 49, minLines: 5 } },
+    { change: "a raised token floor", declared: { minTokens: 51, minLines: 5 } },
+    { change: "a lowered line floor", declared: { minTokens: 50, minLines: 4 } },
+    { change: "a raised line floor", declared: { minTokens: 50, minLines: 6 } },
+  ])("G5 refuses $change against the base commit before it scans the corpus", async ({ declared }) => {
+    const { outcome, scanned } = await runG5WithCloneFloors({
+      approved: duplicationPolicy({ minTokens: 50, minLines: 5 }),
+      declared,
+    });
+    expect(outcome.code).toBe(1);
+    expect(outcome.results).toEqual([
+      {
+        gate: "G5",
+        status: "fail",
+        kind: "policy-refusal",
+        reason: `G5: the declared clone floors changed from 50 tokens, 5 lines to ${declared.minTokens} tokens, ${declared.minLines} lines`,
+      },
+    ]);
+    expect(scanned).toBe(false);
+  });
+
+  test("G5 compares a base policy without clone floors by its default floors", async () => {
+    const same = await runG5WithCloneFloors({
+      approved: duplicationPolicy({ corpus: "src/**/*.ts" }),
+      declared: { minTokens: 50, minLines: 5 },
+    });
+    expect(same.outcome.code, same.outcome.stderr).toBe(0);
+    expect(same.scanned).toBe(true);
+
+    const raised = await runG5WithCloneFloors({ approved: "{}", declared: { minTokens: 75, minLines: 8 } });
+    expect(raised.outcome.results[0]).toMatchObject({
+      status: "fail",
+      kind: "policy-refusal",
+      reason: "G5: the declared clone floors changed from 50 tokens, 5 lines to 75 tokens, 8 lines",
+    });
+  });
+
+  test("G5 accepts a repository's own clone floors when the base commit declares the same ones", async () => {
+    const { outcome, scanned } = await runG5WithCloneFloors({
+      approved: duplicationPolicy({ corpus: "src/**/*.ts", minTokens: 75, minLines: 8 }),
+      declared: { minTokens: 75, minLines: 8 },
+    });
+    expect(outcome.code, outcome.stderr).toBe(0);
+    expect(scanned).toBe(true);
+  });
+
+  test("G5 accepts first declared clone floors when the base commit holds no bootstrap policy", async () => {
+    const { outcome, scanned } = await runG5WithCloneFloors({
+      declared: { minTokens: 75, minLines: 8 },
+      baseFiles: ["src/feature.ts"],
+      failShowSpecs: new Set([`${SHA_BASE}:.superman/ci/bootstrap.json`]),
+    });
+    expect(outcome.code, outcome.stderr).toBe(0);
+    expect(scanned).toBe(true);
+  });
+
+  test.each([
+    {
+      state: "is unreadable",
+      approved: undefined,
+      failShowSpecs: new Set([`${SHA_BASE}:.superman/ci/bootstrap.json`]),
+    },
+    { state: "is malformed JSON", approved: "{bad", failShowSpecs: undefined },
+    { state: "is not a JSON object", approved: "[]", failShowSpecs: undefined },
+  ])("G5 refuses when the base bootstrap policy $state", async ({ approved, failShowSpecs }) => {
+    const { outcome, scanned } = await runG5WithCloneFloors({
+      approved,
+      failShowSpecs,
+      declared: { minTokens: 50, minLines: 5 },
+    });
+    expect(outcome.code).toBe(1);
+    expect(outcome.results[0]).toEqual({
+      gate: "G5",
+      status: "fail",
+      kind: "policy-refusal",
+      reason: "G5: cannot read the approved clone floors from the base .superman/ci/bootstrap.json",
+    });
+    expect(scanned).toBe(false);
+  });
+
+  test("G5 refuses a changed clone floor even when the declared corpus is empty", async () => {
+    const { outcome } = await runG5WithCloneFloors({
+      approved: duplicationPolicy({ minTokens: 50, minLines: 5 }),
+      declared: { corpus: "absent/**/*.ts", minTokens: 20, minLines: 5 },
+    });
+    expect(outcome.results[0]).toMatchObject({
+      status: "fail",
+      kind: "policy-refusal",
+      reason: "G5: the declared clone floors changed from 50 tokens, 5 lines to 20 tokens, 5 lines",
+    });
+  });
+
   test("verifies git trimming/sorting, baseTree failure, whole-tree status, snapshot boundaries, cleanup force, and passing ratchets", async () => {
     // 1. Whitespace-only stderr falls back to git exit code; non-empty stderr is trimmed
     const wsStderr = setupVirtualStage({ diffNameReply: { status: 128, stderr: "   \n" } });

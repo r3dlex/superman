@@ -7,7 +7,7 @@ import { runStageGate } from "../../src/gates/gateRunner.ts";
 import { cleanAffectedEnv, gitIn } from "./affectedEnv.ts";
 import { nodeHost } from "./execHost.ts";
 
-const VITEST_PASS = JSON.stringify({
+export const VITEST_PASS = JSON.stringify({
   success: true,
   numTotalTests: 1,
   numPassedTests: 1,
