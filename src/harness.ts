@@ -1,17 +1,10 @@
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { SkillsConfig } from "./config.ts";
+import { inspectDirectoryRoot, inspectOptionalRegularFile } from "./core/fsSafe.ts";
 import { asObject, text } from "./core/json.ts";
 import type { HostRuntimeIdentity } from "./exec.ts";
-import {
-  FORBIDDEN_SKILL,
-  inspectDirectoryRoot,
-  inspectOptionalRegularFile,
-  normalizePocockUrl,
-  POCOCK_REPO,
-  readJsonObject,
-  SkillsFailure,
-} from "./skills-policy.ts";
+import { FORBIDDEN_SKILL, normalizePocockUrl, POCOCK_REPO, readJsonObject, SkillsFailure } from "./skills-policy.ts";
 
 export type Harness = "claude" | "codex" | "opencode";
 

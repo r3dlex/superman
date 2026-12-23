@@ -14,6 +14,7 @@ import { join } from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, test } from "vitest";
 import { run as rawRun } from "../src/cli.ts";
 import type { SupermanConfig } from "../src/config.ts";
+import { findSymlinkSegment } from "../src/core/fsSafe.ts";
 import type { ExecHost } from "../src/exec.ts";
 import { runStageGate as rawRunStageGate } from "../src/gates/gateRunner.ts";
 import { evaluatePathPolicy as rawEvaluatePathPolicy } from "../src/gates/pathPolicy.ts";
@@ -23,7 +24,6 @@ import { lockTemplate } from "../src/templates/lock.ts";
 import { DENO_VERSION } from "../src/templates/runtime.ts";
 import {
   DEFAULT_VAULT_BUDGETS,
-  findSymlinkSegment,
   foldedGovernedIdentity,
   formatVaultError,
   hasUnsafePathSyntax,
