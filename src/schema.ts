@@ -1,6 +1,6 @@
-import { createHash } from "node:crypto";
 import { lstatSync, readFileSync } from "node:fs";
 import { join, resolve as resolvePath } from "node:path";
+import { sha256Hex } from "./core/hash.ts";
 
 export const SCHEMA_NAMES = ["config", "hook", "lock", "receipt", "vault"] as const;
 export type SchemaName = (typeof SCHEMA_NAMES)[number];
@@ -56,10 +56,6 @@ function readSchemaBytes(name: SchemaName): Buffer {
 
 export function readSchema(name: SchemaName): Schema {
   return JSON.parse(readSchemaBytes(name).toString("utf8")) as Schema;
-}
-
-function sha256Hex(bytes: Buffer): string {
-  return createHash("sha256").update(bytes).digest("hex");
 }
 
 export function embeddedSchemaDigests(): Record<string, string> {

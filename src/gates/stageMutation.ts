@@ -18,7 +18,7 @@ import { pathToFileURL } from "node:url";
 import { selectMutationFromChangeModel } from "../affected/mutationConsumer.ts";
 import type { AffectedReceiptBlock } from "../affected/types.ts";
 import { detectPlantedNonEligibleEntry } from "../cache/store.ts";
-import { sha256Hex } from "../core/hash.ts";
+import { SHA256_HEX, sha256Hex } from "../core/hash.ts";
 import { asObject, nonEmptyText } from "../core/json.ts";
 import { type ExecHost, type ExecResult, sanitizeChildToolEnv } from "../exec.ts";
 import { showBlob } from "../git.ts";
@@ -213,7 +213,6 @@ function runtimePlatformLeg(): string {
 
 const CITED_DECISION = /^[\w./-]+#\d+$/u;
 const SPEC_BRANCH = /^spec\/[a-z0-9][a-z0-9-]*$/u;
-const SHA256_HEX = /^[a-f0-9]{64}$/u;
 const LEGACY_RATCHET_KEYS = new Set(["jscpdPct", "mutationScore", "qualityInputsHash", "decision"]);
 const FIXED_QUALITY_POLICY_INPUTS = [
   ".superman/ci/bootstrap.json",
