@@ -214,18 +214,17 @@ async function runElixirModel(opts: InMemoryElixirOptions): Promise<{ model: Aff
   return { model, calls };
 }
 
-describe("Ticket 16: Elixir provider — umbrella graph, reverse dependents, conservative selection", () => {
-  test("fake mix replaying recorded Elixir 1.20.5 graph selects complete affected app + in_umbrella reverse dependent and runs process-mediated tests (including --staged)", async () => {
-    const { cwd, baseSha } = createElixirRepo();
+describe("Elixir provider: umbrella graph, reverse dependents, and conservative selection", () => {
+  test("superman affected --staged selects complete affected Elixir umbrella app and in_umbrella reverse dependent", async () => {
+    const { cwd } = createElixirRepo();
     writeRepoFile(cwd, "apps/core/lib/core/calc.ex", "defmodule Core.Calc do\n  def add(a, b), do: a + b + 1\nend\n");
     gitIn(cwd, "add", "apps/core/lib/core/calc.ex");
 
-    const { binDir, logFile } = installFakeElixirTools({
+    const { binDir } = installFakeElixirTools({
       elixirStdout: RECORDED_ELIXIR_120_VERSION_STDOUT,
       mixStdout: RECORDED_UMBRELLA_XREF_JSON,
     });
 
-    // Real git --staged diff through CLI with fake elixir/mix executables on PATH
     const pathEnv = `${binDir}:${process.env.PATH ?? ""}`;
     const stagedRes = await run(["affected", "--staged", "--json"], {
       cwd,
@@ -237,8 +236,19 @@ describe("Ticket 16: Elixir provider — umbrella graph, reverse dependents, con
     expect(stagedModel.head).toBe("STAGED");
     expect(stagedModel.mode).toBe("affected");
     expect(stagedModel.targets.map((t) => t.id)).toEqual(["elixir:core", "elixir:web"]);
+  });
 
+  test("Elixir affected provider selects complete affected apps with mix test and compile commands, process-mediated tests, and informational hints", async () => {
+    const { cwd, baseSha } = createElixirRepo();
+    writeRepoFile(cwd, "apps/core/lib/core/calc.ex", "defmodule Core.Calc do\n  def add(a, b), do: a + b + 1\nend\n");
+    gitIn(cwd, "add", "apps/core/lib/core/calc.ex");
     gitIn(cwd, "commit", "-m", "update core calc");
+
+    const { binDir, logFile } = installFakeElixirTools({
+      elixirStdout: RECORDED_ELIXIR_120_VERSION_STDOUT,
+      mixStdout: RECORDED_UMBRELLA_XREF_JSON,
+    });
+
     const model = await runAffected(cwd, baseSha, binDir);
 
     expect(model.mode).toBe("affected");
@@ -254,35 +264,29 @@ describe("Ticket 16: Elixir provider — umbrella graph, reverse dependents, con
       },
     ]);
 
-    // Complete apps `core` and reverse dependent `web` are selected; independent `billing` is NOT.
     expect(model.targets.map((t) => t.id)).toEqual(["elixir:core", "elixir:web"]);
 
     const coreTarget = model.targets.find((t) => t.id === "elixir:core");
     const webTarget = model.targets.find((t) => t.id === "elixir:web");
 
-    // Complete-app `mix test` commands (NEVER `--stale`, NEVER narrowed to a single *_test.exs file!)
     expect(coreTarget?.commands.test).toEqual(["mix", "test", "apps/core/test"]);
     expect(webTarget?.commands.test).toEqual(["mix", "test", "apps/web/test"]);
     expect(coreTarget?.commands.test).not.toContain("--stale");
     expect(webTarget?.commands.test).not.toContain("--stale");
 
-    // Complete-app compile/typecheck targets include reverse dependents with distinct identities
     expect(coreTarget?.commands.typecheck).toEqual(["mix", "do", "--app", "core", "compile", "--warnings-as-errors"]);
     expect(webTarget?.commands.typecheck).toEqual(["mix", "do", "--app", "web", "compile", "--warnings-as-errors"]);
     expect(coreTarget?.identities.test).not.toBe(coreTarget?.identities.typecheck);
     expect(webTarget?.identities.test).not.toBe(webTarget?.identities.typecheck);
 
-    // Helper/process-mediated tests NOT named by module hints are still owned and run through complete-app selection!
     expect(coreTarget?.files).toContain("apps/core/test/core/process_pipeline_test.exs");
     expect(webTarget?.files).toContain("apps/web/test/web/process_workflow_test.exs");
 
-    // Conventional module-name hint is informational in reasons ONLY, never narrows commands.test
     expect(coreTarget?.reasons.some((r) => r.includes("hint") && r.includes("apps/core/test/core/calc_test.exs"))).toBe(
       true,
     );
     expect(webTarget?.reasons.some((r) => r.includes("in_umbrella") || r.includes("xref"))).toBe(true);
 
-    // Verify exact argv invoked through src/exec.ts (SUP-002)
     const calls = readLoggedInvocations(logFile);
     expect(calls).toContainEqual(["elixir", "--version"]);
     expect(calls).toContainEqual(["mix", "xref", "graph", "--format", "json", "--output", "-"]);
@@ -308,8 +312,6 @@ describe("Ticket 16: Elixir provider — umbrella graph, reverse dependents, con
   });
 
   test("miss fixture: removing the recorded xref dependency edge changes selection", async () => {
-    // Two apps without `in_umbrella` in mix.exs where the ONLY link is the recorded xref edge:
-    // with the edge present both `core` and `web` are selected; removing the edge selects only `core`.
     const twoAppFiles: Record<string, string> = {
       "mix.exs": UMBRELLA_FIXTURE_FILES["mix.exs"] as string,
       "config/config.exs": "import Config\n",
@@ -346,7 +348,7 @@ describe("Ticket 16: Elixir provider — umbrella graph, reverse dependents, con
     expect(withoutEdge.targets.map((t) => t.id)).toEqual(["elixir:core"]);
   });
 
-  test("test/support/ change selects the whole app; root config/config.exs forces full", async () => {
+  test("Elixir affected provider selects the whole owning app when a file under test/support/ changes", async () => {
     const { model: supportModel } = await runElixirModel({
       changed: [{ path: "apps/web/test/support/conn_case.ex", status: "M" }],
     });
@@ -355,8 +357,9 @@ describe("Ticket 16: Elixir provider — umbrella graph, reverse dependents, con
     expect(supportModel.targets.map((t) => t.id)).toEqual(["elixir:web"]);
     expect(supportModel.targets[0]?.commands.test).toEqual(["mix", "test", "apps/web/test"]);
     expect(supportModel.targets[0]?.reasons.some((r) => r.includes("test-support"))).toBe(true);
+  });
 
-    // Root config/config.exs forces full
+  test("Elixir affected provider forces full mode when root config/config.exs changes", async () => {
     const { model: cfgModel } = await runElixirModel({
       changed: [{ path: "config/config.exs", status: "M" }],
     });
@@ -367,8 +370,7 @@ describe("Ticket 16: Elixir provider — umbrella graph, reverse dependents, con
     expect(cfgModel.targets.map((t) => t.id)).toEqual(["elixir:billing", "elixir:core", "elixir:web"]);
   });
 
-  test("missing, unsupported, or incomplete graph evidence selects all required targets and never conventional-name test files", async () => {
-    // 1. mix exits non-zero (missing/failed graph)
+  test("Elixir affected provider selects all required umbrella apps when mix xref graph exits non-zero", async () => {
     const { model: failedModel } = await runElixirModel({
       changed: [{ path: "apps/core/lib/core/calc.ex", status: "M" }],
       mixExit: 1,
@@ -383,8 +385,9 @@ describe("Ticket 16: Elixir provider — umbrella graph, reverse dependents, con
       expect(target.commands.typecheck).toBeUndefined();
     }
     expect(failedModel.typecheckFallback?.command).toEqual(["mix", "compile", "--warnings-as-errors"]);
+  });
 
-    // 2. Incomplete graph (changed file apps/core/lib/core/calc.ex omitted from xref JSON!)
+  test("Elixir affected provider selects all required umbrella apps when mix xref JSON omits a changed file", async () => {
     const { model: incompleteModel } = await runElixirModel({
       changed: [{ path: "apps/core/lib/core/calc.ex", status: "M" }],
       mixStdout: '{"lib/billing/invoice.ex":{},"lib/web/handler.ex":{}}',
@@ -430,7 +433,6 @@ describe("Ticket 16: Elixir provider — umbrella graph, reverse dependents, con
     expect(model.targets[0]?.reasons.some((r) => r.includes("1.18.4") && r.includes("< 1.19"))).toBe(true);
     expect(model.targets[1]?.reasons.some((r) => r.includes("in_umbrella"))).toBe(true);
 
-    // Must NOT invoke `mix xref graph --format json` on Elixir < 1.19!
     expect(calls.map((c) => [c.program, ...c.args])).toEqual([["elixir", "--version"]]);
   });
 
@@ -495,8 +497,7 @@ describe("Ticket 16: Elixir provider — umbrella graph, reverse dependents, con
     expect([...cWith, ...cWithout].some((call) => call.program === "mix")).toBe(false);
   });
 
-  test("unknown root file and --stale refusal behave conservatively", async () => {
-    // Unknown root input forces full
+  test("Elixir affected provider forces full mode as unclaimed when an unknown root Elixir file changes", async () => {
     const { model: unknownModel } = await runElixirModel({
       files: { ...UMBRELLA_FIXTURE_FILES, "rel/overlays/migrate.exs": "IO.puts(:migrate)\n" },
       changed: [{ path: "rel/overlays/migrate.exs", status: "A" }],
@@ -504,8 +505,9 @@ describe("Ticket 16: Elixir provider — umbrella graph, reverse dependents, con
     expect(unknownModel.mode).toBe("full");
     expect(unknownModel.forceFull?.group).toBe("unclaimed");
     expect(unknownModel.forceFull?.file).toBe("rel/overlays/migrate.exs");
+  });
 
-    // --stale in gates.test is refused and never emitted
+  test("Elixir affected provider refuses --stale in gates.test and falls back to bare mix test", async () => {
     const { model: staleModel } = await runElixirModel({
       changed: [{ path: "apps/core/lib/core/calc.ex", status: "M" }],
       testCmd: ["mix", "test", "--stale"],

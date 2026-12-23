@@ -1,12 +1,3 @@
-/**
- * Ticket 15 end-to-end TDD & conformance tests for monorepo providers
- * (`moon`, `nx`, `turbo`) using runtime-generated Node executables on `PATH`
- * (SUP-003 compliant: zero tracked `.sh`/`.py` files) replaying verbatim
- * recorded JSON outputs from real installations:
- * - moon 2.4.3 (`moon project-graph --json`, `moon query projects --affected --downstream deep`, v2 `moon query affected --downstream deep`)
- * - turbo 2.11.14 (`turbo ls --output=json`, `turbo ls --filter=... --output=json`, `turbo run test --dry-run=json --filter=...`)
- * - nx 24.1.1 (`nx graph --file=<tmp>`, `nx show projects --affected --base=<base> --head=<head> --json`)
- */
 import { execFileSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -96,7 +87,6 @@ function createMonorepoFixture(
   return { cwd, baseSha };
 }
 
-// Verbatim recorded JSON fixtures from real tool VERIFY runs (2026-12-08):
 const RECORDED_MOON_2_4_3 = {
   version: "moon 2.4.3",
   projectGraph: {
@@ -231,14 +221,13 @@ const RECORDED_NX_24_1_1 = {
   },
 };
 
-describe.concurrent("Ticket 15 AC 1–3 & AC 7: recorded real-tool replay via fake PATH executables", () => {
-  test("moon 2.4.3: replays project-graph + stdin query projects --affected, v2 query affected fallback, and --staged", async () => {
-    const binDir = makeGitOnlyBinDir();
-    const stdinLog = join(binDir, "moon-stdin.log");
-    writeFakeTool(
-      binDir,
-      "moon",
-      `
+function createMoonReplayFixture(): { cwd: string; baseSha: string; binDir: string; stdinLog: string } {
+  const binDir = makeGitOnlyBinDir();
+  const stdinLog = join(binDir, "moon-stdin.log");
+  writeFakeTool(
+    binDir,
+    "moon",
+    `
 const fs = require("node:fs");
 const args = process.argv.slice(2);
 if (args[0] === "project-graph" && args[1] === "--json") {
@@ -276,41 +265,102 @@ if (args[0] === "query" && args[1] === "affected" && args.includes("--downstream
 process.stderr.write("unexpected moon args: " + args.join(" "));
 process.exit(1);
 `,
-    );
+  );
 
-    const { cwd, baseSha } = createMonorepoFixture(
-      {
-        targets: {
-          core: {
-            test: ["pnpm", "exec", "vitest", "run", "packages/core"],
-            typecheck: ["pnpm", "exec", "tsrs", "--noEmit", "-p", "packages/core/tsconfig.json"],
-          },
-          app: {
-            test: ["pnpm", "exec", "vitest", "run", "packages/app"],
-            typecheck: ["pnpm", "exec", "tsrs", "--noEmit", "-p", "packages/app/tsconfig.json"],
-          },
+  const { cwd, baseSha } = createMonorepoFixture(
+    {
+      targets: {
+        core: {
+          test: ["pnpm", "exec", "vitest", "run", "packages/core"],
+          typecheck: ["pnpm", "exec", "tsrs", "--noEmit", "-p", "packages/core/tsconfig.json"],
+        },
+        app: {
+          test: ["pnpm", "exec", "vitest", "run", "packages/app"],
+          typecheck: ["pnpm", "exec", "tsrs", "--noEmit", "-p", "packages/app/tsconfig.json"],
         },
       },
-      {
-        ".moon/workspace.yml": "projects:\n  - 'packages/*'\n",
-        "packages/core/index.ts": "export const core = 1;\n",
-        "packages/app/index.ts": "export const app = 1;\n",
-        ".superman/ci/bootstrap.json": JSON.stringify({
-          quality: {
-            mutation: {
-              critical: [
-                { id: "crit-1", module: "test/gate.replay.test.ts", case: "replay red-green", runner: "vitest" },
-              ],
-            },
+    },
+    {
+      ".moon/workspace.yml": "projects:\n  - 'packages/*'\n",
+      "packages/core/index.ts": "export const core = 1;\n",
+      "packages/app/index.ts": "export const app = 1;\n",
+      ".superman/ci/bootstrap.json": JSON.stringify({
+        quality: {
+          mutation: {
+            critical: [
+              { id: "crit-1", module: "test/gate.replay.test.ts", case: "replay red-green", runner: "vitest" },
+            ],
           },
-        }),
+        },
+      }),
+    },
+  );
+
+  writeRepoFile(cwd, "packages/core/index.ts", "export const core = 2;\n");
+  gitIn(cwd, "add", "packages/core/index.ts");
+  gitIn(cwd, "commit", "-m", "update moon core");
+  return { cwd, baseSha, binDir, stdinLog };
+}
+
+function createTurboReplayFixture(): { cwd: string; baseSha: string; binDir: string } {
+  const binDir = makeGitOnlyBinDir();
+  writeFakeTool(
+    binDir,
+    "turbo",
+    `
+const args = process.argv.slice(2);
+if (args[0] === "ls" && process.env.FAKE_TURBO_NO_LS === "1") {
+  process.stderr.write("error: unrecognized subcommand 'ls'");
+  process.exit(1);
+}
+if (args[0] === "ls" && args.includes("--output=json")) {
+  const hasFilter = args.some((a) => a.startsWith("--filter="));
+  const payload = hasFilter
+    ? ${JSON.stringify(JSON.stringify(RECORDED_TURBO_2_11_14.lsAffected))}
+    : ${JSON.stringify(JSON.stringify(RECORDED_TURBO_2_11_14.lsAll))};
+  process.stdout.write(payload);
+  process.exit(0);
+}
+if (args[0] === "run" && args[1] === "test" && args.includes("--dry-run=json")) {
+  process.stdout.write(${JSON.stringify(JSON.stringify(RECORDED_TURBO_2_11_14.dryRunAffected))});
+  process.exit(0);
+}
+process.stderr.write("unexpected turbo args: " + args.join(" "));
+process.exit(1);
+`,
+  );
+
+  const { cwd, baseSha } = createMonorepoFixture(
+    {
+      targets: {
+        "@ws/core": {
+          test: ["pnpm", "exec", "vitest", "run", "packages/core"],
+          typecheck: ["pnpm", "exec", "tsrs", "--noEmit", "-p", "packages/core/tsconfig.json"],
+        },
+        "@ws/app": {
+          test: ["pnpm", "exec", "vitest", "run", "packages/app"],
+          typecheck: ["pnpm", "exec", "tsrs", "--noEmit", "-p", "packages/app/tsconfig.json"],
+        },
       },
-    );
+    },
+    {
+      "turbo.json": JSON.stringify({ tasks: { test: { dependsOn: ["^test"] } } }, null, 2),
+      "packages/core/package.json": JSON.stringify({ name: "@ws/core" }),
+      "packages/core/index.ts": "export const core = 1;\n",
+      "packages/app/package.json": JSON.stringify({ name: "@ws/app", dependencies: { "@ws/core": "workspace:*" } }),
+      "packages/app/index.ts": "export const app = 1;\n",
+    },
+  );
 
-    writeRepoFile(cwd, "packages/core/index.ts", "export const core = 2;\n");
-    gitIn(cwd, "add", "packages/core/index.ts");
-    gitIn(cwd, "commit", "-m", "update moon core");
+  writeRepoFile(cwd, "packages/core/index.ts", "export const core = 2;\n");
+  gitIn(cwd, "add", "packages/core/index.ts");
+  gitIn(cwd, "commit", "-m", "update turbo core");
+  return { cwd, baseSha, binDir };
+}
 
+describe.concurrent("monorepo providers replay recorded tool graphs via fake PATH executables", () => {
+  test("moon provider replays moon 2.4.3 project-graph and stdin query projects --affected to select affected projects and reverse dependents", async () => {
+    const { cwd, baseSha, binDir, stdinLog } = createMoonReplayFixture();
     const env = cleanAffectedEnv({ PATH: binDir });
     const res = await run(["affected", "--base", baseSha, "--json"], { cwd, host: nodeHost(), env });
     expect(res.code, res.stderr).toBe(0);
@@ -337,8 +387,10 @@ process.exit(1);
     expect(model.criticalAcceptance.cacheReuseAllowed).toBe(false);
     expect(model.criticalAcceptance.cases).toHaveLength(1);
     expect(JSON.parse(readFileSync(stdinLog, "utf8"))).toEqual({ files: ["packages/core/index.ts"] });
+  });
 
-    // v2 `moon query affected --downstream deep` fallback produces identical selected projects
+  test("moon provider falls back to v2 moon query affected --downstream deep with identical project selection", async () => {
+    const { cwd, baseSha, binDir } = createMoonReplayFixture();
     const v2Res = await run(["affected", "--base", baseSha, "--json"], {
       cwd,
       host: nodeHost(),
@@ -348,8 +400,11 @@ process.exit(1);
     const v2Model = JSON.parse(v2Res.stdout) as AffectedReceiptBlock;
     expect(v2Model.mode).toBe("affected");
     expect(v2Model.targets.map((t: { id: string }) => t.id)).toEqual(["moon:app", "moon:core"]);
+  });
 
-    // --staged works cleanly for moon because changed files pass over stdin
+  test("moon provider selects the same projects for --staged changes, which moon reads over stdin and not from Git revisions", async () => {
+    const { cwd, binDir } = createMoonReplayFixture();
+    const env = cleanAffectedEnv({ PATH: binDir });
     writeRepoFile(cwd, "packages/core/index.ts", "export const core = 3;\n");
     gitIn(cwd, "add", "packages/core/index.ts");
     const stagedRes = await run(["affected", "--staged", "--json"], { cwd, host: nodeHost(), env });
@@ -431,60 +486,8 @@ process.exit(1);
     });
   });
 
-  test("turbo 2.11.14: replays turbo ls --filter --output=json + dry-run task graph, and falls back when turbo ls is absent", async () => {
-    const binDir = makeGitOnlyBinDir();
-    writeFakeTool(
-      binDir,
-      "turbo",
-      `
-const args = process.argv.slice(2);
-if (args[0] === "ls" && process.env.FAKE_TURBO_NO_LS === "1") {
-  process.stderr.write("error: unrecognized subcommand 'ls'");
-  process.exit(1);
-}
-if (args[0] === "ls" && args.includes("--output=json")) {
-  const hasFilter = args.some((a) => a.startsWith("--filter="));
-  const payload = hasFilter
-    ? ${JSON.stringify(JSON.stringify(RECORDED_TURBO_2_11_14.lsAffected))}
-    : ${JSON.stringify(JSON.stringify(RECORDED_TURBO_2_11_14.lsAll))};
-  process.stdout.write(payload);
-  process.exit(0);
-}
-if (args[0] === "run" && args[1] === "test" && args.includes("--dry-run=json")) {
-  process.stdout.write(${JSON.stringify(JSON.stringify(RECORDED_TURBO_2_11_14.dryRunAffected))});
-  process.exit(0);
-}
-process.stderr.write("unexpected turbo args: " + args.join(" "));
-process.exit(1);
-`,
-    );
-
-    const { cwd, baseSha } = createMonorepoFixture(
-      {
-        targets: {
-          "@ws/core": {
-            test: ["pnpm", "exec", "vitest", "run", "packages/core"],
-            typecheck: ["pnpm", "exec", "tsrs", "--noEmit", "-p", "packages/core/tsconfig.json"],
-          },
-          "@ws/app": {
-            test: ["pnpm", "exec", "vitest", "run", "packages/app"],
-            typecheck: ["pnpm", "exec", "tsrs", "--noEmit", "-p", "packages/app/tsconfig.json"],
-          },
-        },
-      },
-      {
-        "turbo.json": JSON.stringify({ tasks: { test: { dependsOn: ["^test"] } } }, null, 2),
-        "packages/core/package.json": JSON.stringify({ name: "@ws/core" }),
-        "packages/core/index.ts": "export const core = 1;\n",
-        "packages/app/package.json": JSON.stringify({ name: "@ws/app", dependencies: { "@ws/core": "workspace:*" } }),
-        "packages/app/index.ts": "export const app = 1;\n",
-      },
-    );
-
-    writeRepoFile(cwd, "packages/core/index.ts", "export const core = 2;\n");
-    gitIn(cwd, "add", "packages/core/index.ts");
-    gitIn(cwd, "commit", "-m", "update turbo core");
-
+  test("turbo provider replays turbo 2.11.14 ls --filter and dry-run task graph to select affected packages and reverse dependents", async () => {
+    const { cwd, baseSha, binDir } = createTurboReplayFixture();
     const res = await run(["affected", "--base", baseSha, "--json"], {
       cwd,
       host: nodeHost(),
@@ -498,8 +501,10 @@ process.exit(1);
     expect(model.providers[0]?.version).toBe("turbo 2.11.14");
     expect(model.providers[0]?.precision).toBe("package");
     expect(model.targets.map((t: { id: string }) => t.id)).toEqual(["turbo:@ws/app", "turbo:@ws/core"]);
+  });
 
-    // Fallback when `turbo ls` is absent/unsupported uses `turbo run test --dry-run=json --filter ...`
+  test("turbo provider falls back to turbo run test --dry-run=json --filter when turbo ls is absent", async () => {
+    const { cwd, baseSha, binDir } = createTurboReplayFixture();
     const fallbackRes = await run(["affected", "--base", baseSha, "--json"], {
       cwd,
       host: nodeHost(),
@@ -512,7 +517,7 @@ process.exit(1);
   });
 });
 
-describe.concurrent("Ticket 15 AC 4 & AC 5: missing binaries and root config force-full triggers", () => {
+describe.concurrent("monorepo providers force full mode on missing binaries and root config changes", () => {
   test.each([
     ["moon", ".moon/workspace.yml", "projects:\n  - 'packages/*'\n"],
     ["nx", "nx.json", "{}\n"],
@@ -580,8 +585,8 @@ describe.concurrent("Ticket 15 AC 4 & AC 5: missing binaries and root config for
   });
 });
 
-describe("Ticket 15 AC 6: mixed fixture passes files outside project roots to TS provider", () => {
-  test("monorepo provider claims files inside project roots and passes outside files on to the TS provider", async () => {
+describe("monorepo provider passes files outside project roots to downstream TS provider", () => {
+  test("monorepo provider claims files inside project roots, passes outside files to TS provider, and falls back to full typecheck when outside files lack a verified graph", async () => {
     const binDir = makeGitOnlyBinDir();
     writeFakeTool(
       binDir,
@@ -667,12 +672,11 @@ process.exit(1);
       "moon:core",
       "ts:scripts/standalone.ts",
     ]);
-    // scripts/standalone.ts lacks verified typecheck graph, so full typecheck fallback engages
     expect(model.typecheckFallback?.command).toEqual(["pnpm", "exec", "tsrs", "--noEmit"]);
   });
 });
 
-describe.concurrent("Ticket 15 AC 7 & AC 8: typecheck fallback & conservative closure conformance across moon, nx, turbo", () => {
+describe.concurrent("monorepo provider typecheck fallback and conservative closure across moon, nx, and turbo", () => {
   test("missing typecheck argv keeps affected tests but falls back to full typecheck without guessing from test argv", async () => {
     const binDir = makeGitOnlyBinDir();
     writeFakeTool(
@@ -725,8 +729,7 @@ process.exit(1);
     expect(model.typecheckFallback?.reason).toContain("typecheck argv");
   });
 
-  test("affected-name list alone without valid native graph cannot authorize narrowing for any tool dialect", async () => {
-    // 1. Nx: `show projects --affected` succeeds, but `nx graph --file` fails -> full mode!
+  test("nx provider forces full mode when nx show projects --affected succeeds but nx graph --file fails", async () => {
     const nxBin = makeGitOnlyBinDir();
     writeFakeTool(
       nxBin,
@@ -757,8 +760,9 @@ process.exit(1);
     });
     expect(nxRes.code, nxRes.stderr).toBe(0);
     expect((JSON.parse(nxRes.stdout) as AffectedReceiptBlock).mode).toBe("full");
+  });
 
-    // 2. Turborepo: `turbo ls --filter` succeeds, but `turbo run test --dry-run=json` fails -> full mode!
+  test("turbo provider forces full mode when turbo ls --filter succeeds but dry-run task graph fails", async () => {
     const turboBin = makeGitOnlyBinDir();
     writeFakeTool(
       turboBin,
@@ -789,8 +793,9 @@ process.exit(1);
     });
     expect(turboRes.code, turboRes.stderr).toBe(0);
     expect((JSON.parse(turboRes.stdout) as AffectedReceiptBlock).mode).toBe("full");
+  });
 
-    // 3. moon: `query projects --affected` succeeds, but `project-graph --json` fails -> full mode!
+  test("moon provider forces full mode when query projects --affected succeeds but project-graph --json fails", async () => {
     const moonBin = makeGitOnlyBinDir();
     writeFakeTool(
       moonBin,
@@ -823,8 +828,7 @@ process.exit(0);
     expect((JSON.parse(moonRes.stdout) as AffectedReceiptBlock).mode).toBe("full");
   });
 
-  test("global/non-import triggers (moon other:true, nx sharedGlobals, turbo globalCacheInputs) and --staged on nx/turbo force full", async () => {
-    // 1. moon `other: true` forces full
+  test("moon provider forces full mode when affected query reports other true", async () => {
     const moonBin = makeGitOnlyBinDir();
     const moonOtherAffected = {
       ...RECORDED_MOON_2_4_3.queryProjectsAffected,
@@ -861,8 +865,9 @@ process.exit(0);
     const moonOut = JSON.parse(moonRun.stdout) as AffectedReceiptBlock;
     expect(moonOut.mode).toBe("full");
     expect(moonOut.forceFull?.reason).toContain("other");
+  });
 
-    // 2. nx sharedGlobals {workspaceRoot}/... + --staged forces full
+  test("nx provider forces full mode on sharedGlobals matches and on --staged", async () => {
     const nxBin = makeGitOnlyBinDir();
     writeFakeTool(
       nxBin,
@@ -915,8 +920,9 @@ process.exit(0);
     const nxStagedOut = JSON.parse(nxStagedRun.stdout) as AffectedReceiptBlock;
     expect(nxStagedOut.mode).toBe("full");
     expect(nxStagedOut.forceFull?.reason).toContain("staged");
+  });
 
-    // 3. turbo globalCacheInputs.files + --staged forces full
+  test("turbo provider forces full mode on globalCacheInputs.files matches and on --staged", async () => {
     const turboBin = makeGitOnlyBinDir();
     const turboWithGlobal = {
       ...RECORDED_TURBO_2_11_14.dryRunAffected,

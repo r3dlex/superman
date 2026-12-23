@@ -141,9 +141,8 @@ describe("Elixir provider detect, comments, mix.exs parsing, and workspace valid
     expect(await provider.detect(none.repo)).toBe(false);
   });
 
-  test("strips Elixir comments outside strings/escapes, parses quoted atoms, nested braces, and ignores in_umbrella: false", async () => {
-    const provider: AffectedProvider = createElixirProvider();
-    const files: Record<string, string> = {
+  function makeCommentStripUmbrellaFiles(): Record<string, string> {
+    return {
       "mix.exs": [
         "# comment with apps_path: dynamic",
         "defmodule Umbrella.MixProject do",
@@ -184,6 +183,11 @@ describe("Elixir provider detect, comments, mix.exs parsing, and workspace valid
       "services/gamma/test/gamma_test.exs": "defmodule GammaTest, do: :ok\n",
       "services/alpha/nested/mix.exs": "not an umbrella child manifest\n",
     };
+  }
+
+  test("Elixir mix.exs parser strips comments outside strings and parses quoted atoms and nested brace dep specs", async () => {
+    const provider: AffectedProvider = createElixirProvider();
+    const files = makeCommentStripUmbrellaFiles();
     const { input } = buildInput({
       changed: [{ path: "services/alpha/lib/alpha.ex", status: "M" }],
       candidateFiles: files,
@@ -201,8 +205,11 @@ describe("Elixir provider detect, comments, mix.exs parsing, and workspace valid
       "hint (informational only, full app selected): services/alpha/lib/alpha.ex → services/alpha/spec/alpha_test.exs",
     );
     expect(out.targets[1]?.commands.test).toEqual(["mix", "test", "services/beta/test"]);
+  });
 
-    // Changing gamma does NOT pull beta because beta's dep on gamma has in_umbrella: false
+  test("Elixir affected provider does not propagate to an umbrella app whose dependency sets in_umbrella false", async () => {
+    const provider: AffectedProvider = createElixirProvider();
+    const files = makeCommentStripUmbrellaFiles();
     const { input: gammaIn } = buildInput({
       changed: [{ path: "services/gamma/lib/gamma.ex", status: "M" }],
       candidateFiles: files,
@@ -426,7 +433,7 @@ describe("Elixir provider detect, comments, mix.exs parsing, and workspace valid
 });
 
 describe("Elixir provider xref parsing, graph validation, and base/candidate merges", () => {
-  test("handles malformed, non-object, bad-label, ambiguous, empty, and uncompiled xref outputs", async () => {
+  test("Elixir xref parser rejects malformed JSON, non-object payloads, bad edge labels, and empty graphs", async () => {
     const provider: AffectedProvider = createElixirProvider();
     const badXrefCases: { name: string; stdout: string; expectedReason: string }[] = [
       { name: "empty stdout", stdout: "   \n", expectedReason: "not valid JSON" },
@@ -463,8 +470,10 @@ describe("Elixir provider xref parsing, graph validation, and base/candidate mer
         tc.name,
       ).toEqual(["elixir:billing", "elixir:core", "elixir:web"]);
     }
+  });
 
-    // Ambiguous source and ambiguous sink paths in umbrella fail conservatively
+  test("Elixir xref parser fails closed on ambiguous source or sink paths across umbrella apps", async () => {
+    const provider: AffectedProvider = createElixirProvider();
     const collidingFiles: Record<string, string> = {
       ...UMBRELLA_FIXTURE_FILES,
       "apps/core/lib/shared.ex": "defmodule Core.Shared, do: :ok\n",
@@ -486,8 +495,10 @@ describe("Elixir provider xref parsing, graph validation, and base/candidate mer
       expect(out.confidence).toBe("heuristic");
       expect(out.typecheckGraph.reason).toContain("ambiguous");
     }
+  });
 
-    // Already-prefixed umbrella xref path + unresolved external path + uncompiled Mix banner all succeed cleanly
+  test("Elixir xref parser accepts app-prefixed paths, external sinks, and Mix compilation banners including recorded uncompiled output", async () => {
+    const provider: AffectedProvider = createElixirProvider();
     const { input: prefixedIn } = buildInput({
       changed: [{ path: "apps/core/lib/core/calc.ex", status: "M" }],
       rows: [
@@ -510,7 +521,6 @@ describe("Elixir provider xref parsing, graph validation, and base/candidate mer
     expect(prefixedOut.targets.map((t) => t.id)).toEqual(["elixir:billing", "elixir:core", "elixir:web"]);
     expect(prefixedOut.targets[0]?.reasons.some((r) => r.includes("xref-compile"))).toBe(true);
 
-    // Uncompiled fixture with real recorded banners works too
     const { input: uncompIn } = buildInput({
       changed: [{ path: "apps/core/lib/core/calc.ex", status: "M" }],
       rows: [
@@ -523,10 +533,8 @@ describe("Elixir provider xref parsing, graph validation, and base/candidate mer
     expect(uncompOut.targets.map((t) => t.id)).toEqual(["elixir:core", "elixir:web"]);
   });
 
-  test("handles deletions, renames, base-only in_umbrella edges, deleted umbrella apps, cycles, and plain *_test.exs non-propagation", async () => {
+  test("Elixir affected provider retains base-only in_umbrella reverse edges when candidate removes the dependency", async () => {
     const provider: AffectedProvider = createElixirProvider();
-
-    // 1. Base had web -> core, candidate removed in_umbrella dep; changing core still selects web via base edge!
     const baseFiles = { ...UMBRELLA_FIXTURE_FILES };
     const candFiles = {
       ...UMBRELLA_FIXTURE_FILES,
@@ -541,8 +549,10 @@ describe("Elixir provider xref parsing, graph validation, and base/candidate mer
     const baseEdgeOut = await provider.affected(baseEdgeIn);
     expect(baseEdgeOut.confidence).toBe("exact");
     expect(baseEdgeOut.targets.map((t) => t.id)).toEqual(["elixir:core", "elixir:web"]);
+  });
 
-    // 2. Deleted lib/.ex and renamed lib/.ex across apps do not require old paths in candidate xref graph
+  test("Elixir affected provider handles deleted and cross-app renamed lib/.ex files without requiring old paths in candidate xref", async () => {
+    const provider: AffectedProvider = createElixirProvider();
     const { input: delRenIn } = buildInput({
       changed: [
         { path: "apps/core/lib/core/removed.ex", status: "D" },
@@ -559,8 +569,10 @@ describe("Elixir provider xref parsing, graph validation, and base/candidate mer
     expect(delRenOut.targets[1]?.reasons.some((r) => r.includes("deleted"))).toBe(true);
     expect(delRenOut.targets[1]?.reasons.some((r) => r.includes("renamed-from"))).toBe(true);
     expect(delRenOut.targets[0]?.reasons.some((r) => r.includes("renamed-to"))).toBe(true);
+  });
 
-    // 3. Deleted entire umbrella app touched -> conservative fallback
+  test("Elixir affected provider falls back conservatively when a deleted umbrella app is touched", async () => {
+    const provider: AffectedProvider = createElixirProvider();
     const candWithoutBilling = Object.fromEntries(
       Object.entries(UMBRELLA_FIXTURE_FILES).filter(([path]) => !path.startsWith("apps/billing/")),
     );
@@ -573,8 +585,10 @@ describe("Elixir provider xref parsing, graph validation, and base/candidate mer
     expect(delAppOut.confidence).toBe("heuristic");
     expect(delAppOut.typecheckGraph.reason).toContain("deleted umbrella app");
     expect(delAppOut.targets.map((t) => t.id)).toEqual(["elixir:core", "elixir:web"]);
+  });
 
-    // 4. Plain *_test.exs change selects owning app ONLY (does NOT propagate to reverse dependent web)
+  test("Elixir affected provider keeps plain *_test.exs edits scoped to the owning app while propagating test_helper.exs changes to reverse dependents", async () => {
+    const provider: AffectedProvider = createElixirProvider();
     const { input: plainTestIn } = buildInput({
       changed: [{ path: "apps/core/test/core/calc_test.exs", status: "M" }],
     });
@@ -584,15 +598,16 @@ describe("Elixir provider xref parsing, graph validation, and base/candidate mer
       "apps/core/test/core/calc_test.exs → elixir:core (app-test, Elixir 1.20.5)",
     );
 
-    // 5. test_helper.exs change IS test-support and DOES propagate to reverse dependent web
     const { input: helperIn } = buildInput({
       changed: [{ path: "apps/core/test/test_helper.exs", status: "M" }],
     });
     const helperOut = await provider.affected(helperIn);
     expect(helperOut.targets.map((t) => t.id)).toEqual(["elixir:core", "elixir:web"]);
     expect(helperOut.targets[0]?.reasons.some((r) => r.includes("test-support"))).toBe(true);
+  });
 
-    // 6. Cyclic + transitive reverse dependency graph terminates deterministically without infinite loops
+  test("Elixir affected provider terminates deterministically on cyclic and transitive reverse dependency graphs", async () => {
+    const provider: AffectedProvider = createElixirProvider();
     const cycleFiles: Record<string, string> = {
       "mix.exs": 'def project, do: [apps_path: "apps"]\n',
       "apps/a/mix.exs": "def project, do: [app: :a, deps: [{:c, in_umbrella: true}]]\n",
@@ -620,10 +635,16 @@ describe("Elixir provider xref parsing, graph validation, and base/candidate mer
     expect(cycleOut.targets.map((t) => t.id)).toEqual(["elixir:a", "elixir:b", "elixir:c"]);
   });
 
-  test("handles tool failures, argv validation edge cases, non-Elixir touches, UNBORN base, staged fallback, and single-app edge cases", async () => {
-    const provider: AffectedProvider = createElixirProvider();
+  const singleAppElixirFiles: Record<string, string> = {
+    "mix.exs": "def project, do: [app: :solo, deps: []]\n",
+    "lib/solo/calc.ex": "defmodule Solo.Calc, do: :ok\n",
+    "lib/solo/worker.ex": "defmodule Solo.Worker, do: :ok\n",
+    "priv/data.txt": "hello\n",
+    "test/solo/calc_test.exs": "defmodule Solo.CalcTest, do: :ok\n",
+  };
 
-    // 1. Non-Elixir touches (docs / TS) return empty verified output without spawning elixir or mix
+  test("Elixir affected provider returns empty verified output for a docs change without spawning tools", async () => {
+    const provider: AffectedProvider = createElixirProvider();
     const { input: docIn, calls: docCalls } = buildInput({
       changed: [{ path: "docs/readme.md", status: "M" }],
     });
@@ -636,8 +657,10 @@ describe("Elixir provider xref parsing, graph validation, and base/candidate mer
       typecheckGraph: { status: "verified", reason: "no Elixir inputs changed" },
     });
     expect(docCalls).toEqual([]);
+  });
 
-    // 2. Polyglot change (both Elixir app file and non-Elixir file) claims only the Elixir app file
+  test("Elixir affected provider claims only the Elixir file of a polyglot change", async () => {
+    const provider: AffectedProvider = createElixirProvider();
     const { input: polyIn } = buildInput({
       changed: [
         { path: "apps/billing/lib/billing/invoice.ex", status: "M" },
@@ -647,8 +670,10 @@ describe("Elixir provider xref parsing, graph validation, and base/candidate mer
     const polyOut = await provider.affected(polyIn);
     expect(polyOut.claimed).toEqual(["apps/billing/lib/billing/invoice.ex"]);
     expect(polyOut.targets.map((t) => t.id)).toEqual(["elixir:billing"]);
+  });
 
-    // 3. Broken workspace + non-Elixir doc change returns empty; broken workspace + .heex triggers conservative fallback
+  test("Elixir affected provider ignores a docs change in an unparseable workspace and falls back on a .heex change there", async () => {
+    const provider: AffectedProvider = createElixirProvider();
     const brokenFiles = { "mix.exs": "def project, do: [apps_path: @dyn]\n", "docs/a.md": "", "lib/view.heex": "" };
     const { input: brokenDoc } = buildInput({
       changed: [{ path: "docs/a.md", status: "M" }],
@@ -660,8 +685,10 @@ describe("Elixir provider xref parsing, graph validation, and base/candidate mer
       candidateFiles: brokenFiles,
     });
     expect((await provider.affected(brokenHeex)).confidence).toBe("heuristic");
+  });
 
-    // 4. Root mix.exs / mix.lock / config/* trigger all required targets with heuristic confidence (guarantees mode=full even for nested config/<subdir>/*.exs)
+  test("Elixir affected provider claims nothing and selects every app with heuristic confidence on root mix.exs, mix.lock, and config/*.exs changes", async () => {
+    const provider: AffectedProvider = createElixirProvider();
     for (const rootPath of ["mix.exs", "mix.lock", "config/runtime.exs"]) {
       const { input } = buildInput({ changed: [{ path: rootPath, status: "M" }] });
       const out = await provider.affected(input);
@@ -670,8 +697,10 @@ describe("Elixir provider xref parsing, graph validation, and base/candidate mer
       expect(out.typecheckGraph.status).toBe("unavailable");
       expect(out.targets.map((t) => t.id)).toEqual(["elixir:billing", "elixir:core", "elixir:web"]);
     }
+  });
 
-    // 5. gates.test validation: flags with values, missing flag value, positional arg, -- separator, non-mix test, --stale only
+  test("Elixir affected provider appends the app test path to gates.test flags and falls back on a missing flag value, positional arguments, a non-mix command, or --stale", async () => {
+    const provider: AffectedProvider = createElixirProvider();
     const { input: flagOk } = buildInput({
       changed: [{ path: "apps/billing/lib/billing/invoice.ex", status: "M" }],
       testCmd: ["mix", "test", "--exclude", "slow", "--warnings-as-errors"],
@@ -707,8 +736,10 @@ describe("Elixir provider xref parsing, graph validation, and base/candidate mer
       expect(out.typecheckGraph.reason).toContain(expectedReason);
       expect(out.targets[0]?.commands.test).toEqual([...expectedFallback]);
     }
+  });
 
-    // 6. gates.typecheck validation: positional arg on mix compile or non-mix command yields unavailable typecheckGraph
+  test("Elixir affected provider leaves the typecheck unavailable for a gates.typecheck that is no complete-app mix compile or lists several argvs", async () => {
+    const provider: AffectedProvider = createElixirProvider();
     for (const tcCmd of [
       ["mix", "compile", "elixir"],
       ["pnpm", "typecheck"],
@@ -723,24 +754,23 @@ describe("Elixir provider xref parsing, graph validation, and base/candidate mer
       expect(out.targets[0]?.commands.typecheck).toBeUndefined();
     }
 
-    // 6b. several typecheck argvs (one per compiler project) cannot be rewritten per Elixir app: full fallback
-    {
-      const { input } = buildInput({
-        changed: [{ path: "apps/billing/lib/billing/invoice.ex", status: "M" }],
-        typecheckCmd: [
-          ["mix", "compile", "--warnings-as-errors"],
-          ["mix", "compile", "--warnings-as-errors", "--force"],
-        ],
-      });
-      const out = await provider.affected(input);
-      expect(out.confidence).toBe("exact");
-      expect(out.typecheckGraph.status).toBe("unavailable");
-      expect(out.typecheckGraph.reason).toContain("not a verifiable complete-app mix compile argv");
-      expect(out.targets[0]?.commands.typecheck).toBeUndefined();
-      expect(out.targets[0]?.commands.test).toEqual(["mix", "test", "apps/billing/test"]);
-    }
+    const { input: multiTcIn } = buildInput({
+      changed: [{ path: "apps/billing/lib/billing/invoice.ex", status: "M" }],
+      typecheckCmd: [
+        ["mix", "compile", "--warnings-as-errors"],
+        ["mix", "compile", "--warnings-as-errors", "--force"],
+      ],
+    });
+    const multiTcOut = await provider.affected(multiTcIn);
+    expect(multiTcOut.confidence).toBe("exact");
+    expect(multiTcOut.typecheckGraph.status).toBe("unavailable");
+    expect(multiTcOut.typecheckGraph.reason).toContain("not a verifiable complete-app mix compile argv");
+    expect(multiTcOut.targets[0]?.commands.typecheck).toBeUndefined();
+    expect(multiTcOut.targets[0]?.commands.test).toEqual(["mix", "test", "apps/billing/test"]);
+  });
 
-    // 7. elixir tool errors: ENOENT, non-zero empty stderr, unparseable version, omitEnv
+  test("Elixir affected provider falls back to heuristic confidence when elixir is missing, exits non-zero, or prints an unparseable version", async () => {
+    const provider: AffectedProvider = createElixirProvider();
     for (const [rows, expectedReason] of [
       [[[(c: { program: string }) => c.program === "elixir", { throwNotFound: true }]] as Row[], "ENOENT"],
       [[[(c: { program: string }) => c.program === "elixir", { status: 2, stderr: "" }]] as Row[], "exit 2"],
@@ -758,23 +788,18 @@ describe("Elixir provider xref parsing, graph validation, and base/candidate mer
       expect(out.confidence).toBe("heuristic");
       expect(out.typecheckGraph.reason).toContain(expectedReason);
     }
+  });
 
-    // 8. UNBORN base + staged fallback to revision key + root mix.exs only in base + single-app edge cases
-    const singleFiles: Record<string, string> = {
-      "mix.exs": "def project, do: [app: :solo, deps: []]\n",
-      "lib/solo/calc.ex": "defmodule Solo.Calc, do: :ok\n",
-      "lib/solo/worker.ex": "defmodule Solo.Worker, do: :ok\n",
-      "priv/data.txt": "hello\n",
-      "test/solo/calc_test.exs": "defmodule Solo.CalcTest, do: :ok\n",
-    };
+  test("Elixir affected provider reads staged files at the STAGED revision on an UNBORN base and selects the single app", async () => {
+    const provider: AffectedProvider = createElixirProvider();
     const { input: unbornIn } = buildInput({
       changed: [{ path: "lib/solo/calc.ex", status: "A" }],
       base: "UNBORN",
       head: "STAGED",
       staged: true,
       baseFiles: {},
-      candidateFiles: singleFiles,
-      readBlobOverride: async (rev, path) => (rev === "STAGED" ? singleFiles[path] : undefined),
+      candidateFiles: singleAppElixirFiles,
+      readBlobOverride: async (rev, path) => (rev === "STAGED" ? singleAppElixirFiles[path] : undefined),
       rows: [
         [(c) => c.program === "elixir", { stdout: RECORDED_ELIXIR_120_VERSION_STDOUT }],
         [(c) => c.program === "mix", { stdout: RECORDED_SINGLE_APP_XREF_JSON }],
@@ -787,18 +812,22 @@ describe("Elixir provider xref parsing, graph validation, and base/candidate mer
     expect(unbornOut.targets[0]?.reasons).toContain(
       "hint (informational only, full app selected): lib/solo/calc.ex → test/solo/calc_test.exs",
     );
+  });
 
-    // Single-app with --stale in gates.test refuses narrowing
+  test("Elixir affected provider refuses --stale for a single-app repository and falls back to bare mix test", async () => {
+    const provider: AffectedProvider = createElixirProvider();
     const { input: singleStale } = buildInput({
       changed: [{ path: "lib/solo/calc.ex", status: "M" }],
-      candidateFiles: singleFiles,
+      candidateFiles: singleAppElixirFiles,
       testCmd: ["mix", "test", "--stale"],
     });
     const singleStaleOut = await provider.affected(singleStale);
     expect(singleStaleOut.confidence).toBe("heuristic");
     expect(singleStaleOut.targets[0]?.commands.test).toEqual(["mix", "test"]);
+  });
 
-    // Single-app with empty lib (only test file) accepts empty xref graph `{}`
+  test("Elixir affected provider accepts an empty xref graph for a single app without lib files", async () => {
+    const provider: AffectedProvider = createElixirProvider();
     const noLibSingle: Record<string, string> = {
       "mix.exs": "def project, do: [app: :empty_lib, deps: []]\n",
       "test/empty_test.exs": "defmodule EmptyTest, do: :ok\n",
@@ -815,8 +844,10 @@ describe("Elixir provider xref parsing, graph validation, and base/candidate mer
     expect(emptyLibOut.confidence).toBe("exact");
     expect(emptyLibOut.targets[0]?.id).toBe("elixir:empty_lib");
     expect(emptyLibOut.targets[0]?.nonImportInputs).toEqual(["mix.exs"]);
+  });
 
-    // Umbrella app with no nonImportInputs omits nonImportInputs field cleanly (e.g. only lib/ file in allFiles)
+  test("Elixir affected provider adds the mix.exs, config, and priv files that an umbrella app has to nonImportInputs", async () => {
+    const provider: AffectedProvider = createElixirProvider();
     const minimalUmbrella: Record<string, string> = {
       "mix.exs": 'def project, do: [apps_path: "apps"]\n',
       "apps/a/mix.exs": "def project, do: [app: :a, deps: []]\n",
@@ -830,7 +861,6 @@ describe("Elixir provider xref parsing, graph validation, and base/candidate mer
         [(c) => c.program === "mix", { stdout: '{"lib/a.ex":{}}' }],
       ],
     });
-    // Include umbrella app config/ and priv/ in nonImportInputs check
     const withConfigPriv: Record<string, string> = {
       ...minimalUmbrella,
       "apps/a/config/dev.exs": "import Config\n",
@@ -850,8 +880,10 @@ describe("Elixir provider xref parsing, graph validation, and base/candidate mer
       "apps/a/mix.exs",
       "apps/a/priv/seed.sql",
     ]);
+  });
 
-    // Umbrella detected solely by apps/*/mix.exs even when root mix.exs omits explicit apps_path
+  test("Elixir affected provider detects an umbrella from apps/*/mix.exs alone when the root mix.exs omits apps_path", async () => {
+    const provider: AffectedProvider = createElixirProvider();
     const implicitUmbrella: Record<string, string> = {
       "mix.exs": "defmodule Implicit.MixProject, do: :ok\n",
       "apps/a/mix.exs": "def project, do: [app: :a, deps: []]\n",
@@ -866,54 +898,55 @@ describe("Elixir provider xref parsing, graph validation, and base/candidate mer
       ],
     });
     expect((await provider.affected(implIn)).targets.map((t) => t.id)).toEqual(["elixir:a"]);
+  });
 
-    // Root mix.exs deleted in head (read from base) still detects root global change cleanly
+  test("Elixir affected provider reads a root mix.exs deleted in head from the base and reports it as a changed root input", async () => {
+    const provider: AffectedProvider = createElixirProvider();
     const { input: delRootMix } = buildInput({
       changed: [{ path: "mix.exs", status: "D" }],
-      baseFiles: singleFiles,
-      candidateFiles: { "lib/solo/calc.ex": singleFiles["lib/solo/calc.ex"] as string },
+      baseFiles: singleAppElixirFiles,
+      candidateFiles: { "lib/solo/calc.ex": singleAppElixirFiles["lib/solo/calc.ex"] as string },
     });
     const delRootOut = await provider.affected(delRootMix);
     expect(delRootOut.typecheckGraph.reason).toContain("mix.exs");
   });
 
-  test("kills remaining regex, comment-stripper, parser, graph, propagation, and deterministic-sort mutants", async () => {
-    const provider: AffectedProvider = createElixirProvider();
+  const commentStripMultiTestFiles: Record<string, string> = {
+    "mix.exs": [
+      "# apps_path: @broken_comment",
+      '  @s "# not a comment \\"escaped\\" # still string"',
+      "  @c '# charlist \\'escaped\\' # still charlist'",
+      '  def project, do: [apps_path:  "services/"] # apps_path: @trailing',
+    ].join("\n"),
+    "services/a/mix.exs": [
+      '  @empty "", @str "# \\" #", app:  :a_app # {:phantom_after_str, in_umbrella: true}',
+      '  @chr \'# \\\' #\'; test_paths:  ["z_tests/", "a_tests"], # {:phantom_after_char, in_umbrella: true}',
+      "  # {:phantom_commented_out, in_umbrella: true}",
+      "  deps: [] # {:phantom_trailing, in_umbrella: true}",
+    ].join("\n"),
+    "services/a/lib/a.ex": "defmodule A, do: :ok\n",
+    "services/a/a_tests/support/case.ex": "defmodule A.Case, do: :ok\n",
+    "services/a/a_tests/a_test.exs": "defmodule ATest, do: :ok\n",
+    "services/a/z_tests/z_test.exs": "defmodule ZTest, do: :ok\n",
+    "services/b/mix.exs": '{ :"a_app" , in_umbrella:  true }, {:ignored, opts: {}}\napp:  :b_app\n',
+    "services/b/lib/b.ex": "defmodule B, do: :ok\n",
+    "other/stray/mix.exs": "not under services/\n",
+  };
 
-    // 1. Version parser multi-space and multi-digit major/patch
+  test("parseElixirVersion accepts multi-digit version parts and repeated spaces", async () => {
     expect(parseElixirVersion("Elixir  10.20.12\n")).toEqual({
       raw: "10.20.12",
       major: 10,
       minor: 20,
       patch: 12,
     });
+  });
 
-    // 2. Comment stripping with real comments vs escaped quotes + '#' inside strings & charlists + double spaces + trailing slash
-    const commentFiles: Record<string, string> = {
-      "mix.exs": [
-        "# apps_path: @broken_comment",
-        '  @s "# not a comment \\"escaped\\" # still string"',
-        "  @c '# charlist \\'escaped\\' # still charlist'",
-        '  def project, do: [apps_path:  "services/"] # apps_path: @trailing',
-      ].join("\n"),
-      "services/a/mix.exs": [
-        '  @empty "", @str "# \\" #", app:  :a_app # {:phantom_after_str, in_umbrella: true}',
-        '  @chr \'# \\\' #\'; test_paths:  ["z_tests/", "a_tests"], # {:phantom_after_char, in_umbrella: true}',
-        "  # {:phantom_commented_out, in_umbrella: true}",
-        "  deps: [] # {:phantom_trailing, in_umbrella: true}",
-      ].join("\n"),
-      "services/a/lib/a.ex": "defmodule A, do: :ok\n",
-      "services/a/a_tests/support/case.ex": "defmodule A.Case, do: :ok\n",
-      "services/a/a_tests/a_test.exs": "defmodule ATest, do: :ok\n",
-      "services/a/z_tests/z_test.exs": "defmodule ZTest, do: :ok\n",
-      // Leading tuple at index 0 of file + quoted dep with spaces + second tuple after fromIndex
-      "services/b/mix.exs": '{ :"a_app" , in_umbrella:  true }, {:ignored, opts: {}}\napp:  :b_app\n',
-      "services/b/lib/b.ex": "defmodule B, do: :ok\n",
-      "other/stray/mix.exs": "not under services/\n",
-    };
+  test("Elixir mix.exs parser ignores comments beside escaped quotes and charlists, reads a leading tuple and a quoted dep, and runs elixir with the repository env", async () => {
+    const provider: AffectedProvider = createElixirProvider();
     const { input: commentIn, calls: commentCalls } = buildInput({
       changed: [{ path: "services/a/lib/a.ex", status: "M" }],
-      candidateFiles: commentFiles,
+      candidateFiles: commentStripMultiTestFiles,
       extraEnv: { ELIXIR_TEST_SENTINEL: "from-repo-env" },
       rows: [
         [(c) => c.program === "elixir", { stdout: RECORDED_ELIXIR_120_VERSION_STDOUT }],
@@ -950,11 +983,13 @@ describe("Elixir provider xref parsing, graph validation, and base/candidate mer
       "services/a/mix.exs",
       "services/a/z_tests/z_test.exs",
     ]);
+  });
 
-    // 3. Multi-testPaths: spec/support/* is test-support and spec/foo_test.exs is plain app-test (kills some->every)
+  test("Elixir affected provider treats a support file under one of several test_paths as test-support and a plain test there as app-only", async () => {
+    const provider: AffectedProvider = createElixirProvider();
     const { input: multiSupport } = buildInput({
       changed: [{ path: "services/a/a_tests/support/case.ex", status: "M" }],
-      candidateFiles: commentFiles,
+      candidateFiles: commentStripMultiTestFiles,
       rows: [[(c) => c.program === "elixir", { stdout: RECORDED_ELIXIR_118_VERSION_STDOUT }]],
     });
     const multiSupportOut = await provider.affected(multiSupport);
@@ -967,12 +1002,14 @@ describe("Elixir provider xref parsing, graph validation, and base/candidate mer
 
     const { input: multiPlainTest } = buildInput({
       changed: [{ path: "services/a/a_tests/a_test.exs", status: "M" }],
-      candidateFiles: commentFiles,
+      candidateFiles: commentStripMultiTestFiles,
       rows: [[(c) => c.program === "elixir", { stdout: RECORDED_ELIXIR_118_VERSION_STDOUT }]],
     });
     expect((await provider.affected(multiPlainTest)).targets.map((t) => t.id)).toEqual(["elixir:a_app"]);
+  });
 
-    // 4. Parser negative killers: bad test_paths anchors, x{:fake} outside tuple, bad quoted dep, inner tuple, sorted unknown deps
+  test("Elixir mix.exs parser rejects malformed test_paths and dependency tuples and names the alphabetically first unknown dependency or manifest without an app atom", async () => {
+    const provider: AffectedProvider = createElixirProvider();
     const parserNegatives: { files: Record<string, string>; expectedReason: string }[] = [
       {
         files: {
@@ -1042,8 +1079,10 @@ describe("Elixir provider xref parsing, graph validation, and base/candidate mer
       expect(out.typecheckGraph.reason).toContain(tc.expectedReason);
       expect(out.targets[0]?.commands.typecheck).toBeUndefined();
     }
+  });
 
-    // 5. Banner negative killers: bad prefix before ==>, non-digit count, whitespace app name, second line invalid
+  test("Elixir xref parser rejects output with a malformed Mix banner line", async () => {
+    const provider: AffectedProvider = createElixirProvider();
     for (const badStdout of [
       'prefix ==> core\n{"lib/core/calc.ex":{}}',
       'Compiling ab files (.ex)\n{"lib/core/calc.ex":{}}',
@@ -1062,8 +1101,26 @@ describe("Elixir provider xref parsing, graph validation, and base/candidate mer
       expect(out.typecheckGraph.reason).toContain("not valid JSON");
       expect(out.targets[0]?.commands.typecheck).toBeUndefined();
     }
+  });
 
-    // 6. readRevisionFile UNBORN skip & staged head vs real base isolation
+  const crossNamedUmbrellaFiles: Record<string, string> = {
+    "mix.exs": 'apps_path: "apps"',
+    "apps/dir_a/mix.exs": "app: :z_name, deps: []",
+    "apps/dir_a/lib/z.ex": "defmodule Z, do: :ok\n",
+    "apps/dir_a/test/z_test.exs": "defmodule ZTest, do: :ok\n",
+    "apps/dir_z/mix.exs": "app: :a_name, deps: [{:z_name, in_umbrella: true}]",
+    "apps/dir_z/lib/a.ex": "defmodule A, do: :ok\n",
+    "apps/dir_z/test/a_test.exs": "defmodule ATest, do: :ok\n",
+  };
+
+  const renamedAppBaseFiles: Record<string, string> = {
+    "mix.exs": 'apps_path: "apps"',
+    "apps/dir_a/mix.exs": "app: :old_renamed, deps: [{:z_name, in_umbrella: true}]",
+    "apps/dir_z/mix.exs": "app: :a_name, deps: []",
+  };
+
+  test("Elixir affected provider never reads a manifest at an UNBORN base", async () => {
+    const provider: AffectedProvider = createElixirProvider();
     const unbornCalledWithUnborn: string[] = [];
     const { input: unbornCheck } = buildInput({
       changed: [{ path: "apps/core/lib/core/calc.ex", status: "A" }],
@@ -1079,7 +1136,10 @@ describe("Elixir provider xref parsing, graph validation, and base/candidate mer
     });
     expect((await provider.affected(unbornCheck)).confidence).toBe("exact");
     expect(unbornCalledWithUnborn).toEqual([]);
+  });
 
+  test("Elixir affected provider keeps a base in_umbrella edge that the staged manifest removed", async () => {
+    const provider: AffectedProvider = createElixirProvider();
     const stagedCand: Record<string, string> = {
       ...UMBRELLA_FIXTURE_FILES,
       "apps/web/mix.exs": "def project, do: [app: :web, deps: []]\n",
@@ -1095,43 +1155,32 @@ describe("Elixir provider xref parsing, graph validation, and base/candidate mer
         rev === "" ? stagedCand[path] : rev === BASE ? UMBRELLA_FIXTURE_FILES[path] : undefined,
       rows: [[(c) => c.program === "elixir", { stdout: RECORDED_ELIXIR_118_VERSION_STDOUT }]],
     });
-    // Base had web -> core even though staged removed it; must still select web!
     expect((await provider.affected(stagedWithBase)).targets.map((t) => t.id)).toEqual(["elixir:core", "elixir:web"]);
+  });
 
-    // 7. Base edge filtering (renamed base app atom, unreadable base blob fails closed) + candidate-only new in_umbrella edge + reversed dir/app sort
-    const baseEdgeFiles: Record<string, string> = {
-      "mix.exs": 'apps_path: "apps"',
-      "apps/dir_a/mix.exs": "app: :z_name, deps: []",
-      "apps/dir_a/lib/z.ex": "defmodule Z, do: :ok\n",
-      "apps/dir_a/test/z_test.exs": "defmodule ZTest, do: :ok\n",
-      "apps/dir_z/mix.exs": "app: :a_name, deps: [{:z_name, in_umbrella: true}]",
-      "apps/dir_z/lib/a.ex": "defmodule A, do: :ok\n",
-      "apps/dir_z/test/a_test.exs": "defmodule ATest, do: :ok\n",
-    };
-    const baseOld: Record<string, string> = {
-      "mix.exs": 'apps_path: "apps"',
-      "apps/dir_a/mix.exs": "app: :old_renamed, deps: [{:z_name, in_umbrella: true}]",
-      "apps/dir_z/mix.exs": "app: :a_name, deps: []",
-    };
+  test("Elixir affected provider follows an in_umbrella edge that only the candidate has when the base names the changed app differently", async () => {
+    const provider: AffectedProvider = createElixirProvider();
     const { input: candNewDep } = buildInput({
       changed: [{ path: "apps/dir_a/lib/z.ex", status: "M" }],
-      baseFiles: baseOld,
-      candidateFiles: baseEdgeFiles,
+      baseFiles: renamedAppBaseFiles,
+      candidateFiles: crossNamedUmbrellaFiles,
       rows: [[(c) => c.program === "elixir", { stdout: RECORDED_ELIXIR_118_VERSION_STDOUT }]],
     });
     const candNewDepOut = await provider.affected(candNewDep);
     expect(candNewDepOut.confidence).toBe("exact");
     expect(candNewDepOut.targets.map((t) => t.id)).toEqual(["elixir:a_name", "elixir:z_name"]);
+  });
 
-    // Unreadable base child manifest in baseFiles fails closed (never silently skips)
+  test("Elixir affected provider selects elixir:all when a base umbrella child manifest is unreadable", async () => {
+    const provider: AffectedProvider = createElixirProvider();
     const { input: unreadableBaseChild } = buildInput({
       changed: [{ path: "apps/dir_a/lib/z.ex", status: "M" }],
-      baseFiles: baseOld,
-      candidateFiles: baseEdgeFiles,
+      baseFiles: renamedAppBaseFiles,
+      candidateFiles: crossNamedUmbrellaFiles,
       readBlobOverride: async (rev, path) => {
-        if (rev === HEAD) return baseEdgeFiles[path];
+        if (rev === HEAD) return crossNamedUmbrellaFiles[path];
         if (rev === BASE && path === "apps/dir_z/mix.exs") return undefined;
-        return baseOld[path];
+        return renamedAppBaseFiles[path];
       },
       rows: [[(c) => c.program === "elixir", { stdout: RECORDED_ELIXIR_118_VERSION_STDOUT }]],
     });
@@ -1139,11 +1188,13 @@ describe("Elixir provider xref parsing, graph validation, and base/candidate mer
     expect(unreadableBaseChildOut.confidence).toBe("heuristic");
     expect(unreadableBaseChildOut.typecheckGraph.reason).toContain("cannot read base apps/dir_z/mix.exs");
     expect(unreadableBaseChildOut.targets.map((t) => t.id)).toEqual(["elixir:all"]);
+  });
 
-    // Reversed dir/app names in fallback sort strictly by app name ["elixir:a_name", "elixir:z_name"]
+  test("Elixir affected provider sorts fallback targets by app name whatever their directory order", async () => {
+    const provider: AffectedProvider = createElixirProvider();
     const { input: unsortedFallback } = buildInput({
       changed: [{ path: "apps/dir_a/lib/z.ex", status: "M" }],
-      candidateFiles: baseEdgeFiles,
+      candidateFiles: crossNamedUmbrellaFiles,
       rows: [[(c) => c.program === "elixir", { status: 1, stderr: "   \n" }]],
     });
     const unsortedOut = await provider.affected(unsortedFallback);
@@ -1151,8 +1202,10 @@ describe("Elixir provider xref parsing, graph validation, and base/candidate mer
     expect(unsortedOut.targets[0]?.commands.test).toEqual(["mix", "test", "apps/dir_z/test"]);
     expect(unsortedOut.targets[0]?.commands.typecheck).toBeUndefined();
     expect(unsortedOut.typecheckGraph.reason).toContain("exit 1");
+  });
 
-    // Implicit umbrella with manifests ONLY in candidate vs ONLY in base
+  test("Elixir affected provider detects an implicit umbrella from candidate-only manifests and falls back when only the base has them", async () => {
+    const provider: AffectedProvider = createElixirProvider();
     const { input: candOnlyUmbrella } = buildInput({
       changed: [{ path: "apps/a/lib/a.ex", status: "A" }],
       baseFiles: { "mix.exs": "defmodule Root, do: :ok\n" },
@@ -1177,8 +1230,10 @@ describe("Elixir provider xref parsing, graph validation, and base/candidate mer
     const baseOnlyOut = await provider.affected(baseOnlyUmbrella);
     expect(baseOnlyOut.confidence).toBe("heuristic");
     expect(baseOnlyOut.typecheckGraph.reason).toContain("no umbrella app mix.exs");
+  });
 
-    // 8. Xref node/edge edge cases: sink-only node, incomplete graph, mix failure, xref-only reverse edge, unresolved-only graph
+  test("Elixir xref parser accepts a changed file that is only a sink and adds no xref reason for an edge inside its own app", async () => {
+    const provider: AffectedProvider = createElixirProvider();
     const { input: sinkOnlyIn } = buildInput({
       changed: [{ path: "apps/core/lib/core/calc.ex", status: "M" }],
       rows: [
@@ -1196,8 +1251,10 @@ describe("Elixir provider xref parsing, graph validation, and base/candidate mer
     expect(sinkOnlyOut.confidence).toBe("exact");
     expect(sinkOnlyOut.targets.map((t) => t.id)).toEqual(["elixir:core", "elixir:web"]);
     expect(sinkOnlyOut.targets[0]?.reasons.some((r) => r.includes("xref-runtime"))).toBe(false);
+  });
 
-    // Incomplete xref graph (changed apps/core/lib/core/calc.ex missing from graph) -> conservative fallback
+  test("Elixir affected provider falls back when the xref graph misses the changed file, mix fails, or the graph holds only external paths", async () => {
+    const provider: AffectedProvider = createElixirProvider();
     const { input: incompleteIn } = buildInput({
       changed: [{ path: "apps/core/lib/core/calc.ex", status: "M" }],
       rows: [
@@ -1209,7 +1266,6 @@ describe("Elixir provider xref parsing, graph validation, and base/candidate mer
     expect(incompleteOut.confidence).toBe("heuristic");
     expect(incompleteOut.typecheckGraph.reason).toContain("incomplete: missing apps/core/lib/core/calc.ex");
 
-    // Failing mix command -> conservative fallback
     const { input: mixFailIn } = buildInput({
       changed: [{ path: "apps/core/lib/core/calc.ex", status: "M" }],
       rows: [
@@ -1221,7 +1277,18 @@ describe("Elixir provider xref parsing, graph validation, and base/candidate mer
     expect(mixFailOut.confidence).toBe("heuristic");
     expect(mixFailOut.typecheckGraph.reason).toContain("mix crashed");
 
-    // Xref-only reverse edge (no in_umbrella in mix.exs) merges into reverseGraph
+    const { input: onlyUnresolved } = buildInput({
+      changed: [{ path: "apps/core/test/core/calc_test.exs", status: "M" }],
+      rows: [
+        [(c) => c.program === "elixir", { stdout: RECORDED_ELIXIR_120_VERSION_STDOUT }],
+        [(c) => c.program === "mix", { stdout: '{"deps/ext/a.ex":{"deps/ext/b.ex":"runtime"}}' }],
+      ],
+    });
+    expect((await provider.affected(onlyUnresolved)).typecheckGraph.reason).toContain("empty despite Elixir lib");
+  });
+
+  test("Elixir affected provider follows an xref edge between apps without an in_umbrella dependency", async () => {
+    const provider: AffectedProvider = createElixirProvider();
     const xrefOnlyFiles: Record<string, string> = {
       ...UMBRELLA_FIXTURE_FILES,
       "apps/web/mix.exs": "def project, do: [app: :web, deps: []]\n",
@@ -1243,17 +1310,10 @@ describe("Elixir provider xref parsing, graph validation, and base/candidate mer
     const xrefOnlyOut = await provider.affected(xrefOnlyIn);
     expect(xrefOnlyOut.confidence).toBe("exact");
     expect(xrefOnlyOut.targets.map((t) => t.id)).toEqual(["elixir:core", "elixir:web"]);
+  });
 
-    const { input: onlyUnresolved } = buildInput({
-      changed: [{ path: "apps/core/test/core/calc_test.exs", status: "M" }],
-      rows: [
-        [(c) => c.program === "elixir", { stdout: RECORDED_ELIXIR_120_VERSION_STDOUT }],
-        [(c) => c.program === "mix", { stdout: '{"deps/ext/a.ex":{"deps/ext/b.ex":"runtime"}}' }],
-      ],
-    });
-    expect((await provider.affected(onlyUnresolved)).typecheckGraph.reason).toContain("empty despite Elixir lib");
-
-    // 9. isPlainAppTestFile / isTestSupportPath / conventionalTestHint exact boundaries
+  test("Elixir affected provider tags test/support files as test-support and other app files as app-source, propagates both, and gives no hint without a conventional test", async () => {
+    const provider: AffectedProvider = createElixirProvider();
     const boundaryFiles: Record<string, string> = {
       ...UMBRELLA_FIXTURE_FILES,
       "apps/core/test/support/helper_test.exs": "defmodule HelperTest, do: :ok\n",
@@ -1288,14 +1348,15 @@ describe("Elixir provider xref parsing, graph validation, and base/candidate mer
       ).toBe(false);
     }
 
-    // Changed lib file without conventional test file emits NO hint
     const { input: noHintIn } = buildInput({
       changed: [{ path: "apps/core/lib/core/macros.ex", status: "M" }],
     });
     const noHintOut = await provider.affected(noHintIn);
     expect(noHintOut.targets[0]?.reasons.some((r) => r.includes("hint"))).toBe(false);
+  });
 
-    // 10. Argv killers: mix check, other test, mix test --, other compile, mix compile --flag positional, single-app custom test
+  test("Elixir affected provider falls back on mix check, a non-mix test, or a trailing -- in gates.test and leaves the typecheck unavailable for argvs that are no plain mix compile", async () => {
+    const provider: AffectedProvider = createElixirProvider();
     for (const testCmd of [
       ["mix", "check"],
       ["other", "test"],
@@ -1320,7 +1381,10 @@ describe("Elixir provider xref parsing, graph validation, and base/candidate mer
       expect(tcOut.typecheckGraph.status).toBe("unavailable");
       expect(tcOut.targets.map((t) => t.id)).toEqual(["elixir:billing"]);
     }
+  });
 
+  test("Elixir affected provider keeps a custom test command of a single-app repository and sorts its files", async () => {
+    const provider: AffectedProvider = createElixirProvider();
     const singleUnsorted: Record<string, string> = {
       "docs/readme.md": "# doc\n",
       "test/solo/calc_test.exs": "defmodule Solo.CalcTest, do: :ok\n",
@@ -1341,8 +1405,10 @@ describe("Elixir provider xref parsing, graph validation, and base/candidate mer
     expect(singleCustomOut.targets[0]?.commands.test).toEqual(["./custom-test-runner"]);
     expect(singleCustomOut.targets[0]?.commands.typecheck).toEqual(["mix", "compile", "--warnings-as-errors"]);
     expect(singleCustomOut.targets[0]?.files).toEqual(["lib/solo/calc.ex", "mix.exs", "test/solo/calc_test.exs"]);
+  });
 
-    // 11. Unsorted allFiles in elixir:all fallback + broken workspace .ex.md non-match
+  test("Elixir affected provider sorts the files of the elixir:all fallback target", async () => {
+    const provider: AffectedProvider = createElixirProvider();
     const { input: allFallbackSort } = buildInput({
       changed: [{ path: "lib/view.ex", status: "M" }],
       candidateFiles: { "z.txt": "", "mix.exs": "apps_path: @dyn", "a.txt": "", "lib/view.ex": "" },
@@ -1353,13 +1419,19 @@ describe("Elixir provider xref parsing, graph validation, and base/candidate mer
       "mix.exs",
       "z.txt",
     ]);
+  });
+
+  test("Elixir affected provider ignores a .ex.md file in an unparseable workspace", async () => {
+    const provider: AffectedProvider = createElixirProvider();
     const { input: exMdNotElixir } = buildInput({
       changed: [{ path: "docs/guide.ex.md", status: "M" }],
       candidateFiles: { "mix.exs": "apps_path: @dyn", "docs/guide.ex.md": "" },
     });
     expect((await provider.affected(exMdNotElixir)).targets).toEqual([]);
+  });
 
-    // 12. Diamond + non-start cycle (b_mid <-> c) with dir_1 (:z_mid) before dir_2 (:b_mid) kills visited.add and edges.sort
+  test("Elixir affected provider records the alphabetically first path through a diamond with a cycle", async () => {
+    const provider: AffectedProvider = createElixirProvider();
     const diamondCycle: Record<string, string> = {
       "mix.exs": 'apps_path: "apps"',
       "apps/a/mix.exs": "app: :a, deps: []",
@@ -1389,12 +1461,13 @@ describe("Elixir provider xref parsing, graph validation, and base/candidate mer
       "elixir:top",
       "elixir:z_mid",
     ]);
-    // Because edges from `a` sort `b_mid` before `z_mid`, `top` is first reached through `b_mid`, so `leaf` records `a → b_mid → top → leaf`
     expect(dcOut.targets.find((t) => t.id === "elixir:leaf")?.reasons).toEqual([
       "apps/a/lib/a.ex → elixir:a → elixir:b_mid → elixir:top → elixir:leaf (in_umbrella, Elixir 1.18.4 < 1.19 app-level)",
     ]);
+  });
 
-    // 13. Unsorted claimed, reasons, and rootGlobals sort deterministically
+  test("Elixir affected provider sorts claimed files, reasons, and changed root inputs", async () => {
+    const provider: AffectedProvider = createElixirProvider();
     const { input: sortIn } = buildInput({
       changed: [
         { path: "apps/web/lib/web/handler.ex", status: "M" },
@@ -1424,54 +1497,52 @@ describe("Elixir provider xref parsing, graph validation, and base/candidate mer
     expect(rootSortOut.typecheckGraph.reason).toBe("root Elixir input changed: config/config.exs, mix.lock");
   });
 
-  test("review findings: lexical masking, strict mix.exs validation, fail-closed base/xref, rootGlobals heuristic, and nits", async () => {
-    const provider: AffectedProvider = createElixirProvider();
+  const literalMaskingUmbrellaFiles: Record<string, string> = {
+    "mix.exs": [
+      "defmodule Lex.MixProject do",
+      '  @moduledoc """',
+      '  Example: apps_path: "wrong"',
+      "  app: :wrong_root",
+      "  {:evil, in_umbrella: true}",
+      '  """',
+      "  @char_doc '''",
+      "  {:evil_single, in_umbrella: true}",
+      "  '''",
+      '  @description "helper app: :other, {:fake, in_umbrella: true}"',
+      "  @chars [?#, ?\", ?', ?\\, ?{]",
+      '  def project, do: [apps_path: "apps", description: @description]',
+      "end",
+      "",
+    ].join("\n"),
+    "apps/core/mix.exs": [
+      "defmodule Core.MixProject do",
+      '  def project, do: [app: :core, description: "app: :wrong", elixirc_paths: ["lib"], deps: deps()]',
+      "  defp deps do",
+      "    []",
+      "  end",
+      "end",
+      "",
+    ].join("\n"),
+    "apps/core/lib/core.ex": "defmodule Core, do: :ok\n",
+    "apps/core/test/core_test.exs": "defmodule CoreTest, do: :ok\n",
+    "apps/web/mix.exs": [
+      "defmodule Web.MixProject do",
+      "  def project, do: [app: :web, deps: deps()]",
+      '  defp deps, do: [{:core, path: "../core"}]',
+      "end",
+      "",
+    ].join("\n"),
+    "apps/web/lib/web.ex": "defmodule Web, do: :ok\n",
+    "apps/web/test/web_test.exs": "defmodule WebTest, do: :ok\n",
+    "apps/proto/mix.exs": "defmodule Proto.MixProject do\n  def project, do: [app: :proto, deps: []]\nend\n",
+    "apps/proto/lib/proto.ex": "defmodule Proto, do: :ok\n",
+  };
 
-    // Finding 1a: heredocs, string literals, and ? char literals must NOT hijack app:, in_umbrella:, or comments
-    const lexFiles: Record<string, string> = {
-      "mix.exs": [
-        "defmodule Lex.MixProject do",
-        '  @moduledoc """',
-        '  Example: apps_path: "wrong"',
-        "  app: :wrong_root",
-        "  {:evil, in_umbrella: true}",
-        '  """',
-        "  @char_doc '''",
-        "  {:evil_single, in_umbrella: true}",
-        "  '''",
-        '  @description "helper app: :other, {:fake, in_umbrella: true}"',
-        "  @chars [?#, ?\", ?', ?\\, ?{]",
-        '  def project, do: [apps_path: "apps", description: @description]',
-        "end",
-        "",
-      ].join("\n"),
-      "apps/core/mix.exs": [
-        "defmodule Core.MixProject do",
-        '  def project, do: [app: :core, description: "app: :wrong", elixirc_paths: ["lib"], deps: deps()]',
-        "  defp deps do",
-        "    []",
-        "  end",
-        "end",
-        "",
-      ].join("\n"),
-      "apps/core/lib/core.ex": "defmodule Core, do: :ok\n",
-      "apps/core/test/core_test.exs": "defmodule CoreTest, do: :ok\n",
-      "apps/web/mix.exs": [
-        "defmodule Web.MixProject do",
-        "  def project, do: [app: :web, deps: deps()]",
-        '  defp deps, do: [{:core, path: "../core"}]',
-        "end",
-        "",
-      ].join("\n"),
-      "apps/web/lib/web.ex": "defmodule Web, do: :ok\n",
-      "apps/web/test/web_test.exs": "defmodule WebTest, do: :ok\n",
-      // Library app with NO test/ directory omits commands.test when test_paths is omitted
-      "apps/proto/mix.exs": "defmodule Proto.MixProject do\n  def project, do: [app: :proto, deps: []]\nend\n",
-      "apps/proto/lib/proto.ex": "defmodule Proto, do: :ok\n",
-    };
+  test("Elixir mix.exs lexer masks heredocs, strings, and char literals so that literals do not hijack apps_path, app, or in_umbrella parsing", async () => {
+    const provider: AffectedProvider = createElixirProvider();
     const { input: lexIn } = buildInput({
       changed: [{ path: "apps/core/lib/core.ex", status: "M" }],
-      candidateFiles: lexFiles,
+      candidateFiles: literalMaskingUmbrellaFiles,
       rows: [
         [(c) => c.program === "elixir", { stdout: RECORDED_ELIXIR_120_VERSION_STDOUT }],
         [(c) => c.program === "mix", { stdout: '{"lib/core.ex":{},"lib/web.ex":{},"lib/proto.ex":{}}' }],
@@ -1480,11 +1551,13 @@ describe("Elixir provider xref parsing, graph validation, and base/candidate mer
     const lexOut = await provider.affected(lexIn);
     expect(lexOut.confidence).toBe("exact");
     expect(lexOut.targets.map((t) => t.id)).toEqual(["elixir:core", "elixir:web"]);
+  });
 
-    // Proto app without test/ omits commands.test while retaining verified compile command
+  test("Elixir affected provider omits the test command and keeps the compile command of an app without a test directory", async () => {
+    const provider: AffectedProvider = createElixirProvider();
     const { input: protoIn } = buildInput({
       changed: [{ path: "apps/proto/lib/proto.ex", status: "M" }],
-      candidateFiles: lexFiles,
+      candidateFiles: literalMaskingUmbrellaFiles,
       rows: [
         [(c) => c.program === "elixir", { stdout: RECORDED_ELIXIR_120_VERSION_STDOUT }],
         [(c) => c.program === "mix", { stdout: '{"lib/core.ex":{},"lib/web.ex":{},"lib/proto.ex":{}}' }],
@@ -1501,8 +1574,10 @@ describe("Elixir provider xref parsing, graph validation, and base/candidate mer
       "compile",
       "--warnings-as-errors",
     ]);
+  });
 
-    // Finding 1b: fail closed on dynamic in_umbrella, :in_umbrella tuple, dynamic deps, external path:, dynamic elixirc_paths, ++ / <> / |> suffixes
+  test("Elixir mix.exs parser fails closed on dynamic in_umbrella, dynamic deps, external path:, dynamic elixirc_paths, and operator suffixes", async () => {
+    const provider: AffectedProvider = createElixirProvider();
     const failClosedManifests: { name: string; files: Record<string, string>; expected: string }[] = [
       {
         name: "module attr @use_umbrella",
@@ -1646,8 +1721,10 @@ describe("Elixir provider xref parsing, graph validation, and base/candidate mer
       expect(out.typecheckGraph.status, tc.name).toBe("unavailable");
       expect(out.typecheckGraph.reason, tc.name).toContain(tc.expected);
     }
+  });
 
-    // Finding 2: unreadable base umbrella child manifest must FAIL CLOSED (never silently continue)
+  test("Elixir affected provider fails closed on unreadable base umbrella child manifests, partial xref graphs, and unresolved or missing local xref paths", async () => {
+    const provider: AffectedProvider = createElixirProvider();
     const { input: unreadableBase } = buildInput({
       changed: [{ path: "apps/core/lib/core/calc.ex", status: "M" }],
       readBlobOverride: async (rev, path) => {
@@ -1659,7 +1736,6 @@ describe("Elixir provider xref parsing, graph validation, and base/candidate mer
     expect(unreadableBaseOut.confidence).toBe("heuristic");
     expect(unreadableBaseOut.typecheckGraph.reason).toContain("cannot read base apps/web/mix.exs");
 
-    // Finding 3a: partial xref graph omitting ANOTHER app's lib/*.ex (even when only core changed!) fails closed
     const { input: partialXref } = buildInput({
       changed: [{ path: "apps/core/lib/core/calc.ex", status: "M" }],
       rows: [
@@ -1677,7 +1753,6 @@ describe("Elixir provider xref parsing, graph validation, and base/candidate mer
     expect(partialXrefOut.confidence).toBe("heuristic");
     expect(partialXrefOut.typecheckGraph.reason).toContain("incomplete: missing apps/web/lib/web/handler.ex");
 
-    // Finding 3b: unresolved local source path (e.g. lib/ghost.ex, not deps/) fails closed
     const { input: unresolvedLocal } = buildInput({
       changed: [{ path: "apps/core/lib/core/calc.ex", status: "M" }],
       rows: [
@@ -1695,7 +1770,6 @@ describe("Elixir provider xref parsing, graph validation, and base/candidate mer
     expect(unresolvedLocalOut.confidence).toBe("heuristic");
     expect(unresolvedLocalOut.typecheckGraph.reason).toContain("unresolved local path lib/ghost/orphan.ex");
 
-    // Finding 3c: umbrella app-prefixed missing xref path AND single-app missing xref path both fail closed
     const { input: missingPrefixed } = buildInput({
       changed: [{ path: "apps/core/lib/core/calc.ex", status: "M" }],
       rows: [
@@ -1728,15 +1802,19 @@ describe("Elixir provider xref parsing, graph validation, and base/candidate mer
     const singleMissingOut = await provider.affected(singleMissingXref);
     expect(singleMissingOut.confidence).toBe("heuristic");
     expect(singleMissingOut.typecheckGraph.reason).toContain("unresolved local path lib/solo/ghost.ex");
+  });
 
-    // Finding 4: rootGlobals returns heuristic confidence (never "exact")
+  test("Elixir affected provider returns heuristic confidence for a nested root config change", async () => {
+    const provider: AffectedProvider = createElixirProvider();
     const { input: rootCfgIn } = buildInput({
       changed: [{ path: "config/releases/prod.exs", status: "M" }],
     });
     const rootCfgOut = await provider.affected(rootCfgIn);
     expect(rootCfgOut.confidence).toBe("heuristic");
+  });
 
-    // Nit 1: --failed and --dry-run are refused alongside --stale (both umbrella and single-app)
+  test("Elixir affected provider refuses --failed and --dry-run in gates.test and falls back to bare mix test", async () => {
+    const provider: AffectedProvider = createElixirProvider();
     for (const forbidden of ["--failed", "--dry-run"]) {
       const { input } = buildInput({
         changed: [{ path: "apps/billing/lib/billing/invoice.ex", status: "M" }],
@@ -1747,8 +1825,10 @@ describe("Elixir provider xref parsing, graph validation, and base/candidate mer
       expect(out.targets[0]?.commands.test, forbidden).toEqual(["mix", "test"]);
       expect(out.targets[0]?.commands.test, forbidden).not.toContain(forbidden);
     }
+  });
 
-    // Nit 2: single-app repo declaring `app: :solo` with a test fixture at `apps/demo/mix.exs` stays single-app
+  test("Elixir affected provider keeps a single-app repository with a fixture manifest under apps/ single-app", async () => {
+    const provider: AffectedProvider = createElixirProvider();
     const singleWithFixtureDir: Record<string, string> = {
       "mix.exs": "defmodule Solo.MixProject do\n  def project, do: [app: :solo, deps: []]\nend\n",
       "lib/solo/calc.ex": "defmodule Solo.Calc, do: :ok\n",
@@ -1769,10 +1849,13 @@ describe("Elixir provider xref parsing, graph validation, and base/candidate mer
     expect(singleFixOut.targets[0]?.commands.test).toEqual(["mix", "test"]);
   });
 
-  test("kills elixirMix lexer/parser and elixir provider edge-case mutants", async () => {
-    const provider: AffectedProvider = createElixirProvider();
+  const tenStringsForTwoDigitPlaceholder = Array.from(
+    { length: 10 },
+    (_, idx) => `@d${String(idx)} "s${String(idx)}"`,
+  ).join("\n");
 
-    // 1. UNBORN guard: readRevisionFile never invokes readBlob("UNBORN", ...)
+  test("Elixir affected provider reports an unreadable root mix.exs without reading blobs at an UNBORN base", async () => {
+    const provider: AffectedProvider = createElixirProvider();
     const seenRevs: string[] = [];
     const { input: unbornNoRead } = buildInput({
       changed: [{ path: "lib/a.ex", status: "M" }],
@@ -1788,15 +1871,12 @@ describe("Elixir provider xref parsing, graph validation, and base/candidate mer
     const unbornNoReadOut = await provider.affected(unbornNoRead);
     expect(unbornNoReadOut.typecheckGraph.reason).toContain("cannot read root mix.exs");
     expect(seenRevs).not.toContain("UNBORN");
+  });
 
-    // 2. Candidate-only sibling path: dep on Elixir < 1.19 (trailing slash + double space + 2-digit __S10__ placeholders!)
-    // Also exercises: char literals at index 0 (?" and ?\"), unescaped ?a before }, prevIdent (ok?: true),
-    // valid escapes in string (`\\` and `\"`), '#' and '{' separately in strings, interpolated string before static string,
-    // single-quoted heredoc containing ' and """ and #{}, double-quoted heredoc containing " and ''' and #{},
-    // nested [...] and (...) in deps, trailing comma, empty whitespace deps:  [   ] (double space).
-    const tenDummyStrings = Array.from({ length: 10 }, (_, idx) => `@d${String(idx)} "s${String(idx)}"`).join("\n");
+  test("Elixir mix.exs lexer resolves a candidate-only sibling path: dependency through heredocs, char literals, escaped strings, and string placeholders with two digits", async () => {
+    const provider: AffectedProvider = createElixirProvider();
     const richLexFiles: Record<string, string> = {
-      "mix.exs": ['?"', tenDummyStrings, 'def project, do: [apps_path:  "apps"]', ""].join("\n"),
+      "mix.exs": ['?"', tenStringsForTwoDigitPlaceholder, 'def project, do: [apps_path:  "apps"]', ""].join("\n"),
       "apps/core/mix.exs": [
         '?"',
         '@interp "#{@x}"',
@@ -1808,7 +1888,7 @@ describe("Elixir provider xref parsing, graph validation, and base/candidate mer
         'lead " #{@x} {:fake_dbl, in_umbrella: @dyn}',
         "''' {:fake_dbl2, in_umbrella: @dyn}",
         '"""',
-        tenDummyStrings,
+        tenStringsForTwoDigitPlaceholder,
         'def project, do: [ok?: true, app:  :"core", test_paths: ["sub\\\\spec", "q\\"dir", "a#b", "c{d"], deps:  [   ]]',
         "",
       ].join("\n"),
@@ -1818,7 +1898,7 @@ describe("Elixir provider xref parsing, graph validation, and base/candidate mer
       "apps/core/a#b/ab_test.exs": "defmodule ABTest, do: :ok\n",
       "apps/core/c{d/cd_test.exs": "defmodule CDTest, do: :ok\n",
       "apps/web/mix.exs": [
-        tenDummyStrings,
+        tenStringsForTwoDigitPlaceholder,
         "def project, do: [app: :web, deps:  deps(  )]",
         'def  deps(  ),  do:  [  {:jason, "~> 1.4", only: [:dev, :test], opts: (:a, :b), ch: ?a},  { :"core" , path:  "../core/" },   ]',
         "",
@@ -1846,14 +1926,16 @@ describe("Elixir provider xref parsing, graph validation, and base/candidate mer
       'apps/core/q"dir',
       "apps/core/sub/spec",
     ]);
+  });
 
-    // 2b. Quoted 2-digit __S10__ dep atom in in_umbrella: true (exercises parseInUmbrellaDeps __S\d+__)
+  test("Elixir mix.exs parser resolves a quoted in_umbrella dependency whose string placeholder has two digits", async () => {
+    const provider: AffectedProvider = createElixirProvider();
     const tenStrUmbrella: Record<string, string> = {
       "mix.exs": 'apps_path: "apps"',
       "apps/core/mix.exs": "app: :core, deps: []",
       "apps/core/lib/core.ex": "defmodule Core, do: :ok\n",
       "apps/core/test/core_test.exs": "defmodule CoreTest, do: :ok\n",
-      "apps/web/mix.exs": `${tenDummyStrings}\napp: :web, deps: [ { :"core" , in_umbrella: true } ]\n`,
+      "apps/web/mix.exs": `${tenStringsForTwoDigitPlaceholder}\napp: :web, deps: [ { :"core" , in_umbrella: true } ]\n`,
       "apps/web/lib/web.ex": "defmodule Web, do: :ok\n",
       "apps/web/test/web_test.exs": "defmodule WebTest, do: :ok\n",
     };
@@ -1865,8 +1947,10 @@ describe("Elixir provider xref parsing, graph validation, and base/candidate mer
     const tenUmbrellaOut = await provider.affected(tenUmbrellaIn);
     expect(tenUmbrellaOut.confidence).toBe("exact");
     expect(tenUmbrellaOut.targets.map((t) => t.id)).toEqual(["elixir:core", "elixir:web"]);
+  });
 
-    // 3. Base-only sibling path: dep (plus unresolvable base path: dep ../gone) still pulls dependent on Elixir < 1.19
+  test("Elixir affected provider follows a base-only sibling path: dependency beside an unresolvable one", async () => {
+    const provider: AffectedProvider = createElixirProvider();
     const basePathCand: Record<string, string> = {
       "mix.exs": 'apps_path: "apps"',
       "apps/core/mix.exs": "app: :core, deps: []",
@@ -1889,45 +1973,45 @@ describe("Elixir provider xref parsing, graph validation, and base/candidate mer
     const basePathOut = await provider.affected(basePathIn);
     expect(basePathOut.confidence).toBe("exact");
     expect(basePathOut.targets.map((t) => t.id)).toEqual(["elixir:core", "elixir:web"]);
+  });
 
-    // 4. Phoenix elixirc_paths(Mix.env()) (both LF/CRLF, def/defp, 0 and >0 spaces, inline double-space) +
-    //    isNonTestElixircDir excluding both exact test_path ("test") and nested ("spec/support"), while requiring "extra"
-    const phoenixFiles: Record<string, string> = {
-      "mix.exs": 'apps_path: "apps"',
-      "apps/phx/mix.exs": [
-        "defmodule Phx.MixProject do",
-        '  def project, do: [app: :phx, test_paths: ["test", "spec"], elixirc_paths:  elixirc_paths(  Mix.env(  )  ), deps: []]',
-        '  defp  elixirc_paths( :test ),  do:  ["lib", "spec/support", "test"]\r',
-        "  def  elixirc_paths( _ )  do",
-        '    ["lib", "extra"]',
-        "  end",
-        "end",
-        "",
-      ].join("\n"),
-      "apps/phx/lib/phx.ex": "defmodule Phx, do: :ok\n",
-      "apps/phx/extra/helper.ex": "defmodule Phx.Helper, do: :ok\n",
-      "apps/phx/spec/support/case.ex": "defmodule Phx.Case, do: :ok\n",
-      "apps/phx/test/test_helper.ex": "defmodule Phx.TestHelper, do: :ok\n",
-      "apps/phx/test/phx_test.exs": "defmodule PhxTest, do: :ok\n",
-      "apps/inline_ep/mix.exs": ['def project, do: [app: :inline_ep, elixirc_paths:  ["lib"], deps: []]', ""].join(
-        "\n",
-      ),
-      "apps/inline_ep/lib/inline.ex": "defmodule InlineEp, do: :ok\n",
-      "apps/inline_ep/test/inline_test.exs": "defmodule InlineEpTest, do: :ok\n",
-      "apps/compact_ep/mix.exs": [
-        "def project, do: [app: :compact_ep, elixirc_paths: elixirc_paths(Mix.env()), deps: []]",
-        'defp elixirc_paths(:test), do: ["lib", "test/support"]',
-        'defp elixirc_paths(_), do: ["lib"]',
-        "",
-      ].join("\n"),
-      "apps/compact_ep/lib/compact.ex": "defmodule CompactEp, do: :ok\n",
-      "apps/compact_ep/test/support/h.ex": "defmodule CompactEp.H, do: :ok\n",
-      "apps/compact_ep/test/compact_test.exs": "defmodule CompactEpTest, do: :ok\n",
-      "scripts/unowned_seed.ex": "defmodule UnownedSeed, do: :ok\n",
-    };
+  const phoenixUmbrellaFiles: Record<string, string> = {
+    "mix.exs": 'apps_path: "apps"',
+    "apps/phx/mix.exs": [
+      "defmodule Phx.MixProject do",
+      '  def project, do: [app: :phx, test_paths: ["test", "spec"], elixirc_paths:  elixirc_paths(  Mix.env(  )  ), deps: []]',
+      '  defp  elixirc_paths( :test ),  do:  ["lib", "spec/support", "test"]\r',
+      "  def  elixirc_paths( _ )  do",
+      '    ["lib", "extra"]',
+      "  end",
+      "end",
+      "",
+    ].join("\n"),
+    "apps/phx/lib/phx.ex": "defmodule Phx, do: :ok\n",
+    "apps/phx/extra/helper.ex": "defmodule Phx.Helper, do: :ok\n",
+    "apps/phx/spec/support/case.ex": "defmodule Phx.Case, do: :ok\n",
+    "apps/phx/test/test_helper.ex": "defmodule Phx.TestHelper, do: :ok\n",
+    "apps/phx/test/phx_test.exs": "defmodule PhxTest, do: :ok\n",
+    "apps/inline_ep/mix.exs": ['def project, do: [app: :inline_ep, elixirc_paths:  ["lib"], deps: []]', ""].join("\n"),
+    "apps/inline_ep/lib/inline.ex": "defmodule InlineEp, do: :ok\n",
+    "apps/inline_ep/test/inline_test.exs": "defmodule InlineEpTest, do: :ok\n",
+    "apps/compact_ep/mix.exs": [
+      "def project, do: [app: :compact_ep, elixirc_paths: elixirc_paths(Mix.env()), deps: []]",
+      'defp elixirc_paths(:test), do: ["lib", "test/support"]',
+      'defp elixirc_paths(_), do: ["lib"]',
+      "",
+    ].join("\n"),
+    "apps/compact_ep/lib/compact.ex": "defmodule CompactEp, do: :ok\n",
+    "apps/compact_ep/test/support/h.ex": "defmodule CompactEp.H, do: :ok\n",
+    "apps/compact_ep/test/compact_test.exs": "defmodule CompactEpTest, do: :ok\n",
+    "scripts/unowned_seed.ex": "defmodule UnownedSeed, do: :ok\n",
+  };
+
+  test("Elixir mix.exs parser supports Phoenix elixirc_paths(Mix.env()) variants and enforces non-test elixirc directories in xref completeness", async () => {
+    const provider: AffectedProvider = createElixirProvider();
     const { input: phxOkIn } = buildInput({
       changed: [{ path: "apps/phx/lib/phx.ex", status: "M" }],
-      candidateFiles: phoenixFiles,
+      candidateFiles: phoenixUmbrellaFiles,
       rows: [
         [(c) => c.program === "elixir", { stdout: RECORDED_ELIXIR_120_VERSION_STDOUT }],
         [
@@ -1943,10 +2027,9 @@ describe("Elixir provider xref parsing, graph validation, and base/candidate mer
     expect(phxOkOut.confidence).toBe("exact");
     expect(phxOkOut.targets.map((t) => t.id)).toEqual(["elixir:phx"]);
 
-    // Missing apps/phx/extra/helper.ex fails completeness (proves custom elixirc_paths "extra" is checked!)
     const { input: phxMissExtra } = buildInput({
       changed: [{ path: "apps/phx/lib/phx.ex", status: "M" }],
-      candidateFiles: phoenixFiles,
+      candidateFiles: phoenixUmbrellaFiles,
       rows: [
         [(c) => c.program === "elixir", { stdout: RECORDED_ELIXIR_120_VERSION_STDOUT }],
         [(c) => c.program === "mix", { stdout: '{"lib/phx.ex":{},"lib/inline.ex":{},"lib/compact.ex":{}}' }],
@@ -1955,11 +2038,13 @@ describe("Elixir provider xref parsing, graph validation, and base/candidate mer
     const phxMissOut = await provider.affected(phxMissExtra);
     expect(phxMissOut.confidence).toBe("heuristic");
     expect(phxMissOut.typecheckGraph.reason).toContain("incomplete: missing apps/phx/extra/helper.ex");
+  });
 
-    // Path ending with "_build/" (not starting with "_build/") fails closed as unresolved local path
+  test("Elixir xref parser treats a path that only ends in _build/ as an unresolved local path", async () => {
+    const provider: AffectedProvider = createElixirProvider();
     const { input: fakeBuildSuffix } = buildInput({
       changed: [{ path: "apps/phx/lib/phx.ex", status: "M" }],
-      candidateFiles: phoenixFiles,
+      candidateFiles: phoenixUmbrellaFiles,
       rows: [
         [(c) => c.program === "elixir", { stdout: RECORDED_ELIXIR_120_VERSION_STDOUT }],
         [
@@ -1973,8 +2058,10 @@ describe("Elixir provider xref parsing, graph validation, and base/candidate mer
     expect((await provider.affected(fakeBuildSuffix)).typecheckGraph.reason).toContain(
       "unresolved local path local/_build/",
     );
+  });
 
-    // Unsorted candidateFiles in validateXrefCompleteness reports lexicographically first missing file (both web & core missing!)
+  test("Elixir affected provider names the alphabetically first lib file missing from xref whatever the file order", async () => {
+    const provider: AffectedProvider = createElixirProvider();
     const { input: unsortedMissing } = buildInput({
       changed: [{ path: "apps/core/lib/core.ex", status: "M" }],
       candidateFiles: {
@@ -1992,27 +2079,32 @@ describe("Elixir provider xref parsing, graph validation, and base/candidate mer
       ],
     });
     expect((await provider.affected(unsortedMissing)).typecheckGraph.reason).toContain("missing apps/core/lib/core.ex");
+  });
 
-    // 5. Fallback when ONE app has test/ and ANOTHER lacks test/ -> falls back to elixir:all;
-    //    verified mode when testless app changes with unverified typecheckCmd (mix dialyzer) -> omits commandless target
-    const mixedTestFiles: Record<string, string> = {
-      "mix.exs": 'apps_path: "apps"',
-      "apps/core/mix.exs": "app: :core, deps: []",
-      "apps/core/lib/core.ex": "defmodule Core, do: :ok\n",
-      "apps/core/test/core_test.exs": "defmodule CoreTest, do: :ok\n",
-      "apps/proto/mix.exs": "app: :proto, deps: []",
-      "apps/proto/lib/proto.ex": "defmodule Proto, do: :ok\n",
-    };
+  const umbrellaWithTestlessAppFiles: Record<string, string> = {
+    "mix.exs": 'apps_path: "apps"',
+    "apps/core/mix.exs": "app: :core, deps: []",
+    "apps/core/lib/core.ex": "defmodule Core, do: :ok\n",
+    "apps/core/test/core_test.exs": "defmodule CoreTest, do: :ok\n",
+    "apps/proto/mix.exs": "app: :proto, deps: []",
+    "apps/proto/lib/proto.ex": "defmodule Proto, do: :ok\n",
+  };
+
+  test("Elixir affected provider falls back to elixir:all when one umbrella app has no tests", async () => {
+    const provider: AffectedProvider = createElixirProvider();
     const { input: mixedFallback } = buildInput({
       changed: [{ path: "apps/core/lib/core.ex", status: "M" }],
-      candidateFiles: mixedTestFiles,
+      candidateFiles: umbrellaWithTestlessAppFiles,
       rows: [[(c) => c.program === "elixir", { status: 1, stderr: "boom" }]],
     });
     expect((await provider.affected(mixedFallback)).targets.map((t) => t.id)).toEqual(["elixir:all"]);
+  });
 
+  test("Elixir affected provider omits the target of a testless app whose typecheck command is unverifiable", async () => {
+    const provider: AffectedProvider = createElixirProvider();
     const { input: testlessDialyzer } = buildInput({
       changed: [{ path: "apps/proto/lib/proto.ex", status: "M" }],
-      candidateFiles: mixedTestFiles,
+      candidateFiles: umbrellaWithTestlessAppFiles,
       typecheckCmd: ["mix", "dialyzer"],
       rows: [
         [(c) => c.program === "elixir", { stdout: RECORDED_ELIXIR_120_VERSION_STDOUT }],
@@ -2022,8 +2114,10 @@ describe("Elixir provider xref parsing, graph validation, and base/candidate mer
     const testlessDialyzerOut = await provider.affected(testlessDialyzer);
     expect(testlessDialyzerOut.confidence).toBe("exact");
     expect(testlessDialyzerOut.targets).toEqual([]);
+  });
 
-    // 6. 2-cycle a <-> b -> c inside 4-app umbrella kills visited initial-set [startApp] -> []
+  test("Elixir affected provider records only the direct path between two apps that depend on each other", async () => {
+    const provider: AffectedProvider = createElixirProvider();
     const twoCycleFiles: Record<string, string> = {
       "mix.exs": 'apps_path: "apps"',
       "apps/a/mix.exs": "app: :a, deps: [{:b, in_umbrella: true}]",
@@ -2044,9 +2138,10 @@ describe("Elixir provider xref parsing, graph validation, and base/candidate mer
     expect(twoCycleOut.targets.find((t) => t.id === "elixir:b")?.reasons).toEqual([
       "apps/a/lib/a.ex → elixir:a → elixir:b (in_umbrella, Elixir 1.18.4 < 1.19 app-level)",
     ]);
+  });
 
-    // 7. Remaining negative parser/lexer cases (root unterminated, single-app sorted path deps,
-    //    elixirc_paths dynamic variants, multiple deps:, deps: deps() variants, :path, absolute path:, wrapper/pipe deps, in_umbrella non-leading true)
+  test("Elixir mix.exs parser fails closed on dynamic app, deps, path:, in_umbrella, and elixirc_paths forms and masks single quote characters inside heredocs", async () => {
+    const provider: AffectedProvider = createElixirProvider();
     const extraNegatives: { name: string; files: Record<string, string>; changed?: string; expected: string }[] = [
       {
         name: "unterminated string in root mix.exs",
@@ -2308,7 +2403,7 @@ describe("Elixir provider xref parsing, graph validation, and base/candidate mer
     }
   });
 
-  test("preserves B2 invariant: testless umbrella app without runnable tests forces full mode in evaluateChangeModel", async () => {
+  test("evaluateChangeModel forces full mode when an affected umbrella app has no runnable tests", async () => {
     const files: Record<string, string> = {
       "mix.exs": 'apps_path: "apps"',
       "apps/core/mix.exs": "app: :core, deps: [{:proto, in_umbrella: true}]",
@@ -2353,42 +2448,38 @@ describe("Elixir provider xref parsing, graph validation, and base/candidate mer
     expect(model.forceFull?.reason).toContain("no test target covers changed input: apps/proto/lib/proto.ex");
   });
 
-  test("round-2 hardening (B1–B5, NB1–NB3): UTF-16 indexing, sigils/interp, argv/path injection, atom/dup/escape, case/path guards, proto/tuple/single-app", async () => {
-    const provider: AffectedProvider = createElixirProvider();
+  const astralUmbrellaFiles: Record<string, string> = {
+    "mix.exs": ["# 🚀", '@doc """', 'apps_path: "wrong"', '"""', 'def project, do: [apps_path: "apps"]', ""].join("\n"),
+    "apps/core/mix.exs": ["# 🚀", '@q ?\\"', "def project, do: [app: :core, deps: []]", ""].join("\n"),
+    "apps/core/lib/core.ex": "defmodule Core, do: :ok\n",
+    "apps/core/test/core_test.exs": "defmodule CoreTest, do: :ok\n",
+    "apps/web/mix.exs": [
+      "# 🚀🚀",
+      '@doc """',
+      "{:fake, in_umbrella: @dyn}",
+      '"""',
+      "def project, do: [app: :web, deps: [{:core, in_umbrella: true}]]",
+      "",
+    ].join("\n"),
+    "apps/web/lib/web.ex": "defmodule Web, do: :ok\n",
+    "apps/web/test/web_test.exs": "defmodule WebTest, do: :ok\n",
+  };
 
-    // B1: astral Unicode (`# 🚀`) before `"""`, `?\"`, `"#{@dir}"`, `[...]`, and `in_umbrella` tuple
-    const astralFiles: Record<string, string> = {
-      "mix.exs": ["# 🚀", '@doc """', 'apps_path: "wrong"', '"""', 'def project, do: [apps_path: "apps"]', ""].join(
-        "\n",
-      ),
-      "apps/core/mix.exs": ["# 🚀", '@q ?\\"', "def project, do: [app: :core, deps: []]", ""].join("\n"),
-      "apps/core/lib/core.ex": "defmodule Core, do: :ok\n",
-      "apps/core/test/core_test.exs": "defmodule CoreTest, do: :ok\n",
-      "apps/web/mix.exs": [
-        "# 🚀🚀",
-        '@doc """',
-        "{:fake, in_umbrella: @dyn}",
-        '"""',
-        "def project, do: [app: :web, deps: [{:core, in_umbrella: true}]]",
-        "",
-      ].join("\n"),
-      "apps/web/lib/web.ex": "defmodule Web, do: :ok\n",
-      "apps/web/test/web_test.exs": "defmodule WebTest, do: :ok\n",
-    };
+  test("Elixir mix.exs lexer preserves exact UTF-16 offsets after astral Unicode in comments before heredocs, char literals, interpolated paths, and deps", async () => {
+    const provider: AffectedProvider = createElixirProvider();
     const { input: astralOkIn } = buildInput({
       changed: [{ path: "apps/core/lib/core.ex", status: "M" }],
-      candidateFiles: astralFiles,
+      candidateFiles: astralUmbrellaFiles,
       rows: [[(c) => c.program === "elixir", { stdout: RECORDED_ELIXIR_118_VERSION_STDOUT }]],
     });
     const astralOkOut = await provider.affected(astralOkIn);
     expect(astralOkOut.confidence).toBe("exact");
     expect(astralOkOut.targets.map((t) => t.id)).toEqual(["elixir:core", "elixir:web"]);
 
-    // B1b: astral Unicode before interpolated `"apps/#{@dir}"` in root apps_path still marks non-literal and fails closed
     const { input: astralInterpIn } = buildInput({
       changed: [{ path: "apps/core/lib/core.ex", status: "M" }],
       candidateFiles: {
-        ...astralFiles,
+        ...astralUmbrellaFiles,
         "mix.exs": '# 🚀\ndef project, do: [apps_path: "apps/#{@dir}"]\n',
       },
       rows: [[(c) => c.program === "elixir", { stdout: RECORDED_ELIXIR_118_VERSION_STDOUT }]],
@@ -2396,8 +2487,10 @@ describe("Elixir provider xref parsing, graph validation, and base/candidate mer
     const astralInterpOut = await provider.affected(astralInterpIn);
     expect(astralInterpOut.confidence).toBe("heuristic");
     expect(astralInterpOut.typecheckGraph.reason).toContain("non-literal apps_path");
+  });
 
-    // B2: Elixir sigils (~s(don't panic), ~S"...", ~HTML<...>, ~V2/...) and nested quotes inside #{...} fail closed so deps can NEVER be silently dropped
+  test("Elixir mix.exs lexer fails closed on sigils and nested quotes inside #{} while accepting balanced non-interpolated braces and ~~~", async () => {
+    const provider: AffectedProvider = createElixirProvider();
     const sigilAndInterpCases: { name: string; webMix: string; expected: string }[] = [
       {
         name: "lowercase ~s sigil with apostrophe around deps",
@@ -2466,7 +2559,7 @@ describe("Elixir provider xref parsing, graph validation, and base/candidate mer
     for (const tc of sigilAndInterpCases) {
       const { input } = buildInput({
         changed: [{ path: "apps/core/lib/core.ex", status: "M" }],
-        candidateFiles: { ...astralFiles, "apps/web/mix.exs": tc.webMix },
+        candidateFiles: { ...astralUmbrellaFiles, "apps/web/mix.exs": tc.webMix },
         rows: [[(c) => c.program === "elixir", { stdout: RECORDED_ELIXIR_118_VERSION_STDOUT }]],
       });
       const out = await provider.affected(input);
@@ -2474,11 +2567,10 @@ describe("Elixir provider xref parsing, graph validation, and base/candidate mer
       expect(out.typecheckGraph.reason, tc.name).toContain(tc.expected);
     }
 
-    // B2 positive: balanced braces inside #{}, non-interp `{...}` with quote in heredoc, single-quoted heredoc without apostrophe, and non-sigil `~~~1` / `~~~(1)` stay valid
     const { input: validInterpIn } = buildInput({
       changed: [{ path: "apps/core/lib/core.ex", status: "M" }],
       candidateFiles: {
-        ...astralFiles,
+        ...astralUmbrellaFiles,
         "apps/core/mix.exs": [
           "@n ~~~1",
           "@m ~~~(1)",
@@ -2496,10 +2588,11 @@ describe("Elixir provider xref parsing, graph validation, and base/candidate mer
       rows: [[(c) => c.program === "elixir", { stdout: RECORDED_ELIXIR_118_VERSION_STDOUT }]],
     });
     expect((await provider.affected(validInterpIn)).confidence).toBe("exact");
+  });
 
-    // B3: ExUnit `:line` filter injection, `-flag` injection, explicit test_paths pointing to file/missing dir,
-    //     `--stale=true`, `--profile-require`, `--listen-on-stdin`, and `mix compile` `--` / trailing `,`
-    const b3PathCases: { name: string; files: Record<string, string>; expected: string }[] = [
+  test("Elixir mix.exs parser refuses :line filters, leading dashes, and empty, dot, or .. segments in test paths and app directories, and test_paths that are no existing directory", async () => {
+    const provider: AffectedProvider = createElixirProvider();
+    const unsafePathCases: { name: string; files: Record<string, string>; expected: string }[] = [
       {
         name: "test_paths with :line filter injection",
         files: {
@@ -2625,7 +2718,7 @@ describe("Elixir provider xref parsing, graph validation, and base/candidate mer
         expected: "test_paths",
       },
     ];
-    for (const tc of b3PathCases) {
+    for (const tc of unsafePathCases) {
       const changedPath = tc.files["lib/solo.ex"] !== undefined ? "lib/solo.ex" : "apps/core/lib/core.ex";
       const { input } = buildInput({
         changed: [{ path: changedPath, status: "M" }],
@@ -2640,8 +2733,10 @@ describe("Elixir provider xref parsing, graph validation, and base/candidate mer
         tc.name,
       ).toEqual(tc.files["lib/solo.ex"] !== undefined ? ["elixir:solo"] : ["elixir:all"]);
     }
+  });
 
-    // B3 forbidden mix test flag variants (=value, --profile-require, --listen-on-stdin) fall back to bare ["mix", "test"]
+  test("Elixir affected provider refuses =value flag forms, --profile-require, and --listen-on-stdin in gates.test and falls back to bare mix test", async () => {
+    const provider: AffectedProvider = createElixirProvider();
     for (const testCmd of [
       ["mix", "test", "--stale=true"],
       ["mix", "test", "--failed=true"],
@@ -2662,8 +2757,10 @@ describe("Elixir provider xref parsing, graph validation, and base/candidate mer
       ).toEqual(["elixir:all"]);
       expect(out.targets[0]?.commands.test, testCmd.join(" ")).toEqual(["mix", "test"]);
     }
+  });
 
-    // B3 mix compile rejects `--` and tokens ending with `,` (mix do task separator injection)
+  test("Elixir affected provider refuses a mix compile typecheck with -- or a trailing comma, which would separate mix do tasks", async () => {
+    const provider: AffectedProvider = createElixirProvider();
     for (const tcCmd of [
       ["mix", "compile", "--"],
       ["mix", "compile", "--warnings-as-errors,"],
@@ -2676,9 +2773,11 @@ describe("Elixir provider xref parsing, graph validation, and base/candidate mer
       expect(out.typecheckGraph.status, tcCmd.join(" ")).toBe("unavailable");
       expect(out.targets[0]?.commands.typecheck, tcCmd.join(" ")).toBeUndefined();
     }
+  });
 
-    // B4: atom-tuple keywords (:deps, :test_paths, :elixirc_paths, :apps_path), duplicate keys, and non-trivial escapes (\x2e, \e)
-    const b4Cases: { name: string; files: Record<string, string>; expected: string }[] = [
+  test("Elixir mix.exs parser rejects atom-tuple keyword keys, duplicate keys, non-trivial escapes, nested brace deps, and stray single-app in_umbrella while allowing app: false deps", async () => {
+    const provider: AffectedProvider = createElixirProvider();
+    const refusedManifestCases: { name: string; files: Record<string, string>; expected: string }[] = [
       {
         name: "atom-keyword :apps_path",
         files: { "mix.exs": '[{:apps_path, "apps"}]', "apps/core/mix.exs": "app: :core", "apps/core/lib/core.ex": "" },
@@ -2783,7 +2882,6 @@ describe("Elixir provider xref parsing, graph validation, and base/candidate mer
         },
         expected: "non-literal test_paths",
       },
-      // NB2: brace-depth check in parseDepElementPath
       {
         name: "boolean OR of two dep tuples in deps list",
         files: {
@@ -2811,7 +2909,6 @@ describe("Elixir provider xref parsing, graph validation, and base/candidate mer
         },
         expected: "dynamic deps entry",
       },
-      // NB3: stray in_umbrella dep in single-app mix.exs
       {
         name: "stray in_umbrella: true dep in single-app mix.exs",
         files: {
@@ -2821,7 +2918,7 @@ describe("Elixir provider xref parsing, graph validation, and base/candidate mer
         expected: "in_umbrella",
       },
     ];
-    for (const tc of b4Cases) {
+    for (const tc of refusedManifestCases) {
       const changedPath = tc.files["lib/solo.ex"] !== undefined ? "lib/solo.ex" : "apps/core/lib/core.ex";
       const { input } = buildInput({
         changed: [{ path: changedPath, status: "M" }],
@@ -2833,7 +2930,6 @@ describe("Elixir provider xref parsing, graph validation, and base/candidate mer
       expect(out.typecheckGraph.reason, tc.name).toContain(tc.expected);
     }
 
-    // B4 positive: `{:dep, "~> 1.0", app: false}` does NOT collide with `app: :solo`
     const { input: depAppFalseIn } = buildInput({
       changed: [{ path: "lib/solo.ex", status: "M" }],
       candidateFiles: {
@@ -2844,14 +2940,20 @@ describe("Elixir provider xref parsing, graph validation, and base/candidate mer
       rows: [[(c) => c.program === "elixir", { stdout: RECORDED_ELIXIR_118_VERSION_STDOUT }]],
     });
     expect((await provider.affected(depAppFalseIn)).confidence).toBe("exact");
+  });
 
-    // B5: case-insensitive root globals (MIX.EXS, Mix.Lock, Config/runtime.exs) AND expanded !workspace.ok path guard
+  test("Elixir affected provider matches root globals case-insensitively", async () => {
+    const provider: AffectedProvider = createElixirProvider();
     for (const rootAlias of ["MIX.EXS", "Mix.Lock", "Config/runtime.exs"]) {
       const { input } = buildInput({ changed: [{ path: rootAlias, status: "M" }] });
       const out = await provider.affected(input);
       expect(out.confidence, rootAlias).toBe("heuristic");
       expect(out.typecheckGraph.reason, rootAlias).toContain(rootAlias);
     }
+  });
+
+  test("Elixir affected provider falls back on Elixir-related paths in an unparseable workspace and ignores a nested docs/lib path there and an unowned rel path in a valid umbrella", async () => {
+    const provider: AffectedProvider = createElixirProvider();
     const brokenWs = { "mix.exs": "apps_path: @dyn", "docs/readme.md": "" };
     for (const relevantPath of [
       "lib/Mod.EX",
@@ -2873,8 +2975,6 @@ describe("Elixir provider xref parsing, graph validation, and base/candidate mer
       expect(out.confidence, relevantPath).toBe("heuristic");
       expect(out.typecheckGraph.status, relevantPath).toBe("unavailable");
     }
-    // Non-root `lib/` path in broken workspace stays irrelevant (kills `^` anchor removal),
-    // and unowned `rel/` path in a VALID umbrella workspace stays irrelevant (kills `if (!workspace.ok)` -> `if (true)`).
     const { input: nestedNonRootIn } = buildInput({
       changed: [{ path: "docs/lib/guide.md", status: "M" }],
       candidateFiles: { ...brokenWs, "docs/lib/guide.md": "" },
@@ -2888,8 +2988,10 @@ describe("Elixir provider xref parsing, graph validation, and base/candidate mer
     expect(validRelOut.confidence).toBe("exact");
     expect(validRelOut.targets).toEqual([]);
     expect(validRelCalls).toEqual([]);
+  });
 
-    // NB1: "__proto__" key in xref JSON does not get swallowed or pollute prototype; fails closed as unresolved local path
+  test("Elixir xref parser fails closed on a __proto__ key as an unresolved local path", async () => {
+    const provider: AffectedProvider = createElixirProvider();
     const { input: protoXrefIn } = buildInput({
       changed: [{ path: "apps/core/lib/core/calc.ex", status: "M" }],
       rows: [
