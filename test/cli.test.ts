@@ -177,6 +177,70 @@ test("unexpected throws in init, gate pre-commit and hook pre-commit return exit
   }
 });
 
+function coverageCheckout(policy: Record<string, unknown>): string {
+  const cwd = mkdtempSync(join(tmpdir(), "superman-cli-coverage-"));
+  directories.push(cwd);
+  mkdirSync(join(cwd, ".superman", "ci"), { recursive: true });
+  writeFileSync(join(cwd, ".superman", "ci", "coverage.json"), JSON.stringify(policy));
+  const bootstrap = { tools: { node: "26" }, test: { files: [] } };
+  writeFileSync(join(cwd, ".superman", "ci", "bootstrap.json"), JSON.stringify(bootstrap));
+  return cwd;
+}
+
+test.each<[readonly string[], string]>([
+  [["gate", "coverage"], "full request; uncached full"],
+  [["gate", "coverage", "--mode", "full"], "full request; uncached full"],
+  [
+    ["gate", "coverage", "--mode", "incremental"],
+    "incremental request; uncached full (incremental coverage reuse is not activated; no trusted complete coverage ledger)",
+  ],
+  [["gate", "coverage", "--mode", "nightly"], "nightly request; uncached full"],
+])("arguments %j start the coverage collection in the requested mode", async (args, announced) => {
+  expect(await run(args, { cwd: coverageCheckout({}), host: throwingHost })).toEqual({
+    code: 2,
+    stdout: `Coverage execution: ${announced}\n`,
+    stderr: "coverage policy: must declare inventories or top-level node/product/deno scopes\n",
+  });
+});
+
+test.each<[readonly string[]]>([
+  [["other", "coverage"]],
+  [["gate", "coverage", "full"]],
+  [["gate", "coverage", "--mode"]],
+  [["gate", "coverage", "--mode", "other"]],
+  [["gate", "coverage", "--mode", "full", "extra"]],
+  [["gate", "coverage", "--only", "full"]],
+])("arguments %j print the usage and start no coverage collection", async (args) => {
+  expect(await run(args, { cwd: "/nonexistent", host: throwingHost })).toEqual({ code: 2, stdout: "", stderr: USAGE });
+});
+
+test("gate coverage reports a tool failure when its checkout does not exist", async () => {
+  expect(await run(["gate", "coverage"], { cwd: "/nonexistent", host: throwingHost })).toEqual({
+    code: 2,
+    stdout: "",
+    stderr: "gate coverage: tool failure\n",
+  });
+});
+
+test("gate coverage runs its tools through the injected host and env", async () => {
+  const exclude = [
+    "**/*.d.ts",
+    "**/*.test.ts",
+    "test/**",
+    ".superman/ci/raw-fixture.ts",
+    "vitest.config.ts",
+    "vitest.config.stryker.ts",
+  ];
+  const { host, calls } = responderHost([[({ program }) => program === "node", { stdout: "v25.0.0\n" }]]);
+  const minimum = { lines: 90, statements: 90, branches: 90, functions: 90 };
+  const cwd = coverageCheckout({ version: 1, target: 100, minimum, product: ["src/**/*.ts"], exclude });
+  const result = await run(["gate", "coverage"], { cwd, host, env: { INJECTED_MARKER: "yes" } });
+  expect(result.code).toBe(2);
+  expect(result.stderr).toBe("Coverage node pin mismatch\n");
+  expect(calls.map((call) => [call.program, ...call.args])).toEqual([["node", "--version"]]);
+  expect(calls[0]?.env?.INJECTED_MARKER).toBe("yes");
+});
+
 test("cli forwards injected env and now to init, gate pre-commit and hook pre-commit", async () => {
   const cwd = mkdtempSync(join(tmpdir(), "superman-cli-env-"));
   directories.push(cwd);
