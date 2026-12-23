@@ -9,7 +9,7 @@ import { isStageGateCacheActive, resolveRepoSafetyLedger } from "../cache/stageC
 import type { GateCacheRuntimeOptions } from "../cache/types.ts";
 import { type SupermanConfig, typecheckArgvs } from "../config.ts";
 import { asObject, nonEmptyText, text } from "../core/json.ts";
-import { type ExecHost, exec, hostRuntimeVersion } from "../exec.ts";
+import { type ExecHost, exec, hostRuntimeVersion, requestedStop } from "../exec.ts";
 import { currentBranch, type GitOptions, receiptDirectory, showBlob } from "../git.ts";
 import { line } from "../line.ts";
 import { prBodyFromEvent, validatePrBody } from "../prBody.ts";
@@ -1073,6 +1073,15 @@ export async function runStageGate(options: GateRunnerOptions): Promise<GateRunn
     evaluation = await evaluateRequestedGate(root, config, identity, stageOptions, target, affectedModel);
   }
 
+  const stop = requestedStop();
+  if (stop) {
+    const results = evaluation.results.map((found) => {
+      const said = [found.status, found.reason].filter(Boolean).join(": ");
+      const reason = `superman was stopped by ${stop.signal}, so this result does not count: ${said}`;
+      return { ...found, status: "fail" as const, reason };
+    });
+    evaluation = { ...evaluation, results, code: 1, verdict: "fail", satisfiesFullBar: false, stdout: "" };
+  }
   const receiptKind = options.stage === "ci" ? "gate.ci" : options.stage === "nightly" ? "gate.nightly" : "gate.pre-pr";
   const tools = { superman: "0.0.0", ...runtimeToolsEntry(), ...(evaluation.tools ?? {}) };
   const receiptInput: ReceiptInput = {

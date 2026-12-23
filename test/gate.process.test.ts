@@ -1,8 +1,30 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
+import { APP_PRIVATE_KEY, VALID_CONFIG } from "./support/forgeFixture.ts";
+import { git, initRepo } from "./support/git.ts";
+import {
+  ciProfile,
+  pathWithHangingGit,
+  type StopPlan,
+  type StoppedRun,
+  SUPERMAN,
+  stopFixture,
+  stopRun,
+  type ToolManner,
+} from "./support/stopRun.ts";
 
 /**
  * The carried ticket-02 real-process suite, now bound to the first real gate
@@ -185,3 +207,256 @@ test("the real Deno gate command keeps argv, env, bounds, cleanup and worker iso
   expect(new Set(result.concurrent.b).size).toBe(1);
   expect(result.concurrent.a[0]).not.toBe(result.concurrent.b[0]);
 });
+
+type PreCommitStop = Pick<StopPlan, "signals"> & { manner?: ToolManner; launcher?: readonly string[] };
+
+async function stopPreCommit(options: PreCommitStop): Promise<StoppedRun & { cwd: string }> {
+  const { cwd, pidFile } = stopFixture(options.manner ?? "ends with 0", options.launcher);
+  directories.push(cwd);
+  const run = await stopRun({
+    argv: [...SUPERMAN, "gate", "pre-commit"],
+    cwd,
+    pidFile,
+    processes: 2,
+    signals: options.signals,
+  });
+  return { ...run, cwd };
+}
+
+const NOTHING_LEFT = { started: 2, survivors: 0, signal: null };
+
+test.each([
+  ["SIGINT", 130],
+  ["SIGTERM", 143],
+  ["SIGHUP", 129],
+] as const)(
+  "%s to superman alone ends the gate's tool and the tool's child, and superman exits with %i",
+  async (signal, code) => {
+    const run = await stopPreCommit({ signals: [[0, signal]] });
+    expect(run).toMatchObject({ ...NOTHING_LEFT, code });
+    expect(run.stderr.trimEnd().split("\n").at(-1)).toBe(`superman: stopped by ${signal}`);
+  },
+);
+
+test("SIGINT first and SIGTERM second still end superman with 130", async () => {
+  const run = await stopPreCommit({
+    signals: [
+      [0, "SIGINT"],
+      [50, "SIGTERM"],
+    ],
+    manner: "puts a file back",
+  });
+  expect(run).toMatchObject({ ...NOTHING_LEFT, code: 130 });
+});
+
+test("a tool that puts a file back on SIGTERM has done so when superman exits", async () => {
+  const run = await stopPreCommit({ signals: [[0, "SIGINT"]], manner: "puts a file back" });
+  expect(run).toMatchObject({ ...NOTHING_LEFT, code: 130 });
+  expect(readFileSync(join(run.cwd, "changed-by-tool.txt"), "utf8")).toBe("as before\n");
+});
+
+test.each([
+  ["started directly", []],
+  ["started by pnpm exec", ["pnpm", "exec"]],
+])("a tool that ignores SIGTERM, %s, is gone after three seconds", async (_, launcher) => {
+  const run = await stopPreCommit({ signals: [[0, "SIGINT"]], manner: "ignores SIGTERM", launcher });
+  expect(run).toMatchObject({ ...NOTHING_LEFT, code: 130 });
+  expect(run.tookMs).toBeGreaterThanOrEqual(2_900);
+  expect(run.tookMs).toBeLessThan(15_000);
+});
+
+test("a tool that ignores SIGTERM is gone at once after a second signal", async () => {
+  const run = await stopPreCommit({
+    signals: [
+      [0, "SIGINT"],
+      [200, "SIGINT"],
+    ],
+    manner: "ignores SIGTERM",
+  });
+  expect(run).toMatchObject({ ...NOTHING_LEFT, code: 130 });
+  expect(run.tookMs).toBeLessThan(2_900);
+});
+
+test("superman exits although a process in a session of its own holds the tool's output", async () => {
+  const run = await stopPreCommit({ signals: [[0, "SIGINT"]], manner: "leaves a process that holds its output" });
+  expect(run).toMatchObject({ started: 2, survivors: 1, code: 130, signal: null });
+  expect(run.tookMs).toBeGreaterThanOrEqual(3_900);
+  expect(run.tookMs).toBeLessThan(15_000);
+});
+
+test("SIGINT to a shell whose last line hands the step to superman with exec ends the tool the same way", async () => {
+  const { cwd, pidFile } = stopFixture("ends with 0");
+  directories.push(cwd);
+  const script = join(cwd, "node_modules", "step.sh");
+  const words = [...SUPERMAN, "gate", "pre-commit"].map((word) => `'${word}'`);
+  writeFileSync(script, `set -o pipefail\nexec env -i PATH="$PATH" HOME="$HOME" ${words.join(" ")}\n`);
+  const run = await stopRun({
+    argv: ["bash", "-e", script],
+    cwd,
+    pidFile,
+    processes: 2,
+    signals: [[0, "SIGINT"]],
+  });
+  expect(run).toMatchObject({ ...NOTHING_LEFT, code: 130 });
+});
+
+function outsideDirectory(): string {
+  const directory = mkdtempSync(join(tmpdir(), "superman-stop-outside-"));
+  directories.push(directory);
+  return directory;
+}
+
+test("G4 stopped while Git reads the changed protected file writes a failed receipt and does not say that it passed", async () => {
+  const { cwd } = stopFixture("ends with 0");
+  directories.push(cwd);
+  const outside = outsideDirectory();
+  const pidFile = join(outside, "git.pids");
+  writeFileSync(join(cwd, "package.json"), '{"name":"fixture","packageManager":"pnpm@11.0.0"}\n');
+  git(cwd, "add", "-A");
+  git(cwd, "commit", "-qm", "change a protected field");
+  const run = await stopRun({
+    argv: [...SUPERMAN, "gate", "pre-pr", "--gate", "G4", "--base", "main", "--receipt", ".superman-ci/g4.json"],
+    cwd,
+    env: { PATH: pathWithHangingGit(outside, ":package.json ", pidFile) },
+    pidFile,
+    processes: 1,
+    signals: [[0, "SIGINT"]],
+  });
+  expect(run).toMatchObject({ survivors: 0, code: 130, signal: null, stdout: "" });
+  const receipt = JSON.parse(readFileSync(join(cwd, ".superman-ci", "g4.json"), "utf8"));
+  expect(receipt).toMatchObject({ verdict: "fail", exitCode: 1, satisfiesFullBar: false });
+  expect(receipt.results).toMatchObject([{ gate: "G4", status: "fail", reason: expect.stringContaining("SIGINT") }]);
+});
+
+test.each([
+  ["without --force", []],
+  ["with --force", ["--force"]],
+])(
+  "init %s, stopped while Git answers which hook manager is set, leaves the repository as it was",
+  async (_, force) => {
+    const cwd = initRepo("superman-stop-init-");
+    directories.push(cwd);
+    const outside = outsideDirectory();
+    const pidFile = join(outside, "git.pids");
+    git(cwd, "commit", "-q", "--allow-empty", "-m", "init");
+    git(cwd, "config", "--local", "core.hooksPath", "other-hooks");
+    const configBefore = readFileSync(join(cwd, ".git", "config"), "utf8");
+    const profile = join(outside, "profile.json");
+    writeFileSync(profile, ciProfile());
+    const run = await stopRun({
+      argv: [
+        ...SUPERMAN,
+        ...["init", "--ci-profile", profile, "--approver", "octo-approver", "--app-slug", "acme-agent", ...force],
+      ],
+      cwd,
+      env: {
+        PATH: pathWithHangingGit(outside, " config --local --get core.hooksPath ", pidFile),
+        SUPERMAN_APP_ID: "123456",
+      },
+      pidFile,
+      processes: 1,
+      signals: [[0, "SIGINT"]],
+    });
+    expect(run).toMatchObject({ started: 1, survivors: 0, code: 130, signal: null, stdout: "" });
+    expect(git(cwd, "status", "--porcelain", "--ignored")).toBe("");
+    expect(readFileSync(join(cwd, ".git", "config"), "utf8")).toBe(configBefore);
+  },
+);
+
+test("next stopped while it waits for a GitHub that never answers ends after about a second", async () => {
+  const cwd = initRepo("superman-stop-next-");
+  directories.push(cwd);
+  const key = join(outsideDirectory(), "app.pem");
+  writeFileSync(key, APP_PRIVATE_KEY, { mode: 0o600 });
+  writeFileSync(join(cwd, "superman.config.json"), VALID_CONFIG);
+  mkdirSync(join(cwd, ".scratch", "demo", "issues"), { recursive: true });
+  writeFileSync(
+    join(cwd, ".scratch", "demo", "issues", "01-stop.md"),
+    "# 01: Stop\n\n**Blocked by:** None\n\n**Status:** ready-for-agent\n",
+  );
+  git(cwd, "add", "-A");
+  git(cwd, "commit", "-qm", "init");
+  git(cwd, "update-ref", "refs/remotes/origin/main", "HEAD");
+  const connections: Socket[] = [];
+  let isAsked = false;
+  const silent = createServer((connection) => {
+    connections.push(connection);
+    connection.on("error", () => {});
+    connection.on("data", (bytes) => {
+      isAsked ||= String(bytes).includes("api.github.com");
+    });
+  });
+  await new Promise<void>((resolve) => silent.listen(0, "127.0.0.1", resolve));
+  const { port } = silent.address() as { port: number };
+  const [deno, command, ...rest] = SUPERMAN;
+  const run = await stopRun({
+    argv: [deno as string, command as string, "--allow-net", "--allow-sys", ...rest, "next"],
+    cwd,
+    env: { HTTPS_PROXY: `http://127.0.0.1:${String(port)}`, SUPERMAN_APP_KEY_PATH: key },
+    pidFile: join(cwd, "no-tool.pids"),
+    processes: 0,
+    isReady: () => isAsked,
+    signals: [[0, "SIGINT"]],
+  });
+  for (const connection of connections) connection.destroy();
+  silent.close();
+  expect(isAsked).toBe(true);
+  expect(run).toMatchObject({ code: 130, signal: null, stdout: "", stderr: "superman: stopped by SIGINT\n" });
+  expect(run.tookMs).toBeGreaterThanOrEqual(900);
+  expect(run.tookMs).toBeLessThan(10_000);
+});
+
+function strykerThatChangesFiles(pidFile: string): string {
+  return `#!/usr/bin/env node
+const { mkdirSync, writeFileSync, appendFileSync } = require("node:fs");
+writeFileSync("src/a.ts", "// instrumented\\n");
+writeFileSync("stryker-setup-0.js", "export {};\\n");
+mkdirSync(".stryker-tmp/sandbox", { recursive: true });
+process.on("SIGTERM", () => process.exit(0));
+appendFileSync(${JSON.stringify(pidFile)}, process.pid + "\\n");
+setTimeout(() => process.exit(0), 30_000);
+`;
+}
+
+test.each([
+  ["pre-pr, which works on a copy", "pre-pr", []],
+  ["ci, which works in the checkout", "ci", []],
+  ["ci, which works in the checkout, with a second signal at once", "ci", [[0, "SIGINT"]]],
+] as const)(
+  "G6 in gate %s, stopped while Stryker has changed files, leaves them as they were",
+  async (_, stage, further) => {
+    const { cwd } = stopFixture("ends with 0");
+    directories.push(cwd);
+    const outside = outsideDirectory();
+    const pidFile = join(outside, "stryker.pids");
+    const temporary = join(outside, "tmp");
+    mkdirSync(temporary);
+    writeFileSync(join(cwd, "node_modules", ".bin", "pnpm"), strykerThatChangesFiles(pidFile), { mode: 0o755 });
+    writeFileSync(join(cwd, "stryker.config.json"), JSON.stringify({ testRunner: "vitest", inPlace: true }));
+    if (stage === "ci") git(cwd, "checkout", "-q", "main");
+    mkdirSync(join(cwd, ".superman", "ci"), { recursive: true });
+    copyFileSync(
+      new URL("../.superman/ci/tool-assets.json", import.meta.url),
+      join(cwd, ".superman", "ci", "tool-assets.json"),
+    );
+    git(cwd, "add", "-A");
+    git(cwd, "commit", "-qm", "change");
+    const head = git(cwd, "rev-parse", "HEAD");
+    const run = await stopRun({
+      argv: [...SUPERMAN, "gate", stage, "--gate", "G6", "--base", `${head}~1`, "--receipt", ".superman-ci/g6.json"],
+      cwd,
+      env: { TMPDIR: temporary, GITHUB_EVENT_NAME: "push", GITHUB_REF: "refs/heads/main", GITHUB_SHA: head },
+      pidFile,
+      processes: 1,
+      signals: [[0, "SIGINT"], ...further],
+    });
+    expect(run, run.stderr).toMatchObject({ started: 1, survivors: 0, code: 130, signal: null, stdout: "" });
+    expect(git(cwd, "status", "--porcelain")).toBe("?? .superman-ci/");
+    expect(existsSync(join(cwd, ".stryker-tmp"))).toBe(false);
+    expect(readdirSync(temporary)).toEqual([]);
+    const receipt = JSON.parse(readFileSync(join(cwd, ".superman-ci", "g6.json"), "utf8"));
+    expect(receipt.verdict).toBe("fail");
+    expect(receipt.results).toMatchObject([{ gate: "G6", status: "fail" }]);
+    expect(receipt.results[0].reason).toContain("SIGINT");
+  },
+);

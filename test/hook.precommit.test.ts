@@ -20,6 +20,7 @@ import { lefthookEffective, lefthookTemplate } from "../src/templates/lefthook.t
 import { denoConfigTemplate, hookTemplate, runtimeTemplate } from "../src/templates/runtime.ts";
 import { type Call, nodeHost, responderHost } from "./support/execHost.ts";
 import { git, initRepo } from "./support/git.ts";
+import { SUPERMAN, stopFixture, stopRun } from "./support/stopRun.ts";
 
 const directories: string[] = [];
 afterEach(() => {
@@ -659,6 +660,33 @@ test("direct and hook runs see the same partial/hostile staged scope", async () 
 function writeLefthook(cwd: string, body: string): void {
   writeFileSync(join(cwd, "node_modules", ".bin", "lefthook"), body, { mode: 0o755 });
 }
+
+test("hook pre-commit, stopped alone by SIGINT, ends Lefthook with the gate and the tool that Lefthook started", async () => {
+  const { cwd, pidFile } = stopFixture("ends with 0");
+  directories.push(cwd);
+  const { gates } = JSON.parse(readFileSync(join(cwd, "superman.config.json"), "utf8"));
+  writeHookFixtureFiles(cwd, { gates });
+  writeFileSync(join(cwd, ".gitignore"), "node_modules\ntool.pids\n");
+  writeFileSync(join(cwd, "node_modules", "effective.json"), JSON.stringify(lefthookEffective()));
+  const gate = [...SUPERMAN, "gate", "pre-commit"].map((word) => JSON.stringify(word)).join(" ");
+  const answers = ["version) echo 2.3.3 ;;", "dump) cat node_modules/effective.json ;;", `run) exec ${gate} ;;`];
+  writeLefthook(cwd, ["#!/bin/sh", 'case "$1" in', ...answers, "esac", ""].join("\n"));
+  git(cwd, "add", "-A");
+  git(cwd, "commit", "-qm", "install the hook");
+  writeFileSync(join(cwd, "src", "a.ts"), "export const a = 3;\n");
+  git(cwd, "add", "--", "src/a.ts");
+
+  const run = await stopRun({
+    argv: [...SUPERMAN, "hook", "pre-commit"],
+    cwd,
+    pidFile,
+    processes: 2,
+    signals: [[0, "SIGINT"]],
+  });
+
+  expect(run, run.stdout + run.stderr).toMatchObject({ started: 2, survivors: 0, code: 130, signal: null });
+  expect(run.stderr).toMatch(/superman: stopped by SIGINT\n$/u);
+});
 
 test("the hook receipt records a plausible duration (a ceiling, not AC 21)", async () => {
   const fix = fastFixture();

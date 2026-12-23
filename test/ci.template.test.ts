@@ -788,7 +788,7 @@ test("ciTemplate renders coverage floors/target, uncached three-platform nightly
   expect(rendered).not.toContain("--uncached");
   expect(rendered).not.toContain("--broad-mutation");
   expect(rendered).not.toContain("superman tool verify");
-  expect(rendered).toContain("      - run: superman gate nightly --receipt .superman-ci/nightly.json");
+  expect(rendered).toContain("      - run: exec superman gate nightly --receipt .superman-ci/nightly.json");
   expect(rendered).toContain("  broad-mutation:");
   expect(rendered).toContain("    name: broad-mutation (linux-x64)");
   expect(rendered).toContain("    if: github.event_name == 'schedule' && github.event.schedule == '15 4 * * 0'");
@@ -801,7 +801,7 @@ test("ciTemplate renders coverage floors/target, uncached three-platform nightly
   expect(broadJob).toContain('      group: "r3dlex-org/default"');
   expect(broadJob).toContain('      labels: ["self-hosted","Linux","X64","r3dlex-org"]');
   expect(broadJob).toContain(
-    "      - run: superman gate nightly --broad-audit --receipt .superman-ci/broad-mutation.json",
+    "      - run: exec superman gate nightly --broad-audit --receipt .superman-ci/broad-mutation.json",
   );
   expect(broadJob).toContain('          SUPERMAN_CANONICAL_PLATFORM: "linux-x64"');
   expect(broadJob).toContain('          SUPERMAN_NATIVE_BOUNDARY_CHECKS: "true"');
@@ -817,7 +817,7 @@ test("ciTemplate renders coverage floors/target, uncached three-platform nightly
   expect(boundaryJob).toContain('            platform: "linux-arm64"');
   expect(boundaryJob).not.toContain('            platform: "linux-x64"');
   expect(boundaryJob).toContain(
-    "      - run: superman gate nightly --receipt .superman-ci/broad-mutation-boundary.json",
+    "      - run: exec superman gate nightly --receipt .superman-ci/broad-mutation-boundary.json",
   );
   expect(boundaryJob).toContain('          SUPERMAN_CANONICAL_PLATFORM: "linux-x64"');
   expect(boundaryJob).toContain(`          SUPERMAN_CANONICAL_RUN_ID: ${"$"}{{ github.run_id }}`);
@@ -870,7 +870,9 @@ test("every superman gate command emitted by ciTemplate parses cleanly in src/cl
   };
   for (const candidate of [profile(), fullProfile()]) {
     const rendered = ciTemplate(candidate as unknown as CiProfile);
-    const gateCommands = [...rendered.matchAll(/^\s*- run:\s*(superman gate [^\r\n]+)$/gmu)].map((m) => m[1] as string);
+    const gateCommands = [...rendered.matchAll(/^\s*- run:\s*exec (superman gate [^\r\n]+)$/gmu)].map(
+      (m) => m[1] as string,
+    );
     expect(gateCommands.length).toBeGreaterThanOrEqual(2);
     for (const cmd of gateCommands) {
       const argv = cmd.trim().split(/\s+/u).slice(1);

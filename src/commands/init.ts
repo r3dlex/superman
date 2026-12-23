@@ -14,7 +14,7 @@ import { findSymlinkSegment } from "../core/fsSafe.ts";
 import { hasDangerousKeys } from "../core/json.ts";
 import { unifiedDiff } from "../diff.ts";
 import { detectInitProviders } from "../doctorAffected.ts";
-import type { ExecHost } from "../exec.ts";
+import { type ExecHost, requestedStop } from "../exec.ts";
 import { CARGO_MUTANTS_DEFAULT_VERSION, CARGO_MUTANTS_ENGINE_NAME } from "../gates/cargoMutantsEngine.ts";
 import { DEFAULT_COMMENT_BASELINE_PATH } from "../gates/commentBaselines.ts";
 import {
@@ -614,6 +614,8 @@ export async function init(cwd: string, args: readonly string[], options: InitOp
     const refused = conflictReport(root, files);
     if (refused) return { code: 1, stdout: "", stderr: refused };
   }
+  const stop = requestedStop();
+  if (stop) return { code: 1, stdout: "", stderr: `init: stopped by ${stop.signal}; nothing was written\n` };
   const unwritable = writeFiles(root, files, flags.force);
   if (unwritable) return { code: 2, stdout: "", stderr: unwritable };
 
