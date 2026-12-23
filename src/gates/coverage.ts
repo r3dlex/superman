@@ -1,7 +1,7 @@
 import { lstatSync, realpathSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { asObject, nonEmptyText } from "../core/json.ts";
 import { matchesAny } from "../glob.ts";
-import { asObject, nonEmptyText } from "../json.ts";
 
 type CoverageMetricName = "lines" | "statements" | "branches" | "functions";
 type CoverageMetricCount = { total: number; covered: number; skipped: number; pct: number };

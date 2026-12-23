@@ -1,4 +1,4 @@
-import { nonEmptyText } from "../json.ts";
+import { nonEmptyText } from "../core/json.ts";
 
 export const MS_PER_DAY = 86_400_000;
 const WEEKLY_AUDIT_CADENCE_DAYS = 7;

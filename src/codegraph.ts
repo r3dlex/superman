@@ -1,5 +1,6 @@
 import { realpathSync } from "node:fs";
 import { basename, isAbsolute, resolve } from "node:path";
+import { asObject } from "./core/json.ts";
 import {
   escapeTomlString,
   type Harness,
@@ -10,7 +11,6 @@ import {
   scanTomlInlineTableTopKeys,
   stripManagedTomlSections,
 } from "./harness.ts";
-import { asObject } from "./json.ts";
 
 export const CODEGRAPH_PIN = {
   package: "@colbymchenry/codegraph",

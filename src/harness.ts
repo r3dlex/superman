@@ -1,8 +1,8 @@
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { SkillsConfig } from "./config.ts";
+import { asObject, text } from "./core/json.ts";
 import type { HostRuntimeIdentity } from "./exec.ts";
-import { asObject, text } from "./json.ts";
 import {
   FORBIDDEN_SKILL,
   inspectDirectoryRoot,

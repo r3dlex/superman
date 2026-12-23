@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { delimiter, join, resolve } from "node:path";
+import { asObject } from "../core/json.ts";
 import { type ExecHost, type ExecResult, runOwned } from "../exec.ts";
-import { asObject } from "../json.ts";
 import { readSchema, validateSchema } from "../schema.ts";
 import { inspectOptionalRegularFile } from "../skills-policy.ts";
 import { buildEnvILaunchArgv, buildNeutralizedEnv, type LoadedReleasePolicy } from "./manifest.ts";
