@@ -1,7 +1,8 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { inspectDirectoryRoot, inspectOptionalRegularFile } from "../skills-policy.ts";
-import { failPolicy, isSafeSingleFilename, SHA256_HEX, sha256Hex } from "./common.ts";
+import { inspectDirectoryRoot, inspectOptionalRegularFile } from "../core/fsSafe.ts";
+import { SHA256_HEX, sha256Hex } from "../core/hash.ts";
+import { failPolicy, isSafeSingleFilename } from "./common.ts";
 
 const SUMS_LINE_PATTERN = /^([a-f0-9]{64}) {2}([^\s/\\\0]+)$/u;
 

@@ -1,8 +1,8 @@
 import { sortedRecord } from "../core/canonicalJson.ts";
+import { isCommitSha, SHA256_HEX } from "../core/hash.ts";
 import { nonEmptyText } from "../core/json.ts";
-import { isCommitSha } from "../skills-policy.ts";
 import type { AssembledArchive } from "./assemble.ts";
-import { assertValidVersion, failPolicy, hasControlChars, SHA256_HEX, sameRecord } from "./common.ts";
+import { assertValidVersion, failPolicy, hasControlChars, sameRecord } from "./common.ts";
 import { RELEASE_PLATFORMS, RELEASE_PROVENANCE_SCHEMA, type ReleasePlatform } from "./manifest.ts";
 import type {
   BuildReleaseProvenanceInput,

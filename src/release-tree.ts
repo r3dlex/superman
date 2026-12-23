@@ -2,6 +2,13 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { sortedRecord } from "./core/canonicalJson.ts";
+import {
+  inspectDirectoryRoot,
+  inspectNestedDirectory,
+  inspectOptionalRegularFile,
+  walkRegularFiles,
+} from "./core/fsSafe.ts";
+import { sha256Bytes } from "./core/hash.ts";
 import { asObject, text } from "./core/json.ts";
 import type { HostRuntimeIdentity } from "./exec.ts";
 import {
@@ -11,15 +18,7 @@ import {
   validateClaudePluginManifest,
   validateCodexPluginManifest,
 } from "./harness.ts";
-import {
-  FORBIDDEN_SKILL,
-  inspectDirectoryRoot,
-  inspectNestedDirectory,
-  inspectOptionalRegularFile,
-  SkillsFailure,
-  sha256Bytes,
-  walkRegularFiles,
-} from "./skills-policy.ts";
+import { FORBIDDEN_SKILL, SkillsFailure } from "./skills-policy.ts";
 import { denoConfigTemplate, runtimeTemplate } from "./templates/runtime.ts";
 
 export const RELEASE_ARCHIVE_FORMAT = "superman.release-archive/1";

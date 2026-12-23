@@ -3,12 +3,12 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, expect, test } from "vitest";
+import { SHA256_HEX, sha256Hex } from "../src/core/hash.ts";
 import {
   assertSafeRelPath,
   isSafeSingleFilename,
   OVERLAY_SHA256,
   requireStringArray,
-  SHA256_HEX,
   sameStringArray,
 } from "../src/release/common.ts";
 import {
@@ -21,7 +21,6 @@ import {
   RELEASE_PROVENANCE_SCHEMA,
   ReleasePolicyError,
   type ReleaseStartupNeutralization,
-  sha256Hex,
 } from "../src/release/manifest.ts";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");

@@ -1,10 +1,10 @@
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
+import { inspectOptionalRegularFile } from "../core/fsSafe.ts";
 import { type ExecHost, type ExecResult, runOwned } from "../exec.ts";
 import { resolveOnDiskSkillsDir, resolveReleaseRoot } from "../harness.ts";
 import { embeddedSchemaDigests } from "../schema.ts";
-import { inspectOptionalRegularFile } from "../skills-policy.ts";
 import { hookTemplate } from "../templates/runtime.ts";
 import { verifyExtractedBundleTree } from "./assemble.ts";
 import {

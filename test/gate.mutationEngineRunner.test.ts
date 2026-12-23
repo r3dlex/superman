@@ -13,6 +13,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
+import { sha256Hex } from "../src/core/hash.ts";
 import type {
   EngineMutantRecord,
   EnginePreRunCountResult,
@@ -25,7 +26,7 @@ import {
   type MutationEngineSeamContext,
 } from "../src/gates/mutationEngineRunner.ts";
 import type { GateStatusDeclaration } from "../src/gates/qualityPolicy.ts";
-import { computeSourceDigest, type QualityProfileRecord, sha256Hex } from "../src/gates/qualityRecord.ts";
+import { computeSourceDigest, type QualityProfileRecord } from "../src/gates/qualityRecord.ts";
 import { executeStageG6, type StageMutationContext } from "../src/gates/stageMutation.ts";
 
 const SHA_BASE = "1".repeat(40);
