@@ -358,6 +358,7 @@ export type StrykerMutantRecord = {
   killedBy?: string[];
   coveredBy?: string[];
   testsCompleted?: number;
+  static?: true;
   critical?: string;
   namedFault?: { replaced: string; case: string; intendedKill: boolean };
   disposition?: { kind: "equivalent" | "temporal"; approved: string; reopened?: string };
@@ -537,11 +538,13 @@ function attachCampaignAndDisposition(
     spans: ResolvedSpan[];
     tests: Map<string, { file: string; name: string }>;
     dispositions: ReviewedDisposition[];
+    matchedFaults: Set<NamedFault>;
   },
 ): StrykerMutantRecord {
   const containing = context.spans.filter((s) => s.start <= context.start && context.end <= s.end);
   const replaced = context.source.slice(context.start, context.end);
   const matched = findMatchedFault(containing, base, replaced);
+  if (matched) context.matchedFaults.add(matched.fault);
   const span = matched?.owner ?? containing[0];
   const killedSet = new Set(base.killedBy);
   const namedFault = matched
@@ -589,6 +592,8 @@ type FileValidationContext = {
   campaign: CampaignSpan[];
   dispositions: ReviewedDisposition[];
   seenIds: Set<string>;
+  matchedFaults: Set<NamedFault>;
+  measuredWhole: boolean;
   counts: Record<StrykerStatus, number>;
   selection?: readonly ChangedLineRange[];
 };
@@ -700,6 +705,7 @@ function validateOneMutant(
     ...(ev.killedBy ? { killedBy: ev.killedBy } : {}),
     ...(ev.coveredBy ? { coveredBy: ev.coveredBy } : {}),
     ...(ev.testsCompleted !== undefined ? { testsCompleted: ev.testsCompleted } : {}),
+    ...(m.static === true ? { static: true } : {}),
   };
   const record = attachCampaignAndDisposition(base, {
     source: ctx.original,
@@ -708,8 +714,25 @@ function validateOneMutant(
     spans,
     tests: ctx.tests,
     dispositions: ctx.dispositions,
+    matchedFaults: ctx.matchedFaults,
   });
   return { ok: true, excluded: false, record };
+}
+
+function refuseUnmatchedFault(
+  ctx: FileValidationContext,
+  spans: readonly ResolvedSpan[],
+): { ok: false; kind: ResultKind; reason: string } | undefined {
+  for (const { group, faults } of spans) {
+    const fault = faults.find((declared) => !ctx.matchedFaults.has(declared));
+    if (!fault) continue;
+    return {
+      ok: false,
+      kind: "policy-refusal",
+      reason: `G6: campaign group ${group.id} declares a fault that matches no mutant in ${ctx.file}: ${fault.mutatorName} of ${JSON.stringify(fault.replaced)} to ${JSON.stringify(fault.replacement)}`,
+    };
+  }
+  return undefined;
 }
 
 function processFileMutants(
@@ -726,7 +749,8 @@ function processFileMutants(
     if (res.excluded) excluded += 1;
     else mutants.push(res.record);
   }
-  return { ok: true, mutants, excluded };
+  const unmatched = ctx.measuredWhole ? refuseUnmatchedFault(ctx, spanRes.spans) : undefined;
+  return unmatched ?? { ok: true, mutants, excluded };
 }
 
 function emptyCounts(): Record<StrykerStatus, number> {
@@ -856,6 +880,8 @@ function validateReportFiles(
       campaign: options.campaign ?? [],
       dispositions: options.dispositions ?? [],
       seenIds,
+      matchedFaults: new Set(),
+      measuredWhole: options.expectedSelectors.includes(file),
       counts,
       ...(options.selection?.[file] ? { selection: options.selection[file] } : {}),
     });
@@ -887,14 +913,17 @@ function isHitLimitReason(reason: unknown): boolean {
   return typeof reason === "string" && /^Hit limit reached \(\d+\/\d+\)$/u.test(reason);
 }
 
+function replayRange({ file, location: { start, end } }: StrykerMutantRecord): string {
+  return `${file}:${start.line}:${start.column - 1}-${end.line}:${end.column - 1}`;
+}
+
 async function replaySingleTimeoutMutant(
   mutant: StrykerMutantRecord,
   budget: MutationBudgetTracker,
   replayMutant: (range: string, timeoutMs: number, mutant: StrykerMutantRecord) => Promise<MutationMeasurement>,
   now: () => number,
 ): Promise<{ confirmed: boolean; attempts: number }> {
-  const { start, end } = mutant.location;
-  const range = `${mutant.file}:${start.line}:${start.column - 1}-${end.line}:${end.column - 1}`;
+  const range = replayRange(mutant);
   const replays: { attempt: number; durationMs: number; status: string; statusReason?: string }[] = [];
   for (const attempt of [1, 2]) {
     const remaining = budget.remainingMs();
@@ -952,6 +981,42 @@ export async function confirmTimeouts(options: {
     }
   }
   return { ok: true };
+}
+
+type JudgedFault = {
+  mutant: StrykerMutantRecord;
+  namedFault: NonNullable<StrykerMutantRecord["namedFault"]>;
+};
+
+export async function judgeNamedFaults(options: {
+  mutants: readonly StrykerMutantRecord[];
+  campaign: readonly CampaignSpan[];
+  budget: MutationBudgetTracker;
+  now: () => number;
+  replayFault: (range: string, timeoutMs: number, criticalCase: string) => Promise<MutationMeasurement>;
+}): Promise<{ ok: true; judged: JudgedFault[] } | { ok: false; kind: ResultKind; reason: string }> {
+  const judged: JudgedFault[] = [];
+  for (const mutant of options.mutants) {
+    const fault = mutant.namedFault;
+    const group = options.campaign.find((span) => span.group.id === mutant.critical)?.group;
+    const detected = mutant.status === "Killed" || mutant.status === "Timeout";
+    if (!fault || !group || fault.intendedKill || !detected) continue;
+    if (mutant.static) {
+      return {
+        ok: false,
+        kind: "policy-refusal",
+        reason: `G6: static fault cannot be measured again in ${mutant.file}: ${mutant.mutatorName} of ${JSON.stringify(fault.replaced)} to ${JSON.stringify(mutant.replacement)}`,
+      };
+    }
+    const began = options.now();
+    const replayed = await options.replayFault(replayRange(mutant), SINGLE_REPLAY_CAP_MS, group.case);
+    options.budget.recordPhase("replays", options.now() - began);
+    const intendedKill = replayed.mutants.some(
+      (candidate) => candidate.namedFault?.intendedKill && candidate.identity === mutant.identity,
+    );
+    judged.push({ mutant, namedFault: { ...fault, intendedKill } });
+  }
+  return { ok: true, judged };
 }
 
 export function introducedSurvivors(
