@@ -24,12 +24,11 @@ function tmp(): string {
   return directory;
 }
 
-/**
- * A git host that answers `show <rev>:<path>` from a blob map and
- * `rev-parse --git-path MERGE_HEAD` with a real file path (or nothing). A
- * blob with no stdout and a nonzero status is a missing object.
- */
-function fakeHost(blobs: Record<string, Reply>, mergeHead?: string, modes: Record<string, string> = {}): ExecHost {
+function gitBlobAndMergeHeadHost(
+  blobs: Record<string, Reply>,
+  mergeHead?: string,
+  modes: Record<string, string> = {},
+): ExecHost {
   const missing = (reply: Reply | undefined) =>
     reply === undefined || (reply.status !== 0 && reply.stdout === undefined);
   return responderHost([
@@ -67,7 +66,7 @@ const FIELD = { file: "package.json", pointers: ["/packageManager"] };
 describe("protectedFieldChanges", () => {
   test("a changed value is reported once", async () => {
     const cwd = tmp();
-    const host = fakeHost({
+    const host = gitBlobAndMergeHeadHost({
       "HEAD:package.json": { stdout: '{"packageManager":"pnpm@12.0.0"}' },
       ":0:package.json": { stdout: '{"packageManager":"pnpm@9.0.0"}' },
     });
@@ -78,13 +77,13 @@ describe("protectedFieldChanges", () => {
 
   test("an appearing and a disappearing pointer are both changes", async () => {
     const cwd = tmp();
-    const appear = fakeHost({
+    const appear = gitBlobAndMergeHeadHost({
       "HEAD:package.json": { stdout: "{}" },
       ":0:package.json": { stdout: '{"packageManager":"pnpm@12.0.0"}' },
     });
     expect(await protectedFieldChanges(cwd, [entry("M", "package.json")], [FIELD], appear)).toHaveLength(1);
 
-    const disappear = fakeHost({
+    const disappear = gitBlobAndMergeHeadHost({
       "HEAD:package.json": { stdout: '{"packageManager":"pnpm@12.0.0"}' },
       ":0:package.json": { stdout: "{}" },
     });
@@ -93,7 +92,7 @@ describe("protectedFieldChanges", () => {
 
   test("an unchanged pointer is not a change", async () => {
     const cwd = tmp();
-    const host = fakeHost({
+    const host = gitBlobAndMergeHeadHost({
       "HEAD:package.json": { stdout: '{"packageManager":"pnpm@12.0.0"}' },
       ":0:package.json": { stdout: '{"packageManager":"pnpm@12.0.0"}' },
     });
@@ -102,7 +101,7 @@ describe("protectedFieldChanges", () => {
 
   test("a newly added file judges every pointer as appearing", async () => {
     const cwd = tmp();
-    const host = fakeHost({ ":0:package.json": { stdout: '{"packageManager":"pnpm@12.0.0"}' } });
+    const host = gitBlobAndMergeHeadHost({ ":0:package.json": { stdout: '{"packageManager":"pnpm@12.0.0"}' } });
     expect(await protectedFieldChanges(cwd, [entry("A", "package.json")], [FIELD], host)).toEqual([
       { file: "package.json", pointer: "/packageManager" },
     ]);
@@ -110,7 +109,7 @@ describe("protectedFieldChanges", () => {
 
   test("a deleted file judges every pointer as disappearing", async () => {
     const cwd = tmp();
-    const host = fakeHost({ "HEAD:package.json": { stdout: '{"packageManager":"pnpm@12.0.0"}' } });
+    const host = gitBlobAndMergeHeadHost({ "HEAD:package.json": { stdout: '{"packageManager":"pnpm@12.0.0"}' } });
     expect(await protectedFieldChanges(cwd, [entry("D", "package.json")], [FIELD], host)).toEqual([
       { file: "package.json", pointer: "/packageManager" },
     ]);
@@ -118,7 +117,7 @@ describe("protectedFieldChanges", () => {
 
   test("a field whose file is not staged and not in a merge is skipped", async () => {
     const cwd = tmp();
-    const host = fakeHost({
+    const host = gitBlobAndMergeHeadHost({
       "HEAD:package.json": { stdout: '{"packageManager":"pnpm@12.0.0"}' },
       ":0:package.json": { stdout: '{"packageManager":"pnpm@9.0.0"}' },
     });
@@ -127,7 +126,7 @@ describe("protectedFieldChanges", () => {
 
   test("a duplicate pointer is reported once", async () => {
     const cwd = tmp();
-    const host = fakeHost({
+    const host = gitBlobAndMergeHeadHost({
       "HEAD:package.json": { stdout: "{}" },
       ":0:package.json": { stdout: '{"packageManager":"pnpm@12.0.0"}' },
     });
@@ -140,7 +139,7 @@ describe("protectedFieldChanges", () => {
   test("a merge parent is judged even when the index matches HEAD", async () => {
     const cwd = tmp();
     writeFileSync(join(cwd, "MERGE_HEAD"), "deadbeef\n");
-    const host = fakeHost(
+    const host = gitBlobAndMergeHeadHost(
       {
         "HEAD:package.json": { stdout: '{"packageManager":"pnpm@12.0.0"}' },
         ":0:package.json": { stdout: '{"packageManager":"pnpm@12.0.0"}' },
@@ -155,7 +154,7 @@ describe("protectedFieldChanges", () => {
 
   test("a nested pointer whose container stopped being an object is not a change", async () => {
     const cwd = tmp();
-    const host = fakeHost({
+    const host = gitBlobAndMergeHeadHost({
       "HEAD:package.json": { stdout: '{"a":{"x":1}}' },
       ":0:package.json": { stdout: '{"a":5}' },
     });
@@ -165,7 +164,7 @@ describe("protectedFieldChanges", () => {
 
   test("a nested pointer that disappears is a change", async () => {
     const cwd = tmp();
-    const host = fakeHost({
+    const host = gitBlobAndMergeHeadHost({
       "HEAD:package.json": { stdout: '{"a":{"b":1}}' },
       ":0:package.json": { stdout: '{"a":{}}' },
     });
@@ -177,7 +176,7 @@ describe("protectedFieldChanges", () => {
 
   test("a pointer without a leading slash is still segmented", async () => {
     const cwd = tmp();
-    const host = fakeHost({
+    const host = gitBlobAndMergeHeadHost({
       "HEAD:package.json": { stdout: '{"a":{"b":1}}' },
       ":0:package.json": { stdout: '{"a":{"b":2}}' },
     });
@@ -189,7 +188,7 @@ describe("protectedFieldChanges", () => {
 
   test("an unparsable blob fails closed even when base has no protected pointers", async () => {
     const cwd = tmp();
-    const badBase = fakeHost({
+    const badBase = gitBlobAndMergeHeadHost({
       "HEAD:package.json": { stdout: "not json" },
       ":0:package.json": { stdout: "{}" },
     });
@@ -197,7 +196,7 @@ describe("protectedFieldChanges", () => {
       { file: "package.json", pointer: "/", reason: "invalid JSON" },
     ]);
 
-    const badCandidate = fakeHost({
+    const badCandidate = gitBlobAndMergeHeadHost({
       "HEAD:package.json": { stdout: "{}" },
       ":0:package.json": { stdout: "not json" },
     });
@@ -209,7 +208,7 @@ describe("protectedFieldChanges", () => {
   test("two merge parents that both change a pointer's value report it once", async () => {
     const cwd = tmp();
     writeFileSync(join(cwd, "MERGE_HEAD"), "aaaa\nbbbb\n");
-    const host = fakeHost(
+    const host = gitBlobAndMergeHeadHost(
       {
         "HEAD:package.json": { stdout: '{"packageManager":"pnpm@12.0.0"}' },
         ":0:package.json": { stdout: '{"packageManager":"pnpm@12.0.0"}' },
@@ -226,7 +225,7 @@ describe("protectedFieldChanges", () => {
   test("two merge parents that both introduce a pointer report it once", async () => {
     const cwd = tmp();
     writeFileSync(join(cwd, "MERGE_HEAD"), "aaaa\nbbbb\n");
-    const host = fakeHost(
+    const host = gitBlobAndMergeHeadHost(
       {
         "HEAD:package.json": { stdout: "{}" },
         ":0:package.json": { stdout: "{}" },
@@ -243,7 +242,7 @@ describe("protectedFieldChanges", () => {
   test("an unstaged protected file is judged during a merge", async () => {
     const cwd = tmp();
     writeFileSync(join(cwd, "MERGE_HEAD"), "deadbeef\n");
-    const host = fakeHost(
+    const host = gitBlobAndMergeHeadHost(
       {
         "HEAD:package.json": { stdout: '{"packageManager":"pnpm@12.0.0"}' },
         ":0:package.json": { stdout: '{"packageManager":"pnpm@12.0.0"}' },
@@ -258,7 +257,7 @@ describe("protectedFieldChanges", () => {
 
   test("an added file whose HEAD blob equals the index blob still reports the pointer", async () => {
     const cwd = tmp();
-    const host = fakeHost({
+    const host = gitBlobAndMergeHeadHost({
       "HEAD:package.json": { stdout: '{"packageManager":"pnpm@12.0.0"}' },
       ":0:package.json": { stdout: '{"packageManager":"pnpm@12.0.0"}' },
     });
@@ -269,7 +268,7 @@ describe("protectedFieldChanges", () => {
 
   test("a deleted file whose index blob equals HEAD still reports the pointer", async () => {
     const cwd = tmp();
-    const host = fakeHost({
+    const host = gitBlobAndMergeHeadHost({
       "HEAD:package.json": { stdout: '{"packageManager":"pnpm@12.0.0"}' },
       ":0:package.json": { stdout: '{"packageManager":"pnpm@12.0.0"}' },
     });
@@ -280,7 +279,7 @@ describe("protectedFieldChanges", () => {
 
   test("a pointer descending through a null container is not-found, not a crash", async () => {
     const cwd = tmp();
-    const host = fakeHost({
+    const host = gitBlobAndMergeHeadHost({
       "HEAD:package.json": { stdout: '{"a":null}' },
       ":0:package.json": { stdout: '{"a":{"b":1}}' },
     });
@@ -293,7 +292,7 @@ describe("protectedFieldChanges", () => {
   test("non-object root JSON blobs (null, array, primitive) fail closed", async () => {
     const cwd = tmp();
     for (const root of ["null", "[]", "42", '"text"']) {
-      const badBase = fakeHost({
+      const badBase = gitBlobAndMergeHeadHost({
         "HEAD:package.json": { stdout: root },
         ":0:package.json": { stdout: "{}" },
       });
@@ -301,7 +300,7 @@ describe("protectedFieldChanges", () => {
         { file: "package.json", pointer: "/", reason: "invalid JSON" },
       ]);
 
-      const badCandidate = fakeHost({
+      const badCandidate = gitBlobAndMergeHeadHost({
         "HEAD:package.json": { stdout: "{}" },
         ":0:package.json": { stdout: root },
       });
@@ -314,13 +313,13 @@ describe("protectedFieldChanges", () => {
   test("object-valued protected fields ignore key order via canonical JSON", async () => {
     const cwd = tmp();
     const fields = [{ file: "package.json", pointers: ["/pnpm"] }];
-    const reordered = fakeHost({
+    const reordered = gitBlobAndMergeHeadHost({
       "HEAD:package.json": { stdout: '{"pnpm":{"a":1,"b":2}}' },
       ":0:package.json": { stdout: '{"pnpm":{"b":2,"a":1}}' },
     });
     expect(await protectedFieldChanges(cwd, [entry("M", "package.json")], fields, reordered)).toEqual([]);
 
-    const mutated = fakeHost({
+    const mutated = gitBlobAndMergeHeadHost({
       "HEAD:package.json": { stdout: '{"pnpm":{"a":1,"b":2}}' },
       ":0:package.json": { stdout: '{"pnpm":{"b":3,"a":1}}' },
     });
@@ -331,17 +330,22 @@ describe("protectedFieldChanges", () => {
 
   test("symlink typechange or non-regular file mode on index or parent fails closed", async () => {
     const cwd = tmp();
-    const typechange = fakeHost({ "HEAD:package.json": { stdout: "{}" }, ":0:package.json": { stdout: "{}" } });
+    const typechange = gitBlobAndMergeHeadHost({
+      "HEAD:package.json": { stdout: "{}" },
+      ":0:package.json": { stdout: "{}" },
+    });
     expect(await protectedFieldChanges(cwd, [entry("T", "package.json")], [FIELD], typechange)).toEqual([
       { file: "package.json", pointer: "/", reason: "non-regular file mode" },
     ]);
 
-    const addedSymlink = fakeHost({ ":0:package.json": { stdout: "{}" } }, undefined, { ":0:package.json": "120000" });
+    const addedSymlink = gitBlobAndMergeHeadHost({ ":0:package.json": { stdout: "{}" } }, undefined, {
+      ":0:package.json": "120000",
+    });
     expect(await protectedFieldChanges(cwd, [entry("A", "package.json")], [FIELD], addedSymlink)).toEqual([
       { file: "package.json", pointer: "/", reason: "non-regular file mode" },
     ]);
 
-    const parentSymlink = fakeHost(
+    const parentSymlink = gitBlobAndMergeHeadHost(
       { "HEAD:package.json": { stdout: "{}" }, ":0:package.json": { stdout: "{}" } },
       undefined,
       { "HEAD:package.json": "120000", ":0:package.json": "100644" },
@@ -354,7 +358,7 @@ describe("protectedFieldChanges", () => {
   test("merge parent is still compared when status is A relative to HEAD", async () => {
     const cwd = tmp();
     writeFileSync(join(cwd, "MERGE_HEAD"), "deadbeef\n");
-    const host = fakeHost(
+    const host = gitBlobAndMergeHeadHost(
       {
         ":0:package.json": { stdout: "{}" },
         "deadbeef:package.json": { stdout: '{"packageManager":"pnpm@12.0.0"}' },
@@ -366,9 +370,9 @@ describe("protectedFieldChanges", () => {
     ]);
   });
 
-  test("case-variant and Unicode-alias staged paths for a protected-field file fail closed", async () => {
+  test("protectedFieldChanges fails closed on case-variant and Unicode-alias staged paths", async () => {
     const cwd = tmp();
-    const host = fakeHost({});
+    const host = gitBlobAndMergeHeadHost({});
     expect(await protectedFieldChanges(cwd, [entry("A", "Package.json")], [FIELD], host)).toEqual([
       { file: "Package.json", pointer: "/", reason: "case/Unicode alias of package.json" },
     ]);
@@ -376,10 +380,18 @@ describe("protectedFieldChanges", () => {
     expect(await protectedFieldChanges(cwd, [entry("A", "cafe\u0301/package.json")], [nfcField], host)).toEqual([
       { file: "cafe\u0301/package.json", pointer: "/", reason: "case/Unicode alias of caf\u00e9/package.json" },
     ]);
-    // `./` stripping is anchored at the start, never mid-path.
+  });
+
+  test("protectedFieldChanges anchors ./ stripping to the start of a path rather than mid-path", async () => {
+    const cwd = tmp();
+    const host = gitBlobAndMergeHeadHost({});
     const dotField = { file: "a./package.json", pointers: ["/packageManager"] };
     expect(await protectedFieldChanges(cwd, [entry("A", "apackage.json")], [dotField], host)).toEqual([]);
-    // Lowercase folding matches ß with ẞ (\u1E9E) without colliding ß with ss.
+  });
+
+  test("protectedFieldChanges matches ß with ẞ under lowercase folding without colliding ß with ss", async () => {
+    const cwd = tmp();
+    const host = gitBlobAndMergeHeadHost({});
     const eszettField = { file: "ß.json", pointers: ["/packageManager"] };
     expect(await protectedFieldChanges(cwd, [entry("A", "\u1E9E.json")], [eszettField], host)).toEqual([
       { file: "\u1E9E.json", pointer: "/", reason: "case/Unicode alias of ß.json" },
@@ -390,10 +402,10 @@ describe("protectedFieldChanges", () => {
 
   test("missing base blob is treated as absent and deleted status skips stagedMode check", async () => {
     const cwd = tmp();
-    const absentBase = fakeHost({ ":0:package.json": { stdout: "{}" } });
+    const absentBase = gitBlobAndMergeHeadHost({ ":0:package.json": { stdout: "{}" } });
     expect(await protectedFieldChanges(cwd, [entry("M", "package.json")], [FIELD], absentBase)).toEqual([]);
 
-    const deletedWithSymlinkMode = fakeHost({ "HEAD:package.json": { stdout: "{}" } }, undefined, {
+    const deletedWithSymlinkMode = gitBlobAndMergeHeadHost({ "HEAD:package.json": { stdout: "{}" } }, undefined, {
       ":0:package.json": "120000",
     });
     expect(await protectedFieldChanges(cwd, [entry("D", "package.json")], [FIELD], deletedWithSymlinkMode)).toEqual([]);
@@ -401,7 +413,7 @@ describe("protectedFieldChanges", () => {
 
   test("rejects invalid tilde escapes and supports root empty pointer and RFC 6901 array indices in staged mode", async () => {
     const cwd = tmp();
-    const host = fakeHost({
+    const host = gitBlobAndMergeHeadHost({
       "HEAD:data.json": { stdout: '{"a":1,"items":["x","y"]}' },
       ":0:data.json": { stdout: '{"a":2,"items":["z","y"]}' },
     });
@@ -417,6 +429,22 @@ describe("protectedFieldChanges", () => {
       { file: "data.json", pointer: "" },
       { file: "data.json", pointer: "/items/0" },
     ]);
+  });
+
+  test("protectedFieldChanges reports a duplicated invalid tilde pointer once", async () => {
+    const cwd = tmp();
+    const dupInvalidStaged = gitBlobAndMergeHeadHost({
+      "HEAD:data.json": { stdout: "{}" },
+      ":0:data.json": { stdout: "{}" },
+    });
+    expect(
+      await protectedFieldChanges(
+        cwd,
+        [entry("M", "data.json")],
+        [{ file: "data.json", pointers: ["/~2", "/~2"] }],
+        dupInvalidStaged,
+      ),
+    ).toEqual([{ file: "data.json", pointer: "/~2", reason: "invalid JSON pointer" }]);
   });
 });
 
@@ -463,7 +491,7 @@ describe("isValidJsonPointer and builtInPackagePointers", () => {
 describe("protectedFieldChangesForRevisions", () => {
   test("enforces built-in package.json pointers while leaving unrelated metadata editable", async () => {
     const cwd = tmp();
-    const unrelatedHost = fakeHost({
+    const unrelatedHost = gitBlobAndMergeHeadHost({
       "base:package.json": {
         stdout: JSON.stringify({
           name: "demo",
@@ -484,7 +512,7 @@ describe("protectedFieldChangesForRevisions", () => {
       [],
     );
 
-    const mutatedHost = fakeHost({
+    const mutatedHost = gitBlobAndMergeHeadHost({
       "base:package.json": {
         stdout: JSON.stringify({
           name: "demo",
@@ -510,7 +538,7 @@ describe("protectedFieldChangesForRevisions", () => {
 
   test("handles RFC 6901 escapes (~0, ~1, ~01), root empty pointer, and empty-key pointer", async () => {
     const cwd = tmp();
-    const host = fakeHost({
+    const host = gitBlobAndMergeHeadHost({
       "base:data.json": { stdout: JSON.stringify({ "a/b": { "c~d": 1, "~1": "x" }, "": "old" }) },
       "head:data.json": { stdout: JSON.stringify({ "a/b": { "c~d": 2, "~1": "y" }, "": "new" }) },
       "base:whole.json": { stdout: JSON.stringify({ v: 1 }) },
@@ -530,9 +558,9 @@ describe("protectedFieldChangesForRevisions", () => {
     ]);
   });
 
-  test("fails closed on invalid RFC 6901 pointers, unsafe file paths, symlinks, invalid JSON, and case aliases", async () => {
+  test("protectedFieldChangesForRevisions fails closed on invalid pointers, unsafe paths, symlinks, invalid JSON, and case aliases", async () => {
     const cwd = tmp();
-    const badPointersHost = fakeHost({
+    const badPointersHost = gitBlobAndMergeHeadHost({
       "base:data.json": { stdout: "{}" },
       "head:data.json": { stdout: "{}" },
     });
@@ -560,7 +588,7 @@ describe("protectedFieldChangesForRevisions", () => {
       { file: "data.json", pointer: "no-slash", reason: "invalid JSON pointer" },
     ]);
 
-    const symlinkHost = fakeHost(
+    const symlinkHost = gitBlobAndMergeHeadHost(
       { "base:linked.json": { stdout: "{}" }, "head:linked.json": { stdout: "{}" } },
       undefined,
       { "base:linked.json": "120000", "head:linked.json": "100644" },
@@ -576,7 +604,7 @@ describe("protectedFieldChangesForRevisions", () => {
       ),
     ).toEqual([{ file: "linked.json", pointer: "/", reason: "non-regular file mode" }]);
 
-    const badJsonHost = fakeHost({
+    const badJsonHost = gitBlobAndMergeHeadHost({
       "base:package.json": { stdout: "{}" },
       "head:package.json": { stdout: "{invalid" },
     });
@@ -584,26 +612,32 @@ describe("protectedFieldChangesForRevisions", () => {
       { file: "package.json", pointer: "/", reason: "invalid JSON" },
     ]);
 
-    // Unchanged unconfigured package.json is skipped even if its blob is invalid JSON.
+    const aliasHost = gitBlobAndMergeHeadHost({});
+    expect(await protectedFieldChangesForRevisions(cwd, "base", "head", ["Package.json"], [], aliasHost)).toEqual([
+      { file: "Package.json", pointer: "/", reason: "case/Unicode alias of package.json" },
+    ]);
+  });
+
+  test("protectedFieldChangesForRevisions skips unchanged unconfigured package.json and fails closed on invalid base JSON", async () => {
+    const cwd = tmp();
+    const badJsonHost = gitBlobAndMergeHeadHost({
+      "base:package.json": { stdout: "{}" },
+      "head:package.json": { stdout: "{invalid" },
+    });
     expect(await protectedFieldChangesForRevisions(cwd, "base", "head", ["src/app.ts"], [], badJsonHost)).toEqual([]);
 
-    // Base invalid JSON fails closed too.
-    const badBaseJsonHost = fakeHost({
+    const badBaseJsonHost = gitBlobAndMergeHeadHost({
       "base:package.json": { stdout: "{invalid" },
       "head:package.json": { stdout: "{}" },
     });
     expect(await protectedFieldChangesForRevisions(cwd, "base", "head", ["package.json"], [], badBaseJsonHost)).toEqual(
       [{ file: "package.json", pointer: "/", reason: "invalid JSON" }],
     );
+  });
 
-    const aliasHost = fakeHost({});
-    expect(await protectedFieldChangesForRevisions(cwd, "base", "head", ["Package.json"], [], aliasHost)).toEqual([
-      { file: "Package.json", pointer: "/", reason: "case/Unicode alias of package.json" },
-    ]);
-
-    // Configured package.json merges custom pointers with built-ins, stays evaluated even when absent from changedFiles,
-    // and deduplicates overlapping/invalid pointers.
-    const mergedHost = fakeHost({
+  test("protectedFieldChangesForRevisions judges a configured package.json that is not among the changed files, merges custom pointers with built-ins, and deduplicates overlapping or invalid pointers", async () => {
+    const cwd = tmp();
+    const mergedHost = gitBlobAndMergeHeadHost({
       "base:package.json": { stdout: JSON.stringify({ name: "a", exports: "./a.js", custom: 1, items: [10] }) },
       "head:package.json": { stdout: JSON.stringify({ name: "a", exports: "./b.js", custom: 2, items: [20] }) },
     });
@@ -622,10 +656,11 @@ describe("protectedFieldChangesForRevisions", () => {
       { file: "package.json", pointer: "/custom" },
       { file: "package.json", pointer: "/items/0" },
     ]);
+  });
 
-    // RFC 6901 array index boundaries (rejecting length, leading zero, out-of-range, non-digits; accepting 1 and 10)
-    // and primitive non-object containers (strings have own property "0").
-    const arrayEdgeHost = fakeHost({
+  test("protectedFieldChangesForRevisions enforces RFC 6901 array index boundaries and primitive container guards", async () => {
+    const cwd = tmp();
+    const arrayEdgeHost = gitBlobAndMergeHeadHost({
       "base:arr.json": {
         stdout: JSON.stringify({
           a: "hi",
@@ -669,8 +704,11 @@ describe("protectedFieldChangesForRevisions", () => {
       { file: "arr.json", pointer: "/many/1" },
       { file: "arr.json", pointer: "/many/10" },
     ]);
+  });
 
-    const addedAndDeletedHost = fakeHost({
+  test("protectedFieldChangesForRevisions reports the pointers of an added file and of a deleted file", async () => {
+    const cwd = tmp();
+    const addedAndDeletedHost = gitBlobAndMergeHeadHost({
       "head:added.json": { stdout: JSON.stringify({ k: 1 }) },
       "base:deleted.json": { stdout: JSON.stringify({ k: 1 }) },
     });
@@ -690,8 +728,11 @@ describe("protectedFieldChangesForRevisions", () => {
       { file: "added.json", pointer: "/k" },
       { file: "deleted.json", pointer: "/k" },
     ]);
+  });
 
-    const candLinkHost = fakeHost(
+  test("protectedFieldChangesForRevisions fails closed on a protected file that is a symlink at the candidate", async () => {
+    const cwd = tmp();
+    const candLinkHost = gitBlobAndMergeHeadHost(
       { "base:linked.json": { stdout: "{}" }, "head:linked.json": { stdout: "{}" } },
       undefined,
       { "base:linked.json": "100644", "head:linked.json": "120000" },
@@ -706,22 +747,11 @@ describe("protectedFieldChangesForRevisions", () => {
         candLinkHost,
       ),
     ).toEqual([{ file: "linked.json", pointer: "/", reason: "non-regular file mode" }]);
-
-    // Staged duplicate invalid tilde pointer is also deduplicated.
-    const dupInvalidStaged = fakeHost({ "HEAD:data.json": { stdout: "{}" }, ":0:data.json": { stdout: "{}" } });
-    expect(
-      await protectedFieldChanges(
-        cwd,
-        [entry("M", "data.json")],
-        [{ file: "data.json", pointers: ["/~2", "/~2"] }],
-        dupInvalidStaged,
-      ),
-    ).toEqual([{ file: "data.json", pointer: "/~2", reason: "invalid JSON pointer" }]);
   });
 
   test("a protected-field file that is a submodule at the candidate fails closed as a non-regular file mode", async () => {
     const cwd = tmp();
-    const submoduleHost = fakeHost(
+    const submoduleHost = gitBlobAndMergeHeadHost(
       { "base:linked.json": { stdout: "{}" }, "head:linked.json": { stdout: "{}" } },
       undefined,
       { "base:linked.json": "100644", "head:linked.json": "160000" },

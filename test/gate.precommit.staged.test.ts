@@ -96,7 +96,7 @@ function createRepo(ticketKind: "behavior" | "knowledge" = "behavior"): { cwd: s
 }
 
 describe("preCommit — staged index-commit G4/G8 preflight when origin/<baseBranch> exists", () => {
-  test("accepts a valid staged brought ticket and refuses invalid brought tickets before running tools", async () => {
+  test("preCommit accepts a valid staged brought ticket", async () => {
     const { cwd, env } = createRepo();
     git(cwd, "checkout", "-b", "ticket/demo-02");
     writeFile(
@@ -111,26 +111,34 @@ describe("preCommit — staged index-commit G4/G8 preflight when origin/<baseBra
     const ok = await preCommit(cwd, { host: nodeHost(), env, now: FIXED_NOW });
     expect(ok.code, ok.stderr).toBe(0);
     expect(readFileSync(join(cwd, ".git", "index")).equals(indexBefore)).toBe(true);
+  });
 
-    // Knowledge kind is forbidden for brought tickets
+  test("preCommit refuses a staged brought ticket of Kind knowledge", async () => {
+    const { cwd, env } = createRepo();
+    git(cwd, "checkout", "-b", "ticket/demo-02");
     writeFile(
       cwd,
       ".scratch/demo/issues/02-bugfix.md",
       "# 02: Bugfix\n\n**Blocked by:** None\n\n**Status:** resolved\n\n**Kind:** knowledge\n",
     );
-    git(cwd, "add", ".scratch/demo/issues/02-bugfix.md");
+    writeFile(cwd, "src/a.ts", "export const a = 2;\n");
+    git(cwd, "add", ".scratch/demo/issues/02-bugfix.md", "src/a.ts");
     const badKind = await preCommit(cwd, { host: nodeHost(), env, now: FIXED_NOW });
     expect(badKind.code).toBe(1);
     expect(badKind.stderr).toContain("brought ticket");
+  });
 
-    // Spec edit beside a valid brought ticket is forbidden
+  test("preCommit refuses a staged spec.md edit beside a valid brought ticket", async () => {
+    const { cwd, env } = createRepo();
+    git(cwd, "checkout", "-b", "ticket/demo-02");
     writeFile(
       cwd,
       ".scratch/demo/issues/02-bugfix.md",
       "# 02: Bugfix\n\n**Blocked by:** None\n\n**Status:** resolved\n\n**Kind:** behavior\n",
     );
     writeFile(cwd, ".scratch/demo/spec.md", "# Edited spec\n");
-    git(cwd, "add", ".scratch/demo/issues/02-bugfix.md", ".scratch/demo/spec.md");
+    writeFile(cwd, "src/a.ts", "export const a = 2;\n");
+    git(cwd, "add", ".scratch/demo/issues/02-bugfix.md", ".scratch/demo/spec.md", "src/a.ts");
     const specEdit = await preCommit(cwd, { host: nodeHost(), env, now: FIXED_NOW });
     expect(specEdit.code).toBe(1);
   });
@@ -173,7 +181,6 @@ describe("preCommit — staged index-commit G4/G8 preflight when origin/<baseBra
     git(cwd, "add", "src/a.ts");
     git(cwd, "commit", "-m", "ticket change");
 
-    // Advance origin/main with a protected path change
     git(cwd, "checkout", "main");
     writeFile(cwd, "CODEOWNERS", "* @alice\n");
     git(cwd, "add", "CODEOWNERS");
@@ -181,7 +188,6 @@ describe("preCommit — staged index-commit G4/G8 preflight when origin/<baseBra
     const newMain = git(cwd, "rev-parse", "HEAD");
     git(cwd, "update-ref", "refs/remotes/origin/main", newMain);
 
-    // Start a merge of origin/main into ticket/demo-01 without committing yet
     git(cwd, "checkout", "ticket/demo-01");
     git(cwd, "merge", "--no-commit", "--no-ff", "origin/main");
 
@@ -351,7 +357,7 @@ function setupVirtualPreCommit(opts: VirtualStagedOptions = {}) {
 }
 
 describe("preCommit — stagedSnapshotPreflight unit branches via responderHost", () => {
-  test("handles error branches (git metadata, write-tree, commit-tree) and cleans up temp store", async () => {
+  test("preCommit staged snapshot preflight fails closed on git metadata, write-tree, and commit-tree errors and cleans up temp store", async () => {
     for (const pathsReply of [
       { status: 128, stderr: "fail" },
       { stdout: ".git/objects\n" },
@@ -381,12 +387,6 @@ describe("preCommit — stagedSnapshotPreflight unit branches via responderHost"
     expect(wtCall?.env?.GIT_INDEX_FILE).not.toBe(resolve(wtFail.cwd, ".git/index"));
     expect(existsSync(dirname(wtCall?.env?.GIT_OBJECT_DIRECTORY as string))).toBe(false);
 
-    // ENOBUFS with exit 0 still fails closed via result.error check in gitValue
-    const wtOverflow = setupVirtualPreCommit({ writeTreeReply: { status: 0, stdout: "a".repeat(1024 * 1024 + 16) } });
-    const wtOvRes = await preCommit(wtOverflow.cwd, { host: wtOverflow.host, env: { PATH: "/bin" }, now: FIXED_NOW });
-    expect(wtOvRes.code).toBe(2);
-    expect(wtOvRes.stderr).toBe("gate pre-commit: cannot snapshot staged index\n");
-
     const ctFail = setupVirtualPreCommit({ commitTreeReply: { status: 128, stderr: "bad tree" } });
     const ctRes = await preCommit(ctFail.cwd, { host: ctFail.host, env: { PATH: "/bin" }, now: FIXED_NOW });
     expect(ctRes.code).toBe(2);
@@ -395,7 +395,14 @@ describe("preCommit — stagedSnapshotPreflight unit branches via responderHost"
     expect(existsSync(dirname(ctCall?.env?.GIT_OBJECT_DIRECTORY as string))).toBe(false);
   });
 
-  test("falls back cleanly when unborn, origin/main missing, or git errors, and passes CRLF paths + merge parents + default env/branches", async () => {
+  test("preCommit staged snapshot preflight fails closed on ENOBUFS even when git exits 0", async () => {
+    const wtOverflow = setupVirtualPreCommit({ writeTreeReply: { status: 0, stdout: "a".repeat(1024 * 1024 + 16) } });
+    const wtOvRes = await preCommit(wtOverflow.cwd, { host: wtOverflow.host, env: { PATH: "/bin" }, now: FIXED_NOW });
+    expect(wtOvRes.code).toBe(2);
+    expect(wtOvRes.stderr).toBe("gate pre-commit: cannot snapshot staged index\n");
+  });
+
+  test("preCommit falls back cleanly on unborn HEAD, missing origin/main, or git errors while still enforcing protected paths", async () => {
     const unborn = setupVirtualPreCommit({ head: null });
     const unbornRes = await preCommit(unborn.cwd, { host: unborn.host, env: { PATH: "/bin" }, now: FIXED_NOW });
     expect(unbornRes.code, unbornRes.stderr).toBe(0);
@@ -416,7 +423,6 @@ describe("preCommit — stagedSnapshotPreflight unit branches via responderHost"
     const baseErrRes = await preCommit(baseErr.cwd, { host: baseErr.host, env: { PATH: "/bin" }, now: FIXED_NOW });
     expect(baseErrRes.code, baseErrRes.stderr).toBe(0);
 
-    // Fallback mode STILL enforces protected paths when origin/main is absent
     const fallbackProtected = setupVirtualPreCommit({ baseSha: null, staged: "M\0CODEOWNERS\0" });
     const fpRes = await preCommit(fallbackProtected.cwd, {
       host: fallbackProtected.host,
@@ -425,8 +431,9 @@ describe("preCommit — stagedSnapshotPreflight unit branches via responderHost"
     });
     expect(fpRes.code).toBe(1);
     expect(fpRes.stderr).toContain("protected path on ticket branch: CODEOWNERS");
+  });
 
-    // Pass mode with CRLF paths, MERGE_HEAD parent, omitted config.branches, omitted env, and Status-only ticket edit
+  test("preCommit staged snapshot preflight passes CRLF paths, MERGE_HEAD parents, default env/branches, and Status-only ticket edits", async () => {
     const statusEdit = setupVirtualPreCommit({
       pathsReply: { stdout: ".git/objects\r\n.git/index\r\n" },
       mergeHead: V_MERGE,
@@ -472,8 +479,9 @@ describe("preCommit — stagedSnapshotPreflight unit branches via responderHost"
       reason: "staged snapshot",
     });
     expect(okReceipt.results.find((r) => r.gate === "G8")).toEqual({ gate: "G8", status: "pass" });
+  });
 
-    // Custom ticket template in config.branches is honored (kills `??` -> `&&`)
+  test("preCommit staged snapshot preflight honors a custom config.branches.ticket template", async () => {
     const customBr = setupVirtualPreCommit({
       branch: "work/demo-01",
       customBranches: { spec: "plan/{slug}", ticket: "work/{slug}-{nn}" },
@@ -483,7 +491,7 @@ describe("preCommit — stagedSnapshotPreflight unit branches via responderHost"
     expect(customBr.readLatestReceipt().results.find((r) => r.gate === "G8")).toEqual({ gate: "G8", status: "pass" });
   });
 
-  test("records G4/G8 n/a on main and spec branches, and reports G8 traceability and G4 file/non-file refusals before tools", async () => {
+  test("preCommit staged snapshot preflight records G4 and G8 n/a on main, and G4 pass and G8 n/a on a spec branch", async () => {
     const onMain = setupVirtualPreCommit({ branch: "main", diffFiles: ["src/a.ts"] });
     const mainRes = await preCommit(onMain.cwd, { host: onMain.host, env: { PATH: "/bin" }, now: FIXED_NOW });
     expect(mainRes.code, mainRes.stderr).toBe(0);
@@ -522,16 +530,18 @@ describe("preCommit — stagedSnapshotPreflight unit branches via responderHost"
       status: "n/a",
       reason: "spec-kind",
     });
+  });
 
-    // G8 traceability failure (missing ticket 99) -> refuses before tools with G8 skipReason
+  test("preCommit staged snapshot preflight reports G8 traceability refusals before tools", async () => {
     const badTrace = setupVirtualPreCommit({ branch: "ticket/demo-99" });
     const traceRes = await preCommit(badTrace.cwd, { host: badTrace.host, env: { PATH: "/bin" }, now: FIXED_NOW });
     expect(traceRes.code).toBe(1);
     expect(badTrace.calls.some((c) => c.program === "archgate")).toBe(false);
     const traceReceipt = badTrace.readLatestReceipt();
     expect(traceReceipt.results.find((r) => r.gate === "G1")?.reason).toBe("not run after a G8 traceability failure");
+  });
 
-    // G4 failure WITH file (ticket edits protected CODEOWNERS)
+  test("preCommit staged snapshot preflight reports G4 file and unknown-branch refusals before tools", async () => {
     const badFile = setupVirtualPreCommit({
       staged: "A\0CODEOWNERS\0",
       diffFiles: ["CODEOWNERS"],
@@ -550,7 +560,6 @@ describe("preCommit — stagedSnapshotPreflight unit branches via responderHost"
       "not run after a G4 policy failure",
     );
 
-    // G4 failure WITHOUT file (unknown branch)
     const badBranch = setupVirtualPreCommit({ branch: "weird/branch" });
     const brRes = await preCommit(badBranch.cwd, { host: badBranch.host, env: { PATH: "/bin" }, now: FIXED_NOW });
     expect(brRes.code).toBe(1);

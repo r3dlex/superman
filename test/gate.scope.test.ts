@@ -12,13 +12,17 @@ afterEach(() => {
   for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true });
 });
 
-/**
- * The Vitest host is real Node, so the test supplies the same `Deno.Command`
- * shape the product resolves under Deno. The seam itself is unchanged: every
- * call is an argv array with an explicit cwd and child environment.
- */
-function gate(cwd: string) {
+function runPreCommitUnderNodeHost(cwd: string) {
   return run(["gate", "pre-commit"], { cwd, host: nodeHost(), env: { ...process.env, ARCHGATE_BIN: undefined } });
+}
+
+function mergeConflictingBranchAndResolveToHead(cwd: string, branch: string, filePath: string): void {
+  try {
+    git(cwd, "merge", branch, "-m", "merge");
+  } catch {}
+  const head = JSON.parse(execFileSync("git", ["show", `HEAD:${filePath}`], { cwd, encoding: "utf8" }));
+  writeFileSync(join(cwd, filePath), `${JSON.stringify(head, null, 2)}\n`);
+  git(cwd, "add", filePath);
 }
 
 type ToolCall = { argv: string[]; cwd: string; env: Record<string, string>; staged: string[] };
@@ -123,7 +127,7 @@ test("partial staging checks the staged path and leaves index, worktree and stas
   const worktreeBefore = readFileSync(join(cwd, "src", "a.ts"), "utf8");
   const stashBefore = git(cwd, "stash", "list");
 
-  const result = await gate(cwd);
+  const result = await runPreCommitUnderNodeHost(cwd);
 
   expect(result.code, result.stderr).toBe(0);
   const recorded = calls(callsPath);
@@ -142,7 +146,7 @@ test("unstaged and untracked files are not in the gate's scope", async () => {
   writeFileSync(join(cwd, "src", "unstaged.ts"), "export const unstaged = 1;\n");
   writeFileSync(join(cwd, "src", "untracked.ts"), "export const untracked = 1;\n");
 
-  const result = await gate(cwd);
+  const result = await runPreCommitUnderNodeHost(cwd);
 
   expect(result.code, result.stderr).toBe(0);
   const recorded = calls(callsPath);
@@ -158,7 +162,7 @@ test("a staged deletion is in scope without rewriting the index", async () => {
   git(cwd, "rm", "-q", "src/deleted.ts");
   const indexBefore = git(cwd, "diff", "--cached", "--binary");
 
-  const result = await gate(cwd);
+  const result = await runPreCommitUnderNodeHost(cwd);
 
   expect(result.code, result.stderr).toBe(0);
   const recorded = calls(callsPath);
@@ -173,7 +177,7 @@ test("hostile filenames stay separate argv entries and are not shell-expanded", 
   git(cwd, "add", "--", ...names);
   const indexBefore = git(cwd, "diff", "--cached", "--binary");
 
-  const result = await gate(cwd);
+  const result = await runPreCommitUnderNodeHost(cwd);
 
   expect(result.code, result.stderr).toBe(0);
   const recorded = calls(callsPath);
@@ -189,7 +193,7 @@ test("a staged test file uses the explicit test command, not vitest related", as
   writeFileSync(join(cwd, "test", "a.test.ts"), "export const test = 1;\n");
   stage(cwd, "test/a.test.ts");
 
-  const result = await gate(cwd);
+  const result = await runPreCommitUnderNodeHost(cwd);
 
   expect(result.code, result.stderr).toBe(0);
   const recorded = calls(callsPath);
@@ -205,7 +209,7 @@ test("a staged source and a staged test run the union: related tests and the exp
   stage(cwd, "src/a.ts");
   stage(cwd, "test/b.test.ts");
 
-  const result = await gate(cwd);
+  const result = await runPreCommitUnderNodeHost(cwd);
 
   expect(result.code, result.stderr).toBe(0);
   const recorded = calls(callsPath);
@@ -228,7 +232,7 @@ test("G9 says what it checked: the working tree, and a failure is not reported g
   const green = fixture({ branch: "ticket/demo-01" });
   writeFileSync(join(green.cwd, "src", "a.ts"), "export const a = 2;\n");
   stage(green.cwd, "src/a.ts");
-  expect((await gate(green.cwd)).code).toBe(0);
+  expect((await runPreCommitUnderNodeHost(green.cwd)).code).toBe(0);
   expect(receiptG9(green.cwd)).toEqual({
     gate: "G9",
     status: "pass",
@@ -250,7 +254,7 @@ test("G9 says what it checked: the working tree, and a failure is not reported g
   });
   writeFileSync(join(red.cwd, "src", "a.ts"), "export const a = 2;\n");
   stage(red.cwd, "src/a.ts");
-  expect((await gate(red.cwd)).code).toBe(1);
+  expect((await runPreCommitUnderNodeHost(red.cwd)).code).toBe(1);
   expect(receiptG9(red.cwd)).toMatchObject({
     gate: "G9",
     status: "fail",
@@ -263,7 +267,7 @@ test("a pre-commit touching a protected path on a ticket branch fails one line n
   writeFileSync(join(cwd, "lefthook.yml"), "min_version: 2.2.2\npre-commit: {}\n");
   stage(cwd, "lefthook.yml");
 
-  const result = await gate(cwd);
+  const result = await runPreCommitUnderNodeHost(cwd);
 
   expect(result.code).toBe(1);
   expect(result.stderr.split("\n").filter(Boolean)).toEqual([
@@ -278,13 +282,13 @@ test("a protected field change is rejected while unrelated package metadata stay
   writeFileSync(join(cwd, "package.json"), `${JSON.stringify(pkg, null, 2)}\n`);
   stage(cwd, "package.json");
 
-  const editable = await gate(cwd);
+  const editable = await runPreCommitUnderNodeHost(cwd);
   expect(editable.code, editable.stderr).toBe(0);
 
   pkg.packageManager = "pnpm@9.0.0";
   writeFileSync(join(cwd, "package.json"), `${JSON.stringify(pkg, null, 2)}\n`);
   stage(cwd, "package.json");
-  const protectedField = await gate(cwd);
+  const protectedField = await runPreCommitUnderNodeHost(cwd);
   expect(protectedField.code).toBe(1);
   expect(protectedField.stderr).toContain("gate pre-commit: protected field changed: package.json /packageManager");
 });
@@ -304,16 +308,9 @@ test("a merge parent's protected-field change is judged even when the index matc
   git(cwd, "add", "-A");
   git(cwd, "commit", "-qm", "side field");
   git(cwd, "checkout", "-q", "ticket/demo-01");
-  try {
-    git(cwd, "merge", "side", "-m", "merge");
-  } catch {
-    // The same line changed on both sides: resolve it to HEAD's value below.
-  }
-  const head = JSON.parse(execFileSync("git", ["show", "HEAD:package.json"], { cwd, encoding: "utf8" }));
-  writeFileSync(path, `${JSON.stringify(head, null, 2)}\n`);
-  git(cwd, "add", "package.json");
+  mergeConflictingBranchAndResolveToHead(cwd, "side", "package.json");
 
-  const result = await gate(cwd);
+  const result = await runPreCommitUnderNodeHost(cwd);
   expect(result.code).toBe(1);
   expect(result.stderr).toContain("gate pre-commit: protected field changed: package.json /packageManager");
 });
@@ -323,7 +320,7 @@ test("a failed stage writes a partial-feedback receipt with the gate exit code",
   writeFileSync(join(cwd, "lefthook.yml"), "min_version: 2.2.2\npre-commit: {}\n");
   stage(cwd, "lefthook.yml");
 
-  const result = await gate(cwd);
+  const result = await runPreCommitUnderNodeHost(cwd);
 
   expect(result.code).toBe(1);
   const directory = join(cwd, git(cwd, "rev-parse", "--git-path", "superman/receipts"));
@@ -360,7 +357,7 @@ test("a missing tool is a tool error: exit 2 and the receipt keeps the code", as
   writeFileSync(join(cwd, "src", "a.ts"), "export const a = 2;\n");
   stage(cwd, "src/a.ts");
 
-  const result = await gate(cwd);
+  const result = await runPreCommitUnderNodeHost(cwd);
 
   expect(result.code).toBe(2);
   expect(result.stderr).toContain("missing tool: no-such-tool-for-superman");
@@ -413,7 +410,7 @@ test("a staged Biome error fails with file:line and an unstaged file is not chec
   stage(cwd, "src/bad.ts");
   stage(cwd, "biome.json");
 
-  const result = await gate(cwd);
+  const result = await runPreCommitUnderNodeHost(cwd);
 
   expect(result.code).toBe(1);
   expect(result.stderr).toContain("src/bad.ts:1:");
@@ -427,7 +424,7 @@ test("gate processes are spawned without TSRS_FAST", async () => {
   const previous = process.env.TSRS_FAST;
   process.env.TSRS_FAST = "1";
   try {
-    const result = await gate(cwd);
+    const result = await runPreCommitUnderNodeHost(cwd);
     expect(result.code, result.stderr).toBe(0);
   } finally {
     if (previous === undefined) delete process.env.TSRS_FAST;
@@ -440,7 +437,7 @@ test("gate processes are spawned without TSRS_FAST", async () => {
 
 test("no staged files is a passing stage with n/a checks, never a fake full bar", async () => {
   const { cwd } = fixture({ branch: "ticket/demo-01" });
-  const result = await gate(cwd);
+  const result = await runPreCommitUnderNodeHost(cwd);
   expect(result.code, result.stderr).toBe(0);
   const directory = join(cwd, git(cwd, "rev-parse", "--git-path", "superman/receipts"));
   const name = readdirSync(directory)
@@ -463,14 +460,14 @@ test("a protected path is allowed on a spec branch", async () => {
   const { cwd } = fixture({ branch: "spec/demo" });
   writeFileSync(join(cwd, "lefthook.yml"), "min_version: 2.2.2\npre-commit: {}\n");
   stage(cwd, "lefthook.yml");
-  const result = await gate(cwd);
+  const result = await runPreCommitUnderNodeHost(cwd);
   expect(result.code, result.stderr).toBe(0);
 });
 
 test("a deleted protected field is a change", async () => {
   const { cwd } = fixture({ branch: "ticket/demo-01" });
   git(cwd, "rm", "-q", "package.json");
-  const result = await gate(cwd);
+  const result = await runPreCommitUnderNodeHost(cwd);
   expect(result.code).toBe(1);
   expect(result.stderr).toContain("gate pre-commit: protected field changed: package.json /packageManager");
 });
@@ -493,7 +490,7 @@ test("knip and jscpd run when enabled, and lintStaged falls back to lint", async
   }
   writeFileSync(join(cwd, "src", "a.ts"), "export const a = 2;\n");
   stage(cwd, "src/a.ts");
-  const result = await gate(cwd);
+  const result = await runPreCommitUnderNodeHost(cwd);
   expect(result.code, result.stderr).toBe(0);
   const recorded = calls(callsPath);
   expect(
@@ -504,14 +501,14 @@ test("knip and jscpd run when enabled, and lintStaged falls back to lint", async
 test("an invalid config and a non-git directory are tool errors", async () => {
   const { cwd } = fixture({ branch: "ticket/demo-01" });
   writeFileSync(join(cwd, "superman.config.json"), "{\n");
-  const invalid = await gate(cwd);
+  const invalid = await runPreCommitUnderNodeHost(cwd);
   expect(invalid.code).toBe(2);
   expect(invalid.stderr).toContain("invalid JSON");
 
   const directory = mkdtempSync(join(tmpdir(), "superman-not-git-"));
   directories.push(directory);
   cpSync(new URL("./fixtures/config.valid.json", import.meta.url), join(directory, "superman.config.json"));
-  const notGit = await gate(directory);
+  const notGit = await runPreCommitUnderNodeHost(directory);
   expect(notGit.code).toBe(2);
   expect(notGit.stderr).toContain("not a Git repository");
 });

@@ -391,9 +391,8 @@ describe("validateProfileReadBack: roles, identity, source binding, and provenan
 describe("validateProfileReadBack: counts, dispositions, and broad narrowed-PR guard", () => {
   const reader = makeReader(FILES_A);
 
-  test("validates tolerance boundaries and rejects invalidating counts, zero/mismatched totals, or score drift", () => {
+  test("validateProfileReadBack accepts exact 0.01 score tolerance boundaries and sums all four raw statuses", () => {
     const base = makeProfile("product", FILES_A);
-    // Exact 0.01 boundaries pass (80.01 and 79.99 against 8/10 = 80, and exact SCORE_TOLERANCE against 0/10 = 0)
     for (const score of [80.01, 79.99]) {
       expect(
         validateProfileReadBack({
@@ -415,7 +414,6 @@ describe("validateProfileReadBack: counts, dispositions, and broad narrowed-PR g
         readFile: reader,
       }).ok,
     ).toBe(true);
-    // Non-zero values for all four raw statuses sum accurately
     const allFour = makeProfile("product", FILES_A, {
       counts: makeCounts({ Killed: 4, Survived: 2, NoCoverage: 2, Timeout: 2, totalMutants: 10 }),
       mutationScore: 40,
@@ -423,8 +421,10 @@ describe("validateProfileReadBack: counts, dispositions, and broad narrowed-PR g
     expect(
       validateProfileReadBack({ record: allFour, role: "proposed", expectedProfile: "product", readFile: reader }).ok,
     ).toBe(true);
+  });
 
-    // Zero total and non-integer counts leave computedScore undefined (even when floating score matches)
+  test("validateProfileReadBack leaves computedScore undefined on zero totals or non-integer counts", () => {
+    const base = makeProfile("product", FILES_A);
     const zeroTotalRes = validateProfileReadBack({
       record: { ...base, counts: makeCounts({ Killed: 0, Survived: 0, totalMutants: 0 }), mutationScore: 0 },
       role: "proposed",
@@ -443,7 +443,10 @@ describe("validateProfileReadBack: counts, dispositions, and broad narrowed-PR g
     expect(nonIntRes.ok).toBe(false);
     expect(nonIntRes.computedScore).toBeUndefined();
     expect(nonIntRes.errors.join("\n")).toContain("counts.Killed must be a non-negative integer");
+  });
 
+  test("validateProfileReadBack rejects invalidating statuses, zero, negative, or mismatched counts, and score drift beyond 0.01", () => {
+    const base = makeProfile("product", FILES_A);
     const invalidCases: Partial<QualityProfileRecord>[] = [
       { counts: makeCounts({ CompileError: 1 }) },
       { counts: makeCounts({ RuntimeError: 1 }) },
@@ -467,7 +470,7 @@ describe("validateProfileReadBack: counts, dispositions, and broad narrowed-PR g
     }
   });
 
-  test("preserves raw counts for reviewed dispositions and rejects relabeled, stale, invalid, or duplicate entries", () => {
+  test("validateProfileReadBack accepts reviewed dispositions beside unchanged raw counts and rejects Survived counts relabeled as Killed", () => {
     const eqS = makeDisposition({ identity: "m-s", kind: "equivalent", status: "Survived" });
     const eqN = makeDisposition({ identity: "m-n", kind: "equivalent", status: "NoCoverage" });
     const temp = makeDisposition({ identity: "m-t", kind: "temporal", status: "Timeout", assumptions: [] });
@@ -479,7 +482,6 @@ describe("validateProfileReadBack: counts, dispositions, and broad narrowed-PR g
     expect(
       validateProfileReadBack({ record: valid, role: "proposed", expectedProfile: "bounded", readFile: reader }).ok,
     ).toBe(true);
-    // Relabeled Survived -> Killed (counts.Survived = 0 < 1) rejected
     expect(
       validateProfileReadBack({
         record: makeProfile("bounded", FILES_A, {
@@ -492,7 +494,17 @@ describe("validateProfileReadBack: counts, dispositions, and broad narrowed-PR g
         readFile: reader,
       }).ok,
     ).toBe(false);
-    // Stale bytes (even when bound source file itself is unchanged) and missing assumption file rejected
+  });
+
+  test("validateProfileReadBack rejects stale or missing assumption files and duplicate dispositions", () => {
+    const eqS = makeDisposition({ identity: "m-s", kind: "equivalent", status: "Survived" });
+    const eqN = makeDisposition({ identity: "m-n", kind: "equivalent", status: "NoCoverage" });
+    const temp = makeDisposition({ identity: "m-t", kind: "temporal", status: "Timeout", assumptions: [] });
+    const valid = makeProfile("bounded", FILES_A, {
+      counts: makeCounts({ Killed: 7, Survived: 1, NoCoverage: 1, Timeout: 1, totalMutants: 10 }),
+      mutationScore: 70,
+      dispositions: [eqS, eqN, temp],
+    });
     const staleDep = validateProfileReadBack({
       record: makeProfile("bounded", FILES_A, {
         counts: makeCounts({ Killed: 9, Survived: 1, totalMutants: 10 }),
@@ -506,7 +518,6 @@ describe("validateProfileReadBack: counts, dispositions, and broad narrowed-PR g
     expect(staleDep.ok).toBe(false);
     expect(staleDep.errors.join("\n")).toContain("stale disposition");
 
-    // Duplicate dispositions rejected even when raw Survived count would otherwise fit both entries
     const dupDisp = validateProfileReadBack({
       record: makeProfile("bounded", FILES_A, {
         counts: makeCounts({ Killed: 8, Survived: 2, totalMutants: 10 }),
@@ -540,6 +551,10 @@ describe("validateProfileReadBack: counts, dispositions, and broad narrowed-PR g
         readFile: reader,
       }).ok,
     ).toBe(false);
+  });
+
+  test("validateProfileReadBack rejects dispositions whose kind does not fit the status, that lack assumptions, that repeat, or whose file the record does not bind", () => {
+    const eqS = makeDisposition({ identity: "m-s", kind: "equivalent", status: "Survived" });
     const badLists: ReviewedDisposition[][] = [
       [makeDisposition({ kind: "equivalent", status: "Timeout" })],
       [makeDisposition({ kind: "equivalent", status: "Survived", assumptions: [] })],
@@ -559,8 +574,9 @@ describe("validateProfileReadBack: counts, dispositions, and broad narrowed-PR g
         validateProfileReadBack({ record: rec, role: "proposed", expectedProfile: "bounded", readFile: reader }).ok,
       ).toBe(false);
     }
+  });
 
-    // Unsafe paths in files or disposition assumptions fail closed before invoking readFile
+  test("validateProfileReadBack rejects unsafe file and assumption paths before invoking readFile", () => {
     const unsafePaths = ["/etc/passwd", "../escape.ts", "src/../escape.ts", "src\\a.ts", "src/a.ts\0", ""];
     for (const badPath of unsafePaths) {
       const readCalls: string[] = [];
@@ -598,7 +614,7 @@ describe("validateProfileReadBack: counts, dispositions, and broad narrowed-PR g
     }
   });
 
-  test("rejects narrowed PR lane/scope on broad profiles while allowing product PR records and product-word scopes", () => {
+  test("validateProfileReadBack rejects narrowed PR lane or scope on broad profiles", () => {
     const narrowed = [
       { lane: " PR ", scope: "whole-operational" },
       { lane: "pull-request", scope: "whole-operational" },
@@ -617,7 +633,9 @@ describe("validateProfileReadBack: counts, dispositions, and broad narrowed-PR g
       expect(res.ok, JSON.stringify(patch)).toBe(false);
       expect(res.errors.join("\n")).toContain("narrowed PR");
     }
-    // Non-broad profile with narrowed PR lane/scope is NOT blocked by broad guard
+  });
+
+  test("validateProfileReadBack allows narrowed PR records on non-broad profiles and broad scopes containing the word product", () => {
     expect(
       validateProfileReadBack({
         record: makeProfile("product", FILES_A, { lane: "pr", scope: "changed-hunks" }),
@@ -626,7 +644,6 @@ describe("validateProfileReadBack: counts, dispositions, and broad narrowed-PR g
         readFile: reader,
       }).ok,
     ).toBe(true);
-    // Broad profile with scope containing "product" (not PR token) passes
     expect(
       validateProfileReadBack({
         record: makeProfile("broad", FILES_A, { lane: "broad", scope: "product-operational" }),
@@ -635,7 +652,9 @@ describe("validateProfileReadBack: counts, dispositions, and broad narrowed-PR g
         readFile: reader,
       }).ok,
     ).toBe(true);
-    // Cross-profile broad checks catch narrowed PR regardless of which side says "broad"
+  });
+
+  test("validateProfileReadBack catches narrowed PR provenance whether the expected profile or the record's own profile is broad", () => {
     expect(
       validateProfileReadBack({
         record: makeProfile("product", FILES_A, { lane: "pr", scope: "changed-hunks" }),
@@ -683,7 +702,7 @@ describe("evaluateSameScopeMutation: regressions, critical blockers, and disposi
     ).toBe(true);
   });
 
-  test("blocks unresolved mandatory critical Survived/NoCoverage despite aggregate improvement", () => {
+  test("evaluateSameScopeMutation blocks an unresolved mandatory critical Survived mutant despite aggregate improvement", () => {
     expect(
       evaluateSameScopeMutation({
         base: makeCounts({ Killed: 2, Survived: 8, totalMutants: 10 }),
@@ -691,8 +710,9 @@ describe("evaluateSameScopeMutation: regressions, critical blockers, and disposi
         outcomes: [{ identity: "crit-1", file: "src/a.ts", status: "Survived", critical: true }],
       }).ok,
     ).toBe(false);
+  });
 
-    // Status mismatch on equivalent disposition (NoCoverage disp cannot resolve Survived mutant)
+  test("evaluateSameScopeMutation rejects a NoCoverage equivalent disposition applied to a Survived critical mutant", () => {
     const wrongStatus = makeDisposition({ identity: "crit-2", status: "NoCoverage", kind: "equivalent" });
     expect(
       evaluateSameScopeMutation({
@@ -787,7 +807,7 @@ describe("evaluateSameScopeMutation: timeout evidence, invalid counts, and dispo
     terminationContract: true,
   };
 
-  test("rejects bad temporal evidence, missing/wrong-kind temporal disposition, and unexplained timeouts", () => {
+  test("evaluateSameScopeMutation rejects malformed temporal evidence and missing or wrong-kind temporal dispositions", () => {
     const tempDisp = makeDisposition({ identity: "to-1", status: "Timeout", kind: "temporal", assumptions: [] });
     const badEvidence = [
       undefined,
@@ -809,7 +829,6 @@ describe("evaluateSameScopeMutation: timeout evidence, invalid counts, and dispo
         }).ok,
       ).toBe(false);
     }
-    // Valid temporal evidence but NO temporal disposition (or equivalent disposition instead)
     const noDisp = evaluateSameScopeMutation({
       candidate: makeCounts({ Killed: 9, Survived: 0, Timeout: 1, totalMutants: 10 }),
       outcomes: [{ identity: "to-1", file: "src/a.ts", status: "Timeout", temporalEvidence: validTemporal }],
@@ -826,8 +845,10 @@ describe("evaluateSameScopeMutation: timeout evidence, invalid counts, and dispo
         readFile: reader,
       }).ok,
     ).toBe(false);
+  });
 
-    // 2 timeouts in counts, only 1 resolved -> reports "1 unexplained Timeout"
+  test("evaluateSameScopeMutation reports remaining unexplained timeouts and rejects duplicate confirmed timeout entries", () => {
+    const tempDisp = makeDisposition({ identity: "to-1", status: "Timeout", kind: "temporal", assumptions: [] });
     const partial = evaluateSameScopeMutation({
       candidate: makeCounts({ Killed: 8, Survived: 0, Timeout: 2, totalMutants: 10 }),
       outcomes: [{ identity: "to-1", file: "src/a.ts", status: "Timeout", temporalEvidence: validTemporal }],
@@ -837,7 +858,6 @@ describe("evaluateSameScopeMutation: timeout evidence, invalid counts, and dispo
     expect(partial.ok).toBe(false);
     expect(partial.errors.join("\n")).toContain("1 unexplained Timeout");
 
-    // Repeating one confirmed Timeout cannot double-count and mask a second unexplained timeout
     const dupTimeout = evaluateSameScopeMutation({
       candidate: makeCounts({ Killed: 8, Survived: 0, Timeout: 2, totalMutants: 10 }),
       outcomes: [
@@ -850,8 +870,10 @@ describe("evaluateSameScopeMutation: timeout evidence, invalid counts, and dispo
     expect(dupTimeout.ok).toBe(false);
     expect(dupTimeout.errors.join("\n")).toContain("duplicate mutant outcome");
     expect(dupTimeout.errors.join("\n")).toContain("1 unexplained Timeout");
+  });
 
-    // Duplicate Killed outcomes for the same (file, identity) fail closed; same identity in different files passes
+  test("evaluateSameScopeMutation rejects duplicate Killed outcomes for the same file and identity while allowing same identity in different files", () => {
+    const tempDisp = makeDisposition({ identity: "to-1", status: "Timeout", kind: "temporal", assumptions: [] });
     const dupKilled = evaluateSameScopeMutation({
       candidate: makeCounts({ Killed: 10, Survived: 0, totalMutants: 10 }),
       outcomes: [
@@ -952,6 +974,20 @@ describe("evaluateSameScopeMutation: timeout evidence, invalid counts, and dispo
 describe("evaluateBroadFloor: initialization, unchanged floor enforcement, and PR guard", () => {
   const baseFiles = { "src/a.ts": "export const a = 1;\n" };
   const candFiles = { "src/a.ts": "export const a = 2;\n" };
+  const accepted = makeProfile("broad", baseFiles, {
+    counts: makeCounts({ Killed: 85, Survived: 15, totalMutants: 100 }),
+    mutationScore: 85,
+    jscpdPct: 1.5,
+  });
+  const equal = makeProfile("broad", candFiles, {
+    counts: makeCounts({ Killed: 85, Survived: 15, totalMutants: 100 }),
+    mutationScore: 85,
+    jscpdPct: 1.5,
+  });
+  const jscpdMissing = makeProfile("broad", candFiles, {
+    counts: makeCounts({ Killed: 85, Survived: 15, totalMutants: 100 }),
+    mutationScore: 85,
+  });
 
   test("first accepted broad run initializes without inventing a prior floor and rejects narrowed PR", () => {
     const first = makeProfile("broad", candFiles, {
@@ -971,17 +1007,7 @@ describe("evaluateBroadFloor: initialization, unchanged floor enforcement, and P
     expect(prInit.mode).toBe("initialize");
   });
 
-  test("enforces accepted broad floor even when unchanged and rejects regressions, scope/engine drift, or bad base", () => {
-    const accepted = makeProfile("broad", baseFiles, {
-      counts: makeCounts({ Killed: 85, Survived: 15, totalMutants: 100 }),
-      mutationScore: 85,
-      jscpdPct: 1.5,
-    });
-    const equal = makeProfile("broad", candFiles, {
-      counts: makeCounts({ Killed: 85, Survived: 15, totalMutants: 100 }),
-      mutationScore: 85,
-      jscpdPct: 1.5,
-    });
+  test("evaluateBroadFloor enforces the accepted broad floor when unchanged and rejects regressions", () => {
     expect(
       evaluateBroadFloor({
         acceptedBroad: accepted,
@@ -1018,12 +1044,9 @@ describe("evaluateBroadFloor: initialization, unchanged floor enforcement, and P
         candidateReadFile: makeReader(candFiles),
       }).ok,
     ).toBe(false);
+  });
 
-    // Omitting candidate jscpdPct when floor.jscpdPct is set must fail closed
-    const jscpdMissing = makeProfile("broad", candFiles, {
-      counts: makeCounts({ Killed: 85, Survived: 15, totalMutants: 100 }),
-      mutationScore: 85,
-    });
+  test("evaluateBroadFloor fails closed when candidate omits jscpdPct that the floor sets", () => {
     const missingJscpdRes = evaluateBroadFloor({
       acceptedBroad: accepted,
       baseReadFile: makeReader(baseFiles),
@@ -1032,8 +1055,9 @@ describe("evaluateBroadFloor: initialization, unchanged floor enforcement, and P
     });
     expect(missingJscpdRes.ok).toBe(false);
     expect(missingJscpdRes.errors.join("\n")).toContain("jscpdPct");
+  });
 
-    // When accepted broad floor has no jscpdPct, candidate without jscpdPct passes
+  test("evaluateBroadFloor passes without jscpdPct when the floor omits it and rejects scope, engine, or base read-back drift", () => {
     const acceptedNoJscpd = makeProfile("broad", baseFiles, {
       counts: makeCounts({ Killed: 85, Survived: 15, totalMutants: 100 }),
       mutationScore: 85,
@@ -1104,8 +1128,13 @@ describe("compareQualityRecordTransition: ticket tightening and profile isolatio
     { "src/a.ts": "v2\n" },
     { counts: makeCounts({ Killed: 9, Survived: 1, totalMutants: 10 }), mutationScore: 90, jscpdPct: 1.5 },
   );
+  const multiFilesBase = { "src/a.ts": "v1\n", "src/b.ts": "b1\n" };
+  const prodTwoFiles = makeProfile("product", multiFilesBase, {
+    counts: makeCounts({ Killed: 8, Survived: 2, totalMutants: 10 }),
+    mutationScore: 80,
+  });
 
-  test("tightens product mutation or jscpd while keeping bounded and broad separate", () => {
+  test("compareQualityRecordTransition tightens product mutation and jscpd together while isolating bounded and broad", () => {
     const res = compareQualityRecordTransition({
       baseText: JSON.stringify({ version: 1, profiles: { bounded: bCore, product: prodBefore, broad: broadCore } }),
       proposedText: JSON.stringify({ version: 1, profiles: { bounded: bCore, product: prodAfter, broad: broadCore } }),
@@ -1119,8 +1148,9 @@ describe("compareQualityRecordTransition: ticket tightening and profile isolatio
       { profile: "product", action: "tightened", baseScore: 80, proposedScore: 90 },
       { profile: "broad", action: "unchanged", baseScore: 80, proposedScore: 80 },
     ]);
+  });
 
-    // Tightening mutation alone (jscpd unchanged at 2) passes
+  test("compareQualityRecordTransition passes tightening mutationScore alone with jscpdPct unchanged", () => {
     const mutOnly = makeProfile(
       "product",
       { "src/a.ts": "v2\n" },
@@ -1135,8 +1165,9 @@ describe("compareQualityRecordTransition: ticket tightening and profile isolatio
         proposedReadFile: makeReader(sharedCand),
       }).ok,
     ).toBe(true);
+  });
 
-    // Tightening jscpd alone (mutation score unchanged) and tightening mutation without jscpd both pass
+  test("compareQualityRecordTransition passes tightening jscpdPct alone or mutationScore without jscpdPct", () => {
     const jscpdOnly = makeProfile("product", { "src/a.ts": "v2\n" }, { mutationScore: 80, jscpdPct: 1 });
     expect(
       compareQualityRecordTransition({
@@ -1165,7 +1196,21 @@ describe("compareQualityRecordTransition: ticket tightening and profile isolatio
     ).toBe(true);
   });
 
-  test("refuses chore PRs, regressions, non-tightening edits, immutable/disposition/decision changes, and profile add/remove", () => {
+  test("compareQualityRecordTransition passes a ticket PR when neither side has a quality record", () => {
+    const baseR = makeReader(sharedBase);
+    const candR = makeReader(sharedCand);
+    expect(
+      compareQualityRecordTransition({
+        baseText: undefined,
+        proposedText: undefined,
+        prKind: "ticket",
+        baseReadFile: baseR,
+        proposedReadFile: candR,
+      }),
+    ).toEqual({ ok: true, profiles: [], errors: [] });
+  });
+
+  test("compareQualityRecordTransition refuses chore PRs, regressions, non-tightening edits, immutable/disposition/decision changes, and profile additions or removals", () => {
     const baseR = makeReader(sharedBase);
     const candR = makeReader(sharedCand);
     expect(
@@ -1177,15 +1222,6 @@ describe("compareQualityRecordTransition: ticket tightening and profile isolatio
         proposedReadFile: candR,
       }).ok,
     ).toBe(false);
-    expect(
-      compareQualityRecordTransition({
-        baseText: undefined,
-        proposedText: undefined,
-        prKind: "ticket",
-        baseReadFile: baseR,
-        proposedReadFile: candR,
-      }),
-    ).toEqual({ ok: true, profiles: [], errors: [] });
 
     const baseDoc = JSON.stringify({ version: 1, decision: "gate1#1", profiles: { product: prodBefore } });
     const badProposedDocs = [
@@ -1222,7 +1258,11 @@ describe("compareQualityRecordTransition: ticket tightening and profile isolatio
         }).ok,
       ).toBe(false);
     }
-    // Ticket PRs cannot modify broad profile (even to tighten) and cannot drop bound files from product/bounded
+  });
+
+  test("compareQualityRecordTransition refuses ticket edits to broad profiles and dropped bound files", () => {
+    const baseR = makeReader(sharedBase);
+    const candR = makeReader(sharedCand);
     const broadTightened = makeProfile(
       "broad",
       { "src/core.ts": "core\n" },
@@ -1238,18 +1278,8 @@ describe("compareQualityRecordTransition: ticket tightening and profile isolatio
     expect(ticketTouchesBroad.ok).toBe(false);
     expect(ticketTouchesBroad.errors.join("\n")).toContain("broad");
 
-    const multiFilesBase = { "src/a.ts": "v1\n", "src/b.ts": "b1\n" };
     const multiFilesDropped = { "src/a.ts": "v2\n" };
-    const multiFilesAdded = { "src/a.ts": "v2\n", "src/b.ts": "b1\n", "src/c.ts": "c1\n" };
-    const prodTwoFiles = makeProfile("product", multiFilesBase, {
-      counts: makeCounts({ Killed: 8, Survived: 2, totalMutants: 10 }),
-      mutationScore: 80,
-    });
     const prodDroppedFile = makeProfile("product", multiFilesDropped, {
-      counts: makeCounts({ Killed: 9, Survived: 1, totalMutants: 10 }),
-      mutationScore: 90,
-    });
-    const prodAddedFile = makeProfile("product", multiFilesAdded, {
       counts: makeCounts({ Killed: 9, Survived: 1, totalMutants: 10 }),
       mutationScore: 90,
     });
@@ -1262,7 +1292,14 @@ describe("compareQualityRecordTransition: ticket tightening and profile isolatio
     });
     expect(droppedRes.ok).toBe(false);
     expect(droppedRes.errors.join("\n")).toContain("src/b.ts");
+  });
 
+  test("compareQualityRecordTransition accepts a ticket tightening that adds a bound file", () => {
+    const multiFilesAdded = { "src/a.ts": "v2\n", "src/b.ts": "b1\n", "src/c.ts": "c1\n" };
+    const prodAddedFile = makeProfile("product", multiFilesAdded, {
+      counts: makeCounts({ Killed: 9, Survived: 1, totalMutants: 10 }),
+      mutationScore: 90,
+    });
     const addedRes = compareQualityRecordTransition({
       baseText: JSON.stringify({ version: 1, profiles: { product: prodTwoFiles } }),
       proposedText: JSON.stringify({ version: 1, profiles: { product: prodAddedFile } }),
@@ -1271,8 +1308,11 @@ describe("compareQualityRecordTransition: ticket tightening and profile isolatio
       proposedReadFile: makeReader(multiFilesAdded),
     });
     expect(addedRes.ok, addedRes.errors.join("; ")).toBe(true);
+  });
 
-    // Lowered mutation score even when jscpd is tightened fails specifically on mutation score lowered
+  test("compareQualityRecordTransition refuses ticket PRs that lower mutationScore while jscpdPct tightens, add or remove jscpdPct, or edit a profile without jscpdPct and tighten nothing", () => {
+    const baseR = makeReader(sharedBase);
+    const candR = makeReader(sharedCand);
     const mutLowerJscpdTight = compareQualityRecordTransition({
       baseText: JSON.stringify({ version: 1, profiles: { product: prodBefore } }),
       proposedText: JSON.stringify({
@@ -1292,7 +1332,6 @@ describe("compareQualityRecordTransition: ticket tightening and profile isolatio
     expect(mutLowerJscpdTight.ok).toBe(false);
     expect(mutLowerJscpdTight.errors.join("\n")).toContain("mutation score lowered");
 
-    // Ticket PRs cannot add jscpdPct, remove jscpdPct, or submit non-tightening edits without jscpdPct
     const noJscpdBase = makeProfile("product", { "src/a.ts": "v1\n" });
     const addJscpd = compareQualityRecordTransition({
       baseText: JSON.stringify({ version: 1, profiles: { product: noJscpdBase } }),
@@ -1330,8 +1369,11 @@ describe("compareQualityRecordTransition: ticket tightening and profile isolatio
     });
     expect(noJscpdNoTight.ok).toBe(false);
     expect(noJscpdNoTight.errors.join("\n")).toContain("valid tightening");
+  });
 
-    // Ticket create/delete/parse failures return exact errors
+  test("compareQualityRecordTransition reports exact errors on ticket create, delete, and parse failures", () => {
+    const baseR = makeReader(sharedBase);
+    const baseDoc = JSON.stringify({ version: 1, decision: "gate1#1", profiles: { product: prodBefore } });
     expect(
       compareQualityRecordTransition({
         baseText: undefined,
@@ -1393,8 +1435,20 @@ describe("compareQualityRecordTransition: spec-kind and legacy transitions", () 
   const candFiles = { "src/a.ts": "export const a = 2;\n" };
   const baseR = makeReader(baseFiles);
   const candR = makeReader(candFiles);
+  const prodNoDec = makeProfile("product", candFiles, {
+    counts: makeCounts({ Killed: 7, Survived: 3, totalMutants: 10 }),
+    mutationScore: 70,
+  });
+  const baseVer = JSON.stringify({ version: 1, profiles: { product: makeProfile("product", baseFiles) } });
+  const legBase = JSON.stringify({ jscpdPct: 2, mutationScore: 80, qualityInputsHash: HASH_A });
+  const legDec = JSON.stringify({ jscpdPct: 3, mutationScore: 70, qualityInputsHash: HASH_B, decision: "gate1#64" });
+  const verDoc = JSON.stringify({
+    version: 1,
+    decision: "gate1#70",
+    profiles: { product: makeProfile("product", candFiles) },
+  });
 
-  test("enforces decision citations and dual read-back for spec init, refresh, removal, and deletion", () => {
+  test("compareQualityRecordTransition accepts spec init with a decision citation and rejects missing decisions on init, refresh, and removal", () => {
     const prodInit = makeProfile("product", candFiles, { decision: "gate1-preparation.md#49" });
     expect(
       compareQualityRecordTransition({
@@ -1406,12 +1460,6 @@ describe("compareQualityRecordTransition: spec-kind and legacy transitions", () 
       }),
     ).toEqual({ ok: true, profiles: [{ profile: "product", action: "initialized", proposedScore: 80 }], errors: [] });
 
-    // Missing decision on spec init, refresh, and profile removal fails
-    const prodNoDec = makeProfile("product", candFiles, {
-      counts: makeCounts({ Killed: 7, Survived: 3, totalMutants: 10 }),
-      mutationScore: 70,
-    });
-    const baseVer = JSON.stringify({ version: 1, profiles: { product: makeProfile("product", baseFiles) } });
     expect(
       compareQualityRecordTransition({
         baseText: undefined,
@@ -1439,8 +1487,9 @@ describe("compareQualityRecordTransition: spec-kind and legacy transitions", () 
         proposedReadFile: candR,
       }).ok,
     ).toBe(false);
+  });
 
-    // Spec refresh and profile removal WITH top-level decision pass; whole-file delete also passes
+  test("compareQualityRecordTransition accepts spec refresh and profile removal with a top-level decision, and whole-file deletion without one", () => {
     expect(
       compareQualityRecordTransition({
         baseText: baseVer,
@@ -1472,8 +1521,9 @@ describe("compareQualityRecordTransition: spec-kind and legacy transitions", () 
         proposedReadFile: candR,
       }),
     ).toEqual({ ok: true, profiles: [{ profile: "product", action: "removed", baseScore: 80 }], errors: [] });
+  });
 
-    // Spec refresh still rejects failed receipt and corrupted approved-base bytes
+  test("compareQualityRecordTransition rejects failed receipts and corrupted approved-base bytes during spec refresh", () => {
     expect(
       compareQualityRecordTransition({
         baseText: baseVer,
@@ -1498,18 +1548,9 @@ describe("compareQualityRecordTransition: spec-kind and legacy transitions", () 
     expect(badBase.errors.join("\n")).toContain("[approved-base]");
   });
 
-  test("enforces legacy scalar rules and legacy <-> versioned migration rules", () => {
-    const legBase = JSON.stringify({ jscpdPct: 2, mutationScore: 80, qualityInputsHash: HASH_A });
+  test("compareQualityRecordTransition accepts single-metric and dual-metric ticket tightening on legacy scalar records", () => {
     const legTight = JSON.stringify({ jscpdPct: 1.5, mutationScore: 85, qualityInputsHash: HASH_A });
-    const legDec = JSON.stringify({ jscpdPct: 3, mutationScore: 70, qualityInputsHash: HASH_B, decision: "gate1#64" });
-    const legNoDec = JSON.stringify({ jscpdPct: 3, mutationScore: 70, qualityInputsHash: HASH_B });
-    const verDoc = JSON.stringify({
-      version: 1,
-      decision: "gate1#70",
-      profiles: { product: makeProfile("product", candFiles) },
-    });
 
-    // Ticket legacy tightening passes (including single-metric tightening with the other unchanged)
     for (const good of [
       legTight,
       JSON.stringify({ jscpdPct: 1.5, mutationScore: 80, qualityInputsHash: HASH_A }),
@@ -1525,6 +1566,9 @@ describe("compareQualityRecordTransition: spec-kind and legacy transitions", () 
         }).ok,
       ).toBe(true);
     }
+  });
+
+  test("compareQualityRecordTransition refuses ticket PRs that lower the score, raise duplication, change the hash, decision, or schema, or create or delete a legacy scalar record", () => {
     const legacyFailCases: [string | undefined, string | undefined, string][] = [
       [legBase, JSON.stringify({ jscpdPct: 2, mutationScore: 75, qualityInputsHash: HASH_A }), "mutationScore lowered"],
       [legBase, JSON.stringify({ jscpdPct: 2.5, mutationScore: 80, qualityInputsHash: HASH_A }), "jscpdPct raised"],
@@ -1550,8 +1594,11 @@ describe("compareQualityRecordTransition: spec-kind and legacy transitions", () 
       expect(res.ok, expected).toBe(false);
       expect(res.errors.join("\n"), expected).toContain(expected);
     }
+  });
 
-    // Spec legacy init/refresh/delete and schema migrations
+  test("compareQualityRecordTransition requires a decision for spec legacy init, refresh, and versioned-to-legacy migration, and accepts legacy records left unchanged, deleted, or migrated to a cited versioned record", () => {
+    const legNoDec = JSON.stringify({ jscpdPct: 3, mutationScore: 70, qualityInputsHash: HASH_B });
+
     expect(
       compareQualityRecordTransition({
         baseText: undefined,
@@ -1633,7 +1680,9 @@ describe("compareQualityRecordTransition: spec-kind and legacy transitions", () 
         proposedReadFile: candR,
       }),
     ).toEqual({ ok: true, profiles: [{ profile: "product", action: "removed", baseScore: 80 }], errors: [] });
-    // Spec migration versioned -> legacy still validates approved-base versioned read-back
+  });
+
+  test("compareQualityRecordTransition validates approved-base versioned read-back when migrating versioned to legacy", () => {
     const badBaseToLegacy = compareQualityRecordTransition({
       baseText: verDoc,
       proposedText: legDec,
