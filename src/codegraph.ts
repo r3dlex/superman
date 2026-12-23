@@ -12,8 +12,6 @@ import {
   stripManagedTomlSections,
 } from "./harness.ts";
 
-export { CODEGRAPH_PIN } from "./policy/defaults.ts";
-
 export const CODEGRAPH_OPT_OUT_ENV = {
   CODEGRAPH_NO_DAEMON: "1",
   CODEGRAPH_NO_DOWNLOAD: "1",

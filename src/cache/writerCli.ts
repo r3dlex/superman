@@ -3,8 +3,8 @@ import { lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "
 import { dirname, join, resolve, sep } from "node:path";
 import type { SafetyLedgerSummary } from "../affected/types.ts";
 import { findSymlinkSegment } from "../core/fsSafe.ts";
+import { asObject, hasDangerousKeys, nonEmptyText } from "../core/json.ts";
 import { hostRuntimeIdentity } from "../exec.ts";
-import { asObject, hasDangerousKeys, nonEmptyText } from "../json.ts";
 import { isSafeRepoPath } from "../templates/config.ts";
 import { readLockouts } from "./eligibility.ts";
 import { isSha256Digest } from "./key.ts";

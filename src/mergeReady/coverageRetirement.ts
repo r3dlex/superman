@@ -1,8 +1,8 @@
+import { asObject, nonEmptyText } from "../core/json.ts";
 import { type ForgeContext, gh, ToolFailure } from "../forge.ts";
 import { type CoverageInventoryPolicy, parseCoverageInventoryPolicy } from "../gates/coverage.ts";
 import { isSafeRelativePath } from "../gates/mutationEngine.ts";
 import { matchesAny } from "../glob.ts";
-import { asObject, nonEmptyText } from "../json.ts";
 import { type PolicyLoadResult, readProtectedPolicyJson } from "./policyLoader.ts";
 import { isCommitSha, type PairedJobReceipt } from "./types.ts";
 

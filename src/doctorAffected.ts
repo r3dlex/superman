@@ -13,7 +13,7 @@ import {
   typecheckArgvs,
 } from "./config.ts";
 import { findSymlinkSegment } from "./core/fsSafe.ts";
-import { asObject, nonEmptyText } from "./json.ts";
+import { asObject, nonEmptyText } from "./core/json.ts";
 import type { Lock } from "./lock.ts";
 import { evaluateMutationAudit } from "./mergeReady/mutationAudit.ts";
 import type { PolicyLoadResult, ProtectedPolicyBundle } from "./mergeReady/policyLoader.ts";

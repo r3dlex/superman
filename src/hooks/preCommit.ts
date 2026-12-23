@@ -1,11 +1,11 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { canonicalJson } from "../canonicalJson.ts";
+import { sorted } from "../core/canonicalJson.ts";
 import { type ExecHost, type ExecResult, hostRuntimeVersion } from "../exec.ts";
 import { type GitOptions, headSha, receiptDirectory } from "../git.ts";
 import { DISCOVERED_LEFTHOOK_PATHS } from "../lefthookPaths.ts";
 import { line } from "../line.ts";
-import { sorted } from "../receipt.ts";
 import { loadRepoConfig } from "../repoConfig.ts";
 import { runTool } from "../runTool.ts";
 import { readSchema, validateSchema } from "../schema.ts";

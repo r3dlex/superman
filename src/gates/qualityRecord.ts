@@ -234,8 +234,6 @@ const ASSUMPTION_KEYS = new Set(["path", "sha256"]);
 const NARROWED_LANES = new Set(["pr", "pull-request"]);
 const NARROWED_SCOPE_PATTERN = /(?:changed-hunks|changed-lines|(?:^|[^a-z0-9])(?:pr|pull-request)(?:[^a-z0-9]|$))/iu;
 
-export { sha256Hex };
-
 export function computeSourceDigest(files: Record<string, string>): string {
   return sha256Hex(canonicalJson(files));
 }

@@ -1,10 +1,10 @@
 import { posix } from "node:path";
 import type { SupermanConfig } from "../config.ts";
+import { asObject } from "../core/json.ts";
 import { exec } from "../exec.ts";
 import { type GitOptions, type GitTarget, lsStagedObjects, lsTreeObjects, mergeParents, showBlob } from "../git.ts";
 import { type MatchOptions, matchesAny } from "../glob.ts";
-import { asObject } from "../json.ts";
-import { protectedList } from "../templates/config.ts";
+import { protectedList } from "../policy/defaults.ts";
 
 type EffectiveConfigError = { file: string; message: string };
 export type EffectiveConfigResult = { paths: string[]; errors: EffectiveConfigError[] };
