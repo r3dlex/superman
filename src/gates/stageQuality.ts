@@ -21,6 +21,7 @@ import type { MatchedExecutionProfileInput } from "../cache/stageInputs.ts";
 import type { GateCacheRuntimeOptions } from "../cache/types.ts";
 import { canonicalJson } from "../canonicalJson.ts";
 import type { CommentsGateConfig, SupermanConfig, TypecheckCommands } from "../config.ts";
+import { asObject, nonEmptyText } from "../core/json.ts";
 import {
   type ExecHost,
   exec,
@@ -30,7 +31,6 @@ import {
   NODE_DENO_GLOBAL_PROBE,
 } from "../exec.ts";
 import { matchesAny } from "../glob.ts";
-import { asObject, nonEmptyText } from "../json.ts";
 import { line } from "../line.ts";
 import { loadLock } from "../lock.ts";
 import {

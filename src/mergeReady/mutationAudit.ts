@@ -1,8 +1,8 @@
+import { asObject, nonEmptyText } from "../core/json.ts";
 import { type BroadAuditAttempt, type BroadAuditFinding, evaluateBroadAuditClock } from "../gates/broadAudit.ts";
 import { type BroadMutationDelegationInput, verifyBroadMutationDelegation } from "../gates/ciAccounting.ts";
 import { matchesAnchored } from "../gates/effectiveConfig.ts";
 import { matchesAny } from "../glob.ts";
-import { asObject, nonEmptyText } from "../json.ts";
 import type { ProtectedPolicyBundle } from "./policyLoader.ts";
 import { isCommitSha, isSha256Hex, isValidIso, stringArray } from "./types.ts";
 

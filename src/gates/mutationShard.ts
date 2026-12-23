@@ -1,9 +1,9 @@
 import { canonicalJson } from "../canonicalJson.ts";
+import { sha256Hex } from "../core/hash.ts";
 import { exec } from "../exec.ts";
 import type { GitTarget } from "../git.ts";
 import type { InputIntegrityRecord } from "../receipt.ts";
 import { isRegularFileMode, unpackTarget } from "./effectiveConfig.ts";
-import { sha256Hex } from "./qualityRecord.ts";
 
 export const MUTATION_SHARD_ALGORITHM = "lpt-blob-bytes/1";
 export const MUTATION_SHARD_LEG_ORDER = ["darwin-arm64", "linux-x64", "linux-arm64"] as const;
