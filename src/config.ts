@@ -10,7 +10,7 @@ export function isBlanketMarkdownIgnore(rawPattern: string): boolean {
   return BLANKET_MARKDOWN_IGNORE_RE.test(normalized);
 }
 
-function validateAffectedIgnore(ignore: readonly string[] | undefined): SchemaError[] {
+export function validateAffectedIgnore(ignore: readonly string[] | undefined): SchemaError[] {
   const errors: SchemaError[] = [];
   for (const [index, pattern] of (ignore ?? []).entries()) {
     if (isBlanketMarkdownIgnore(pattern)) {
@@ -35,7 +35,7 @@ export type AgentIdentity = { mode: "app"; app: AppIdentity } | { mode: "machine
 
 export type ProtectedField = { file: string; pointers: string[] };
 
-type AffectedProviderName =
+export type AffectedProviderName =
   "moon" | "nx" | "turbo" | "ts" | "elixir" | "rust" | "csharp" | "python" | "haskell" | "glob";
 
 export type AffectedTargetKind = "ordinary" | "cli-process" | "bootstrap-process";

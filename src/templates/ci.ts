@@ -13,9 +13,7 @@ import {
   validateMutationEnginesConfig,
 } from "../gates/mutationEngine.ts";
 
-type CiPlatform = {
-  id: "macos-arm64" | "linux-x64" | "linux-arm64";
-  check: string;
+type CiRunnerSpec = {
   os: "macos" | "linux";
   arch: "arm64" | "x64";
   runsOn: string[];
@@ -24,6 +22,11 @@ type CiPlatform = {
   image?: { digest: string; provenance: string };
   nativeInventory?: { recordedAt: string; host: string; tools: Record<string, string> };
   tools: Record<string, string>;
+};
+
+type CiPlatform = CiRunnerSpec & {
+  id: "macos-arm64" | "linux-x64" | "linux-arm64";
+  check: string;
 };
 
 type CiCoveragePolicy = {
@@ -49,16 +52,39 @@ type CiJobLocalTool = {
   destDir: string;
 };
 
+type CiOperatorSeparation = {
+  credentialSeparationVerified: true;
+  protectedWriterStorageVerified: true;
+  persistentHostLimitsRecorded: true;
+};
+
+type CiRestrictedRunner = CiRunnerSpec & {
+  runtimeForm: "source" | "compiled";
+  operatorSeparation: CiOperatorSeparation;
+};
+
+type CiCacheWriterProfile = CiRestrictedRunner & {
+  environment: "superman-cache-write";
+  downloadArtifact?: string;
+};
+
+type CiWikiLintProfile = CiRestrictedRunner & {
+  environment: string;
+  scheduleCron: string;
+};
+
 export type CiProfile = {
   version: 1;
   repository: string;
   scheduleCron: string;
-  actions: { checkout: string; uploadArtifact?: string };
+  actions: { checkout: string; uploadArtifact?: string; downloadArtifact?: string };
   profiles: CiPlatform[];
   coverage?: CiCoveragePolicy;
   broadMutation?: CiBroadMutationPolicy;
   jobLocalTools?: CiJobLocalTool[];
   mutationEngines?: MutationEngineConfigEntry[];
+  cacheWriter?: CiCacheWriterProfile;
+  wikiLint?: CiWikiLintProfile;
 };
 
 export type RequiredCheck = { workflow: string; job: string; app: string };
@@ -81,6 +107,7 @@ const SHA = /^[a-f0-9]{40}$/u;
 const SHA256 = /^[a-f0-9]{64}$/u;
 const DEFAULT_UPLOAD_ARTIFACT_SHA = "cf430e030ddbb5b0abf93d22962f4752f3646cd9";
 const SAFE_TOOL_NAME = /^[a-z0-9][a-z0-9._-]*$/u;
+const CACHE_WRITER_ENV = "superman-cache-write";
 const SAFE_TOOL_VERSION = /^[0-9A-Za-z._+-]+$/u;
 const SAFE_DEST_SUBPATH = /^[A-Za-z0-9._/-]+$/u;
 const EXPR_PREFIX = `${"$"}{{`;
@@ -96,6 +123,14 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function text(value: unknown): value is string {
   return typeof value === "string" && value.trim() !== "" && !/[\r\n]/u.test(value);
+}
+
+function plainSingleLine(value: unknown): value is string {
+  return text(value) && !value.includes(EXPR_PREFIX) && !value.includes("}}");
+}
+
+function isSafeEnvName(value: string): boolean {
+  return /^[a-z0-9][a-z0-9._-]*$/u.test(value);
 }
 
 function isValidCron(value: unknown, weekly: boolean): boolean {
@@ -123,6 +158,12 @@ function headerErrors(value: Partial<CiProfile>): string[] {
     (!text(value.actions.uploadArtifact) || !SHA.test(value.actions.uploadArtifact))
   ) {
     errors.push("ci profile: actions.uploadArtifact must be a full 40-character SHA");
+  }
+  if (
+    value.actions?.downloadArtifact !== undefined &&
+    (!text(value.actions.downloadArtifact) || !SHA.test(value.actions.downloadArtifact))
+  ) {
+    errors.push("ci profile: actions.downloadArtifact must be a full 40-character SHA");
   }
   return errors;
 }
@@ -156,7 +197,7 @@ function toolErrors(
 function platformSpecErrors(id: CiPlatform["id"], platform: CiPlatform): string[] {
   const errors: string[] = [];
   const expected = PLATFORM_SPECS[id];
-  if (!text(platform.check)) errors.push(`ci profile: ${id}: check name is required`);
+  if (!plainSingleLine(platform.check)) errors.push(`ci profile: ${id}: check name is required`);
   if (platform.os !== "macos" && platform.os !== "linux") errors.push(`ci profile: ${id}: os is required`);
   else if (platform.os !== expected.os) {
     errors.push(`ci profile: ${id}: os ${platform.os} does not match ${expected.os}`);
@@ -168,13 +209,17 @@ function platformSpecErrors(id: CiPlatform["id"], platform: CiPlatform): string[
   return errors;
 }
 
-function runsOnErrors(id: CiPlatform["id"], runsOn: unknown): string[] {
+function runsOnErrors(id: string, runsOn: unknown): string[] {
   if (!Array.isArray(runsOn) || runsOn.length === 0) return [`ci profile: ${id}: runsOn is required`];
   const errors: string[] = [];
   let selfHosted = false;
   for (const label of runsOn) {
     if (!text(label)) {
       errors.push(`ci profile: ${id}: runsOn labels must be non-empty single-line strings`);
+      continue;
+    }
+    if (!plainSingleLine(label)) {
+      errors.push(`ci profile: ${id}: runsOn labels must not contain expressions`);
       continue;
     }
     if (label === "self-hosted") selfHosted = true;
@@ -187,12 +232,12 @@ function runsOnErrors(id: CiPlatform["id"], runsOn: unknown): string[] {
 
 function runnerErrors(id: CiPlatform["id"], platform: CiPlatform): string[] {
   const errors = [...platformSpecErrors(id, platform), ...runsOnErrors(id, platform.runsOn)];
-  if (!text(platform.runnerGroup)) errors.push(`ci profile: ${id}: runnerGroup is required`);
-  if (!text(platform.access)) errors.push(`ci profile: ${id}: access is required`);
+  if (!plainSingleLine(platform.runnerGroup)) errors.push(`ci profile: ${id}: runnerGroup is required`);
+  if (!plainSingleLine(platform.access)) errors.push(`ci profile: ${id}: access is required`);
   return errors;
 }
 
-function inventoryErrors(id: string, platform: CiPlatform): string[] {
+function inventoryErrors(id: string, platform: Pick<CiPlatform, "image" | "nativeInventory">): string[] {
   const image = platform.image;
   const native = platform.nativeInventory;
   if (!image && !native) return [`ci profile: ${id}: an image digest or native-environment inventory is required`];
@@ -249,15 +294,33 @@ function isSafeJobLocalDest(value: unknown): boolean {
   return !sub.split("/").includes("..");
 }
 
-function jobLocalToolVersionError(
-  name: string,
-  version: unknown,
-  lockTools: Record<string, string>,
-): string | undefined {
-  if (!text(version)) return `ci profile: jobLocalTools: ${name}: version is required`;
-  if (!SAFE_TOOL_VERSION.test(version)) {
-    return `ci profile: jobLocalTools: ${name}: version contains disallowed characters`;
+function jobLocalToolShapeErrors(
+  entry: unknown,
+  seen: Set<string>,
+): { name?: string; version?: string; errors: string[] } {
+  if (!isRecord(entry)) return { errors: ["ci profile: jobLocalTools entry must be an object"] };
+  if (!text(entry.name)) return { errors: ["ci profile: jobLocalTools: tool name is required"] };
+  const name = entry.name;
+  if (!SAFE_TOOL_NAME.test(name))
+    return { errors: [`ci profile: jobLocalTools: invalid tool name ${singleLine(name)}`] };
+  const errors: string[] = [];
+  if (seen.has(name)) errors.push(`ci profile: duplicate jobLocalTools entry ${name}`);
+  seen.add(name);
+  let validVersion: string | undefined;
+  if (!text(entry.version)) errors.push(`ci profile: jobLocalTools: ${name}: version is required`);
+  else if (!SAFE_TOOL_VERSION.test(entry.version)) {
+    errors.push(`ci profile: jobLocalTools: ${name}: version contains disallowed characters`);
+  } else validVersion = entry.version;
+  if (!text(entry.sha256) || !SHA256.test(entry.sha256)) {
+    errors.push(`ci profile: jobLocalTools: ${name}: sha256 must be a 64-character lowercase hex digest`);
   }
+  if (!isSafeJobLocalDest(entry.destDir)) {
+    errors.push(`ci profile: jobLocalTools: ${name}: destDir must be a safe job-local path under runner.temp`);
+  }
+  return { name, version: validVersion, errors };
+}
+
+function jobLocalToolPinError(name: string, version: string, lockTools: Record<string, string>): string | undefined {
   if (!text(lockTools[name])) return `ci profile: jobLocalTools: ${name} has no reviewed pin in lock`;
   if (lockTools[name] !== version) {
     return `ci profile: jobLocalTools: ${name} ${version} is not the reviewed ${lockTools[name]}`;
@@ -266,21 +329,19 @@ function jobLocalToolVersionError(
 }
 
 function jobLocalToolEntryErrors(entry: unknown, seen: Set<string>, lockTools: Record<string, string>): string[] {
-  if (!isRecord(entry)) return ["ci profile: jobLocalTools entry must be an object"];
-  if (!text(entry.name)) return ["ci profile: jobLocalTools: tool name is required"];
-  const name = entry.name;
-  if (!SAFE_TOOL_NAME.test(name)) return [`ci profile: jobLocalTools: invalid tool name ${singleLine(name)}`];
+  const { name, version, errors } = jobLocalToolShapeErrors(entry, seen);
+  if (name && version) {
+    const pinErr = jobLocalToolPinError(name, version, lockTools);
+    if (pinErr) errors.push(pinErr);
+  }
+  return errors;
+}
+
+function jobLocalToolsShapeErrors(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return ["ci profile: jobLocalTools must be an array"];
   const errors: string[] = [];
-  if (seen.has(name)) errors.push(`ci profile: duplicate jobLocalTools entry ${name}`);
-  seen.add(name);
-  const versionErr = jobLocalToolVersionError(name, entry.version, lockTools);
-  if (versionErr) errors.push(versionErr);
-  if (!text(entry.sha256) || !SHA256.test(entry.sha256)) {
-    errors.push(`ci profile: jobLocalTools: ${name}: sha256 must be a 64-character lowercase hex digest`);
-  }
-  if (!isSafeJobLocalDest(entry.destDir)) {
-    errors.push(`ci profile: jobLocalTools: ${name}: destDir must be a safe job-local path under runner.temp`);
-  }
+  const seen = new Set<string>();
+  for (const entry of raw) errors.push(...jobLocalToolShapeErrors(entry, seen).errors);
   return errors;
 }
 
@@ -338,12 +399,138 @@ function mutationEnginesProfileErrors(raw: unknown): string[] {
   return errors;
 }
 
+function operatorSeparationErrors(label: string, raw: unknown): string[] {
+  if (!isRecord(raw)) return [`ci profile: ${label}: operatorSeparation evidence is required`];
+  const errors: string[] = [];
+  if (raw.credentialSeparationVerified !== true) {
+    errors.push(`ci profile: ${label}: operatorSeparation.credentialSeparationVerified must be true`);
+  }
+  if (raw.protectedWriterStorageVerified !== true) {
+    errors.push(`ci profile: ${label}: operatorSeparation.protectedWriterStorageVerified must be true`);
+  }
+  if (raw.persistentHostLimitsRecorded !== true) {
+    errors.push(`ci profile: ${label}: operatorSeparation.persistentHostLimitsRecorded must be true`);
+  }
+  return errors;
+}
+
+function isDefaultRunnerGroup(group: string): boolean {
+  const normalized = group.trim().toLowerCase();
+  return normalized === "default" || normalized.endsWith("/default");
+}
+
+function restrictedRunnerErrors(label: string, raw: unknown, lockTools: Record<string, string>): string[] {
+  if (!isRecord(raw)) return [`ci profile: ${label} must be an object`];
+  const errors: string[] = [];
+  if (raw.os !== "macos" && raw.os !== "linux") errors.push(`ci profile: ${label}: os is required`);
+  if (raw.arch !== "arm64" && raw.arch !== "x64") errors.push(`ci profile: ${label}: arch is required`);
+  if (raw.os === "macos" && raw.arch === "x64") errors.push(`ci profile: ${label}: macos runner must use arm64`);
+  errors.push(...runsOnErrors(label, raw.runsOn));
+  if (!plainSingleLine(raw.runnerGroup)) errors.push(`ci profile: ${label}: runnerGroup is required`);
+  else if (isDefaultRunnerGroup(raw.runnerGroup)) {
+    errors.push(`ci profile: ${label}: default runnerGroup does not prove restricted access`);
+  }
+  if (!plainSingleLine(raw.access)) errors.push(`ci profile: ${label}: access is required`);
+  errors.push(...inventoryErrors(label, raw as Pick<CiPlatform, "image" | "nativeInventory">));
+  if (!isRecord(raw.tools) || !plainSingleLine(raw.tools.deno) || !SAFE_TOOL_VERSION.test(raw.tools.deno)) {
+    errors.push(`ci profile: ${label}: exact deno pin is required`);
+  } else if (lockTools.deno !== raw.tools.deno) {
+    errors.push(`ci profile: ${label}: deno ${raw.tools.deno} is not the reviewed ${lockTools.deno ?? "pin"}`);
+  }
+  if (raw.runtimeForm !== "source" && raw.runtimeForm !== "compiled") {
+    errors.push(`ci profile: ${label}: runtimeForm must be source or compiled`);
+  }
+  errors.push(...operatorSeparationErrors(label, raw.operatorSeparation));
+  return errors;
+}
+
+function normalizedGroup(runnerGroup: unknown): string | undefined {
+  return plainSingleLine(runnerGroup) ? runnerGroup.trim().toLowerCase() : undefined;
+}
+
+function normalizedLabelsKey(runsOn: unknown): string | undefined {
+  if (!Array.isArray(runsOn) || !runsOn.every(plainSingleLine)) return undefined;
+  return [...new Set(runsOn.map((label) => label.trim().toLowerCase()))].sort().join(",");
+}
+
+type NormalizedRoute = { group?: string; labels?: string };
+
+function readNormalizedRoute(raw: unknown): NormalizedRoute {
+  if (!isRecord(raw)) return {};
+  return { group: normalizedGroup(raw.runnerGroup), labels: normalizedLabelsKey(raw.runsOn) };
+}
+
+function overlapsRouteSet(
+  route: NormalizedRoute,
+  groups: ReadonlySet<string | undefined>,
+  labels: ReadonlySet<string | undefined>,
+): boolean {
+  return Boolean((route.group && groups.has(route.group)) || (route.labels && labels.has(route.labels)));
+}
+
+function routesConflict(a: NormalizedRoute, b: NormalizedRoute): boolean {
+  return Boolean((a.group && a.group === b.group) || (a.labels && a.labels === b.labels));
+}
+
+function restrictedRouteSeparationErrors(value: Partial<CiProfile>): string[] {
+  const errors: string[] = [];
+  const projectGroups = new Set<string | undefined>();
+  const projectLabels = new Set<string | undefined>();
+  for (const platform of Array.isArray(value.profiles) ? value.profiles : []) {
+    const route = readNormalizedRoute(platform);
+    projectGroups.add(route.group);
+    projectLabels.add(route.labels);
+  }
+  const writer = readNormalizedRoute(value.cacheWriter);
+  const wiki = readNormalizedRoute(value.wikiLint);
+  if (overlapsRouteSet(writer, projectGroups, projectLabels)) {
+    errors.push("ci profile: cacheWriter: route must be isolated from untrusted project execution profiles");
+  }
+  if (overlapsRouteSet(wiki, projectGroups, projectLabels)) {
+    errors.push("ci profile: wikiLint: route must be isolated from untrusted project execution profiles");
+  }
+  if (routesConflict(writer, wiki)) {
+    errors.push("ci profile: wikiLint: route must be isolated from cacheWriter");
+  }
+  return errors;
+}
+
+function cacheWriterErrors(raw: unknown, actionsDownloadSha: unknown, lockTools: Record<string, string>): string[] {
+  const errors = restrictedRunnerErrors("cacheWriter", raw, lockTools);
+  if (!isRecord(raw)) return errors;
+  if (raw.environment !== CACHE_WRITER_ENV) {
+    errors.push(`ci profile: cacheWriter: environment must be ${CACHE_WRITER_ENV}`);
+  }
+  const effectiveSha = raw.downloadArtifact ?? actionsDownloadSha;
+  if (!text(effectiveSha) || !SHA.test(effectiveSha)) {
+    errors.push("ci profile: cacheWriter: downloadArtifact must be a full 40-character SHA");
+  }
+  return errors;
+}
+
+function wikiLintErrors(raw: unknown, lockTools: Record<string, string>): string[] {
+  const errors = restrictedRunnerErrors("wikiLint", raw, lockTools);
+  if (!isRecord(raw)) return errors;
+  if (!text(raw.environment) || !isSafeEnvName(raw.environment) || raw.environment === CACHE_WRITER_ENV) {
+    errors.push("ci profile: wikiLint: environment must be a dedicated non-cache-writer environment name");
+  }
+  if (!isValidCron(raw.scheduleCron, false) && !isValidCron(raw.scheduleCron, true)) {
+    errors.push("ci profile: wikiLint: scheduleCron must be a valid daily or weekly cron expression");
+  }
+  return errors;
+}
+
 function optionalPolicyErrors(value: Partial<CiProfile>, lockTools: Record<string, string>): string[] {
   const errors: string[] = [];
   if (value.coverage !== undefined) errors.push(...coverageErrors(value.coverage));
   if (value.broadMutation !== undefined) errors.push(...broadMutationErrors(value.broadMutation));
   if (value.jobLocalTools !== undefined) errors.push(...jobLocalToolsErrors(value.jobLocalTools, lockTools));
   if (value.mutationEngines !== undefined) errors.push(...mutationEnginesProfileErrors(value.mutationEngines));
+  if (value.cacheWriter !== undefined) {
+    errors.push(...cacheWriterErrors(value.cacheWriter, value.actions?.downloadArtifact, lockTools));
+  }
+  if (value.wikiLint !== undefined) errors.push(...wikiLintErrors(value.wikiLint, lockTools));
+  errors.push(...restrictedRouteSeparationErrors(value));
   if (Object.hasOwn(lockTools, CARGO_MUTANTS_ENGINE_NAME)) {
     const lockPin = lockTools[CARGO_MUTANTS_ENGINE_NAME];
     if (!text(lockPin) || !isSafeCargoMutantsPin(lockPin)) {
@@ -650,6 +837,9 @@ function broadMutationJobs(
 ): string[] {
   const broad = profile.broadMutation;
   if (!broad) return [];
+  if (!isValidCron(broad.weeklyCron, true)) {
+    throw new Error(`invalid broadMutation weeklyCron: ${singleLine(broad.weeklyCron)}`);
+  }
   const canonical = profile.profiles.find((platform) => platform.id === "linux-x64");
   if (!canonical) return [];
   const delegated = profile.profiles.filter((platform) => platform.id !== "linux-x64");
@@ -665,8 +855,10 @@ function broadMutationJobs(
 }
 
 function workflowHeader(profile: CiProfile): string[] {
-  const schedule = [`    - cron: ${quote(profile.scheduleCron)}`];
-  if (profile.broadMutation) schedule.push(`    - cron: ${quote(singleLine(profile.broadMutation.weeklyCron))}`);
+  const crons = [profile.scheduleCron];
+  if (profile.broadMutation) crons.push(singleLine(profile.broadMutation.weeklyCron));
+  if (profile.wikiLint) crons.push(singleLine(profile.wikiLint.scheduleCron));
+  const schedule = [...new Set(crons)].map((cron) => `    - cron: ${quote(cron)}`);
   return [
     "name: superman",
     "on:",
@@ -701,7 +893,7 @@ function nonStrykerSlowJobEngines(
   return jobs;
 }
 
-function singlePlatformRunsOn(platform: CiPlatform): string[] {
+function singlePlatformRunsOn(platform: Pick<CiPlatform, "runnerGroup" | "runsOn">): string[] {
   return text(platform.runnerGroup)
     ? [
         "    runs-on:",
@@ -760,22 +952,191 @@ export function requiredChecks(
   ];
 }
 
-export function ciTemplate(
+function assertRenderablePlatforms(profile: CiProfile): void {
+  const requireRunnerGroup = Boolean(profile.cacheWriter || profile.wikiLint);
+  for (const platform of profile.profiles) {
+    if (!REQUIRED_PLATFORMS.includes(platform.id)) {
+      throw new Error(`unknown platform id: ${singleLine(platform.id)}`);
+    }
+    if (!plainSingleLine(platform.check)) {
+      throw new Error(`invalid check name for ${singleLine(platform.id)}`);
+    }
+    const runErrs = runsOnErrors(platform.id, platform.runsOn);
+    if (runErrs.length > 0) throw new Error(runErrs[0]);
+    if ((requireRunnerGroup || platform.runnerGroup !== undefined) && !plainSingleLine(platform.runnerGroup)) {
+      throw new Error(`invalid runnerGroup for ${singleLine(platform.id)}`);
+    }
+  }
+}
+
+function assertRenderableActions(actions: CiProfile["actions"]): void {
+  if (!text(actions.checkout) || !SHA.test(actions.checkout)) {
+    throw new Error("actions.checkout must be a full 40-character SHA");
+  }
+  if (actions.uploadArtifact !== undefined && (!text(actions.uploadArtifact) || !SHA.test(actions.uploadArtifact))) {
+    throw new Error("actions.uploadArtifact must be a full 40-character SHA");
+  }
+}
+
+function assertRenderableTemplateInputs(
   profile: CiProfile,
-  mutationEngines?: readonly MutationEngineConfigEntry[],
-  lockTools?: Readonly<Record<string, string>>,
-): string {
-  const effectiveEngines = mutationEngines ?? profile.mutationEngines;
-  const cargoMutants = resolveCargoMutantsWorkflow(profile, effectiveEngines, lockTools);
-  const matrixCargoSteps = cargoMutants ? cargoMutantsInstallSteps(cargoMutants.pin, cargoMutants.leg) : [];
-  const withRunnerGroup = profile.profiles.every((platform) => text(platform.runnerGroup));
-  const runsOn = matrixRunsOnLines(withRunnerGroup);
-  const actions = {
-    checkout: singleLine(profile.actions.checkout),
-    uploadArtifact: singleLine(profile.actions.uploadArtifact ?? DEFAULT_UPLOAD_ARTIFACT_SHA),
-  };
-  const lines: string[] = [
-    ...workflowHeader(profile),
+  effectiveEngines: readonly MutationEngineConfigEntry[] | undefined,
+): void {
+  if (!isValidCron(profile.scheduleCron, false)) {
+    throw new Error(`invalid scheduleCron: ${singleLine(profile.scheduleCron)}`);
+  }
+  assertRenderableActions(profile.actions);
+  assertRenderablePlatforms(profile);
+  const optionalErrs = [
+    ...(profile.coverage !== undefined ? coverageErrors(profile.coverage) : []),
+    ...(profile.jobLocalTools !== undefined ? jobLocalToolsShapeErrors(profile.jobLocalTools) : []),
+    ...restrictedRouteSeparationErrors(profile),
+  ];
+  if (optionalErrs.length > 0) throw new Error(optionalErrs[0]);
+  for (const entry of effectiveEngines ?? []) {
+    if (isEngineDeclaration(entry) && !SAFE_TOOL_NAME.test(entry.tool)) {
+      throw new Error(`invalid mutation engine tool name: ${singleLine(entry.tool)}`);
+    }
+  }
+}
+
+function assertRenderableRestrictedRunner(label: string, runner: unknown): asserts runner is CiRestrictedRunner {
+  if (!isRecord(runner)) throw new Error(`${label} must be an object`);
+  if (runner.os !== "macos" && runner.os !== "linux") throw new Error(`${label} requires os macos or linux`);
+  if (runner.arch !== "arm64" && runner.arch !== "x64") throw new Error(`${label} requires arch arm64 or x64`);
+  if (runner.os === "macos" && runner.arch === "x64") throw new Error(`${label} macos runner must use arm64`);
+  const errs = [
+    ...runsOnErrors(label, runner.runsOn),
+    ...inventoryErrors(label, runner as Pick<CiPlatform, "image" | "nativeInventory">),
+    ...operatorSeparationErrors(label, runner.operatorSeparation),
+  ];
+  if (errs.length > 0) throw new Error(errs[0]);
+  if (!plainSingleLine(runner.runnerGroup)) throw new Error(`${label} requires a safe single-line runnerGroup`);
+  if (isDefaultRunnerGroup(runner.runnerGroup)) {
+    throw new Error(`${label} default runnerGroup does not prove restricted access`);
+  }
+  if (!plainSingleLine(runner.access)) throw new Error(`${label} requires a safe single-line access policy`);
+  if (runner.runtimeForm !== "source" && runner.runtimeForm !== "compiled") {
+    throw new Error(`invalid ${label} runtimeForm: ${singleLine(runner.runtimeForm)}`);
+  }
+  if (!isRecord(runner.tools) || !plainSingleLine(runner.tools.deno) || !SAFE_TOOL_VERSION.test(runner.tools.deno)) {
+    throw new Error(
+      `invalid ${label} deno pin: ${singleLine(isRecord(runner.tools) ? runner.tools.deno : runner.tools)}`,
+    );
+  }
+}
+
+function writerPayloadArtifactName(leg: string): string {
+  return `superman-writer-payload-${ghaExpr("github.run_id")}-${ghaExpr("github.run_attempt")}-${ghaExpr("github.sha")}-${leg}`;
+}
+
+function uploadWriterPayloadSteps(uploadArtifactSha: string, leg: string, condition: string): string[] {
+  return [
+    `      - uses: actions/upload-artifact@${uploadArtifactSha}`,
+    `        if: ${condition}`,
+    "        with:",
+    `          name: ${writerPayloadArtifactName(leg)}`,
+    "          path: .superman-ci/writer-payload.json",
+    "          include-hidden-files: true",
+    "          if-no-files-found: ignore",
+  ];
+}
+
+function cacheWriterJob(profile: CiProfile, actions: { downloadArtifact?: string; uploadArtifact: string }): string[] {
+  const writer = profile.cacheWriter;
+  if (!writer) return [];
+  assertRenderableRestrictedRunner("cacheWriter", writer);
+  if (writer.environment !== CACHE_WRITER_ENV) {
+    throw new Error(`invalid cacheWriter environment: ${singleLine(writer.environment)}`);
+  }
+  const downloadSha = writer.downloadArtifact ?? actions.downloadArtifact;
+  if (!text(downloadSha) || !SHA.test(downloadSha)) {
+    throw new Error("cacheWriter requires a reviewed 40-character downloadArtifact SHA");
+  }
+  const runScope = `${ghaExpr("github.run_id")}-${ghaExpr("github.run_attempt")}`;
+  const artifactsDir = `.superman-ci/artifacts-${runScope}`;
+  const writerReceipt = `.superman-ci/cache-writer-${runScope}.json`;
+  return [
+    "  cache-writer:",
+    "    name: cache-writer",
+    "    needs: [gates, nightly]",
+    "    if: always() && !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.gates.result == 'success') || (github.event_name == 'schedule' && github.ref == 'refs/heads/main' && (needs.nightly.result == 'success' || needs.nightly.result == 'failure')))",
+    `    environment: ${quote(CACHE_WRITER_ENV)}`,
+    "    permissions: {}",
+    "    timeout-minutes: 20",
+    "    env:",
+    '      SUPERMAN_JOB_ROLE: "cache-writer"',
+    '      SUPERMAN_EXECUTION_CLASS: "data-only-writer"',
+    `      SUPERMAN_WRITER_ENVIRONMENT: ${quote(CACHE_WRITER_ENV)}`,
+    '      SUPERMAN_PROJECT_HOOKS_DISABLED: "1"',
+    '      SUPERMAN_SOURCE_EXECUTION: "0"',
+    `      SUPERMAN_RUNTIME_FORM: ${quote(writer.runtimeForm)}`,
+    `      SUPERMAN_WRITER_DENO_VERSION: ${quote(writer.tools.deno)}`,
+    `      SUPERMAN_PRODUCER_GATES_RESULT: ${ghaExpr("needs.gates.result")}`,
+    `      SUPERMAN_PRODUCER_NIGHTLY_RESULT: ${ghaExpr("needs.nightly.result")}`,
+    `      SUPERMAN_REMOTE_CACHE_WRITE_ACCESS_KEY_ID: ${ghaExpr("secrets.SUPERMAN_REMOTE_CACHE_WRITE_ACCESS_KEY_ID")}`,
+    `      SUPERMAN_REMOTE_CACHE_WRITE_SECRET_ACCESS_KEY: ${ghaExpr("secrets.SUPERMAN_REMOTE_CACHE_WRITE_SECRET_ACCESS_KEY")}`,
+    `      SUPERMAN_REMOTE_CACHE_SIGNING_KEY: ${ghaExpr("secrets.SUPERMAN_REMOTE_CACHE_SIGNING_KEY")}`,
+    ...singlePlatformRunsOn(writer),
+    "    steps:",
+    `      - uses: actions/download-artifact@${downloadSha}`,
+    "        with:",
+    `          pattern: ${writerPayloadArtifactName("*")}`,
+    `          path: ${artifactsDir}`,
+    `      - run: superman cache publish --policy .superman-writer/policy.json --artifacts ${artifactsDir} --receipt ${writerReceipt}`,
+    ...uploadReceiptSteps(actions.uploadArtifact, receiptArtifactName("cache-writer"), writerReceipt),
+  ];
+}
+
+function wikiLintJob(profile: CiProfile, actions: { checkout: string; uploadArtifact: string }): string[] {
+  const wiki = profile.wikiLint;
+  if (!wiki) return [];
+  assertRenderableRestrictedRunner("wikiLint", wiki);
+  if (!text(wiki.environment) || !isSafeEnvName(wiki.environment) || wiki.environment === CACHE_WRITER_ENV) {
+    throw new Error(`invalid wikiLint environment: ${singleLine(wiki.environment)}`);
+  }
+  if (!isValidCron(wiki.scheduleCron, false) && !isValidCron(wiki.scheduleCron, true)) {
+    throw new Error(`invalid wikiLint scheduleCron: ${singleLine(wiki.scheduleCron)}`);
+  }
+  return [
+    "  wiki-lint:",
+    "    name: wiki-lint",
+    `    if: github.event_name == 'schedule' && github.event.schedule == '${wiki.scheduleCron}'`,
+    `    environment: ${quote(wiki.environment)}`,
+    "    timeout-minutes: 30",
+    "    env:",
+    '      SUPERMAN_JOB_ROLE: "wiki-lint"',
+    `      SUPERMAN_RUNTIME_FORM: ${quote(wiki.runtimeForm)}`,
+    `      SUPERMAN_WIKI_LINT_DENO_VERSION: ${quote(wiki.tools.deno)}`,
+    ...singlePlatformRunsOn(wiki),
+    "    steps:",
+    `      - uses: actions/checkout@${actions.checkout}`,
+    "        with:",
+    "          fetch-depth: 0",
+    "          persist-credentials: false",
+    "      - run: superman wiki check --full --receipt .superman-ci/wiki-lint.json",
+    ...uploadReceiptSteps(actions.uploadArtifact, receiptArtifactName("wiki-lint"), ".superman-ci/wiki-lint.json"),
+  ];
+}
+
+function gatesAndNightlyJobs(params: {
+  profile: CiProfile;
+  withRunnerGroup: boolean;
+  runsOn: readonly string[];
+  actions: { checkout: string; uploadArtifact: string };
+  matrixCargoSteps: readonly string[];
+  effectiveEngines: readonly MutationEngineConfigEntry[] | undefined;
+  cargoMutants?: CargoMutantsWorkflowConfig;
+}): string[] {
+  const { profile, withRunnerGroup, runsOn, actions, matrixCargoSteps, effectiveEngines, cargoMutants } = params;
+  const mainPush = "github.event_name == 'push' && github.ref == 'refs/heads/main'";
+  const gatesUpload = profile.cacheWriter
+    ? uploadWriterPayloadSteps(actions.uploadArtifact, ghaExpr("matrix.platform"), mainPush)
+    : [];
+  const nightlyUpload = profile.cacheWriter
+    ? uploadWriterPayloadSteps(actions.uploadArtifact, `nightly-${ghaExpr("matrix.platform")}`, "always()")
+    : [];
+  return [
     "  gates:",
     `    name: ${ghaExpr("matrix.check")}`,
     "    if: github.event_name != 'schedule'",
@@ -787,12 +1148,16 @@ export function ciTemplate(
     ...matrixRows(profile.profiles, withRunnerGroup),
     ...runsOn,
     ...checkoutSteps(actions.checkout, profile.jobLocalTools, matrixCargoSteps),
+    "      - run: superman gate ci --affected --receipt .superman-ci/gates.json",
+    "        if: github.event_name == 'pull_request'",
     "      - run: superman gate ci --receipt .superman-ci/gates.json",
+    "        if: github.event_name != 'pull_request'",
     ...uploadReceiptSteps(
       actions.uploadArtifact,
       receiptArtifactName(ghaExpr("matrix.platform")),
       ".superman-ci/gates.json",
     ),
+    ...gatesUpload,
     ...slowMutationEngineJobs(profile, effectiveEngines, actions, cargoMutants),
     "  nightly:",
     `    name: nightly (${ghaExpr("matrix.check")})`,
@@ -811,7 +1176,40 @@ export function ciTemplate(
       receiptArtifactName(`nightly-${ghaExpr("matrix.platform")}`),
       ".superman-ci/nightly.json",
     ),
+    ...nightlyUpload,
+  ];
+}
+
+export function ciTemplate(
+  profile: CiProfile,
+  mutationEngines?: readonly MutationEngineConfigEntry[],
+  lockTools?: Readonly<Record<string, string>>,
+): string {
+  const effectiveEngines = mutationEngines ?? profile.mutationEngines;
+  assertRenderableTemplateInputs(profile, effectiveEngines);
+  const cargoMutants = resolveCargoMutantsWorkflow(profile, effectiveEngines, lockTools);
+  const matrixCargoSteps = cargoMutants ? cargoMutantsInstallSteps(cargoMutants.pin, cargoMutants.leg) : [];
+  const withRunnerGroup = profile.profiles.every((platform) => text(platform.runnerGroup));
+  const runsOn = matrixRunsOnLines(withRunnerGroup);
+  const actions = {
+    checkout: singleLine(profile.actions.checkout),
+    uploadArtifact: singleLine(profile.actions.uploadArtifact ?? DEFAULT_UPLOAD_ARTIFACT_SHA),
+    downloadArtifact: profile.actions.downloadArtifact ? singleLine(profile.actions.downloadArtifact) : undefined,
+  };
+  const lines: string[] = [
+    ...workflowHeader(profile),
+    ...gatesAndNightlyJobs({
+      profile,
+      withRunnerGroup,
+      runsOn,
+      actions,
+      matrixCargoSteps,
+      effectiveEngines,
+      cargoMutants,
+    }),
     ...broadMutationJobs(profile, withRunnerGroup, actions, cargoMutants),
+    ...cacheWriterJob(profile, actions),
+    ...wikiLintJob(profile, actions),
   ];
   return `${lines.join("\n")}\n`;
 }

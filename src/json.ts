@@ -8,6 +8,18 @@ export function text(value: unknown): string | undefined {
   return typeof value === "string" && value ? value : undefined;
 }
 
+const DANGEROUS_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+export function hasDangerousKeys(value: unknown): boolean {
+  if (Array.isArray(value)) return value.some(hasDangerousKeys);
+  const obj = asObject(value);
+  if (!obj) return false;
+  for (const key of Object.keys(obj)) {
+    if (DANGEROUS_KEYS.has(key) || hasDangerousKeys(obj[key])) return true;
+  }
+  return false;
+}
+
 export function nonEmptyText(value: unknown): string | undefined {
   return typeof value === "string" && value.trim().length > 0 ? value : undefined;
 }

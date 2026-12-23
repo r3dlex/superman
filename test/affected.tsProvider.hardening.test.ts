@@ -38,12 +38,12 @@ function makeConfig(overrides?: {
   if (overrides?.pathsTests) base.paths.tests = overrides.pathsTests;
   if (overrides?.gates) base.gates = { ...base.gates, ...overrides.gates };
   base.affected = {
+    ...base.affected,
     enabled: true,
     providers: ["ts"],
     globs: [],
     links: [],
     typecheck: { mode: "verified-projects", projects: [] },
-    ...base.affected,
     ...overrides?.affected,
   };
   return base;
