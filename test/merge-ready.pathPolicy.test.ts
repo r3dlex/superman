@@ -1,5 +1,3 @@
-// Ticket 38 AC1: Condition 5 recomputed from the forge's file list (spec §9.2),
-// never trusting CI's G4 pass.
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -36,6 +34,7 @@ const DIGEST_ENV = "c".repeat(64);
 const DIGEST_DECL = "d".repeat(64);
 const PROFILE_HASH_MAC = "e".repeat(64);
 const PROFILE_HASH_X64 = "f".repeat(64);
+const MERGE_BASE_SHA = "d".repeat(40);
 
 function sha(text: string): string {
   return createHash("sha256").update(text).digest("hex");
@@ -893,12 +892,10 @@ describe("merge-ready condition 5: forge-recomputed G4 path policy", () => {
     expect(badTreeMode.code).toBe(2);
   });
 
-  test("handles brought tickets, merge-base compare errors/truncation, diff edge cases, and baseSha policy loading", async () => {
-    const mergeBaseSha = "d".repeat(40);
-    // Valid brought ticket with separate merge-base tree
+  test("merge-ready passes a valid brought ticket verified against a separate merge-base tree", async () => {
     const broughtOk = await runWith(
       buildState({
-        mergeBaseSha,
+        mergeBaseSha: MERGE_BASE_SHA,
         baseOverrides: { ".scratch/superman-v0/issues/38-ticket.md": undefined },
         headOverrides: {
           ".scratch/superman-v0/issues/38-ticket.md": {
@@ -915,11 +912,12 @@ describe("merge-ready condition 5: forge-recomputed G4 path policy", () => {
     );
     expect(broughtOk.stderr).toBe("");
     expect(broughtOk.code).toBe(0);
+  });
 
-    // Brought ticket with truncated merge-base tree fails condition 5
+  test("merge-ready rejects a brought ticket whose merge-base tree is truncated", async () => {
     const broughtTrunc = await runWith(
       buildState({
-        mergeBaseSha,
+        mergeBaseSha: MERGE_BASE_SHA,
         mergeBaseTreeTruncated: true,
         baseOverrides: { ".scratch/superman-v0/issues/38-ticket.md": undefined },
         headOverrides: {
@@ -932,11 +930,12 @@ describe("merge-ready condition 5: forge-recomputed G4 path policy", () => {
     );
     expect(broughtTrunc.code).toBe(1);
     expect(broughtTrunc.stderr).toContain("truncated");
+  });
 
-    // Merge-base tree failure, compare failure, and malformed compare payload exit 2
+  test("merge-ready exits 2 on merge-base tree failure, compare failure, or malformed compare payload", async () => {
     const broughtTreeFail = await runWith(
       buildState({
-        mergeBaseSha,
+        mergeBaseSha: MERGE_BASE_SHA,
         mergeBaseTreeFail: true,
         baseOverrides: { ".scratch/superman-v0/issues/38-ticket.md": undefined },
         pullFiles: [{ filename: ".scratch/superman-v0/issues/38-ticket.md", status: "added" }],
@@ -963,8 +962,9 @@ describe("merge-ready condition 5: forge-recomputed G4 path policy", () => {
     );
     expect(badCompare.code).toBe(2);
     expect(badCompare.stderr).toContain("cannot parse the PR merge-base");
+  });
 
-    // Contents read failure during diff and during blob read, plus non-base64 contents
+  test("merge-ready exits 2 on contents read failures and non-base64 contents payloads", async () => {
     const diffBlobFail = await runWith(
       buildState({
         contentsFail: [".scratch/superman-v0/issues/38-ticket.md"],
@@ -982,8 +982,9 @@ describe("merge-ready condition 5: forge-recomputed G4 path policy", () => {
       }),
     );
     expect(badBlobEncoding.code).toBe(2);
+  });
 
-    // Diff edge cases: identical content (0 diff lines) and newline-only change on ticket file fail Status-only check
+  test("merge-ready fails Status-only ticket checks on identical content and newline-only diffs", async () => {
     const identicalTicket = await runWith(
       buildState({
         pullFiles: [{ filename: ".scratch/superman-v0/issues/38-ticket.md", status: "modified" }],
@@ -1008,8 +1009,9 @@ describe("merge-ready condition 5: forge-recomputed G4 path policy", () => {
       }),
     );
     expect(crlfTicket.code).toBe(1);
+  });
 
-    // Empty file diff + Status-only with no trailing newline
+  test("merge-ready rejects a ticket file that is empty on the base and holds only a Status line, with no trailing newline, on the head", async () => {
     const noTrailingNl = await runWith(
       buildState({
         baseOverrides: {
@@ -1022,8 +1024,9 @@ describe("merge-ready condition 5: forge-recomputed G4 path policy", () => {
       }),
     );
     expect(noTrailingNl.code).toBe(1);
+  });
 
-    // Forge-hosted policyLoader paths: valid forge JSON, invalid forge base64, invalid forge non-file, invalid JSON, array, HTTP 403/garbled fail-closed, and NO local cwd fallback
+  test("merge-ready loads forge-hosted policy JSON and fails closed on invalid base64, non-file, malformed JSON, and array payloads", async () => {
     const forgePolicyOk = await runWith(
       buildState({
         rawContents: {
@@ -1096,8 +1099,9 @@ describe("merge-ready condition 5: forge-recomputed G4 path policy", () => {
     );
     expect(forgeArrayJson.code).toBe(1);
     expect(forgeArrayJson.stderr).toContain("must be a JSON object");
+  });
 
-    // Finding 3: local cwd policy NEVER overrides forge HTTP 404 absence; HTTP 403 and garbled 200 throw ToolFailure (exit 2)
+  test("merge-ready never falls back to local cwd policy on forge HTTP 404 and exits 2 on HTTP 403 or garbled 200", async () => {
     const localNeverOverridesForge404 = await runWith(
       buildState({
         baseOverrides: { ".superman/ci/bootstrap.json": undefined },
@@ -1124,8 +1128,9 @@ describe("merge-ready condition 5: forge-recomputed G4 path policy", () => {
     );
     expect(forgePolicyGarbled.code).toBe(2);
     expect(forgePolicyGarbled.stderr).toContain("cannot parse .superman/ci/bootstrap.json");
+  });
 
-    // HTTP 200 with a stderr warning mentioning "HTTP 404" still succeeds; spawn error fails closed as exit 2
+  test("merge-ready succeeds on HTTP 200 with HTTP 404 warning stderr and exits 2 on spawn errors", async () => {
     const forgePolicyWarn404 = await runWith(
       buildState({
         warnedContents: { ".superman/ci/bootstrap.json": "warning: retry recovered from HTTP 404\n" },
@@ -1142,8 +1147,9 @@ describe("merge-ready condition 5: forge-recomputed G4 path policy", () => {
     );
     expect(forgePolicySpawnErr.code).toBe(2);
     expect(forgePolicySpawnErr.stderr).toContain("cannot read .superman/ci/bootstrap.json");
+  });
 
-    // Non-multiple-of-4 base64 content fails strict base64 validation
+  test("merge-ready fails strict base64 validation on non-multiple-of-4 encoded policy content", async () => {
     const badBase64Len = await runWith(
       buildState({
         baseOverrides: { ".superman/ci/bootstrap.json": undefined },
@@ -1225,7 +1231,7 @@ describe("merge-ready condition 5: forge-recomputed G4 path policy", () => {
     expect(unsortedKnowledge.stderr.indexOf("src/a.ts")).toBeLessThan(unsortedKnowledge.stderr.indexOf("src/z.ts"));
   });
 
-  test("validates forge tree schema, submodules, truncation per side, and tree/blob caching", async () => {
+  test("merge-ready fails closed on malformed forge tree schema responses", async () => {
     for (const badTree of [
       null,
       { sha: B },
@@ -1243,8 +1249,9 @@ describe("merge-ready condition 5: forge-recomputed G4 path policy", () => {
       expect(res.code).toBe(2);
       expect(res.stderr).toContain("cannot parse base tree");
     }
+  });
 
-    // Submodule commit entry (mode 160000) is parsed cleanly (not rejected as malformed tree)
+  test("merge-ready parses submodule commit mode 160000 cleanly outside ticket paths", async () => {
     const submoduleAllowed = await runWith(
       buildState({
         headOverrides: { "vendor/sub": { text: "sub", mode: "160000" } },
@@ -1252,8 +1259,9 @@ describe("merge-ready condition 5: forge-recomputed G4 path policy", () => {
       }),
     );
     expect(submoduleAllowed.code).toBe(0);
+  });
 
-    // Submodule commit entry on ticket path is passed to G8 and fails mode 100644 check
+  test("merge-ready fails condition 5 when a submodule commit entry of mode 160000 replaces the mode 100644 ticket file", async () => {
     const submoduleTicket = await runWith(
       buildState({
         headOverrides: { ".scratch/superman-v0/issues/38-ticket.md": { text: "sub", mode: "160000" } },
@@ -1262,8 +1270,9 @@ describe("merge-ready condition 5: forge-recomputed G4 path policy", () => {
     );
     expect(submoduleTicket.code).toBe(1);
     expect(submoduleTicket.stderr).toContain("condition 5:");
+  });
 
-    // Both baseTreeTruncated alone and headTreeTruncated alone return early without running G8/G4
+  test("merge-ready stops after the two tree reads, without a G8 finding, when only the base tree or only the head tree is truncated", async () => {
     const baseTruncLog: string[] = [];
     const baseTrunc = await runWith(buildState({ baseTreeTruncated: true, apiLog: baseTruncLog }));
     expect(baseTrunc.code).toBe(1);
@@ -1277,8 +1286,9 @@ describe("merge-ready condition 5: forge-recomputed G4 path policy", () => {
     expect(headTrunc.stderr).toContain("forge Git tree for head");
     expect(headTrunc.stderr).not.toContain("G8:");
     expect(headTruncLog.filter((entry: string) => entry.startsWith("git/trees/"))).toHaveLength(2);
+  });
 
-    // Brought-ticket merge-base tree is also cached in state.trees (fetched once)
+  test("merge-ready caches a brought ticket's merge-base tree so it is fetched once", async () => {
     const mbSha = "e".repeat(40);
     const mbLog: string[] = [];
     const mbCached = await runWith(
@@ -1297,8 +1307,9 @@ describe("merge-ready condition 5: forge-recomputed G4 path policy", () => {
     expect(mbCached.stderr).toBe("");
     expect(mbCached.code).toBe(0);
     expect(mbLog.filter((entry: string) => entry.startsWith(`git/trees/${mbSha}`))).toHaveLength(1);
+  });
 
-    // Passing spec PR does not invoke ticket traceability; omitted config.branches falls back safely
+  test("merge-ready skips ticket traceability on a passing spec PR and falls back safely when config.branches is omitted", async () => {
     const specOk = await runWith(
       buildState({
         branch: "spec/superman-v0",
@@ -1314,8 +1325,9 @@ describe("merge-ready condition 5: forge-recomputed G4 path policy", () => {
     const noBranchesOk = await runWith(buildState({ configOverride: JSON.stringify(cfgNoBranches) }));
     expect(noBranchesOk.stderr).toBe("");
     expect(noBranchesOk.code).toBe(0);
+  });
 
-    // Tree and blob fetches are memoized: ticket blob read once per revision, base/head tree once each
+  test("merge-ready memoizes the base tree, the head tree, and the base ticket blob to one read each", async () => {
     const apiLog: string[] = [];
     const cachedRes = await runWith(
       buildState({
@@ -1342,8 +1354,7 @@ describe("merge-ready condition 5: forge-recomputed G4 path policy", () => {
     ).toHaveLength(1);
   });
 
-  test("covers diff edge cases, tracker filtering, missing blobs, traceability errors, and compare failures", async () => {
-    // Ticket PR touching another ticket triggers G8 tracker filter explicitly
+  test("merge-ready rejects a ticket PR modifying another ticket through G8 tracker filtering", async () => {
     const otherTicket = await runWith(
       buildState({
         headOverrides: {
@@ -1359,8 +1370,9 @@ describe("merge-ready condition 5: forge-recomputed G4 path policy", () => {
     );
     expect(otherTicket.code).toBe(1);
     expect(otherTicket.stderr).toContain("G8:");
+  });
 
-    // Invalid ticket Kind surfaces traceability error prefixed with condition 5
+  test("merge-ready prefixes invalid ticket Kind traceability errors with condition 5", async () => {
     const invalidKind = await runWith(
       buildState({
         baseOverrides: {
@@ -1377,8 +1389,9 @@ describe("merge-ready condition 5: forge-recomputed G4 path policy", () => {
     );
     expect(invalidKind.code).toBe(1);
     expect(invalidKind.stderr).toContain("condition 5: G8:");
+  });
 
-    // Finding 4(a): tree-verified blob returning forge 404 or 403 MUST fail closed as exit-2 ToolFailure
+  test("merge-ready exits 2 when a tree-verified blob returns forge HTTP 404 or HTTP 403", async () => {
     const absentTicketBlob = await runWith(
       buildState({ absentContents: [".scratch/superman-v0/issues/38-ticket.md"] }),
     );
@@ -1402,8 +1415,9 @@ describe("merge-ready condition 5: forge-recomputed G4 path policy", () => {
     );
     expect(pkg403.code).toBe(2);
     expect(pkg403.stderr).toContain("cannot read package.json");
+  });
 
-    // Finding 4(b): symlink replacing superman.config.json (mode 120000 -> GitHub { type: "symlink", target }) emits receipted exit-1 G4 finding, NOT exit-2 crash
+  test("merge-ready emits a receipted exit-1 condition 5 finding when a symlink replaces superman.config.json", async () => {
     const symlinkConfig = await runWith(
       buildState({
         baseOverrides: { "superman.config.json": { text: "{}\n" } },
@@ -1414,7 +1428,9 @@ describe("merge-ready condition 5: forge-recomputed G4 path policy", () => {
     expect(symlinkConfig.code).toBe(1);
     expect(symlinkConfig.receipt).toBeTruthy();
     expect(symlinkConfig.stderr).toContain("condition 5:");
+  });
 
+  test("merge-ready exits 2 when the contents payload of a symlinked superman.config.json is null, has a non-string target, or is not of type symlink", async () => {
     for (const [label, payload] of [
       ["non-string symlink target", { type: "symlink", target: 42 }],
       ["null symlink payload", null],
@@ -1430,8 +1446,9 @@ describe("merge-ready condition 5: forge-recomputed G4 path policy", () => {
       expect(malformedSymlink.code, label).toBe(2);
       expect(malformedSymlink.stderr, label).toContain("is not a base64 regular file");
     }
+  });
 
-    // Regular file (mode 100644) returning symlink payload is rejected (kills entry.mode === "120000" -> true)
+  test("merge-ready rejects a mode 100644 regular file returning a GitHub symlink payload", async () => {
     const regularFileSymlinkPayload = await runWith(
       buildState({
         rawContents: { "package.json": { type: "symlink", target: "/etc/passwd" } },
@@ -1440,8 +1457,9 @@ describe("merge-ready condition 5: forge-recomputed G4 path policy", () => {
     );
     expect(regularFileSymlinkPayload.code).toBe(2);
     expect(regularFileSymlinkPayload.stderr).toContain("is not a base64 regular file");
+  });
 
-    // Polish 1: custom config.tracker.root is forwarded to resolveTicketTraceability
+  test("merge-ready forwards custom config.tracker.root to ticket traceability validation", async () => {
     const customTrackerCfg = JSON.parse(validConfig) as Record<string, unknown>;
     customTrackerCfg.tracker = { kind: "local", root: ".tickets" };
     const customTrackerOk = await runWith(
@@ -1459,8 +1477,9 @@ describe("merge-ready condition 5: forge-recomputed G4 path policy", () => {
     );
     expect(customTrackerOk.stderr).toBe("");
     expect(customTrackerOk.code).toBe(0);
+  });
 
-    // Diff with pure insertion at end, pure deletion at start, and Status-only edit without trailing newline
+  test("merge-ready passes a Status-only edit of a ticket file without a trailing newline", async () => {
     const statusNoTrailing = await runWith(
       buildState({
         baseOverrides: {
@@ -1477,7 +1496,9 @@ describe("merge-ready condition 5: forge-recomputed G4 path policy", () => {
       }),
     );
     expect(statusNoTrailing.code).toBe(0);
+  });
 
+  test("merge-ready rejects a ticket edit that inserts a non-Status line at the end or deletes one at the start", async () => {
     const pureInsertion = await runWith(
       buildState({
         baseOverrides: {
@@ -1511,8 +1532,9 @@ describe("merge-ready condition 5: forge-recomputed G4 path policy", () => {
       }),
     );
     expect(pureDeletion.code).toBe(1);
+  });
 
-    // Diff with pure Status-line insertion in middle, insertion at end (no/with trailing newline), deletion, and empty-to-Status
+  test("merge-ready passes a ticket edit that only inserts the Status line in the middle, appends it at the end, or deletes it", async () => {
     const statusMidInsert = await runWith(
       buildState({
         baseOverrides: {
@@ -1560,8 +1582,9 @@ describe("merge-ready condition 5: forge-recomputed G4 path policy", () => {
     );
     expect(statusPureDelete.stderr).toBe("");
     expect(statusPureDelete.code).toBe(0);
+  });
 
-    // Empty file -> Status-only line (kills trimmed.length === 0 ? [] : splitLines returning [""] with spurious "-" line)
+  test("merge-ready rejects a ticket file that is empty on the base and holds only a Status line on the head, without reporting a non-Status edit", async () => {
     const emptyToStatus = await runWith(
       buildState({
         baseOverrides: {
@@ -1575,8 +1598,9 @@ describe("merge-ready condition 5: forge-recomputed G4 path policy", () => {
     );
     expect(emptyToStatus.code).toBe(1);
     expect(emptyToStatus.stderr).not.toContain("G8: ticket PR may only edit the Status line");
+  });
 
-    // Ticket absent from base tree (before === undefined in buildUnifiedDiff) fails condition 5 without crashing
+  test("merge-ready fails condition 5 without crashing when a ticket file is absent from the base tree", async () => {
     const missingBaseTicketDiff = await runWith(
       buildState({
         mergeBaseSha: "1".repeat(40),
@@ -1592,8 +1616,9 @@ describe("merge-ready condition 5: forge-recomputed G4 path policy", () => {
     );
     expect(missingBaseTicketDiff.code).toBe(1);
     expect(missingBaseTicketDiff.stderr).toContain("condition 5:");
+  });
 
-    // Compare response edge cases: null body, missing merge_base_commit, non-string sha, array-wrapped 40-hex sha
+  test("merge-ready exits 2 on null, missing-commit, non-string, or array-wrapped compare responses", async () => {
     for (const rawCompare of [
       null,
       {},
@@ -1610,8 +1635,9 @@ describe("merge-ready condition 5: forge-recomputed G4 path policy", () => {
       expect(res.code).toBe(2);
       expect(res.stderr).toContain("cannot parse the PR merge-base");
     }
+  });
 
-    // Fatal error during evaluatePathPolicy (package.json blob decode failure on non-ticket diff)
+  test("merge-ready exits 2 when the package.json contents read fails during path-policy evaluation", async () => {
     const pkgFatal = await runWith(
       buildState({
         contentsFail: ["package.json"],

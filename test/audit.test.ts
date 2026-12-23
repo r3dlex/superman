@@ -15,54 +15,37 @@ const valid = readFileSync(new URL("./fixtures/config.valid.json", import.meta.u
 const REPO = "r3dlex/superman";
 const AGENT = "r3dlex-superman-bot[bot]";
 const APPROVER = "br4vesirrobin";
+const SECOND_APPROVER = "second-approver";
 const SINCE = "2026-12-01";
 const WORKFLOW = ".github/workflows/superman.yml";
 const sha = (digit: string) => digit.repeat(40);
 
 type Json = Record<string, unknown>;
 
-// One forge state, shaped like the REST answers for r3dlex/superman's merged PRs:
-// the closed PR list, each PR's reviews, its head's runs and their receipts,
-// main's activity feed and each commit's tree.
 type Forge = {
   pulls: Json[];
   reviews: Record<string, Json[]>;
   runs: Json[];
-  /** The receipt each run's artifacts carry, by run id; a run without one has expired artifacts. */
   receipts: Record<string, Json | Json[]>;
-  /** Raw JSON text written into a run's artifact file (for corrupt JSON tests). */
   rawReceipts?: Record<string, string>;
-  /** Explicit artifacts per run id; defaults to one non-expired artifact when receipts[runId] exists. */
   artifacts?: Record<string, Json[]>;
   activity: Json[];
   trees: Record<string, string>;
-  /** Raw JSON bodies returned for `git/commits/<sha>` (overrides `trees`, for malformed payload tests). */
   gitCommits?: Record<string, unknown>;
-  /** Raw JSON bodies returned for diff-bearing `commits/<sha>` (for >1 MiB patch payload tests). */
   restCommits?: Record<string, unknown>;
-  /** `gh api` resources (paths without the query) that exit 1. */
   failing?: string[];
-  /** `gh api` resources that answer a JSON object instead of an array. */
   nonArray?: string[];
-  /** Custom HTTP Link header injected into `--include` responses, keyed by resource path. */
   linkHeader?: Record<string, string | ((url: URL) => string | undefined)>;
-  /** Extra HTTP header line appended to `--include` responses, keyed by resource path. */
   extraHeader?: Record<string, string>;
-  /** Raw stdout returned verbatim for `--include` responses, keyed by resource path. */
   rawInclude?: Record<string, string>;
-  /** Optional prefix (e.g. HTTP/1.1 100 Continue) prepended to `--include` headers. */
   httpPrefix?: string;
-  /** Line ending used for `--include` HTTP headers (defaults to CRLF). */
   httpEol?: "\r\n" | "\n";
   download?: "fails";
-  /** Custom handler populating the `gh run download --dir` directory directly. */
   downloadSetup?: (directory: string) => void;
-  /** Simulate a hung command so exec timeout handling is exercised through fake timers. */
   hanging?: {
     target: "api" | "download";
     onSpawn: (kill: () => void) => void;
   };
-  /** The host itself fails to spawn, the way a permission error would. */
   spawn?: "throws" | "throws on download";
 };
 
@@ -94,8 +77,6 @@ function ciReceipt(overrides: Json = {}): Json {
   };
 }
 
-// PR #40: approved on its head 1…, tested as the merge c…, squash-merged by the
-// approver as a…, which carries c…'s tree.
 function cleanForge(): Forge {
   return {
     pulls: [merged(40, sha("1"), sha("a"))],
@@ -145,7 +126,6 @@ function paginatedPulls(forge: Forge, url: URL): Routed {
   return { body: items, link: next };
 }
 
-// Real GitHub `/activity` strictly uses cursor pagination (`after=cursorN`) and ignores `?page=`.
 function paginatedActivity(forge: Forge, url: URL): Routed {
   const perPage = Number(url.searchParams.get("per_page") ?? "100");
   const after = url.searchParams.get("after");
@@ -166,7 +146,6 @@ function route(forge: Forge, path: string): Routed | undefined {
   const prefix = `repos/${REPO}/`;
   if (!resource.startsWith(prefix)) return undefined;
   const rest = resource.slice(prefix.length);
-  // GitHub's closed-PR list endpoint omits `merged_by`; only GET /pulls/{number} includes it.
   if (rest === "pulls" && url.searchParams.get("state") === "closed") return paginatedPulls(forge, url);
   let match = /^pulls\/(\d+)$/u.exec(rest);
   if (match) {
@@ -221,9 +200,6 @@ function formatInclude(forge: Forge, routed: Routed, resource: string, url: URL)
   return `${forge.httpPrefix ?? ""}${headers}${eol}${eol}${JSON.stringify(routed.body)}`;
 }
 
-// `gh api` answers from the forge state, wrapping pages for `--slurp` or HTTP
-// headers for `--include`; an unknown resource exits 1 like a 404. `gh run download`
-// writes the run's receipt, or exits 1 as it does for expired artifacts.
 function answer(
   forge: Forge,
   args: string[],
@@ -460,8 +436,6 @@ test.each([[["audit", "--since"]], [["audit", "--since", "yesterday"]], [["audit
   },
 );
 
-// The window: which merges it judges, and how it counts them.
-
 test("a closed PR that was never merged is not judged", async () => {
   const forge = cleanForge();
   forge.pulls = [...forge.pulls, { ...merged(41, sha("2"), sha("b")), merged_at: null, merged_by: null }];
@@ -518,8 +492,6 @@ test.each([
   expect(result.stderr).toBe(`audit: PR #40 was merged without an approval of its head ${sha("1")}\n`);
 });
 
-// Failures of the forge or the host are tool errors (exit 2), never a verdict.
-
 test("without a config audit fails as misconfigured", async () => {
   const root = mkdtempSync(join(tmpdir(), "superman-audit-"));
   directories.push(root);
@@ -567,8 +539,6 @@ test.each([
   expect(result.code).toBe(2);
   expect(result.stderr).toMatch(/^usage: superman /u);
 });
-
-// Which run maps a squash: the PR head's latest run of a required workflow, on its own branch.
 
 test.each([
   ["an older run of the head", { id: 699, run_number: 0 }],
@@ -670,7 +640,7 @@ test("a merged PR whose author account was deleted (user: null) does not crash",
   expect(result.code).toBe(0);
 });
 
-test("audit supplies structured per-PR incident inputs for ticket 23", async () => {
+test("runAudit emits structured per-PR incident inputs for a verified merge", async () => {
   const result = await runAudit({
     cwd: configured(),
     host: fakeHost(cleanForge()),
@@ -696,11 +666,9 @@ test("audit supplies structured per-PR incident inputs for ticket 23", async () 
       violations: [],
     },
   ]);
-
-  // When run/receipt/approval are absent, optional fields are omitted rather than set to undefined.
 });
 
-test("audit omits absent optional fields from incident inputs", async () => {
+test("runAudit omits run, receipt, and approval fields from incident inputs when runs and reviews are absent", async () => {
   const bare = cleanForge();
   bare.runs = [];
   bare.reviews = { "40": [] };
@@ -720,8 +688,9 @@ test("audit omits absent optional fields from incident inputs", async () => {
     "squashSha",
     "violations",
   ]);
+});
 
-  // A carried receipt with no testedMergeSha or a non-string baseSha omits those fields cleanly.
+test("runAudit omits runAttempt and testedMergeSha from incident inputs when run_attempt and summary receipt lack them", async () => {
   const noMerge = cleanForge();
   const runWithoutAttempt = { ...noMerge.runs[0] };
   delete runWithoutAttempt.run_attempt;
@@ -746,7 +715,9 @@ test("audit omits absent optional fields from incident inputs", async () => {
     "squashSha",
     "violations",
   ]);
+});
 
+test("runAudit omits baseSha from incident inputs when the carried receipt baseSha is not a string", async () => {
   const badBase = cleanForge();
   badBase.receipts["700"] = [ciReceipt({ baseSha: 123 })];
   const badBaseResult = await runAudit({
@@ -758,8 +729,6 @@ test("audit omits absent optional fields from incident inputs", async () => {
   expect(badBaseResult.code).toBe(0);
   expect("baseSha" in (badBaseResult.incidentInputs?.[0] ?? {})).toBe(false);
 });
-
-// HIGH-1: Link-header cursor pagination (including /activity after= cursors) and explicit timeouts.
 
 test("audit stops paginating closed PRs and activity once a page crosses since even when Link rel=next is present", async () => {
   const forge = cleanForge();
@@ -843,7 +812,7 @@ test("audit follows cursor Link rel=next (after=cursor2) for /activity past item
   expect(activityCalls[1]?.args.join(" ")).toContain("after=cursor2");
 });
 
-test("exact 100 items with no Link rel=next terminates cleanly after 1 request", async () => {
+test("runAudit stops after one request on a 100-item page without Link rel=next even when Link rel=prev is present", async () => {
   const forge = cleanForge();
   const inWindowPulls = Array.from({ length: 99 }, (_, index) => ({
     ...merged(300 + index, sha("2"), sha("d")),
@@ -858,7 +827,6 @@ test("exact 100 items with no Link rel=next terminates cleanly after 1 request",
     timestamp: "2026-12-03T10:00:00Z",
     actor: { login: APPROVER },
   }));
-  // Include a rel="prev" Link header on activity to verify non-next links terminate cleanly.
   forge.linkHeader = {
     [`repos/${REPO}/activity`]: `Link: <https://api.github.com/repos/${REPO}/activity?before=c0>; rel="prev"`,
   };
@@ -871,7 +839,7 @@ test("exact 100 items with no Link rel=next terminates cleanly after 1 request",
   expect(activityCalls).toHaveLength(1);
 });
 
-test("a duplicate or looping Link rel=next URL fails closed instead of looping forever", async () => {
+test("runAudit fails closed with exit 2 when Link rel=next loops back to a previously fetched URL", async () => {
   let loopCalls = 0;
   const selfLoop = cleanForge();
   selfLoop.linkHeader = {
@@ -886,8 +854,9 @@ test("a duplicate or looping Link rel=next URL fails closed instead of looping f
   expect(result.stderr).toContain("pagination");
   const activityCalls = (seen.calls ?? []).filter((call) => call.args.some((arg) => arg.includes("/activity?")));
   expect(activityCalls).toHaveLength(1);
+});
 
-  // Exact 100 unique pages succeed and read page 100; 101st page fails closed.
+test("runAudit reads all 100 unique paginated activity pages and flags a direct push on page 100", async () => {
   const hundredPages = cleanForge();
   hundredPages.activity = [
     ...Array.from({ length: 9900 }, () => ({
@@ -901,7 +870,9 @@ test("a duplicate or looping Link rel=next URL fails closed instead of looping f
   const hundredResult = await audit(hundredPages);
   expect(hundredResult.code).toBe(1);
   expect(hundredResult.stderr).toContain(`mallory pushed ${sha("d")}`);
+});
 
+test("runAudit fails closed with exit 2 when paginated activity exceeds the 100-page cap", async () => {
   let pageNumber = 1;
   const endless = cleanForge();
   endless.linkHeader = {
@@ -1018,7 +989,7 @@ test("non-Link headers containing link: and Link text do not trigger pagination"
   expect(activityCalls).toHaveLength(1);
 });
 
-test("HTTP 100 Continue, multi-space status, LF headers, HTTP-like body text, relative Link, and empty pages work cleanly", async () => {
+test("runAudit parses HTTP 100 Continue, LF headers, and relative Link rel=next URLs across activity pages", async () => {
   const forge = cleanForge();
   forge.httpPrefix = "HTTP/1.1 100 Continue\n\n";
   forge.httpEol = "\n";
@@ -1042,16 +1013,18 @@ test("HTTP 100 Continue, multi-space status, LF headers, HTTP-like body text, re
   expect(lfResult.code).toBe(1);
   expect(lfResult.stderr).toContain(`mallory pushed ${sha("d")}`);
   expect((lfSeen.calls ?? []).filter((call) => call.args.some((arg) => arg.includes("/activity?")))).toHaveLength(2);
+});
 
-  // Multi-space HTTP status line and body containing "HTTP/1.1 200" parse cleanly.
+test("runAudit parses multi-space HTTP status lines and JSON bodies containing HTTP status text", async () => {
   const bodyWithHttp = cleanForge();
   bodyWithHttp.rawInclude = {
     [`repos/${REPO}/activity`]:
       'HTTP/2  200\r\ncontent-type: application/json\r\n\r\n[{"activity_type":"pr_merge","after":"HTTP/1.1 200","timestamp":"2026-12-03T10:00:00Z","actor":{"login":"br4vesirrobin"}}]',
   };
   expect((await audit(bodyWithHttp)).code).toBe(0);
+});
 
-  // An empty array stops immediately even if a server sent a rel="next" header.
+test("runAudit stops pagination immediately on an empty JSON array even when Link rel=next is present", async () => {
   const emptyWithLink = cleanForge();
   emptyWithLink.activity = [];
   emptyWithLink.linkHeader = {
@@ -1115,8 +1088,6 @@ test.each<[string, "api" | "download", number, string]>([
     vi.useRealTimers();
   }
 });
-
-// HIGH-4: check artifacts before download, propagate ToolFailure, validate CI receipt identity.
 
 test("expired run artifacts return an unverifiable note (exit 0) without calling gh run download", async () => {
   const seen: Seen = { env: [], calls: [], downloads: 0 };
@@ -1182,8 +1153,6 @@ test.each<[string, unknown]>([
   expect("baseSha" in (result.incidentInputs?.[0] ?? {})).toBe(false);
 });
 
-// MEDIUM-6: pre-merge review filter, multi-approver CHANGES_REQUESTED, per-workflow run_number, earliest-run heuristic.
-
 test("a post-merge approval does not satisfy pre-merge approval, while an approval at merged_at does", async () => {
   const postMerge = cleanForge();
   postMerge.reviews["40"] = [
@@ -1212,41 +1181,48 @@ test("a post-merge approval does not satisfy pre-merge approval, while an approv
   expect((await audit(atMerge)).code).toBe(0);
 });
 
-test("an approver whose latest pre-merge review requests changes flags the merge even beside another approver's later approval", async () => {
-  const second = "second-approver";
-  const addSecond = (config: Config) => {
-    config.identity.approvers.push(second);
+function addSecondApprover(config: Config): void {
+  config.identity.approvers.push(SECOND_APPROVER);
+}
+
+function changesRequestedBySecondApprover(): Json {
+  return {
+    id: 1,
+    user: { login: SECOND_APPROVER },
+    state: "CHANGES_REQUESTED",
+    commit_id: sha("1"),
+    submitted_at: "2026-12-03T08:30:00Z",
   };
-  // Second approver never reviewed: must not crash on missing review.
-  expect((await audit(cleanForge(), undefined, { PATH: "/bin" }, addSecond)).code).toBe(0);
+}
 
+test("runAudit passes when a second configured approver has submitted no review on the PR", async () => {
+  expect((await audit(cleanForge(), undefined, { PATH: "/bin" }, addSecondApprover)).code).toBe(0);
+});
+
+test("runAudit flags a merge when an approver's latest pre-merge review requests changes despite another approver's later approval", async () => {
   const blocked = cleanForge();
-  blocked.reviews["40"] = [
-    {
-      id: 1,
-      user: { login: second },
-      state: "CHANGES_REQUESTED",
-      commit_id: sha("1"),
-      submitted_at: "2026-12-03T08:30:00Z",
-    },
-    ...(blocked.reviews["40"] ?? []),
-  ];
-  const blockedResult = await audit(blocked, undefined, { PATH: "/bin" }, addSecond);
+  blocked.reviews["40"] = [changesRequestedBySecondApprover(), ...(blocked.reviews["40"] ?? [])];
+  const blockedResult = await audit(blocked, undefined, { PATH: "/bin" }, addSecondApprover);
   expect(blockedResult.code).toBe(1);
-  expect(blockedResult.stderr).toBe(`audit: PR #40 was merged with ${second}'s latest review requesting changes\n`);
+  expect(blockedResult.stderr).toBe(
+    `audit: PR #40 was merged with ${SECOND_APPROVER}'s latest review requesting changes\n`,
+  );
+});
 
+test("runAudit passes when an approver who requested changes later submits a pre-merge approval", async () => {
   const cleared = cleanForge();
   cleared.reviews["40"] = [
-    ...(blocked.reviews["40"] ?? []),
+    changesRequestedBySecondApprover(),
+    ...(cleared.reviews["40"] ?? []),
     {
       id: 2,
-      user: { login: second },
+      user: { login: SECOND_APPROVER },
       state: "APPROVED",
       commit_id: sha("1"),
       submitted_at: "2026-12-03T09:30:00Z",
     },
   ];
-  expect((await audit(cleared, undefined, { PATH: "/bin" }, addSecond)).code).toBe(0);
+  expect((await audit(cleared, undefined, { PATH: "/bin" }, addSecondApprover)).code).toBe(0);
 });
 
 test("run_number is compared within each required workflow rather than across workflows", async () => {
@@ -1283,8 +1259,7 @@ test("a non-array response from a paginated list endpoint fails closed as a tool
   });
 });
 
-test("earliest valid run created_at decides the §9.3 rapid-approval heuristic regardless of run order or invalid timestamps", async () => {
-  // Later re-run listed first: ascending sort still picks 08:00:00Z so approval at 09:00:00Z is clean.
+test("runAudit uses the earliest run created_at for the rapid-approval heuristic even when a later re-run is listed first", async () => {
   const rerunFirst = cleanForge();
   rerunFirst.runs = [
     { ...rerunFirst.runs[0], id: 701, run_number: 2, created_at: "2026-12-03T08:59:55Z" },
@@ -1294,8 +1269,9 @@ test("earliest valid run created_at decides the §9.3 rapid-approval heuristic r
   const clean = await audit(rerunFirst);
   expect(clean.stderr).toBe("");
   expect(clean.code).toBe(0);
+});
 
-  // Non-string and unparseable created_at entries are ignored so the valid rapid run still triggers.
+test("runAudit ignores non-string and unparseable run created_at entries so a valid rapid run triggers the heuristic", async () => {
   const withBogusTimes = cleanForge();
   withBogusTimes.runs = [
     { ...withBogusTimes.runs[0], id: 698, run_number: 1, created_at: "not-a-date" },
@@ -1306,8 +1282,6 @@ test("earliest valid run created_at decides the §9.3 rapid-approval heuristic r
   expect(flagged.code).toBe(1);
   expect(flagged.stderr).toContain("5s after push");
 });
-
-// MEDIUM-7: strict ISO-8601 calendar and timezone validation in both CLI and runAudit.
 
 test.each([
   "0050-01-01",

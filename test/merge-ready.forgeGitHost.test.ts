@@ -1,6 +1,3 @@
-// Direct unit tests for Polish 2 defensive ForgeGitHost behaviors in `src/mergeReady/pathPolicy.ts`:
-// merge-base tree caching, missing-tree guards in readForgeBlob/handleLsTree,
-// exact file===filterPath matching in handleDiff, and fail-closed unknown git subcommands.
 import { describe, expect, test } from "vitest";
 import { type ExecHost, exec } from "../src/exec.ts";
 import type { ForgeContext } from "../src/forge.ts";
@@ -59,7 +56,7 @@ function makeState(host: ExecHost, changedFiles: string[] = ["src/app.ts", "docs
   };
 }
 
-describe("ForgeGitHost defensive behaviors (Polish 2)", () => {
+describe("createForgeGitHost tree caching, diff, and error handling", () => {
   test("caches fetched merge-base trees across repeated ls-tree and show calls", async () => {
     let treeFetches = 0;
     const host = fakeApiHost((args: string[]) => {

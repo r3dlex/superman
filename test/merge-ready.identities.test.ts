@@ -1,6 +1,3 @@
-// Ticket 38 AC3, AC4 & Ticket 07 carried requirement:
-// §5.5/§8 execution identities, complete quality accounting, and §5.10 actual
-// runtime identity validation in `merge-ready`.
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -590,8 +587,8 @@ async function runScenario(scenario: IdentityScenario = {}) {
   return cliRun(["merge-ready", String(PR)], { cwd: root, host, env: { PATH: "/bin" }, now: () => NOW });
 }
 
-describe("merge-ready §5.5/§8 execution identities and complete quality accounting", () => {
-  test("passes with verified self-hosted profiles, forge runner evidence, and complete accounting (no VM/App/publisher prerequisite)", async () => {
+describe("merge-ready execution identities and complete quality accounting", () => {
+  test("passes with verified self-hosted profiles, forge runner evidence, and complete accounting (no VM/App/publisher prerequisite, no darwin-arm64 trivy asset while macos-arm64 delegates G11)", async () => {
     const res = await runScenario();
     expect(res.stderr).toBe("");
     expect(res.code).toBe(0);
@@ -637,7 +634,7 @@ describe("merge-ready §5.5/§8 execution identities and complete quality accoun
     expect(mismatchedHash.stderr).toContain("profileHash disagrees");
   });
 
-  test("rejects hosted substitutions, forged env-only identities, and labels-only proof without forge runner identity", async () => {
+  test("merge-ready rejects hosted runner substitutions and forged env-only runner identities", async () => {
     const hostedJobs = defaultJobs();
     hostedJobs[1].labels = ["ubuntu-24.04"];
     const hostedSub = await runScenario({ jobs: hostedJobs });
@@ -651,8 +648,9 @@ describe("merge-ready §5.5/§8 execution identities and complete quality accoun
     });
     expect(envOnlyRes.code).toBe(1);
     expect(envOnlyRes.stderr).toContain("forged environment-only");
+  });
 
-    // Forge reports a different runner_id than the receipt claims (labels still match!)
+  test("merge-ready rejects a receipt whose runner_id disagrees with forge runner evidence even when labels match", async () => {
     const rogueRunnerJobs = defaultJobs();
     rogueRunnerJobs[1].runner_id = 999;
     rogueRunnerJobs[1].runner_name = "rogue-box";
@@ -660,8 +658,9 @@ describe("merge-ready §5.5/§8 execution identities and complete quality accoun
     expect(rogueRes.code).toBe(1);
     expect(rogueRes.stderr).toContain("unapproved runner");
     expect(rogueRes.stderr).toContain("disagrees with forge job evidence");
+  });
 
-    // Missing forge runner metadata: labels alone prove nothing
+  test("merge-ready rejects jobs with matching labels when forge runner metadata is absent", async () => {
     const labelOnlyJobs = defaultJobs();
     delete labelOnlyJobs[1].runner_id;
     delete labelOnlyJobs[1].runner_name;
@@ -670,7 +669,7 @@ describe("merge-ready §5.5/§8 execution identities and complete quality accoun
     expect(labelOnlyRes.stderr).toContain("missing runner_id/runner_name");
   });
 
-  test("validates existing-image immutable digests, access boundaries, GC05 candidate asset refusal, and historical/aggregator refusals", async () => {
+  test("validates existing-image immutable digests, access boundaries, candidate asset refusal, and historical or aggregator refusals", async () => {
     const imageProfiles = baseProfiles();
     const x64Profile = (imageProfiles.profiles as Json[])[1];
     x64Profile.environmentKind = "existing-image";
@@ -735,7 +734,7 @@ describe("merge-ready §5.5/§8 execution identities and complete quality accoun
     expect(aggRes.stderr).toContain("aggregator");
   });
 
-  test("enforces complete quality accounting: G1-G11 completeness, GC01 unarmed, GC02 G11 delegation, g6-slow resolution, coverage floor", async () => {
+  test("merge-ready rejects a linux-x64 receipt that leaves G11 out of G1–G11 while macos-arm64 delegates G11 to it", async () => {
     const omittedGate = makeReceipt("x64");
     omittedGate.scope = ["G1", "G2", "G3", "G4", "G5", "G6", "G7", "G8", "G9", "G10"];
     omittedGate.results = (omittedGate.results as Json[]).filter((r) => r.gate !== "G11");
@@ -744,7 +743,9 @@ describe("merge-ready §5.5/§8 execution identities and complete quality accoun
     });
     expect(omittedRes.code).toBe(1);
     expect(omittedRes.stderr).toContain("G11");
+  });
 
+  test("merge-ready rejects an unarmed gate that bootstrap does not declare", async () => {
     const undeclaredUnarmed = makeReceipt("x64");
     undeclaredUnarmed.results = (undeclaredUnarmed.results as Json[]).map((r) =>
       r.gate === "G7" ? { gate: "G7", status: "unarmed", reason: "skipped locally" } : r,
@@ -754,7 +755,9 @@ describe("merge-ready §5.5/§8 execution identities and complete quality accoun
     });
     expect(unarmedRes.code).toBe(1);
     expect(unarmedRes.stderr).toContain("undeclared unarmed");
+  });
 
+  test("merge-ready rejects a G2 pass with zero evaluated units", async () => {
     const zeroTests = makeReceipt("x64");
     zeroTests.results = (zeroTests.results as Json[]).map((r) =>
       r.gate === "G2" ? { gate: "G2", status: "pass", evaluatedUnits: 0 } : r,
@@ -764,8 +767,9 @@ describe("merge-ready §5.5/§8 execution identities and complete quality accoun
     });
     expect(zeroRes.code).toBe(1);
     expect(zeroRes.stderr).toContain("G2");
+  });
 
-    // G6 deferred without g6-slow fails; with g6-slow passing it succeeds
+  test("merge-ready fails deferred G6 without g6-slow and passes when g6-slow resolves G6", async () => {
     const deferredX64 = makeReceipt("x64");
     deferredX64.verdict = "deferred";
     deferredX64.results = (deferredX64.results as Json[]).map((r) =>
@@ -838,8 +842,9 @@ describe("merge-ready §5.5/§8 execution identities and complete quality accoun
     });
     expect(resolvedSlow.stderr).toBe("");
     expect(resolvedSlow.code).toBe(0);
+  });
 
-    // 4-metric coverage floor violation
+  test("merge-ready fails when branches alone, one of the four coverage metrics, drops below the floor", async () => {
     const lowCov = makeReceipt("x64");
     lowCov.coverage = {
       reusedFiles: 0,
@@ -865,7 +870,7 @@ describe("merge-ready §5.5/§8 execution identities and complete quality accoun
   });
 });
 
-describe("merge-ready §5.10 actual runtime identity validation", () => {
+describe("merge-ready actual runtime identity validation", () => {
   test("blocks missing, non-deno, Node-compat-labeled, wrong-version, wrong-digest, and Deno-shim Node host evidence", async () => {
     const missingRt = makeReceipt("x64");
     delete missingRt.runtimeIdentity;
@@ -951,40 +956,61 @@ describe("merge-ready §5.10 actual runtime identity validation", () => {
     expect(supRes.stderr).toContain("SUP-005");
   });
 
-  test("validates compiled runtime form only with accepted toolAssets.superman + denort provenance, compares executableSha256 against compiled binary, and makes v8/typescript optional on compiled binaries", async () => {
-    const withCompiledAssets = (
-      overrides: { superman?: Json; denort?: Json; supermanPlatform?: Json; denortPlatform?: Json } = {},
-    ): Json => {
-      const assets = baseToolAssets();
-      assets.denort = {
-        version: "2.9.8",
-        status: "accepted",
-        approval: "spec/superman-v0-release-assets",
-        "linux-x64": {
-          target: "x86_64-unknown-linux-gnu",
-          url: "https://github.com/denoland/deno/releases/download/v2.9.8/denort-x86_64-unknown-linux-gnu.zip",
-          sha256: DENORT_SHA,
-          binarySha256: DENORT_SHA,
-          ...(overrides.denortPlatform ?? {}),
-        },
-        ...(overrides.denort ?? {}),
-      };
-      assets.superman = {
-        version: "0.1.0",
-        status: "accepted",
-        approval: "ticket-33",
-        "linux-x64": {
-          url: "https://github.com/r3dlex/superman/releases/download/v0.1.0/superman-linux-x64.tar.gz",
-          sha256: COMPILED_ART_SHA,
-          binarySha256: COMPILED_ART_SHA,
-          buildRecipeSha256: RECIPE_SHA,
-          ...(overrides.supermanPlatform ?? {}),
-        },
-        ...(overrides.superman ?? {}),
-      };
-      return assets;
+  function withCompiledAssets(
+    overrides: { superman?: Json; denort?: Json; supermanPlatform?: Json; denortPlatform?: Json } = {},
+  ): Json {
+    const assets = baseToolAssets();
+    assets.denort = {
+      version: "2.9.8",
+      status: "accepted",
+      approval: "spec/superman-v0-release-assets",
+      "linux-x64": {
+        target: "x86_64-unknown-linux-gnu",
+        url: "https://github.com/denoland/deno/releases/download/v2.9.8/denort-x86_64-unknown-linux-gnu.zip",
+        sha256: DENORT_SHA,
+        binarySha256: DENORT_SHA,
+        ...(overrides.denortPlatform ?? {}),
+      },
+      ...(overrides.denort ?? {}),
     };
+    assets.superman = {
+      version: "0.1.0",
+      status: "accepted",
+      approval: "ticket-33",
+      "linux-x64": {
+        url: "https://github.com/r3dlex/superman/releases/download/v0.1.0/superman-linux-x64.tar.gz",
+        sha256: COMPILED_ART_SHA,
+        binarySha256: COMPILED_ART_SHA,
+        buildRecipeSha256: RECIPE_SHA,
+        ...(overrides.supermanPlatform ?? {}),
+      },
+      ...(overrides.superman ?? {}),
+    };
+    return assets;
+  }
 
+  function makeValidCompiledReceipt(): Json {
+    const validCompiled = makeReceipt("x64");
+    const vRt = validCompiled.runtimeIdentity as Json;
+    vRt.form = "compiled";
+    vRt.standalone = true;
+    vRt.executableSha256 = COMPILED_ART_SHA;
+    delete vRt.v8;
+    delete vRt.typescript;
+    vRt.mainModule = "/opt/superman/superman";
+    vRt.execPath = "/opt/superman/superman";
+    vRt.compiledProvenance = {
+      compilerVersion: "2.9.8",
+      denortSha256: DENORT_SHA,
+      artifactSha256: COMPILED_ART_SHA,
+      measuredSourceSha: M,
+      buildRecipeSha256: RECIPE_SHA,
+      nativeConformance: "pass",
+    };
+    return validCompiled;
+  }
+
+  test("merge-ready rejects unapproved compiled form without emitting spurious deno digest or v8/typescript errors", async () => {
     const unapprovedCompiled = makeReceipt("x64");
     const uRt = unapprovedCompiled.runtimeIdentity as Json;
     uRt.form = "compiled";
@@ -999,11 +1025,11 @@ describe("merge-ready §5.10 actual runtime identity validation", () => {
     });
     expect(unapprovedRes.code).toBe(1);
     expect(unapprovedRes.stderr).toContain("compiled runtime form is not admitted");
-    // Unapproved compiled form must not also claim deno CLI digest mismatch or missing v8/typescript.
     expect(unapprovedRes.stderr).not.toContain("pinned linux-x64 deno binary");
     expect(unapprovedRes.stderr).not.toContain("V8 or bundled TypeScript");
+  });
 
-    // Legacy toolAssets.deno[platform].compiled without toolAssets.superman + denort is rejected.
+  test("merge-ready rejects legacy toolAssets.deno compiled entries lacking superman and denort provenance", async () => {
     const legacyCompiledAssets = baseToolAssets();
     ((legacyCompiledAssets.deno as Json)["linux-x64"] as Json).compiled = {
       status: "accepted",
@@ -1012,52 +1038,36 @@ describe("merge-ready §5.10 actual runtime identity validation", () => {
       artifactSha256: COMPILED_ART_SHA,
       buildRecipeSha256: RECIPE_SHA,
     };
-
-    const compiledAssets = withCompiledAssets();
-    const validCompiled = makeReceipt("x64");
-    const vRt = validCompiled.runtimeIdentity as Json;
-    vRt.form = "compiled";
-    vRt.standalone = true;
-    // Authentic compiled binary digest differs from deno CLI digest (DENO_X64_SHA) and omits v8/typescript.
-    vRt.executableSha256 = COMPILED_ART_SHA;
-    delete vRt.v8;
-    delete vRt.typescript;
-    vRt.mainModule = "/opt/superman/superman";
-    vRt.execPath = "/opt/superman/superman";
-    vRt.compiledProvenance = {
-      compilerVersion: "2.9.8",
-      denortSha256: DENORT_SHA,
-      artifactSha256: COMPILED_ART_SHA,
-      measuredSourceSha: M,
-      buildRecipeSha256: RECIPE_SHA,
-      nativeConformance: "pass",
-    };
-
     const legacyRes = await runScenario({
       toolAssets: legacyCompiledAssets,
-      receipts: { "gates-darwin-arm64": makeReceipt("mac"), "gates-linux-x64": validCompiled },
+      receipts: { "gates-darwin-arm64": makeReceipt("mac"), "gates-linux-x64": makeValidCompiledReceipt() },
     });
     expect(legacyRes.code).toBe(1);
     expect(legacyRes.stderr).toContain("compiled runtime form is not admitted");
+  });
 
+  test("merge-ready admits an approved compiled binary matching superman artifactSha256 without v8 or typescript fields", async () => {
     const approvedRes = await runScenario({
-      toolAssets: compiledAssets,
-      receipts: { "gates-darwin-arm64": makeReceipt("mac"), "gates-linux-x64": validCompiled },
+      toolAssets: withCompiledAssets(),
+      receipts: { "gates-darwin-arm64": makeReceipt("mac"), "gates-linux-x64": makeValidCompiledReceipt() },
     });
     expect(approvedRes.stderr).toBe("");
     expect(approvedRes.code).toBe(0);
+  });
 
-    // Compiled receipt claiming deno CLI digest (instead of compiled superman binary digest) MUST FAIL!
-    const denoCliDigestOnCompiled = structuredClone(validCompiled);
+  test("merge-ready rejects a compiled receipt claiming the deno CLI digest instead of the compiled binary digest", async () => {
+    const denoCliDigestOnCompiled = makeValidCompiledReceipt();
     (denoCliDigestOnCompiled.runtimeIdentity as Json).executableSha256 = DENO_X64_SHA;
     const denoDigestRes = await runScenario({
-      toolAssets: compiledAssets,
+      toolAssets: withCompiledAssets(),
       receipts: { "gates-darwin-arm64": makeReceipt("mac"), "gates-linux-x64": denoCliDigestOnCompiled },
     });
     expect(denoDigestRes.code).toBe(1);
     expect(denoDigestRes.stderr).toContain("executableSha256 does not match pinned linux-x64 compiled superman binary");
+  });
 
-    // Source receipt claiming compiled superman binary digest MUST FAIL!
+  test("merge-ready rejects a source receipt claiming the compiled superman binary digest", async () => {
+    const compiledAssets = withCompiledAssets();
     const compiledDigestOnSource = makeReceipt("x64");
     (compiledDigestOnSource.runtimeIdentity as Json).executableSha256 = COMPILED_ART_SHA;
     const srcDigestRes = await runScenario({
@@ -1066,8 +1076,11 @@ describe("merge-ready §5.10 actual runtime identity validation", () => {
     });
     expect(srcDigestRes.code).toBe(1);
     expect(srcDigestRes.stderr).toContain("executableSha256 does not match pinned linux-x64 deno binary");
+  });
 
-    const badDenort = structuredClone(validCompiled);
+  test("merge-ready rejects a compiled receipt with a missing executableSha256 or compiledProvenance, standalone false, or a mismatched compilerVersion, denortSha256, artifactSha256, buildRecipeSha256, measuredSourceSha, or nativeConformance", async () => {
+    const compiledAssets = withCompiledAssets();
+    const badDenort = makeValidCompiledReceipt();
     ((badDenort.runtimeIdentity as Json).compiledProvenance as Json).denortSha256 = "1".repeat(64);
     const badDenortRes = await runScenario({
       toolAssets: compiledAssets,
@@ -1076,7 +1089,8 @@ describe("merge-ready §5.10 actual runtime identity validation", () => {
     expect(badDenortRes.code).toBe(1);
     expect(badDenortRes.stderr).toContain("denortSha256");
 
-    // Cover remaining compiled provenance failures and invalid compiled policy in tool-assets
+    const validCompiled = makeValidCompiledReceipt();
+    const vRt = validCompiled.runtimeIdentity as Json;
     for (const [label, patch, expected] of [
       ["missing executableSha256", { executableSha256: undefined }, "compiled superman binary"],
       ["missing standalone", { standalone: false }, "standalone=true"],
@@ -1122,8 +1136,9 @@ describe("merge-ready §5.10 actual runtime identity validation", () => {
       expect(res.code, label).toBe(1);
       expect(res.stderr, label).toContain(expected);
     }
+  });
 
-    // Platform-level approval/status inheritance on superman and denort (when root omits status/approval) passes!
+  test("merge-ready admits compiled form when superman and denort approval and status are inherited at platform level", async () => {
     const platformScopedAssets = withCompiledAssets({
       superman: { status: undefined, approval: undefined },
       supermanPlatform: { status: "accepted", approval: "ticket-33-x64" },
@@ -1136,12 +1151,14 @@ describe("merge-ready §5.10 actual runtime identity validation", () => {
     delete (platformScopedAssets.denort as Json).approval;
     const platScopedRes = await runScenario({
       toolAssets: platformScopedAssets,
-      receipts: { "gates-darwin-arm64": makeReceipt("mac"), "gates-linux-x64": validCompiled },
+      receipts: { "gates-darwin-arm64": makeReceipt("mac"), "gates-linux-x64": makeValidCompiledReceipt() },
     });
     expect(platScopedRes.stderr).toBe("");
     expect(platScopedRes.code).toBe(0);
+  });
 
-    // Invalid/unaccepted superman or denort policies in tool-assets fail closed.
+  test("merge-ready rejects unaccepted or malformed superman and denort policy entries in tool-assets.json", async () => {
+    const validCompiled = makeValidCompiledReceipt();
     for (const [label, badAssets] of [
       ["superman root candidate", withCompiledAssets({ superman: { status: "candidate" } })],
       [
@@ -1170,12 +1187,13 @@ describe("merge-ready §5.10 actual runtime identity validation", () => {
     }
   });
 
-  test("covers profile parsing, forge runner/env/tool mismatches, quality accounting, coverage, replay, and runtime edge cases", async () => {
-    // 1. Missing/invalid bootstrap, toolAssets, executionProfiles schemas & profile fields
+  test("merge-ready rejects a missing bootstrap.json, a missing tool-assets.json, and an execution-profiles.json with version 2 and no profiles", async () => {
     expect((await runScenario({ bootstrap: null })).code).toBe(1);
     expect((await runScenario({ toolAssets: null })).code).toBe(1);
     expect((await runScenario({ profiles: { version: 2, profiles: [] } })).code).toBe(1);
+  });
 
+  test("merge-ready names every invalid execution-profiles.json entry and leaves out the valid one", async () => {
     const badProfilesDoc = {
       version: 1,
       profiles: [
@@ -1330,8 +1348,9 @@ describe("merge-ready §5.10 actual runtime identity validation", () => {
     expect(badProfRes.stderr).toContain("p-bad-native");
     expect(badProfRes.stderr).toContain("p-bad-envkind");
     expect(badProfRes.stderr).not.toContain("p-arm64-valid");
+  });
 
-    // 2. Forge runner evidence: missing labels, wrong label set size, missing runner_group, mismatched runner_group, receipt runner mismatch
+  test("merge-ready rejects forge jobs with missing labels, a mismatched label count, missing runner_group metadata, or a mismatched runner_group_name", async () => {
     const noLabels = defaultJobs();
     delete noLabels[1].labels;
     expect((await runScenario({ jobs: noLabels })).stderr).toContain("missing runner labels");
@@ -1347,8 +1366,9 @@ describe("merge-ready §5.10 actual runtime identity validation", () => {
     const wrongGroup = defaultJobs();
     wrongGroup[1].runner_group_name = "other-group";
     expect((await runScenario({ jobs: wrongGroup })).stderr).toContain("runner group does not match");
+  });
 
-    // 3. Receipt executionIdentity mismatches: runId/workflow, platform/os, routing failure, trustProfile, envKind, imageDigest on native, nativeInventory, tools
+  test("merge-ready rejects receipt mismatches in runId, os, trustProfile, environmentKind, nativeInventory, node version, and biome version, and an imageDigest claimed by an existing-native receipt", async () => {
     const badExecFields = makeReceipt("x64");
     const ex = badExecFields.executionIdentity as Json;
     ex.runId = 9999;
@@ -1383,8 +1403,7 @@ describe("merge-ready §5.10 actual runtime identity validation", () => {
     expect(natRes.stderr).toContain("nativeInventory");
   });
 
-  test("covers quality accounting, coverage, and replay edge cases", async () => {
-    // 4. Quality accounting edge cases: bootstrap declarations/ruleDeclarations/delegations invalid, G11 run-local n/a, wrong delegatedTo, missing delegation target pass, deferred non-G6, duplicate G12, feedback partial, unarmed rules, coverage policy + errors, behaviorReplay/refactorReplay/quality
+  test("merge-ready rejects bootstrap declarations, ruleDeclarations, and delegations of the wrong type, and invalid gate and rule declaration entries", async () => {
     const badBootstrap = baseBootstrap();
     badBootstrap.declarations = "not-array";
     badBootstrap.ruleDeclarations = "not-array";
@@ -1402,7 +1421,9 @@ describe("merge-ready §5.10 actual runtime identity validation", () => {
     expect(badItemsRes.code).toBe(1);
     expect(badItemsRes.stderr).toContain("invalid gate declaration");
     expect(badItemsRes.stderr).toContain("invalid rule declaration");
+  });
 
+  test("merge-ready rejects a G11 delegation target that bootstrap does not name, a G11 n/a on the target leg itself, and a G11 delegation that bootstrap does not declare", async () => {
     const g11DelegationErr = makeReceipt("mac");
     g11DelegationErr.results = (g11DelegationErr.results as Json[]).map((r) =>
       r.gate === "G11" ? { gate: "G11", status: "n/a", delegatedTo: "linux-arm64", reason: "wrong" } : r,
@@ -1427,8 +1448,9 @@ describe("merge-ready §5.10 actual runtime identity validation", () => {
     const noDelegationBootstrap = baseBootstrap();
     delete noDelegationBootstrap.delegations;
     expect((await runScenario({ bootstrap: noDelegationBootstrap })).stderr).toContain("undeclared G11 delegation");
+  });
 
-    // Partial feedback, duplicate G12, invalid unarmed, bad replay, bad quality, bad coverage
+  test("merge-ready reports a duplicate G12, a non-G6 deferral, an undeclared unarmed rule, invalid replay, quality, and coverage fields, and a leg without required coverage from one run", async () => {
     const richErr = makeReceipt("x64");
     richErr.feedback = "partial";
     richErr.results = [
@@ -1489,8 +1511,9 @@ describe("merge-ready §5.10 actual runtime identity validation", () => {
     expect(richRes.stderr).toContain("invalid functions counts");
     expect(richRes.stderr).toContain("missing totals");
     expect(richRes.stderr).toContain("missing required coverage");
+  });
 
-    // Non-object coverage & invalid coverage policy
+  test("merge-ready rejects non-object receipt coverage beside an invalid coverage.json policy, and receipt coverage without inventories", async () => {
     const badCovObj = makeReceipt("x64");
     badCovObj.coverage = "nope";
     expect(
@@ -1508,7 +1531,9 @@ describe("merge-ready §5.10 actual runtime identity validation", () => {
       (await runScenario({ receipts: { "gates-darwin-arm64": makeReceipt("mac"), "gates-linux-x64": emptyCovInv } }))
         .stderr,
     ).toContain("must report inventories");
+  });
 
+  test("merge-ready rejects a receipt whose unarmed field is not an array", async () => {
     const badUnarmedType = makeReceipt("x64");
     badUnarmedType.unarmed = "bad";
     expect(
@@ -1517,8 +1542,7 @@ describe("merge-ready §5.10 actual runtime identity validation", () => {
     ).toContain("unarmed field must be an array");
   });
 
-  test("covers runtime identity remaining edge cases", async () => {
-    // 5. Runtime identity remaining edge cases
+  test("merge-ready rejects a policy with missing or empty deno.digests, no node tool-host pin, or no linux-x64 deno binary digest", async () => {
     const rtPolicyMissingDigests = baseToolAssets();
     delete (rtPolicyMissingDigests.deno as Json).digests;
     expect((await runScenario({ toolAssets: rtPolicyMissingDigests })).stderr).toContain("deno.digests");
@@ -1534,7 +1558,9 @@ describe("merge-ready §5.10 actual runtime identity validation", () => {
     const rtPolicyNoBin = baseToolAssets();
     delete ((rtPolicyNoBin.deno as Json)["linux-x64"] as Json).binarySha256;
     expect((await runScenario({ toolAssets: rtPolicyNoBin })).stderr).toContain("no pinned deno binary");
+  });
 
+  test("merge-ready rejects invalid mainModule URI forms, forbidden permission flags, and malformed runtimeIdentity fields", async () => {
     const rtBadCases: [string, (rt: Json) => void, string][] = [
       [
         "verifiedBy label",
@@ -1677,8 +1703,9 @@ describe("merge-ready §5.10 actual runtime identity validation", () => {
       expect(res.code, label).toBe(1);
       expect(res.stderr, label).toContain(expected);
     }
+  });
 
-    // Unknown profile + missing runtimeIdentity still surfaces runtimeIdentity error (and skips quality accounting for unresolved leg)
+  test("merge-ready reports missing runtimeIdentity and skips quality accounting for a leg whose executionIdentity references an unknown profile", async () => {
     const noProfNoRt = makeReceipt("x64");
     (noProfNoRt.executionIdentity as Json).profileId = "unknown";
     delete noProfNoRt.runtimeIdentity;
@@ -1690,8 +1717,7 @@ describe("merge-ready §5.10 actual runtime identity validation", () => {
     expect(noProfNoRtRes.stderr).not.toContain("missing required gate");
   });
 
-  test("validates execution-profiles schema, sha256/positive-int/platform boundaries, and malformed policy files", async () => {
-    // Malformed JSON for each protected policy file triggers status === "invalid"
+  test("merge-ready fails and reports invalid JSON when any of the four protected policy files is malformed", async () => {
     for (const [relPath, expected] of [
       [".superman/ci/execution-profiles.json", "not valid JSON"],
       [".superman/ci/tool-assets.json", "not valid JSON"],
@@ -1702,8 +1728,9 @@ describe("merge-ready §5.10 actual runtime identity validation", () => {
       expect(res.code, relPath).toBe(1);
       expect(res.stderr, relPath).toContain(expected);
     }
+  });
 
-    // Absent tool-assets.json and bootstrap.json emit exact missing messages (and tool-assets schema errors surface)
+  test("merge-ready reports absent tool-assets.json and bootstrap.json as missing and surfaces schema errors of both files", async () => {
     const absentAssets = await runScenario({ toolAssets: null });
     expect(absentAssets.code).toBe(1);
     expect(absentAssets.stderr).toContain("tool-assets.json is missing");
@@ -1726,7 +1753,6 @@ describe("merge-ready §5.10 actual runtime identity validation", () => {
   });
 
   test("validates execution-profiles top-level and entry field mutations", async () => {
-    // Profile top-level & entry validation
     for (const [label, profilesDoc, expected] of [
       ["bad version", { version: 2, profiles: baseProfiles().profiles }, "version 1"],
       ["non-array profiles", { version: 1, profiles: "bad" }, "non-empty profiles"],
@@ -1993,8 +2019,7 @@ describe("merge-ready §5.10 actual runtime identity validation", () => {
     }
   });
 
-  test("validates forge runner matching, receipt bindings, environments, tools, and routing options", async () => {
-    // Non-hosted label containing "ubuntu-" mid-string is NOT treated as hosted; 2nd approvedRunner matches
+  test("merge-ready accepts a non-hosted runner label containing ubuntu- mid-string, a runner matching the second approvedRunners entry, the run.run_attempt fallback, and an omitted optional leg", async () => {
     const customProfiles = baseProfiles();
     const x64Prof = (customProfiles.profiles as Json[])[1];
     x64Prof.runsOn = ["self-hosted", "Linux", "X64", "my-ubuntu-runner"];
@@ -2004,10 +2029,10 @@ describe("merge-ready §5.10 actual runtime identity validation", () => {
     ];
     const customJobs = defaultJobs();
     customJobs[1].labels = ["self-hosted", "Linux", "X64", "my-ubuntu-runner"];
-    delete customJobs[1].run_attempt; // falls back to run.run_attempt
+    delete customJobs[1].run_attempt;
     const customX64Rec = makeReceipt("x64");
     (customX64Rec.executionIdentity as Json).runsOn = ["self-hosted", "Linux", "X64", "my-ubuntu-runner"];
-    delete (customX64Rec.executionIdentity as Json).leg; // optional leg omitted
+    delete (customX64Rec.executionIdentity as Json).leg;
     const customOk = await runScenario({
       profiles: customProfiles,
       jobs: customJobs,
@@ -2015,15 +2040,17 @@ describe("merge-ready §5.10 actual runtime identity validation", () => {
     });
     expect(customOk.stderr).toBe("");
     expect(customOk.code).toBe(0);
+  });
 
-    // Same label count, one different label fails sameLabelSet
+  test("merge-ready rejects a runner label set with the same length but a differing label", async () => {
     const diffLabelJobs = defaultJobs();
     diffLabelJobs[1].labels = ["self-hosted", "Linux", "X64", "wrong-org"];
     const diffLabelRes = await runScenario({ jobs: diffLabelJobs });
     expect(diffLabelRes.code).toBe(1);
     expect(diffLabelRes.stderr).toContain("labels do not match");
+  });
 
-    // Forge missing ONLY runner_id, ONLY runner_name, wrong runner_group_id ONLY, wrong runner_group_name ONLY, wrong runner id/name individually
+  test("merge-ready rejects forge jobs missing runner_id or runner_name or mismatching runner_group_id, runner_group_name, runner id, or runner name individually", async () => {
     const jobBadCases: [string, (j: Json) => void, string][] = [
       [
         "missing runner_id only",
@@ -2077,8 +2104,7 @@ describe("merge-ready §5.10 actual runtime identity validation", () => {
     }
   });
 
-  test("validates receipt executionIdentity binding, environment, access, and tool mismatches", async () => {
-    // Receipt runner/binding/env/access/historical/aggregator/routing individual mismatches
+  test("merge-ready rejects each receipt mismatch on its own: historical, aggregator, forged identity, runner, binding, platform, routing, nativeInventory, access, and tool version", async () => {
     const recBadCases: [string, (r: Json) => void, string][] = [
       [
         "execId.historical",
@@ -2256,8 +2282,9 @@ describe("merge-ready §5.10 actual runtime identity validation", () => {
       expect(res.code, label).toBe(1);
       expect(res.stderr, label).toContain(expected);
     }
+  });
 
-    // Existing-image profile: digest mismatch alone AND provenance mismatch alone
+  test("merge-ready rejects existing-image profiles on digest mismatch alone and on provenance mismatch alone", async () => {
     const imgProfiles = baseProfiles();
     const imgX64 = (imgProfiles.profiles as Json[])[1];
     delete imgX64.nativeInventory;
@@ -2282,8 +2309,9 @@ describe("merge-ready §5.10 actual runtime identity validation", () => {
       expect(res.code, label).toBe(1);
       expect(res.stderr, label).toContain("existing-image digest or provenance");
     }
+  });
 
-    // G11 local requires trivy asset on linux-x64 (candidate trivy fails!), whereas macos-arm64 delegating G11 does not require darwin-arm64 trivy
+  test("merge-ready rejects a candidate trivy asset when the linux-x64 leg runs G11 itself", async () => {
     const candidateTrivy = baseToolAssets();
     (candidateTrivy.trivy as Json).status = "candidate";
     const trivyRes = await runScenario({ toolAssets: candidateTrivy });
@@ -2291,8 +2319,7 @@ describe("merge-ready §5.10 actual runtime identity validation", () => {
     expect(trivyRes.stderr).toContain("trivy");
   });
 
-  test("validates quality accounting, declarations, G11 cross-leg proof, g6-slow, coverage boundaries, and replays", async () => {
-    // Knowledge ticket dynamic declarations allow G6 & G9 n/a
+  test("merge-ready allows G6 and G9 n/a under dynamic declarations for a knowledge ticket PR", async () => {
     const knowledgeMac = makeReceipt("mac");
     const knowledgeX64 = makeReceipt("x64");
     for (const rec of [knowledgeMac, knowledgeX64]) {
@@ -2307,8 +2334,9 @@ describe("merge-ready §5.10 actual runtime identity validation", () => {
     });
     expect(knowledgeOk.stderr).toBe("");
     expect(knowledgeOk.code).toBe(0);
+  });
 
-    // Valid ruleDeclarations allows matching unarmed rule in receipt
+  test("merge-ready allows a matching unarmed rule when declared in bootstrap ruleDeclarations", async () => {
     const bsWithRuleDecl = baseBootstrap();
     bsWithRuleDecl.ruleDeclarations = [
       { rule: "SUP-001", stage: "ci", leg: "linux-x64", reason: "declared unarmed for test" },
@@ -2321,8 +2349,9 @@ describe("merge-ready §5.10 actual runtime identity validation", () => {
     });
     expect(ruleDeclOk.stderr).toBe("");
     expect(ruleDeclOk.code).toBe(0);
+  });
 
-    // Optional G12 single entry passes when not in expectedGates
+  test("merge-ready accepts an optional single G12 entry when omitted from expectedGates", async () => {
     const x64WithG12 = makeReceipt("x64");
     (x64WithG12.results as Json[]).push({ gate: "G12", status: "pass" });
     const g12SingleOk = await runScenario({
@@ -2330,8 +2359,9 @@ describe("merge-ready §5.10 actual runtime identity validation", () => {
     });
     expect(g12SingleOk.stderr).toBe("");
     expect(g12SingleOk.code).toBe(0);
+  });
 
-    // Bootstrap declaration & delegation parsing errors
+  test("merge-ready rejects invalid bootstrap declaration and delegation shapes", async () => {
     for (const [label, patch, expected] of [
       ["declarations non-array", { declarations: "bad" }, "declarations must be an array"],
       ["declaration null", { declarations: [null] }, "invalid gate declaration"],
@@ -2385,13 +2415,15 @@ describe("merge-ready §5.10 actual runtime identity validation", () => {
       expect(res.code, label).toBe(1);
       expect(res.stderr, label).toContain(expected);
     }
+  });
 
-    // delegations: {} (no G11 key) -> macOS G11 n/a rejected as undeclared
+  test("merge-ready rejects macOS G11 n/a as undeclared when bootstrap delegations is empty", async () => {
     const emptyDelegations = await runScenario({ bootstrap: { ...baseBootstrap(), delegations: {} } });
     expect(emptyDelegations.code).toBe(1);
     expect(emptyDelegations.stderr).toContain("G11");
+  });
 
-    // Cross-leg G11 proof: mac delegates G11 to linux-x64, but linux-x64 does NOT pass G11 -> fails!
+  test("merge-ready rejects delegated G11 when the target linux-x64 leg does not pass G11", async () => {
     const bsNoG11Check = baseBootstrap();
     bsNoG11Check.declarations = [{ gate: "G11", stage: "ci", leg: "linux-x64", status: "unarmed", reason: "test" }];
     const x64UnarmedG11 = makeReceipt("x64");
@@ -2404,8 +2436,9 @@ describe("merge-ready §5.10 actual runtime identity validation", () => {
     });
     expect(crossLegG11Fail.code).toBe(1);
     expect(crossLegG11Fail.stderr).toContain("no required linux-x64 leg passed G11");
+  });
 
-    // Receipt feedback / satisfiesFullBar / invalid result entry / invalid unarmed entry / missing gate
+  test("merge-ready rejects partial feedback, satisfiesFullBar false, invalid result and unarmed entries, missing and unexpected gates, a non-G6 deferral, and G6 n/a on a behavior ticket", async () => {
     for (const [label, mutate, expected] of [
       [
         "feedback partial",
@@ -2493,8 +2526,9 @@ describe("merge-ready §5.10 actual runtime identity validation", () => {
         expect(res.stderr, label).not.toContain("no matching g6-slow");
       }
     }
+  });
 
-    // Passing spec PR and chore/wiki PR exercise dynamic G8/G9 n/a declarations; omitted bootstrap optional fields pass
+  test("merge-ready allows dynamic G8 and G9 n/a declarations for spec and chore/wiki PRs", async () => {
     for (const [branch, changedFile] of [
       ["spec/superman-v0", ".scratch/superman-v0/spec.md"],
       ["chore/wiki-docs", "wiki/guide.md"],
@@ -2515,8 +2549,9 @@ describe("merge-ready §5.10 actual runtime identity validation", () => {
       expect(res.stderr, branch).toBe("");
       expect(res.code, branch).toBe(0);
     }
+  });
 
-    // Bootstrap omitting declarations, ruleDeclarations, and delegations (plus G11 pass on both legs & empty delegations: {})
+  test("merge-ready passes when both legs pass G11 and bootstrap omits declarations, ruleDeclarations, and delegations or declares empty delegations", async () => {
     const minimalBs = baseBootstrap();
     delete minimalBs.declarations;
     delete minimalBs.ruleDeclarations;
@@ -2546,8 +2581,9 @@ describe("merge-ready §5.10 actual runtime identity validation", () => {
     });
     expect(emptyDelOk.stderr).toBe("");
     expect(emptyDelOk.code).toBe(0);
+  });
 
-    // Valid bootstrap.declarations (both n/a and unarmed) + expected G12 in stages.ci.gates + null entry in results filtered safely
+  test("merge-ready accepts declared n/a and unarmed gates, expected G12 in stages.ci.gates, and filters null result entries", async () => {
     const declBs = baseBootstrap();
     declBs.declarations = [
       { gate: "G10", stage: "ci", leg: "linux-x64", status: "n/a", reason: "declared n/a" },
@@ -2582,7 +2618,6 @@ describe("merge-ready §5.10 actual runtime identity validation", () => {
   });
 
   test("validates g6-slow deferred lane resolution and SHA bindings", async () => {
-    // Slow-lane g6-slow validation: G6 not pass, headSha/baseSha/testedMergeSha mismatches individually
     const cfgObj = JSON.parse(validConfig) as Json;
     ((cfgObj.forge as Json).requiredChecks as Json[]).push({
       workflow: WORKFLOW,
@@ -2670,9 +2705,8 @@ describe("merge-ready §5.10 actual runtime identity validation", () => {
     }
   });
 
-  test("validates coverage inventory policy and 4-metric boundary totals", async () => {
-    // Coverage accounting: invalid coverage.json policy (even when receipts include valid coverage!), boundary totals, and failure cases
-    const makeCov = (totals: Json, extraInv: Json = {}, extraCov: Json = {}): Json => ({
+  function makeCoverageSummary(totals: Json, extraInv: Json = {}, extraCov: Json = {}): Json {
+    return {
       reusedFiles: 0,
       inventories: [
         {
@@ -2690,69 +2724,88 @@ describe("merge-ready §5.10 actual runtime identity validation", () => {
         },
       ],
       ...extraCov,
-    });
+    };
+  }
+
+  test("merge-ready rejects an invalid coverage.json policy even when both receipts carry valid coverage", async () => {
     const covMacRec = makeReceipt("mac");
-    covMacRec.coverage = makeCov({});
+    covMacRec.coverage = makeCoverageSummary({});
     const covOkRec = makeReceipt("x64");
-    covOkRec.coverage = makeCov({});
+    covOkRec.coverage = makeCoverageSummary({});
     const badCovPolicy = await runScenario({
       coveragePolicy: { minimum: { lines: 200 } },
       receipts: { "gates-darwin-arm64": covMacRec, "gates-linux-x64": covOkRec },
     });
     expect(badCovPolicy.code).toBe(1);
     expect(badCovPolicy.stderr).toContain("coverage");
+  });
 
+  test("merge-ready passes lines and branches at exactly the 90% floor, an empty statements total, and a pct 0.01 above the computed one", async () => {
+    const covOkRec = makeReceipt("x64");
+    covOkRec.coverage = makeCoverageSummary({});
     const covOk = await runScenario({
       receipts: { "gates-darwin-arm64": makeReceipt("mac"), "gates-linux-x64": covOkRec },
     });
     expect(covOk.stderr).toBe("");
     expect(covOk.code).toBe(0);
+  });
 
-    // Missing reportedFiles or expectedFiles fails closed (Finding 2)
-    for (const [label, patch] of [
-      ["missing reportedFiles", { expectedFiles: ["src/a.ts"], reportedFiles: undefined }],
-      ["missing expectedFiles", { expectedFiles: undefined, reportedFiles: ["src/a.ts"] }],
-    ] as [string, Json][]) {
-      const covMissingFiles = makeReceipt("x64");
-      covMissingFiles.coverage = makeCov({}, patch);
-      const res = await runScenario({
-        receipts: { "gates-darwin-arm64": makeReceipt("mac"), "gates-linux-x64": covMissingFiles },
-      });
-      expect(res.code, label).toBe(1);
-      expect(res.stderr, label).toContain("must report expectedFiles and reportedFiles");
-    }
-
+  test("merge-ready rejects reused files, invalid inventory entries, omitted files, invalid or skipped lines counts, a pct drift above 0.01, and lines below the 90% floor", async () => {
     for (const [label, covObj, expected] of [
-      ["reusedFiles non-zero", makeCov({}, {}, { reusedFiles: 1 }), "reusedFiles must be 0"],
+      ["reusedFiles non-zero", makeCoverageSummary({}, {}, { reusedFiles: 1 }), "reusedFiles must be 0"],
       ["null inventory", { reusedFiles: 0, inventories: [null] }, "invalid inventory entry"],
       ["empty inventory name", { reusedFiles: 0, inventories: [{ name: "" }] }, "invalid inventory entry"],
       [
         "omitted expectedFile",
-        makeCov({}, { expectedFiles: ["src/a.ts", "src/missing.ts"], reportedFiles: ["src/a.ts"] }),
+        makeCoverageSummary({}, { expectedFiles: ["src/a.ts", "src/missing.ts"], reportedFiles: ["src/a.ts"] }),
         "omitted inventoried file src/missing.ts",
       ],
-      ["missing metric counts", makeCov({ lines: null }), "invalid lines counts"],
-      ["non-int total", makeCov({ lines: { total: 10.5, covered: 9, skipped: 0, pct: 90 } }), "invalid lines counts"],
-      ["non-int covered", makeCov({ lines: { total: 10, covered: 9.5, skipped: 0, pct: 95 } }), "invalid lines counts"],
-      ["non-int skipped", makeCov({ lines: { total: 10, covered: 9, skipped: 0.5, pct: 90 } }), "invalid lines counts"],
-      ["non-finite pct", makeCov({ lines: { total: 10, covered: 9, skipped: 0, pct: "90" } }), "invalid lines counts"],
+      ["missing metric counts", makeCoverageSummary({ lines: null }), "invalid lines counts"],
       [
-        "negative covered",
-        makeCov({ lines: { total: 10, covered: -1, skipped: 0, pct: -10 } }),
+        "non-int total",
+        makeCoverageSummary({ lines: { total: 10.5, covered: 9, skipped: 0, pct: 90 } }),
         "invalid lines counts",
       ],
-      ["covered > total", makeCov({ lines: { total: 10, covered: 11, skipped: 0, pct: 110 } }), "invalid lines counts"],
+      [
+        "non-int covered",
+        makeCoverageSummary({ lines: { total: 10, covered: 9.5, skipped: 0, pct: 95 } }),
+        "invalid lines counts",
+      ],
+      [
+        "non-int skipped",
+        makeCoverageSummary({ lines: { total: 10, covered: 9, skipped: 0.5, pct: 90 } }),
+        "invalid lines counts",
+      ],
+      [
+        "non-finite pct",
+        makeCoverageSummary({ lines: { total: 10, covered: 9, skipped: 0, pct: "90" } }),
+        "invalid lines counts",
+      ],
+      [
+        "negative covered",
+        makeCoverageSummary({ lines: { total: 10, covered: -1, skipped: 0, pct: -10 } }),
+        "invalid lines counts",
+      ],
+      [
+        "covered > total",
+        makeCoverageSummary({ lines: { total: 10, covered: 11, skipped: 0, pct: 110 } }),
+        "invalid lines counts",
+      ],
       [
         "skipped non-zero",
-        makeCov({ lines: { total: 10, covered: 9, skipped: 1, pct: 90 } }),
+        makeCoverageSummary({ lines: { total: 10, covered: 9, skipped: 1, pct: 90 } }),
         "skipped lines counts are forbidden",
       ],
       [
         "pct drift > 0.01",
-        makeCov({ lines: { total: 10, covered: 9, skipped: 0, pct: 90.02 } }),
+        makeCoverageSummary({ lines: { total: 10, covered: 9, skipped: 0, pct: 90.02 } }),
         "pct disagrees with totals",
       ],
-      ["below 90% floor", makeCov({ lines: { total: 10, covered: 8, skipped: 0, pct: 80 } }), "is below 90%"],
+      [
+        "below 90% floor",
+        makeCoverageSummary({ lines: { total: 10, covered: 8, skipped: 0, pct: 80 } }),
+        "is below 90%",
+      ],
     ] as [string, Json, string][]) {
       const rec = makeReceipt("x64");
       rec.coverage = covObj;
@@ -2762,8 +2815,22 @@ describe("merge-ready §5.10 actual runtime identity validation", () => {
     }
   });
 
+  test("merge-ready fails closed when coverage inventory omits reportedFiles or expectedFiles", async () => {
+    for (const [label, patch] of [
+      ["missing reportedFiles", { expectedFiles: ["src/a.ts"], reportedFiles: undefined }],
+      ["missing expectedFiles", { expectedFiles: undefined, reportedFiles: ["src/a.ts"] }],
+    ] as [string, Json][]) {
+      const covMissingFiles = makeReceipt("x64");
+      covMissingFiles.coverage = makeCoverageSummary({}, patch);
+      const res = await runScenario({
+        receipts: { "gates-darwin-arm64": makeReceipt("mac"), "gates-linux-x64": covMissingFiles },
+      });
+      expect(res.code, label).toBe(1);
+      expect(res.stderr, label).toContain("must report expectedFiles and reportedFiles");
+    }
+  });
+
   test("validates behaviorReplay, refactorReplay, and quality ratchet/survivor boundaries", async () => {
-    // Behavior replay, refactor replay, and quality ratchet/criticalSurvivors pass & fail boundaries
     for (const candSha of [H, M]) {
       const passReplay = makeReceipt("x64");
       passReplay.behaviorReplay = {
@@ -2871,8 +2938,7 @@ describe("merge-ready §5.10 actual runtime identity validation", () => {
     }
   });
 
-  test("validates runtimeIdentity policy parsing, source URI edge cases, compiled hashes, and all masquerade flags", async () => {
-    // Missing deno block / empty deno / missing tools / invalid digest & binary entries
+  test("merge-ready rejects a missing or empty deno policy block, missing bootstrap tools, and a malformed or missing deno binary digest", async () => {
     const noDenoAssets = baseToolAssets();
     delete noDenoAssets.deno;
     expect((await runScenario({ toolAssets: noDenoAssets })).stderr).toContain("missing deno version");
@@ -2894,7 +2960,9 @@ describe("merge-ready §5.10 actual runtime identity validation", () => {
     const missingBinaryAssets = baseToolAssets();
     delete ((missingBinaryAssets.deno as Json)["linux-x64"] as Json).binarySha256;
     expect((await runScenario({ toolAssets: missingBinaryAssets })).stderr).toContain("no pinned deno binary digest");
+  });
 
+  test("merge-ready accepts a bare src/main.ts and a file:// URI with a query as mainModule when deno.entrypoint is missing, and a read grantClaim", async () => {
     const defaultEntryAssets = baseToolAssets();
     delete (defaultEntryAssets.deno as Json).entrypoint;
     const bareMainRec = makeReceipt("x64");
@@ -2908,8 +2976,9 @@ describe("merge-ready §5.10 actual runtime identity validation", () => {
     });
     expect(rtFlexibleOk.stderr).toBe("");
     expect(rtFlexibleOk.code).toBe(0);
+  });
 
-    // Finding 7(d): ANY malformed deno.digests entry alongside valid entries MUST fail closed
+  test("merge-ready fails closed when any malformed deno.digests entry sits alongside valid entries", async () => {
     for (const [label, badDigest] of [
       ["null digest", null],
       ["empty name", { name: "", sha256: "a".repeat(64) }],
@@ -2925,7 +2994,6 @@ describe("merge-ready §5.10 actual runtime identity validation", () => {
   });
 
   test("rejects missing or invalid compiled provenance hashes in tool-assets.json", async () => {
-    // Missing denort, missing superman approval, or invalid/missing compiled hashes reject compiled form
     for (const [label, mutate] of [
       [
         "missing denort section",
@@ -3017,8 +3085,7 @@ describe("merge-ready §5.10 actual runtime identity validation", () => {
     }
   });
 
-  test("rejects all runtime masquerade, grant-claim, and nodeHost shim synonyms", async () => {
-    // All masquerade/claim/nodeHost synonym flags + file://execPath + missing digests
+  test("rejects runtime masquerade, grant-claim, and nodeHost shim synonyms, file:// execPath, and missing digests", async () => {
     const synonymCases: [string, (rt: Json) => void, string][] = [
       [
         "candidateOnly",
@@ -3114,8 +3181,7 @@ describe("merge-ready §5.10 actual runtime identity validation", () => {
     }
   });
 
-  test("enforces Round-2 adversarial fixes: deferred ci / in-budget g6-slow, coverage inventories, runnerEnvironment/tools/profile routing, runtime schemes/flags/standalone/grantClaims/Polish-4, and G9 required replay", async () => {
-    // Finding 1: real deferred ci (satisfiesFullBar: false) + g6-slow pass succeeds; in-budget ci + g6-slow reasoned n/a succeeds; bad satisfiesFullBar & bad g6-slow quality fail
+  function makeSlowLaneContext() {
     const cfgSlow = JSON.parse(validConfig) as Json;
     ((cfgSlow.forge as Json).requiredChecks as Json[]).push({
       workflow: WORKFLOW,
@@ -3150,14 +3216,17 @@ describe("merge-ready §5.10 actual runtime identity validation", () => {
       };
       return { ...r, ...extra };
     };
-
-    // 1(a) Real deferred ci (satisfiesFullBar: false) + passing g6-slow -> PASS
     const realDeferredX64 = makeReceipt("x64");
     realDeferredX64.verdict = "deferred";
     realDeferredX64.satisfiesFullBar = false;
     realDeferredX64.results = (realDeferredX64.results as Json[]).map((r: Json) =>
       r.gate === "G6" ? { gate: "G6", status: "deferred", reason: "slow lane" } : r,
     );
+    return { cfgSlow, slowProfiles, slowJobs, slowArtifacts, makeSlowRec, realDeferredX64 };
+  }
+
+  test("merge-ready passes when deferred ci with satisfiesFullBar false pairs with a passing g6-slow receipt", async () => {
+    const { cfgSlow, slowProfiles, slowJobs, slowArtifacts, makeSlowRec, realDeferredX64 } = makeSlowLaneContext();
     const deferredOk = await runScenario({
       configText: JSON.stringify(cfgSlow),
       profiles: slowProfiles,
@@ -3171,8 +3240,10 @@ describe("merge-ready §5.10 actual runtime identity validation", () => {
     });
     expect(deferredOk.stderr).toBe("");
     expect(deferredOk.code).toBe(0);
+  });
 
-    // 1(b) Ordinary in-budget ci (G6: pass) + g6-slow (G6: n/a with reason) -> PASS
+  test("merge-ready passes when in-budget ci passes G6 and g6-slow records reasoned n/a", async () => {
+    const { cfgSlow, slowProfiles, slowJobs, slowArtifacts, makeSlowRec } = makeSlowLaneContext();
     const inBudgetOk = await runScenario({
       configText: JSON.stringify(cfgSlow),
       profiles: slowProfiles,
@@ -3186,8 +3257,10 @@ describe("merge-ready §5.10 actual runtime identity validation", () => {
     });
     expect(inBudgetOk.stderr).toBe("");
     expect(inBudgetOk.code).toBe(0);
+  });
 
-    // 1(c) g6-slow with failed quality ratchet and critical survivors -> FAIL
+  test("merge-ready fails when g6-slow reports a failed quality ratchet and critical survivors", async () => {
+    const { cfgSlow, slowProfiles, slowJobs, slowArtifacts, makeSlowRec, realDeferredX64 } = makeSlowLaneContext();
     const badSlowQuality = await runScenario({
       configText: JSON.stringify(cfgSlow),
       profiles: slowProfiles,
@@ -3202,8 +3275,9 @@ describe("merge-ready §5.10 actual runtime identity validation", () => {
     expect(badSlowQuality.code).toBe(1);
     expect(badSlowQuality.stderr).toContain("reports failed quality ratchet");
     expect(badSlowQuality.stderr).toContain("reports 3 critical survivors");
+  });
 
-    // 1(d) satisfiesFullBar === false/undefined without valid G6 deferral -> FAIL
+  test("merge-ready fails when satisfiesFullBar is false or omitted without a valid G6 deferral", async () => {
     for (const [label, mutate] of [
       [
         "omitted satisfiesFullBar on pass",
@@ -3245,8 +3319,9 @@ describe("merge-ready §5.10 actual runtime identity validation", () => {
       expect(res.code, label).toBe(1);
       expect(res.stderr, label).toContain("must report full CI feedback satisfying the full bar");
     }
+  });
 
-    // Finding 2: exact 1:1 declared inventories, duplicate/unexpected/cross-inventory files, and 0/0 non-empty prohibition
+  test("merge-ready enforces exact 1:1 declared coverage inventories and forbids duplicate, unexpected, cross-inventory, and 0/0 non-empty entries", async () => {
     const fullCovPolicy: Json = {
       version: 1,
       target: 100,
@@ -3397,8 +3472,9 @@ describe("merge-ready §5.10 actual runtime identity validation", () => {
       expect(res.code, label).toBe(1);
       expect(res.stderr, label).toContain(expected);
     }
+  });
 
-    // Finding 6: runnerEnvironment, hosted runner names, missing receipt.tools / missing pinned tools, invalid bootstrap tool pin, and unavailable sibling profile
+  test("merge-ready validates runnerEnvironment and rejects hosted runner names", async () => {
     const selfHostedEnvRec = makeReceipt("x64");
     (selfHostedEnvRec.executionIdentity as Json).runnerEnvironment = "self-hosted";
     const selfHostedOk = await runScenario({
@@ -3430,8 +3506,9 @@ describe("merge-ready §5.10 actual runtime identity validation", () => {
       expect(res.code, hostedName).toBe(1);
       expect(res.stderr, hostedName).toContain(`ran on hosted runner ${hostedName}`);
     }
+  });
 
-    // Missing receipt.tools, empty tools, missing trivy on G11-local leg, wrong trivy on delegated mac leg, missing biome on mac leg, invalid bootstrap tool pin
+  test("merge-ready rejects missing receipt tools, a missing trivy version on the G11-local leg, a wrong trivy or missing biome version on the delegating leg, and an invalid bootstrap tool pin", async () => {
     const noToolsRec = makeReceipt("x64");
     delete noToolsRec.tools;
     expect(
@@ -3471,8 +3548,10 @@ describe("merge-ready §5.10 actual runtime identity validation", () => {
     expect((await runScenario({ bootstrap: badPinBs })).stderr).toContain(
       "bootstrap.json has invalid tool pin for customTool",
     );
+  });
 
-    // 6(c): unavailable Profile B (g6-slow, available: false) sharing (linux-x64, runnerGroup, runsOn) with available Profile A MUST fail!
+  test("merge-ready fails when an unavailable g6-slow profile shares platform, runnerGroup, and runsOn with an available profile", async () => {
+    const { cfgSlow, slowJobs, slowArtifacts, makeSlowRec } = makeSlowLaneContext();
     const unavailSlowProfiles = baseProfiles();
     (unavailSlowProfiles.profiles as Json[]).push({
       ...(unavailSlowProfiles.profiles as Json[])[1],
@@ -3495,8 +3574,9 @@ describe("merge-ready §5.10 actual runtime identity validation", () => {
     expect(unavailSlowRes.code).toBe(1);
     expect(unavailSlowRes.stderr).toContain("g6-slow");
     expect(unavailSlowRes.stderr).toContain("unavailable");
+  });
 
-    // Finding 7 + Polish 4: omitted launchFlags, non-file URI schemes (npm:, jsr:, data:, file:/), omitted standalone, non-array grantClaims, and bad-profile + host:"node"
+  test("merge-ready rejects omitted launchFlags, npm:, jsr:, data:, and single-slash file: mainModule URIs, omitted standalone, and non-array grantClaims", async () => {
     for (const [label, mutateRt, expected] of [
       [
         "omitted launchFlags",
@@ -3554,35 +3634,42 @@ describe("merge-ready §5.10 actual runtime identity validation", () => {
       expect(res.code, label).toBe(1);
       expect(res.stderr, label).toContain(expected);
     }
+  });
 
-    // Polish 4: unknown profile + host:"node" MUST fail BOTH execution identities AND §5.10 runtime identities
+  test("merge-ready fails both execution identities and runtime identities when an unknown profile reports host node", async () => {
     const badProfAndNode = makeReceipt("x64");
     (badProfAndNode.executionIdentity as Json).profileId = "unknown-profile";
     (badProfAndNode.runtimeIdentity as Json).host = "node";
-    const polish4Fail = await runScenario({
+    const unknownProfileOnNode = await runScenario({
       receipts: { "gates-darwin-arm64": makeReceipt("mac"), "gates-linux-x64": badProfAndNode },
     });
-    expect(polish4Fail.code).toBe(1);
-    expect(polish4Fail.stderr).toContain("uses unknown or unapproved profile");
-    expect(polish4Fail.stderr).toContain("actual runtime host is node, expected deno");
-    const polish4Receipt = JSON.parse(readFileSync(polish4Fail.receipt as string, "utf8")) as {
+    expect(unknownProfileOnNode.code).toBe(1);
+    expect(unknownProfileOnNode.stderr).toContain("uses unknown or unapproved profile");
+    expect(unknownProfileOnNode.stderr).toContain("actual runtime host is node, expected deno");
+    const unknownProfileOnNodeReceipt = JSON.parse(readFileSync(unknownProfileOnNode.receipt as string, "utf8")) as {
       results: { gate: string; status: string }[];
     };
-    expect(polish4Receipt.results.find((r) => r.gate === "§5.10 runtime identities")?.status).toBe("fail");
+    expect(unknownProfileOnNodeReceipt.results.find((r) => r.gate === "§5.10 runtime identities")?.status).toBe("fail");
+  });
 
-    // Polish 4 (valid runtime on unknown profile still passes §5.10 runtime identities rather than crashing on undefined platform)
+  test("merge-ready keeps runtime identity validation passing without crashing when an unknown profile carries a valid Deno runtime", async () => {
     const badProfValidRt = makeReceipt("x64");
     (badProfValidRt.executionIdentity as Json).profileId = "unknown-profile";
-    const polish4ValidRt = await runScenario({
+    const unknownProfileValidRuntime = await runScenario({
       receipts: { "gates-darwin-arm64": makeReceipt("mac"), "gates-linux-x64": badProfValidRt },
     });
-    expect(polish4ValidRt.code).toBe(1);
-    const polish4ValidRtReceipt = JSON.parse(readFileSync(polish4ValidRt.receipt as string, "utf8")) as {
+    expect(unknownProfileValidRuntime.code).toBe(1);
+    const unknownProfileValidRuntimeReceipt = JSON.parse(
+      readFileSync(unknownProfileValidRuntime.receipt as string, "utf8"),
+    ) as {
       results: { gate: string; status: string }[];
     };
-    expect(polish4ValidRtReceipt.results.find((r) => r.gate === "§5.10 runtime identities")?.status).toBe("pass");
+    expect(unknownProfileValidRuntimeReceipt.results.find((r) => r.gate === "§5.10 runtime identities")?.status).toBe(
+      "pass",
+    );
+  });
 
-    // Finding 8: behavior & refactor tickets require behaviorReplay / refactorReplay when G9 is pass
+  test("merge-ready requires behaviorReplay for behavior tickets with passing G9, omits spurious replay errors when G9 fails, and requires refactorReplay for refactor tickets", async () => {
     const missingBehaviorRec = makeReceipt("x64");
     delete missingBehaviorRec.behaviorReplay;
     const missingBehaviorRes = await runScenario({
@@ -3591,7 +3678,6 @@ describe("merge-ready §5.10 actual runtime identity validation", () => {
     expect(missingBehaviorRes.code).toBe(1);
     expect(missingBehaviorRes.stderr).toContain("G9 passed for behavior ticket without behaviorReplay evidence");
 
-    // Behavior ticket with G9 fail and omitted behaviorReplay does NOT emit spurious "G9 passed for behavior ticket"
     const g9FailNoReplay = makeReceipt("x64");
     delete g9FailNoReplay.behaviorReplay;
     g9FailNoReplay.results = (g9FailNoReplay.results as Json[]).map((g: Json) =>
@@ -3603,7 +3689,6 @@ describe("merge-ready §5.10 actual runtime identity validation", () => {
     expect(g9FailRes.code).toBe(1);
     expect(g9FailRes.stderr).not.toContain("G9 passed for behavior ticket");
 
-    // Refactor ticket with G9 pass: passes with valid refactorReplay, fails when refactorReplay omitted
     const refactorMac = makeReceipt("mac");
     const refactorX64 = makeReceipt("x64");
     for (const r of [refactorMac, refactorX64]) {
@@ -3625,9 +3710,9 @@ describe("merge-ready §5.10 actual runtime identity validation", () => {
     });
     expect(refactorMissingRes.code).toBe(1);
     expect(refactorMissingRes.stderr).toContain("G9 passed for refactor ticket without refactorReplay evidence");
-    // Finding 10 (producer/consumer contract alignment):
-    // 1. Live macOS `gate ci` emits `executionIdentity.leg = "darwin-arm64"` with `platform = "macos-arm64"`,
-    //    and real `.superman/ci/bootstrap.json` declares `darwin-arm64` in declarations, ruleDeclarations, and delegations.
+  });
+
+  test("merge-ready accepts darwin-arm64, the leg name gate ci derives on macOS, on a macos-arm64 profile with bootstrap entries keyed by it, and rejects leg linux-arm64", async () => {
     const darwinBootstrap = baseBootstrap();
     darwinBootstrap.declarations = [
       { gate: "G12", stage: "ci", leg: "darwin-arm64", status: "unarmed", reason: "wiki unarmed until ticket 28" },
@@ -3658,7 +3743,6 @@ describe("merge-ready §5.10 actual runtime identity validation", () => {
     expect(darwinOk.stderr).toBe("");
     expect(darwinOk.code).toBe(0);
 
-    // Mismatched leg (e.g. linux-arm64 on macos-arm64 profile) is still strictly rejected.
     const badMacLeg = makeReceipt("mac");
     (badMacLeg.executionIdentity as Json).leg = "linux-arm64";
     const badMacLegRes = await runScenario({
@@ -3666,8 +3750,9 @@ describe("merge-ready §5.10 actual runtime identity validation", () => {
     });
     expect(badMacLegRes.code).toBe(1);
     expect(badMacLegRes.stderr).toContain("platform/os/arch disagrees");
+  });
 
-    // 2. runtimeIdentity accepts `version` when `denoVersion` is omitted, accepts matching pair, and rejects conflicting pair.
+  test("merge-ready accepts runtimeIdentity version alone or equal to denoVersion and rejects a conflicting pair or an unpinned version", async () => {
     const versionOnlyRec = makeReceipt("x64");
     delete (versionOnlyRec.runtimeIdentity as Json).denoVersion;
     (versionOnlyRec.runtimeIdentity as Json).version = "2.9.8";
@@ -3701,8 +3786,9 @@ describe("merge-ready §5.10 actual runtime identity validation", () => {
     });
     expect(badVersionOnlyRes.code).toBe(1);
     expect(badVersionOnlyRes.stderr).toContain("deno version is 2.9.7, expected 2.9.8");
+  });
 
-    // 3. Shared type guards reject coercible non-string values (array/number).
+  test("isSha256Hex, isCommitSha, and isValidIso reject array and number values", () => {
     expect(isSha256Hex(["a".repeat(64)])).toBe(false);
     expect(isCommitSha(["a".repeat(40)])).toBe(false);
     expect(isValidIso(2026)).toBe(false);
@@ -4065,7 +4151,7 @@ function multiLegSlowScenario(): IdentityScenario {
   return scenario;
 }
 
-describe("merge-ready D26 Forge shard jobs, baseSha profiles/runtime/tools, and quality.shardMerge", () => {
+describe("merge-ready Forge shard jobs, baseSha profiles/runtime/tools, and quality.shardMerge", () => {
   test("passes with verified shard Forge jobs, baseSha profiles/runtime/tools, HTTP 404 dispositions, partition digest, counts, and critical cases", async () => {
     const { scenario } = slowScenario();
     const res = await runScenario(scenario);
@@ -4807,7 +4893,7 @@ function qualityAccountingReasons(
   return qualityAccounting.evaluateQualityAccounting(context);
 }
 
-describe("merge-ready Ticket 105 quality accounting mutation coverage", () => {
+describe("merge-ready quality accounting shard-merge validation", () => {
   test("validates shardMerge metadata boundaries, field checks, and shard-entry constraints", () => {
     const validate = candidateShardMergeValidator();
     const { metadata } = slowScenario();
@@ -5641,7 +5727,7 @@ function identityInputForTests(options: {
   return input;
 }
 
-describe("merge-ready Ticket 105 forge tree mutation coverage", () => {
+describe("merge-ready forge tree scope, metadata, and disposition loading", () => {
   test("loads tree scope defaults, custom includes, exclusions, and validates bootstrap scope", async () => {
     const loader = await requireForgeTreeLoader();
     expect(await loadTreeForTests(loader, treeDocForTests([treeEntryForTests()]), { bootstrap: undefined })).toEqual({
@@ -6009,7 +6095,7 @@ describe("merge-ready Ticket 105 forge tree mutation coverage", () => {
   });
 });
 
-describe("merge-ready Ticket 105 execution identity and slow claim mutation coverage", () => {
+describe("merge-ready shard execution identity and slow-job claim validation", () => {
   test("rejects shard prKind disagreements with pull request kind and receipt", async () => {
     const evaluate = await requireExecutionIdentityEvaluator();
     const metadata = slowScenario().metadata;
@@ -6265,7 +6351,7 @@ describe("merge-ready Ticket 105 execution identity and slow claim mutation cove
   });
 });
 
-describe("merge-ready ticket 116 retired coverage inventories", () => {
+describe("merge-ready retired coverage inventories", () => {
   const SPEC_BRANCH = "spec/superman-v0-deno-retire";
   const totals = (linesTotal = 10, statementsTotal = 10): Json => ({
     lines: { total: linesTotal, covered: linesTotal, skipped: 0, pct: 100 },
