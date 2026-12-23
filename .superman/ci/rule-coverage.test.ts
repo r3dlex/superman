@@ -36,7 +36,7 @@ interface LiteralFixture {
 
 interface AstNodeFixture {
   type: string;
-  loc?: { start: { line: number; column: number } };
+  loc?: { start: { line: number; column: number }; [key: string]: unknown };
   [key: string]: unknown;
 }
 
@@ -114,7 +114,10 @@ function fixture(t: TestContext, initial: Record<string, string> = {}) {
         assert.ok(tree, `Unplanned AST read: ${file}`);
         assert.equal(language, tree.language, `Parser language for ${file}`);
         if (tree.error) throw new Error(tree.error);
-        return tree;
+        return {
+          ...tree,
+          literals: tree.literals.map((literal) => ({ type: "Literal", ...literal })),
+        };
       },
       findAstNodes(tree, type) {
         if (type === "Literal") return tree.literals;
@@ -1416,6 +1419,18 @@ test("SUP-005 reconciles repeated and overlapping regex spellings and ignores no
     await check("policy.ts", "const first = /fixture/gi, second = /fixture/g, third = /fixture/g;\n", {
       language: "typescript",
       literals,
+      nodes: {
+        Program: [
+          {
+            type: "Program",
+            loc: {
+              start: { line: 1, column: 0 },
+              decoy: { type: "Literal", regex: { pattern: "missing-from-source", flags: "g" } },
+            },
+            empty: null,
+          },
+        ],
+      },
     }),
     [],
   );

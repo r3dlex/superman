@@ -296,6 +296,24 @@ function checkComments(ctx: RuleContext, file: string, comments: SourceComment[]
   }
 }
 
+function regexSpellings(tree: EsTreeNode): string[] {
+  const spellings: string[] = [];
+  const pending: Record<string, unknown>[] = [tree];
+  for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
+    const regex =
+      node.type === "Literal" ? (node.regex as { pattern?: unknown; flags?: unknown } | undefined) : undefined;
+    if (typeof regex?.pattern === "string" && typeof regex.flags === "string")
+      spellings.push(`/${regex.pattern}/${regex.flags}`);
+    const keys = Object.keys(node);
+    for (let n = keys.length - 1; n >= 0; n--) {
+      const child = node[keys[n]];
+      if (keys[n] !== "loc" && typeof child === "object" && child !== null)
+        pending.push(child as Record<string, unknown>);
+    }
+  }
+  return spellings;
+}
+
 export default {
   rules: {
     "no-inline-suppression": {
@@ -329,15 +347,7 @@ export default {
           if (!/\.[cm]?[jt]sx?$/u.test(file)) continue;
           const language = /\.[cm]?tsx?$/u.test(file) ? "typescript" : "javascript";
           const tree = await ctx.ast(file, language);
-          const regexes = ctx
-            .findAstNodes(tree, "Literal")
-            .flatMap((node) => {
-              const regex = node.regex as { pattern?: unknown; flags?: unknown } | undefined;
-              return typeof regex?.pattern === "string" && typeof regex.flags === "string"
-                ? [`/${regex.pattern}/${regex.flags}`]
-                : [];
-            })
-            .sort((a, b) => b.length - a.length);
+          const regexes = regexSpellings(tree).sort((a, b) => b.length - a.length);
           checkComments(ctx, file, sourceComments(text, true, regexes, false, /\.[jt]sx$/u.test(file)), [BIOME, DENO]);
         }
       },
