@@ -15,6 +15,7 @@ import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, expect, test } from "vitest";
 import { run } from "../src/cli.ts";
+import { sha256Bytes } from "../src/core/hash.ts";
 import type { ExecHost } from "../src/exec.ts";
 import {
   buildClaudeSettings,
@@ -32,7 +33,7 @@ import {
   validateCodexPluginManifest,
 } from "../src/harness.ts";
 import { runSkillsSync } from "../src/skills.ts";
-import { SkillsFailure, sha256Bytes } from "../src/skills-policy.ts";
+import { SkillsFailure } from "../src/skills-policy.ts";
 
 const tempDirs: string[] = [];
 afterEach(() => {

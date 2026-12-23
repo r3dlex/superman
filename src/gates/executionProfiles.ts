@@ -1,7 +1,7 @@
-import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { canonicalJson } from "../core/canonicalJson.ts";
+import { sha256Hex } from "../core/hash.ts";
 import { asObject, nonEmptyText } from "../core/json.ts";
 import { PLATFORM_SPECS } from "./ciAccounting.ts";
 
@@ -40,7 +40,7 @@ export type ExecutionProfile = {
 };
 
 export function canonicalProfileHash(profile: Omit<ExecutionProfile, "profileHash">): string {
-  return createHash("sha256").update(canonicalJson(profile)).digest("hex");
+  return sha256Hex(canonicalJson(profile));
 }
 
 function parseApprovedRunners(raw: unknown): ApprovedRunner[] | undefined {
