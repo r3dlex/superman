@@ -25,7 +25,7 @@ gap = measured - recorded
 
 **Blocked by:** 104
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 **Kind:** behavior
 
