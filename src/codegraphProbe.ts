@@ -9,11 +9,11 @@ import {
   inspectCodegraphGitignore,
   inspectHostMcpConfig,
 } from "./codegraph.ts";
+import { findSymlinkSegment } from "./core/fsSafe.ts";
 import { asObject } from "./core/json.ts";
 import { type ExecHost, type ExecResult, exec, runOwned } from "./exec.ts";
 import type { Harness } from "./harness.ts";
 import type { Lock } from "./lock.ts";
-import { findSymlinkSegment } from "./vault.ts";
 import { RELEASE_VERSION } from "./version.ts";
 
 const DEFAULT_PROBE_TIMEOUT_MS = 10_000;

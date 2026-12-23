@@ -1,6 +1,7 @@
 import { lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
-import { dirname, resolve, sep } from "node:path";
+import { dirname, resolve } from "node:path";
 import type { CommentSourceCanary, CommentSourceConfig, CommentsGateConfig } from "../config.ts";
+import { locateRegularFileInRoot } from "../core/fsSafe.ts";
 import type { ExecHost } from "../exec.ts";
 import { type GitOptions, type StagedEntry, showBlob, stagedMode } from "../git.ts";
 import type { ReceiptResultInput, ResultKind } from "../receipt.ts";
@@ -140,16 +141,16 @@ function formatProseCommentFinding(file: string, lineNumber: number): string {
   return `G13: ${file}:${lineNumber}: prose comment (baseline 0). ${DESTINATIONS}`;
 }
 
-function readRegularFileInRoot(canonicalRoot: string, relPath: string): RegularFileRead {
-  const candidate = resolve(canonicalRoot, relPath);
-  const stat = lstatSync(candidate, { throwIfNoEntry: false });
-  if (!stat) return { kind: "missing", reason: `missing file ${relPath}` };
-  if (!stat.isFile()) return { kind: "missing", reason: `non-regular file ${relPath}` };
-  const resolved = realpathSync(candidate);
-  if (!resolved.startsWith(`${canonicalRoot}${sep}`)) {
-    return { kind: "missing", reason: `path escapes scan root: ${relPath}` };
-  }
-  return { kind: "ok", content: readFileSync(resolved, "utf8") };
+const UNREADABLE_FILE = {
+  missing: "missing file",
+  irregular: "non-regular file",
+  escaped: "path escapes scan root:",
+} as const;
+
+function readScannedFile(canonicalRoot: string, relPath: string): RegularFileRead {
+  const located = locateRegularFileInRoot(canonicalRoot, relPath);
+  if (located.state === "file") return { kind: "ok", content: readFileSync(located.path, "utf8") };
+  return { kind: "missing", reason: `${UNREADABLE_FILE[located.state]} ${relPath}` };
 }
 
 function scanSingleFile(
@@ -564,7 +565,7 @@ function scanSnapshotEntry(params: {
   if (source?.kind === "n/a") return;
   if (isBuiltinTarget(target)) {
     recordFileRead(acc, file, target, {
-      read: readRegularFileInRoot(canonicalRoot, file),
+      read: readScannedFile(canonicalRoot, file),
       sourceLabel: "tracked file",
       directives: baseline.directives,
       baselineCounts: comparisonCounts,
@@ -572,7 +573,7 @@ function scanSnapshotEntry(params: {
     return;
   }
   if (source?.kind !== "external") return;
-  const read = readRegularFileInRoot(canonicalRoot, file);
+  const read = readScannedFile(canonicalRoot, file);
   if (read.kind === "missing") {
     acc.hasMeasureError = true;
     acc.findings.push({ file, message: `G13: ${file}: cannot read tracked file (${read.reason})` });
@@ -640,7 +641,7 @@ export async function recordCommentSnapshot(options: {
   if (!isRegularGitMode(options.trackedModes.get(baselinePath))) {
     return { code: 1, reason: `G13: missing comment baseline file in HEAD: ${baselinePath}` };
   }
-  const baselineRead = readRegularFileInRoot(canonicalRoot, baselinePath);
+  const baselineRead = readScannedFile(canonicalRoot, baselinePath);
   if (baselineRead.kind === "missing") {
     return { code: 2, reason: `G13: ${baselinePath}: cannot read tracked file (${baselineRead.reason})` };
   }
@@ -691,7 +692,7 @@ export async function evaluateCommentSnapshot(options: {
   const canonicalRoot = realpathSync(options.scanRoot);
   const trackedSet = new Set(options.trackedModes.keys());
   const baselineRead = isRegularGitMode(options.trackedModes.get(baselinePath))
-    ? readRegularFileInRoot(canonicalRoot, baselinePath)
+    ? readScannedFile(canonicalRoot, baselinePath)
     : undefined;
   const loaded = loadBaselineFromText(baselinePath, readContent(baselineRead));
   if (!loaded.ok) return loaded.result;
