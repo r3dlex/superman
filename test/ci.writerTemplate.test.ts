@@ -2397,7 +2397,7 @@ test("superman cache publish fails closed on Node runtime without Deno fallback"
     },
   );
   expect(res.code).toBe(1);
-  expect(res.stderr).toContain("cache publish requires Deno runtime (no operational Node fallback)");
+  expect(res.stderr).toContain("cache publish requires deno runtime (no operational node fallback)");
   expect(fetchCalls).toBe(0);
   const receipt = JSON.parse(readFileSync(res.receipt as string, "utf8")) as {
     verdict: string;

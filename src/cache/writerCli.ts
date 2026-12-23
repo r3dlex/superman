@@ -367,7 +367,7 @@ function verifyStageAndRuntimeEnv(
   observed: WriterRuntimeObservation,
 ): string | undefined {
   if (observed.engine !== "deno") {
-    return "cache publish requires Deno runtime (no operational Node fallback)";
+    return "cache publish requires deno runtime (no operational node fallback)";
   }
   if (observed.form !== policy.expectedRuntimeForm) {
     return `observed deno runtimeForm mismatch: expected ${policy.expectedRuntimeForm}, got ${observed.form}`;
