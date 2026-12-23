@@ -2148,7 +2148,10 @@ async function measureAndConfirm(
   files: string[],
   selectors: string[],
   incremental?: boolean,
-): Promise<{ ok: true; measurement: MutationMeasurement } | { ok: false; result: ReceiptResultInput }> {
+): Promise<
+  | { ok: true; measurement: MutationMeasurement }
+  | { ok: false; result: ReceiptResultInput; measurement?: MutationMeasurement }
+> {
   const res = await runSingleStrykerMeasurement(ctx, {
     snapshotDir: ctx.scanRoot,
     files,
@@ -2175,7 +2178,7 @@ async function measureAndConfirm(
     budget: params.budget,
     strykerEnv: params.strykerEnv,
   });
-  if (timeoutErr) return { ok: false, result: timeoutErr };
+  if (timeoutErr) return { ok: false, result: timeoutErr, measurement: res.measurement };
   return res;
 }
 
@@ -2884,6 +2887,7 @@ async function routeAndMeasureSelected(
   ctx: StageMutationContext,
   prep: MeasuredLanePrep,
   scope: SelectedScopeInfo,
+  failureQuality?: (measurement: MutationMeasurement) => Record<string, unknown> | undefined,
 ): Promise<
   | {
       ok: true;
@@ -2903,7 +2907,14 @@ async function routeAndMeasureSelected(
   const params = buildMeasurementParams(prep, routed.budget, scope, routed, true);
   const measured = await measureAndConfirm(ctx, params, scope.allSelectors, scope.allSelectors);
   if (!measured.ok) {
-    return { ok: false, outcome: buildFailureOutcome(prep, measured.result, { dryRunMutants: routed.dryRunMutants }) };
+    const extraQuality =
+      measured.measurement === undefined || failureQuality === undefined
+        ? undefined
+        : failureQuality(measured.measurement);
+    return {
+      ok: false,
+      outcome: buildFailureOutcome(prep, measured.result, { dryRunMutants: routed.dryRunMutants, extraQuality }),
+    };
   }
   const countErr = assertInstrumentedCount(ctx, measured.measurement, routed.dryRunMutants);
   if (countErr) {
@@ -2997,6 +3008,84 @@ async function measureWholeScopeAndCheckCriticals(
   return { ok: true, routed: run.routed, measurement: run.measurement };
 }
 
+export type RatchetRefreshSummary = {
+  recorded: number;
+  approved: number | null;
+  measured: number;
+  gap: number;
+  Killed: number;
+  totalMutants: number;
+};
+
+export type RatchetRefreshJudgment =
+  | { ok: true; quality: { ratchetRefresh: RatchetRefreshSummary } }
+  | { ok: false; reason: string; quality: { ratchetRefresh: RatchetRefreshSummary } };
+
+function buildRatchetRefreshSummary(input: {
+  measured: number;
+  recorded: number;
+  approved?: number;
+  killed: number;
+  totalMutants: number;
+}): { gapMillionths: number; summary: RatchetRefreshSummary } {
+  const { measured, recorded, approved, killed, totalMutants } = input;
+  const rawGapMillionths = Math.round((measured - recorded) * 1e6);
+  const gapMillionths = rawGapMillionths === 0 ? 0 : rawGapMillionths;
+  return {
+    gapMillionths,
+    summary: {
+      recorded,
+      approved: approved ?? null,
+      measured,
+      gap: gapMillionths / 1e6,
+      Killed: killed,
+      totalMutants,
+    },
+  };
+}
+
+export function evaluateBaselineRefresh(input: {
+  measured: number;
+  recorded: number;
+  approved?: number;
+  decision?: string;
+  killed: number;
+  totalMutants: number;
+}): RatchetRefreshJudgment {
+  const { measured, recorded, approved, decision } = input;
+  const { gapMillionths, summary } = buildRatchetRefreshSummary(input);
+  const withinLimit = gapMillionths <= 100_000;
+  const quality = { ratchetRefresh: summary };
+  if (measured < recorded) {
+    return {
+      ok: false,
+      reason: `forged baseline metric; measured mutationScore ${measured} is below recorded ${recorded}`,
+      quality,
+    };
+  }
+  if (approved === undefined) {
+    if (!withinLimit) {
+      return { ok: false, reason: `first baseline gap ${summary.gap} exceeds 0.10 points`, quality };
+    }
+    return { ok: true, quality };
+  }
+  if (recorded >= approved) return { ok: true, quality };
+  if (measured >= approved) {
+    return {
+      ok: false,
+      reason: `forged baseline metric; recorded mutationScore ${recorded} is below approved ${approved} while measured ${measured} is not below approved`,
+      quality,
+    };
+  }
+  if (!withinLimit) {
+    return { ok: false, reason: `lowering gap ${summary.gap} exceeds 0.10 points`, quality };
+  }
+  if (!nonEmptyText(decision)) {
+    return { ok: false, reason: "a baseline lowering requires a cited decision", quality };
+  }
+  return { ok: true, quality };
+}
+
 async function runWholeScopeRatchetVerification(
   ctx: StageMutationContext,
   prep: MeasuredLanePrep,
@@ -3007,36 +3096,60 @@ async function runWholeScopeRatchetVerification(
   const scope = wholeScopeSelection(ctx);
   recordSelection(ctx, prep, scope, mode.kind === "proposed" ? BASELINE_REFRESH : RATCHET_TIGHTENING);
   if (scope.allSelectors.length === 0) return emptyWholeScopeOutcome(ctx, prep);
-  const measured = await measureWholeScopeAndCheckCriticals(ctx, prep, scope);
-  if (!measured.ok) return measured.outcome;
-  const { routed, measurement } = measured;
-  const score = measurement.mutationScore;
   if (mode.kind === "proposed") {
-    if (score !== mode.proposed.mutationScore) {
+    const refreshInput = (measurement: MutationMeasurement) => ({
+      measured: measurement.mutationScore,
+      recorded: mode.proposed.mutationScore,
+      approved: mode.base?.mutationScore,
+      killed: measurement.counts.Killed,
+      totalMutants: measurement.totalMutants,
+    });
+    const run = await routeAndMeasureSelected(ctx, prep, scope, (measurement) => ({
+      ratchetRefresh: buildRatchetRefreshSummary(refreshInput(measurement)).summary,
+    }));
+    if (!run.ok) return run.outcome;
+    const critOutcome = checkWholeScopeCriticalFailures(ctx, prep, run.measurement, run.routed.dryRunMutants);
+    if (critOutcome) return critOutcome;
+    const { routed, measurement } = run;
+    const score = measurement.mutationScore;
+    const judgment = evaluateBaselineRefresh({
+      ...refreshInput(measurement),
+      decision: mode.proposed.decision,
+    });
+    const floor = mode.base
+      ? { from: mode.base.mutationScore, to: mode.proposed.mutationScore, decision: mode.proposed.decision }
+      : undefined;
+    const extraQuality = {
+      baseline: mode.proposed,
+      ...(floor ? { floor } : {}),
+      ...judgment.quality,
+    };
+    if (!judgment.ok) {
       return buildFailureOutcome(
         prep,
         {
           gate: "G6",
           status: "fail",
           kind: "policy-refusal",
-          reason: `G6: forged baseline metric; recorded mutationScore ${mode.proposed.mutationScore} does not match measured ${score}`,
+          reason: `G6: ${judgment.reason}`,
           toolVersion: ctx.tools.stryker,
         },
-        { dryRunMutants: routed.dryRunMutants },
+        { dryRunMutants: routed.dryRunMutants, extraQuality },
       );
     }
-    const floor = mode.base
-      ? { from: mode.base.mutationScore, to: mode.proposed.mutationScore, decision: mode.proposed.decision }
-      : undefined;
     return finalizeBudgetOutcome(ctx, prep, routed.budget, {
       scope,
       score,
       totalMutants: measurement.totalMutants,
       dryRunMutants: routed.dryRunMutants,
       controls: routed.controls,
-      extraQuality: { baseline: mode.proposed, ...(floor ? { floor } : {}) },
+      extraQuality,
     });
   }
+  const measured = await measureWholeScopeAndCheckCriticals(ctx, prep, scope);
+  if (!measured.ok) return measured.outcome;
+  const { routed, measurement } = measured;
+  const score = measurement.mutationScore;
   if (score < mode.floor) {
     return belowRatchetFloorOutcome(ctx, prep, { score, floor: mode.floor, dryRunMutants: routed.dryRunMutants });
   }
