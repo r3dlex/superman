@@ -13,7 +13,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterAll, afterEach, describe, expect, test } from "vitest";
 import { run } from "../src/cli.ts";
 import { CODEGRAPH_OPT_OUT_ENV, CODEGRAPH_PIN } from "../src/codegraph.ts";
 import { probeCodegraphMcpSession } from "../src/codegraphProbe.ts";
@@ -29,6 +29,11 @@ import { git, initRepo } from "./support/git.ts";
 const directories: string[] = [];
 afterEach(() => {
   for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true });
+});
+
+const suiteDirectories: string[] = [];
+afterAll(() => {
+  for (const directory of suiteDirectories.splice(0)) rmSync(directory, { recursive: true, force: true });
 });
 
 function createFakeCodegraphBinary(dir: string, options: { mode: "healthy" | "hang"; recordFile: string }): string {
@@ -149,69 +154,137 @@ async function waitForPidGone(targetPid: number): Promise<boolean> {
   return false;
 }
 
-describe("Ticket 31 — fake-executable stdio session smoke and gate non-participation", () => {
-  test("fake executable records exact MCP argv and all four opt-outs, performs ignored index write, shuts down cleanly, and leaves edited instructions/configs untouched", async () => {
-    const repo = initRepo("superman-cg-smoke-");
-    const binDir = mkdtempSync(join(tmpdir(), "superman-cg-bin-"));
-    directories.push(repo, binDir);
-    mkdirSync(join(repo, "node_modules", ".bin"), { recursive: true });
-    writeFileSync(join(repo, "node_modules", ".bin", "superman"), "#!/usr/bin/env node\nprocess.exit(0);\n", {
-      mode: 0o755,
-    });
+const LEAKED_ENV_KEYS = [
+  "CODEGRAPH_DAEMON_SOCKET",
+  "CODEGRAPH_DAEMON_HOST",
+  "CODEGRAPH_DAEMON_INTERNAL",
+  "CODEGRAPH_FORCE_WATCH",
+  "CODEGRAPH_CUSTOM_LEAK",
+  "SUPERMAN_APP_PRIVATE_KEY",
+  "SUPERMAN_APP_KEY_PATH",
+  "GH_TOKEN",
+  "GITHUB_TOKEN",
+  "NODE_OPTIONS",
+  "DENO_DIR",
+  "DENO_AUTH_TOKENS",
+  "LD_LIBRARY_PATH",
+  "DYLD_LIBRARY_PATH",
+  "HTTP_PROXY",
+  "HTTPS_PROXY",
+  "SECRET_TOKEN",
+  "PARENT_ONLY_SECRET",
+] as const;
 
-    const recordFile = join(binDir, "recorded.json");
-    const fakeBin = createFakeCodegraphBinary(binDir, { mode: "healthy", recordFile });
+function createDirtyEnvVars(binDir: string): Record<string, string> {
+  return {
+    CODEGRAPH_DAEMON_SOCKET: "/tmp/leaked-daemon.sock",
+    CODEGRAPH_DAEMON_HOST: "127.0.0.1:9999",
+    CODEGRAPH_DAEMON_INTERNAL: "1",
+    CODEGRAPH_FORCE_WATCH: "1",
+    CODEGRAPH_CUSTOM_LEAK: "leaked",
+    SUPERMAN_APP_PRIVATE_KEY: "-----BEGIN PRIVATE KEY-----\nfake-secret\n-----END PRIVATE KEY-----",
+    SUPERMAN_APP_KEY_PATH: "/secret/app.pem",
+    GH_TOKEN: "ghs_leaked_token",
+    GITHUB_TOKEN: "ghp_leaked_token",
+    NODE_OPTIONS: "--title=leaked-node-option",
+    DENO_DIR: join(binDir, "deno-cache"),
+    DENO_AUTH_TOKENS: "leaked@registry.example",
+    LD_LIBRARY_PATH: "/tmp/fake-ld-lib",
+    DYLD_LIBRARY_PATH: "/tmp/fake-dyld-lib",
+    HTTP_PROXY: "http://127.0.0.1:8080",
+    HTTPS_PROXY: "http://127.0.0.1:8080",
+    SECRET_TOKEN: "super-secret-value",
+    PARENT_ONLY_SECRET: "parent-ambient-secret",
+  };
+}
 
-    // Pre-existing edited instruction and sibling config files must stay untouched.
-    const editedClaudeMd = "# Hand-edited CLAUDE.md\nKeep every byte untouched.\n";
-    const editedCodexToml = '[mcp_servers.other]\ncommand = "other"\n';
-    writeFileSync(join(repo, "CLAUDE.md"), editedClaudeMd);
-    mkdirSync(join(repo, ".codex"), { recursive: true });
-    writeFileSync(join(repo, ".codex", "config.toml"), editedCodexToml);
+function createBaseGateConfig() {
+  return JSON.parse(
+    configTemplate({
+      appId: 42,
+      appSlug: "acme-agent",
+      approver: "octo",
+      repo: "acme/widgets",
+      requiredChecks: [{ workflow: ".github/workflows/superman.yml", job: "gates", app: "github-actions" }],
+    }),
+  );
+}
 
-    const initResult = await run(
-      [
-        "init",
-        "--codegraph-harness",
-        "claude",
-        "--codegraph-bin",
-        fakeBin,
-        "--ci-profile",
-        createProfile(),
-        "--approver",
-        "octo-approver",
-        "--app-slug",
-        "acme-agent",
-      ],
-      {
-        cwd: repo,
-        host: nodeHost(),
-        env: {
-          PATH: process.env.PATH,
-          HOME: repo,
-          GIT_CONFIG_NOSYSTEM: "1",
-          GIT_CONFIG_GLOBAL: "/dev/null",
-          SUPERMAN_APP_ID: "123456",
-        },
-      },
-    );
-    expect(initResult).toEqual({ code: 0, stdout: "init: ok\n", stderr: "" });
-    git(repo, "add", "-A");
-    git(repo, "commit", "-qm", "init with codegraph");
+async function runHealthySmokeSession() {
+  const repo = initRepo("superman-cg-smoke-");
+  const binDir = mkdtempSync(join(tmpdir(), "superman-cg-bin-"));
+  suiteDirectories.push(repo, binDir);
+  mkdirSync(join(repo, "node_modules", ".bin"), { recursive: true });
+  writeFileSync(join(repo, "node_modules", ".bin", "superman"), "#!/usr/bin/env node\nprocess.exit(0);\n", {
+    mode: 0o755,
+  });
 
-    const canonicalRoot = realpathSync(repo);
-    const mcp = JSON.parse(readFileSync(join(repo, ".mcp.json"), "utf8")) as {
-      mcpServers: { codegraph: { command: string; args: string[]; env: Record<string, string> } };
-    };
-    expect(mcp.mcpServers.codegraph.command).toBe(fakeBin);
+  const recordFile = join(binDir, "recorded.json");
+  const fakeBin = createFakeCodegraphBinary(binDir, { mode: "healthy", recordFile });
 
-    const probe = await probeCodegraphMcpSession({
-      executable: mcp.mcpServers.codegraph.command,
-      repoPath: repo,
-      env: { PATH: process.env.PATH, CODEGRAPH_NO_DAEMON: "0" },
+  const editedClaudeMd = "# Hand-edited CLAUDE.md\nKeep every byte untouched.\n";
+  const editedCodexToml = '[mcp_servers.other]\ncommand = "other"\n';
+  writeFileSync(join(repo, "CLAUDE.md"), editedClaudeMd);
+  mkdirSync(join(repo, ".codex"), { recursive: true });
+  writeFileSync(join(repo, ".codex", "config.toml"), editedCodexToml);
+
+  const initResult = await run(
+    [
+      "init",
+      "--codegraph-harness",
+      "claude",
+      "--codegraph-bin",
+      fakeBin,
+      "--ci-profile",
+      createProfile(),
+      "--approver",
+      "octo-approver",
+      "--app-slug",
+      "acme-agent",
+    ],
+    {
+      cwd: repo,
       host: nodeHost(),
-      timeoutMs: 5_000,
-    });
+      env: {
+        PATH: process.env.PATH,
+        HOME: repo,
+        GIT_CONFIG_NOSYSTEM: "1",
+        GIT_CONFIG_GLOBAL: "/dev/null",
+        SUPERMAN_APP_ID: "123456",
+      },
+    },
+  );
+  git(repo, "add", "-A");
+  git(repo, "commit", "-qm", "init with codegraph");
+
+  const canonicalRoot = realpathSync(repo);
+  const mcp = JSON.parse(readFileSync(join(repo, ".mcp.json"), "utf8")) as {
+    mcpServers: { codegraph: { command: string; args: string[]; env: Record<string, string> } };
+  };
+  const probe = await probeCodegraphMcpSession({
+    executable: mcp.mcpServers.codegraph.command,
+    repoPath: repo,
+    env: { PATH: process.env.PATH, CODEGRAPH_NO_DAEMON: "0" },
+    host: nodeHost(),
+    timeoutMs: 5_000,
+  });
+
+  return { repo, fakeBin, recordFile, editedClaudeMd, editedCodexToml, initResult, canonicalRoot, mcp, probe };
+}
+
+let healthySmokeSession: ReturnType<typeof runHealthySmokeSession> | undefined;
+
+function sharedHealthySmokeSession(): ReturnType<typeof runHealthySmokeSession> {
+  healthySmokeSession ??= runHealthySmokeSession();
+  return healthySmokeSession;
+}
+
+describe("fake-executable stdio session smoke and gate non-participation", () => {
+  test("codegraph smoke probe records exact MCP argv and all four opt-out env vars and shuts down cleanly", async () => {
+    const { fakeBin, recordFile, initResult, canonicalRoot, mcp, probe } = await sharedHealthySmokeSession();
+
+    expect(initResult).toEqual({ code: 0, stdout: "init: ok\n", stderr: "" });
+    expect(mcp.mcpServers.codegraph.command).toBe(fakeBin);
     expect(probe.ok, probe.reason).toBe(true);
     expect(probe.exitStatus).toBe(0);
     expect(probe.signal).toBeNull();
@@ -231,12 +304,19 @@ describe("Ticket 31 — fake-executable stdio session smoke and gate non-partici
     expect(recorded.env).toEqual(CODEGRAPH_OPT_OUT_ENV);
     expect(recorded.requestMethod).toBe("initialize");
     expect(recorded.events).toEqual(["started", "stdin-eof", "ignored-index-write", "initialized", "shutdown-clean"]);
+  });
 
-    // Ignored index write succeeded and stays untracked/ignored in git status.
+  test("codegraph smoke index write stays untracked and ignored in git status", async () => {
+    const { repo } = await sharedHealthySmokeSession();
+
     expect(existsSync(join(repo, ".codegraph", "smoke.db"))).toBe(true);
     expect(git(repo, "status", "--porcelain")).toBe("");
+  });
 
-    // Existing edited instruction and unselected host config files remain untouched byte-for-byte.
+  test("codegraph smoke probe leaves edited instruction files and unselected host configs untouched byte-for-byte", async () => {
+    const { repo, editedClaudeMd, editedCodexToml, probe } = await sharedHealthySmokeSession();
+
+    expect(probe.ok, probe.reason).toBe(true);
     expect(readFileSync(join(repo, "CLAUDE.md"), "utf8")).toBe(editedClaudeMd);
     expect(readFileSync(join(repo, ".codex", "config.toml"), "utf8")).toBe(editedCodexToml);
   });
@@ -269,8 +349,7 @@ describe("Ticket 31 — fake-executable stdio session smoke and gate non-partici
     expect(await waitForPidGone(childPid)).toBe(true);
   });
 
-  test("CodeGraph never participates in G4, G8, G12, change-scope selection, pre-commit, merge-ready, or release archives", async () => {
-    // 1. Static boundary: no file in src/gates/** or src/merge-ready.ts imports or invokes codegraph.
+  test("src/gates and src/merge-ready.ts neither import nor invoke codegraph", () => {
     const gateDir = fileURLToPath(new URL("../src/gates", import.meta.url));
     for (const file of readdirSync(gateDir).filter((name) => name.endsWith(".ts"))) {
       const content = readFileSync(join(gateDir, file), "utf8");
@@ -278,17 +357,10 @@ describe("Ticket 31 — fake-executable stdio session smoke and gate non-partici
     }
     const mergeReady = readFileSync(new URL("../src/merge-ready.ts", import.meta.url), "utf8");
     expect(mergeReady).not.toMatch(/codegraph/iu);
+  });
 
-    // 2. Scope calculation & G4 protect MCP configs / .gitignore on ticket branches and never invoke codegraph.
-    const config = JSON.parse(
-      configTemplate({
-        appId: 42,
-        appSlug: "acme-agent",
-        approver: "octo",
-        repo: "acme/widgets",
-        requiredChecks: [{ workflow: ".github/workflows/superman.yml", job: "gates", app: "github-actions" }],
-      }),
-    );
+  test("computeScope marks MCP configs and .gitignore as protected paths on a ticket branch and keeps them out of sourceFiles", () => {
+    const config = createBaseGateConfig();
     const scope = computeScope(
       [
         { status: "M", path: "src/app.ts" },
@@ -309,8 +381,10 @@ describe("Ticket 31 — fake-executable stdio session smoke and gate non-partici
       "opencode.jsonc",
       ".gitignore",
     ]);
+  });
 
-    // 3. G12 & G4 gate runner never invoke codegraph even when .mcp.json and .codegraph/ exist.
+  test("G4 refuses a ticket branch change to .mcp.json, and gate pre-pr --gate G12 runs no codegraph command when .mcp.json and .codegraph exist", async () => {
+    const config = createBaseGateConfig();
     const repo = initRepo("superman-cg-gate-");
     directories.push(repo);
     writeFileSync(join(repo, "superman.config.json"), `${JSON.stringify(config, null, 2)}\n`);
@@ -347,8 +421,9 @@ describe("Ticket 31 — fake-executable stdio session smoke and gate non-partici
     expect(g12.code).toBe(1);
     expect(g12.stderr).toMatch(/^G12: /mu);
     expect(recorded.some((cmd) => cmd.includes("codegraph"))).toBe(false);
+  });
 
-    // 4. Release archive redistributes no CodeGraph bundle, MCP config, or .codegraph/ artifacts.
+  test("release archive assembly redistributes no CodeGraph bundle, MCP config, or .codegraph artifacts", () => {
     for (const forbidden of [
       ".mcp.json",
       ".codex/config.toml",
@@ -373,54 +448,12 @@ describe("Ticket 31 — fake-executable stdio session smoke and gate non-partici
     );
   });
 
-  test("B-1 process seam: spawned codegraph subprocess runs with cleared environment under both Node and real Deno hosts", async () => {
+  test("nodeHost strips dirty parent process.env and options.env when spawning codegraph with clearEnv true", async () => {
     const repo = mkdtempSync(join(tmpdir(), "superman-cg-env-repo-"));
     const binDir = mkdtempSync(join(tmpdir(), "superman-cg-env-bin-"));
     directories.push(repo, binDir);
 
-    const leakedKeys = [
-      "CODEGRAPH_DAEMON_SOCKET",
-      "CODEGRAPH_DAEMON_HOST",
-      "CODEGRAPH_DAEMON_INTERNAL",
-      "CODEGRAPH_FORCE_WATCH",
-      "CODEGRAPH_CUSTOM_LEAK",
-      "SUPERMAN_APP_PRIVATE_KEY",
-      "SUPERMAN_APP_KEY_PATH",
-      "GH_TOKEN",
-      "GITHUB_TOKEN",
-      "NODE_OPTIONS",
-      "DENO_DIR",
-      "DENO_AUTH_TOKENS",
-      "LD_LIBRARY_PATH",
-      "DYLD_LIBRARY_PATH",
-      "HTTP_PROXY",
-      "HTTPS_PROXY",
-      "SECRET_TOKEN",
-      "PARENT_ONLY_SECRET",
-    ] as const;
-
-    const dirtyVars: Record<string, string> = {
-      CODEGRAPH_DAEMON_SOCKET: "/tmp/leaked-daemon.sock",
-      CODEGRAPH_DAEMON_HOST: "127.0.0.1:9999",
-      CODEGRAPH_DAEMON_INTERNAL: "1",
-      CODEGRAPH_FORCE_WATCH: "1",
-      CODEGRAPH_CUSTOM_LEAK: "leaked",
-      SUPERMAN_APP_PRIVATE_KEY: "-----BEGIN PRIVATE KEY-----\nfake-secret\n-----END PRIVATE KEY-----",
-      SUPERMAN_APP_KEY_PATH: "/secret/app.pem",
-      GH_TOKEN: "ghs_leaked_token",
-      GITHUB_TOKEN: "ghp_leaked_token",
-      NODE_OPTIONS: "--title=leaked-node-option",
-      DENO_DIR: join(binDir, "deno-cache"),
-      DENO_AUTH_TOKENS: "leaked@registry.example",
-      LD_LIBRARY_PATH: "/tmp/fake-ld-lib",
-      DYLD_LIBRARY_PATH: "/tmp/fake-dyld-lib",
-      HTTP_PROXY: "http://127.0.0.1:8080",
-      HTTPS_PROXY: "http://127.0.0.1:8080",
-      SECRET_TOKEN: "super-secret-value",
-      PARENT_ONLY_SECRET: "parent-ambient-secret",
-    };
-
-    // 1. Node host real subprocess: dirty values in BOTH parent process.env and options.env must not reach child.
+    const dirtyVars = createDirtyEnvVars(binDir);
     const nodeRecord = join(binDir, "node-recorded.json");
     const nodeBin = createFakeCodegraphBinary(binDir, { mode: "healthy", recordFile: nodeRecord });
     const savedParent = new Map<string, string | undefined>();
@@ -451,7 +484,7 @@ describe("Ticket 31 — fake-executable stdio session smoke and gate non-partici
         TMPDIR: binDir,
         ...CODEGRAPH_OPT_OUT_ENV,
       });
-      for (const key of leakedKeys) {
+      for (const key of LEAKED_ENV_KEYS) {
         expect(Object.hasOwn(recorded.allEnv, key), `node host leaked ${key}`).toBe(false);
       }
     } finally {
@@ -460,8 +493,14 @@ describe("Ticket 31 — fake-executable stdio session smoke and gate non-partici
         else process.env[key] = value;
       }
     }
+  });
 
-    // 2. Real Deno host (`Deno.Command` with `clearEnv: true`) subprocess verification.
+  test("pinned Deno host strips dirty parent and options env via Deno.Command clearEnv true", () => {
+    const repo = mkdtempSync(join(tmpdir(), "superman-cg-env-repo-"));
+    const binDir = mkdtempSync(join(tmpdir(), "superman-cg-env-bin-"));
+    directories.push(repo, binDir);
+
+    const dirtyVars = createDirtyEnvVars(binDir);
     const denoRecord = join(binDir, "deno-recorded.json");
     const denoFakeBin = createFakeCodegraphBinary(binDir, { mode: "healthy", recordFile: denoRecord });
     const driverPath = join(binDir, "probe-driver.ts");
@@ -518,7 +557,7 @@ describe("Ticket 31 — fake-executable stdio session smoke and gate non-partici
       TMPDIR: binDir,
       ...CODEGRAPH_OPT_OUT_ENV,
     });
-    for (const key of [...leakedKeys, "DENO_NO_UPDATE_CHECK", "DENO_NO_PACKAGE_JSON"]) {
+    for (const key of [...LEAKED_ENV_KEYS, "DENO_NO_UPDATE_CHECK", "DENO_NO_PACKAGE_JSON"]) {
       expect(Object.hasOwn(denoRecorded.allEnv, key), `real Deno host leaked ${key}`).toBe(false);
     }
   });

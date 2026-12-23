@@ -442,7 +442,7 @@ test("pinned archgate SUP-004 passes on canonical skills/ and fails on 151-line 
   expect(missingFlagRun.output).toMatch(/must set disable-model-invocation: true/u);
 });
 
-test("ship follows spec §6.1, preserves M7c handoff as not installed, respects App identity, and forbids bypasses and agent merge", () => {
+test("ship skill defines the required ticket workflow commands, worktree handling, and uninstalled wiki-ingest boundary", () => {
   const ship = readSkill("ship");
 
   for (const required of [
@@ -473,10 +473,16 @@ test("ship follows spec §6.1, preserves M7c handoff as not installed, respects 
   ]) {
     expect(ship).toMatch(required);
   }
+});
 
-  // Review loop re-runs idempotent `superman pr open` rather than raw push/gh commands
+test("ship skill review loop section names superman pr open <ticket>", () => {
+  const ship = readSkill("ship");
   const reviewSection = ship.slice(ship.indexOf("## 7."), ship.indexOf("## 8."));
   expect(reviewSection).toMatch(/superman pr open <ticket>/u);
+});
+
+test("ship skill enforces green-only commits and forbids hook bypasses, direct main status writes, bare gh commands, and agent merge", () => {
+  const ship = readSkill("ship");
 
   expect(ship).toMatch(/never.*red commit|no red commit|green[- ]only commit/iu);
   expect(ship).toMatch(/never.*(?:--no-verify|bypass.*hook)|hook bypass/iu);

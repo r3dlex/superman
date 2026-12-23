@@ -90,7 +90,28 @@ async function runInit(cwd: string, args: string[] = [], record?: string[]) {
   );
 }
 
-describe("Ticket 31 — superman init CodeGraph wiring", () => {
+const CODEGRAPH_HARNESS_CASES: [Harness, string, string[]][] = [
+  ["claude", ".mcp.json", [".codex/config.toml", "opencode.json"]],
+  ["codex", ".codex/config.toml", [".mcp.json", "opencode.json"]],
+  ["opencode", "opencode.json", [".mcp.json", ".codex/config.toml"]],
+];
+
+function createPreExistingClaudeMcpRepo() {
+  const cwd = createRepo(true);
+  const userAgents = "# Custom Repo Instructions\n\nKeep these lines verbatim.\n";
+  const userClaudeMd = "# Custom CLAUDE.md\n\nNever touched by init.\n";
+  const preExistingMcp = `${JSON.stringify(
+    { mcpServers: { sibling: { type: "stdio", command: "sibling-mcp", args: ["--read"] } } },
+    null,
+    2,
+  )}\n`;
+  writeFileSync(join(cwd, "AGENTS.md"), userAgents);
+  writeFileSync(join(cwd, "CLAUDE.md"), userClaudeMd);
+  writeFileSync(join(cwd, ".mcp.json"), preExistingMcp);
+  return { cwd, userAgents, userClaudeMd, preExistingMcp };
+}
+
+describe("superman init CodeGraph wiring", () => {
   test("omitting --codegraph-harness leaves all host MCP configs, .gitignore, and lock codegraph pin untouched", async () => {
     const cwd = createRepo(true);
     const beforeIgnore = readFileSync(join(cwd, ".gitignore"), "utf8");
@@ -105,12 +126,8 @@ describe("Ticket 31 — superman init CodeGraph wiring", () => {
     expect(lock.tools.codegraph).toBeUndefined();
   });
 
-  test.each<[Harness, string, string[]]>([
-    ["claude", ".mcp.json", [".codex/config.toml", "opencode.json"]],
-    ["codex", ".codex/config.toml", [".mcp.json", "opencode.json"]],
-    ["opencode", "opencode.json", [".mcp.json", ".codex/config.toml"]],
-  ])(
-    "writes only %s host MCP config and root ignores, stays byte-stable, and never spawns installers",
+  test.each(CODEGRAPH_HARNESS_CASES)(
+    "init --codegraph-harness %s writes only the selected host MCP config and root ignores without spawning installers",
     async (harness, selectedFile, unselectedFiles) => {
       const cwd = createRepo(false);
       const claudeMd = "# Team Claude Instructions\nDo not rewrite this file.\n";
@@ -149,11 +166,17 @@ describe("Ticket 31 — superman init CodeGraph wiring", () => {
       };
       expect(validateSchema(lock, readSchema("lock"))).toEqual([]);
       expect(lock.tools.codegraph).toBe(CODEGRAPH_PIN.version);
+    },
+  );
 
+  test.each(CODEGRAPH_HARNESS_CASES)(
+    "re-running init --codegraph-harness %s produces zero diff and stays byte-stable",
+    async (harness) => {
+      const cwd = createRepo(false);
+      await runInit(cwd, ["--codegraph-harness", harness]);
       git(cwd, "add", "-A");
       git(cwd, "commit", "-qm", `init ${harness}`);
 
-      // Re-running init produces zero diff (byte-stable).
       expect(await runInit(cwd, ["--codegraph-harness", harness])).toEqual({
         code: 0,
         stdout: "init: ok\n",
@@ -163,18 +186,8 @@ describe("Ticket 31 — superman init CodeGraph wiring", () => {
     },
   );
 
-  test("diffs and refuses modified MCP configs and existing .gitignore; --force merges preserving sibling servers and user instructions", async () => {
-    const cwd = createRepo(true);
-    const userAgents = "# Custom Repo Instructions\n\nKeep these lines verbatim.\n";
-    const userClaudeMd = "# Custom CLAUDE.md\n\nNever touched by init.\n";
-    const preExistingMcp = `${JSON.stringify(
-      { mcpServers: { sibling: { type: "stdio", command: "sibling-mcp", args: ["--read"] } } },
-      null,
-      2,
-    )}\n`;
-    writeFileSync(join(cwd, "AGENTS.md"), userAgents);
-    writeFileSync(join(cwd, "CLAUDE.md"), userClaudeMd);
-    writeFileSync(join(cwd, ".mcp.json"), preExistingMcp);
+  test("init --codegraph-harness diffs and refuses modified MCP configs and existing .gitignore without --force", async () => {
+    const { cwd, userAgents, userClaudeMd, preExistingMcp } = createPreExistingClaudeMcpRepo();
 
     const refused = await runInit(cwd, ["--codegraph-harness", "claude"]);
     expect(refused.code).toBe(1);
@@ -186,8 +199,11 @@ describe("Ticket 31 — superman init CodeGraph wiring", () => {
     expect(readFileSync(join(cwd, ".gitignore"), "utf8")).toBe("node_modules\n");
     expect(readFileSync(join(cwd, "AGENTS.md"), "utf8")).toBe(userAgents);
     expect(readFileSync(join(cwd, "CLAUDE.md"), "utf8")).toBe(userClaudeMd);
+  });
 
-    // Explicit --force merges codegraph alongside sibling server and preserves user text.
+  test("init --codegraph-harness --force merges codegraph alongside sibling MCP servers and preserves user text", async () => {
+    const { cwd, userAgents, userClaudeMd } = createPreExistingClaudeMcpRepo();
+
     expect(await runInit(cwd, ["--codegraph-harness", "claude", "--force"])).toEqual({
       code: 0,
       stdout: "init: ok\n",
@@ -207,8 +223,12 @@ describe("Ticket 31 — superman init CodeGraph wiring", () => {
     expect(readFileSync(join(cwd, ".gitignore"), "utf8")).toContain("/.codegraph/\n/.codegraph-wsl/\n");
     expect(readFileSync(join(cwd, "AGENTS.md"), "utf8")).toContain(userAgents);
     expect(readFileSync(join(cwd, "CLAUDE.md"), "utf8")).toBe(userClaudeMd);
+  });
 
-    // Hand-editing codegraph entry afterwards is diffed & refused again.
+  test("init --codegraph-harness diffs and refuses a subsequently hand-edited codegraph entry", async () => {
+    const { cwd } = createPreExistingClaudeMcpRepo();
+    await runInit(cwd, ["--codegraph-harness", "claude", "--force"]);
+
     const edited = readFileSync(join(cwd, ".mcp.json"), "utf8").replace('"DO_NOT_TRACK": "1"', '"DO_NOT_TRACK": "0"');
     writeFileSync(join(cwd, ".mcp.json"), edited);
     const editedRefused = await runInit(cwd, ["--codegraph-harness", "claude"]);
@@ -217,7 +237,7 @@ describe("Ticket 31 — superman init CodeGraph wiring", () => {
     expect(readFileSync(join(cwd, ".mcp.json"), "utf8")).toBe(edited);
   });
 
-  test("supports explicit independently provisioned --codegraph-bin and refuses installers, invalid flags, malformed configs, opencode.jsonc, and symlinks", async () => {
+  test("init --codegraph-harness accepts an explicit independently provisioned --codegraph-bin", async () => {
     const cwd = createRepo(false);
     expect(
       await runInit(cwd, ["--codegraph-harness", "claude", "--codegraph-bin", "/opt/tools/bin/codegraph"]),
@@ -225,8 +245,9 @@ describe("Ticket 31 — superman init CodeGraph wiring", () => {
     expect(JSON.parse(readFileSync(join(cwd, ".mcp.json"), "utf8")).mcpServers.codegraph.command).toBe(
       "/opt/tools/bin/codegraph",
     );
+  });
 
-    // Rejects npx / installer binaries and orphan --codegraph-bin.
+  test("init rejects npx as --codegraph-bin and rejects --codegraph-bin without --codegraph-harness", async () => {
     const badBinRepo = createRepo(false);
     const npxRes = await runInit(badBinRepo, ["--codegraph-harness", "claude", "--codegraph-bin", "npx"]);
     expect(npxRes.code).toBe(1);
@@ -236,8 +257,10 @@ describe("Ticket 31 — superman init CodeGraph wiring", () => {
     const orphanBin = await runInit(badBinRepo, ["--codegraph-bin", "/opt/bin/codegraph"]);
     expect(orphanBin.code).toBe(1);
     expect(orphanBin.stderr).toContain("--codegraph-bin requires --codegraph-harness");
+  });
 
-    // Rejects unknown/duplicate harness flag and missing/duplicate --codegraph-bin with usage code 2.
+  test("init rejects unknown or duplicate harness flags and missing or duplicate --codegraph-bin with exit 2", async () => {
+    const badBinRepo = createRepo(false);
     expect((await runInit(badBinRepo, ["--codegraph-harness", "vscode"])).code).toBe(2);
     expect((await runInit(badBinRepo, ["--codegraph-harness", "claude", "--codegraph-harness", "codex"])).code).toBe(2);
     expect((await runInit(badBinRepo, ["--codegraph-harness", "claude", "--codegraph-bin", ""])).code).toBe(2);
@@ -253,31 +276,24 @@ describe("Ticket 31 — superman init CodeGraph wiring", () => {
         ])
       ).code,
     ).toBe(2);
+  });
 
-    // Refuses malformed existing MCP config even with --force.
+  test("init refuses malformed existing MCP config even with --force", async () => {
     const malformedRepo = createRepo(false);
     writeFileSync(join(malformedRepo, ".mcp.json"), "{broken json\n");
     const malRes = await runInit(malformedRepo, ["--codegraph-harness", "claude", "--force"]);
     expect(malRes.code).toBe(1);
     expect(malRes.stderr).toContain(".mcp.json must be a JSON object");
     expect(readFileSync(join(malformedRepo, ".mcp.json"), "utf8")).toBe("{broken json\n");
+  });
 
-    // Refuses opencode whenever opencode.jsonc exists (whether opencode.json is absent or also present), even with --force; allows claude when opencode.jsonc exists.
+  test("init --codegraph-harness opencode refuses whenever opencode.jsonc exists even with --force", async () => {
     const jsoncRepo = createRepo(false);
     writeFileSync(join(jsoncRepo, "opencode.jsonc"), "// user comments\n{}\n");
     const jsoncRes = await runInit(jsoncRepo, ["--codegraph-harness", "opencode", "--force"]);
     expect(jsoncRes.code).toBe(1);
     expect(jsoncRes.stderr).toContain("opencode.jsonc exists");
     expect(existsSync(join(jsoncRepo, "opencode.json"))).toBe(false);
-
-    const claudeWithJsonc = createRepo(false);
-    writeFileSync(join(claudeWithJsonc, "target.jsonc"), "{}\n");
-    symlinkSync("target.jsonc", join(claudeWithJsonc, "opencode.jsonc"));
-    expect(await runInit(claudeWithJsonc, ["--codegraph-harness", "claude"])).toEqual({
-      code: 0,
-      stdout: "init: ok\n",
-      stderr: "",
-    });
 
     const opencodeWithBoth = createRepo(false);
     writeFileSync(join(opencodeWithBoth, "opencode.jsonc"), "// legacy\n{}\n");
@@ -286,8 +302,20 @@ describe("Ticket 31 — superman init CodeGraph wiring", () => {
     expect(bothRes.code).toBe(1);
     expect(bothRes.stderr).toContain("opencode.jsonc exists");
     expect(readFileSync(join(opencodeWithBoth, "opencode.json"), "utf8")).toBe("{}\n");
+  });
 
-    // Refuses symlink at selected host MCP config, opencode.jsonc (for opencode), or .gitignore even with --force.
+  test("init --codegraph-harness claude succeeds beside a symlinked opencode.jsonc", async () => {
+    const claudeWithJsonc = createRepo(false);
+    writeFileSync(join(claudeWithJsonc, "target.jsonc"), "{}\n");
+    symlinkSync("target.jsonc", join(claudeWithJsonc, "opencode.jsonc"));
+    expect(await runInit(claudeWithJsonc, ["--codegraph-harness", "claude"])).toEqual({
+      code: 0,
+      stdout: "init: ok\n",
+      stderr: "",
+    });
+  });
+
+  test("init refuses symlinks at the selected host MCP config or opencode.jsonc even with --force", async () => {
     const symRepo = createRepo(false);
     writeFileSync(join(symRepo, "target.json"), "{}\n");
     symlinkSync("target.json", join(symRepo, ".mcp.json"));

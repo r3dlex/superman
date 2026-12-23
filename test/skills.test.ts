@@ -14,22 +14,24 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, expect, test } from "vitest";
+import { afterAll, afterEach, expect, test } from "vitest";
 import { run } from "../src/cli.ts";
 import type { ExecHost } from "../src/exec.ts";
 import { runSkillsLock, runSkillsSync, runSkillsVerify } from "../src/skills.ts";
 
 const directories: string[] = [];
+const suiteDirectories: string[] = [];
 afterEach(() => {
   for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true });
+});
+afterAll(() => {
+  for (const directory of suiteDirectories.splice(0)) rmSync(directory, { recursive: true, force: true });
 });
 
 const valid = readFileSync(new URL("./fixtures/config.valid.json", import.meta.url), "utf8");
 const POCOCK_SHA = "59db609eb1e18aaf59b63284d0e52255aff0c63c";
 const NEXT_SHA = "1111111111111111111111111111111111111111";
 
-// Exact 12 configured flow skills from spec §5.3 and §5.6 (verified against
-// mattpocock/skills@59db609eb1e18aaf59b63284d0e52255aff0c63c and Claude Code 2.1.334).
 const TWELVE_SKILLS = [
   { name: "grill-with-docs", subdir: "./engineering/grill-with-docs" },
   { name: "grilling", subdir: "./productivity/grilling" },
@@ -65,7 +67,6 @@ function upstreamFiles(tag = "v1"): Record<string, string> {
     files[`${base}/agents/openai.yaml`] = `interface:\n  display_name: ${skill.name}\n`;
   }
   files["skills/engineering/tdd/tests.md"] = `# TDD tests (${tag})\n`;
-  // Upstream also ships implement-spec and ask-matt; superman must exclude both.
   files["skills/engineering/implement-spec/SKILL.md"] = "---\nname: implement-spec\n---\nForbidden merger skill.\n";
   files["skills/engineering/ask-matt/SKILL.md"] = "---\nname: ask-matt\n---\nUnconfigured router.\n";
   return files;
@@ -378,7 +379,7 @@ test("skills sync writes deterministic Claude settings without undocumented skil
   expect(Math.trunc(statSync(settingsPath).mtimeMs)).toBe(1_000_000_000);
 });
 
-test("skills sync --copy writes byte-identical configured skills to .agents/skills, preserves allowed overlay dirs, replaces stale files, and purges implement-spec", async () => {
+async function syncCopiedSkillsFixture() {
   const upstream = upstreamFiles();
   const { root } = createRepoFixture();
   const staleForbidden = join(root, ".agents", "skills", "implement-spec", "SKILL.md");
@@ -397,6 +398,12 @@ test("skills sync --copy writes byte-identical configured skills to .agents/skil
 
   const fake = fakeGitHost({ [POCOCK_SHA]: upstream });
   const result = await run(["skills", "sync", "--copy"], { cwd: root, host: fake.host, env: { PATH: "/bin" } });
+  return { upstream, root, staleForbidden, preservedOverlay, staleInTdd, canonicalShip, fake, result };
+}
+
+test("skills sync --copy writes byte-identical configured skills, preserves overlay dirs, replaces stale files, and purges implement-spec", async () => {
+  const { upstream, root, staleForbidden, preservedOverlay, staleInTdd, canonicalShip, result } =
+    await syncCopiedSkillsFixture();
   expect(result.code, result.stderr).toBe(0);
   expect(existsSync(staleForbidden)).toBe(false);
   expect(existsSync(staleInTdd)).toBe(false);
@@ -408,16 +415,20 @@ test("skills sync --copy writes byte-identical configured skills to .agents/skil
     upstream["skills/engineering/tdd/tests.md"],
   );
   expect(existsSync(join(root, ".agents", "skills", "ask-matt"))).toBe(false);
+});
 
-  // Verify against clean copy passes locally with no drift warnings.
+test("skills verify passes locally with no warnings against a clean .agents/skills copy", async () => {
+  const { root, fake } = await syncCopiedSkillsFixture();
   const cleanVerify = await run(["skills", "verify"], {
     cwd: root,
     host: fake.host,
     env: { PATH: "/bin", CLAUDE_CONFIG_DIR: join(root, "no-claude-cache") },
   });
   expect(cleanVerify).toEqual({ code: 0, stdout: "skills verify: ok\n", stderr: "" });
+});
 
-  // A 1-byte edit in .agents/skills warns locally and exits 0 with non-waiver note.
+test("skills verify warns locally with exit 0 and a non-waiver note after a 1-byte edit in .agents/skills", async () => {
+  const { root, fake } = await syncCopiedSkillsFixture();
   const copiedTdd = join(root, ".agents", "skills", "tdd", "SKILL.md");
   writeFileSync(copiedTdd, `${readFileSync(copiedTdd, "utf8")} `);
   const driftedVerify = await run(["skills", "verify"], {
@@ -431,22 +442,26 @@ test("skills sync --copy writes byte-identical configured skills to .agents/skil
   expect(driftedVerify.stderr).toContain("does not waive");
 });
 
-test("skills verify passes on real git-subdir Claude plugin cache (with unconfigured siblings) even under onDrift fail, and flags edits, .claude-plugin injection, or SHA drift", async () => {
+test("skills verify passes with zero warnings on an unmodified stripped git-subdir plugin cache under onDrift fail", async () => {
   const upstream = upstreamFiles();
   const { root } = createRepoFixture({ onDrift: "fail" });
-  // Real Claude Code 2.1.334 git-subdir unpacks the full upstream skills/ tree (including unconfigured siblings).
-  const { claudeConfigDir, installPath } = createPluginCache(upstream);
+  const { claudeConfigDir } = createPluginCache(upstream);
   const host = fakeGitHost({}).host;
 
-  // Unmodified real git-subdir plugin cache passes cleanly with 0 warnings even under onDrift: "fail".
   const cleanStrict = await run(["skills", "verify"], {
     cwd: root,
     host,
     env: { PATH: "/bin", CLAUDE_CONFIG_DIR: claudeConfigDir },
   });
   expect(cleanStrict).toEqual({ code: 0, stdout: "skills verify: ok\n", stderr: "" });
+});
 
-  // Injecting .claude-plugin/plugin.json into pocock installPath fails under onDrift: "fail".
+test("skills verify fails under onDrift fail when .claude-plugin/plugin.json is injected into the pocock installPath", async () => {
+  const upstream = upstreamFiles();
+  const { root } = createRepoFixture({ onDrift: "fail" });
+  const { claudeConfigDir, installPath } = createPluginCache(upstream);
+  const host = fakeGitHost({}).host;
+
   mkdirSync(join(installPath, ".claude-plugin"), { recursive: true });
   writeJson(join(installPath, ".claude-plugin", "plugin.json"), { name: "pocock" });
   const injectedManifest = await run(["skills", "verify"], {
@@ -456,15 +471,14 @@ test("skills verify passes on real git-subdir Claude plugin cache (with unconfig
   });
   expect(injectedManifest.code).toBe(1);
   expect(injectedManifest.stderr).toContain(".claude-plugin");
-  rmSync(join(installPath, ".claude-plugin"), { recursive: true });
+});
 
-  // Switch back to onDrift: "warn" for local warning assertions.
-  const configPath = join(root, "superman.config.json");
-  const config = JSON.parse(readFileSync(configPath, "utf8")) as { skills: { onDrift: string } };
-  config.skills.onDrift = "warn";
-  writeJson(configPath, config);
+test("skills verify warns locally with exit 0 after a 1-byte edit inside the installed plugin cache under onDrift warn", async () => {
+  const upstream = upstreamFiles();
+  const { root } = createRepoFixture({ onDrift: "warn" });
+  const { claudeConfigDir, installPath } = createPluginCache(upstream);
+  const host = fakeGitHost({}).host;
 
-  // 1-byte edit inside the installed Claude plugin cache triggers local warning + exit 0.
   const cachedTdd = join(installPath, "engineering", "tdd", "SKILL.md");
   writeFileSync(cachedTdd, `${readFileSync(cachedTdd, "utf8")}!`);
   const edited = await run(["skills", "verify"], {
@@ -476,10 +490,16 @@ test("skills verify passes on real git-subdir Claude plugin cache (with unconfig
   expect(edited.stderr).toContain("warning:");
   expect(edited.stderr).toContain("skills/engineering/tdd/SKILL.md");
   expect(edited.stderr).toContain("does not waive");
+});
 
-  // Same 1-byte edit fails with exit 1 when config sets onDrift: "fail".
-  config.skills.onDrift = "fail";
-  writeJson(configPath, config);
+test("skills verify exits 1 after a 1-byte edit inside the installed plugin cache under onDrift fail", async () => {
+  const upstream = upstreamFiles();
+  const { root } = createRepoFixture({ onDrift: "fail" });
+  const { claudeConfigDir, installPath } = createPluginCache(upstream);
+  const host = fakeGitHost({}).host;
+
+  const cachedTdd = join(installPath, "engineering", "tdd", "SKILL.md");
+  writeFileSync(cachedTdd, `${readFileSync(cachedTdd, "utf8")}!`);
   const strict = await run(["skills", "verify"], {
     cwd: root,
     host,
@@ -487,10 +507,13 @@ test("skills verify passes on real git-subdir Claude plugin cache (with unconfig
   });
   expect(strict.code).toBe(1);
   expect(strict.stderr).toContain("skills/engineering/tdd/SKILL.md");
+});
 
-  // SHA drift in installed_plugins.json warns locally under onDrift: "warn".
-  config.skills.onDrift = "warn";
-  writeJson(configPath, config);
+test("skills verify warns locally on SHA drift in installed_plugins.json under onDrift warn", async () => {
+  const upstream = upstreamFiles();
+  const { root } = createRepoFixture({ onDrift: "warn" });
+  const host = fakeGitHost({}).host;
+
   const wrongShaCache = createPluginCache(upstream, { sha: NEXT_SHA });
   const shaDrift = await run(["skills", "verify"], {
     cwd: root,
@@ -502,33 +525,44 @@ test("skills verify passes on real git-subdir Claude plugin cache (with unconfig
   expect(shaDrift.stderr).toContain(NEXT_SHA);
 });
 
-test("skills verify --ci (and CI=true) enforces hard gate G7 on lock, catalog, config, and canonical overlay integrity", async () => {
+test("skills verify --ci passes on a clean repo without any local Claude plugin cache", async () => {
   const { root } = createRepoFixture();
   const host = fakeGitHost({}).host;
 
-  // Clean repo passes in --ci mode even without any local ~/.claude plugin cache.
   const okCi = await run(["skills", "verify", "--ci"], {
     cwd: root,
     host,
     env: { PATH: "/bin", CLAUDE_CONFIG_DIR: join(root, "absent") },
   });
   expect(okCi).toEqual({ code: 0, stdout: "skills verify: ok (ci)\n", stderr: "" });
+});
 
-  // CI=true enables CI mode without --ci flag.
+test("skills verify honors CI=true without the --ci flag", async () => {
+  const { root } = createRepoFixture();
+  const host = fakeGitHost({}).host;
+
   const okEnvCi = await run(["skills", "verify"], {
     cwd: root,
     host,
     env: { PATH: "/bin", CI: "true", CLAUDE_CONFIG_DIR: join(root, "absent") },
   });
   expect(okEnvCi).toEqual({ code: 0, stdout: "skills verify: ok (ci)\n", stderr: "" });
+});
 
-  // Catalog SHA disagrees with lock -> exit 1 in CI mode.
+test("skills verify --ci exits 1 when catalog SHA disagrees with lock", async () => {
+  const { root } = createRepoFixture();
+  const host = fakeGitHost({}).host;
+
   writeJson(join(root, ".claude-plugin", "marketplace.json"), marketplaceJson(NEXT_SHA));
   const shaMismatch = await run(["skills", "verify", "--ci"], { cwd: root, host, env: { PATH: "/bin" } });
   expect(shaMismatch.code).toBe(1);
   expect(shaMismatch.stderr).toContain("marketplace");
+});
 
-  // Catalog skill list includes implement-spec -> exit 1.
+test("skills verify --ci exits 1 when catalog skill list includes implement-spec", async () => {
+  const { root } = createRepoFixture();
+  const host = fakeGitHost({}).host;
+
   writeJson(
     join(root, ".claude-plugin", "marketplace.json"),
     marketplaceJson(POCOCK_SHA, [...TWELVE_SKILLS.map((skill) => skill.subdir), "./engineering/implement-spec"]),
@@ -536,9 +570,12 @@ test("skills verify --ci (and CI=true) enforces hard gate G7 on lock, catalog, c
   const forbiddenCatalog = await run(["skills", "verify", "--ci"], { cwd: root, host, env: { PATH: "/bin" } });
   expect(forbiddenCatalog.code).toBe(1);
   expect(forbiddenCatalog.stderr).toContain("implement-spec");
+});
 
-  // Restore catalog, edit canonical overlay SKILL.md by 1 byte -> exit 1 in CI mode.
-  writeJson(join(root, ".claude-plugin", "marketplace.json"), marketplaceJson(POCOCK_SHA));
+test("skills verify --ci exits 1 after a 1-byte edit to a canonical overlay SKILL.md", async () => {
+  const { root } = createRepoFixture();
+  const host = fakeGitHost({}).host;
+
   const shipPath = join(root, "skills", "ship", "SKILL.md");
   writeFileSync(shipPath, `${readFileSync(shipPath, "utf8")}!`);
   const overlayDrift = await run(["skills", "verify", "--ci"], { cwd: root, host, env: { PATH: "/bin" } });
@@ -546,7 +583,7 @@ test("skills verify --ci (and CI=true) enforces hard gate G7 on lock, catalog, c
   expect(overlayDrift.stderr).toContain("skills/ship/SKILL.md");
 });
 
-test("skills lock --pocock <sha> rejects non-40-hex SHAs and bumps config, catalog, settings, and lock while preserving siblings", async () => {
+test("skills lock --pocock rejects non-40-hex SHAs and bumps config, catalog, settings, and lock while preserving siblings", async () => {
   const nextUpstream = upstreamFiles("v2");
   const { root } = createRepoFixture();
   const catalog = marketplaceJson(POCOCK_SHA);
@@ -601,8 +638,12 @@ test("skills lock --pocock <sha> rejects non-40-hex SHAs and bumps config, catal
   expect(lock.overlay).toMatchObject({ version: "0.1.0", files: { "skills/ship/SKILL.md": sha256(shipBefore) } });
   expect((lock.tools as Record<string, string>).deno).toBe("2.9.9");
   expect((await run(["skills", "verify", "--ci"], { cwd: root, host: fake.host, env: { PATH: "/bin" } })).code).toBe(0);
+});
 
-  // Locking also replaces a non-object pocock.source cleanly.
+test("skills lock --pocock replaces a non-object pocock.source entry cleanly", async () => {
+  const nextUpstream = upstreamFiles("v2");
+  const { root } = createRepoFixture();
+  const fake = fakeGitHost({ [NEXT_SHA]: nextUpstream });
   const nullSourceMp = marketplaceJson(POCOCK_SHA);
   (nullSourceMp.plugins[0] as { source: unknown }).source = null;
   writeJson(join(root, ".claude-plugin", "marketplace.json"), nullSourceMp);
@@ -611,7 +652,7 @@ test("skills lock --pocock <sha> rejects non-40-hex SHAs and bumps config, catal
   ).toBe(0);
 });
 
-test("skills refuses implement-spec in config and preserves adopter overlay hashes when no local skills/ tree exists", async () => {
+test("skills sync and verify --ci refuse implement-spec when listed in superman.config.json", async () => {
   const forbidden = createRepoFixture({
     pocock: [...TWELVE_SKILLS.map((skill) => skill.name), "implement-spec"],
   });
@@ -623,8 +664,10 @@ test("skills refuses implement-spec in config and preserves adopter overlay hash
   const refusedVerify = await run(["skills", "verify", "--ci"], { cwd: forbidden.root, host, env: { PATH: "/bin" } });
   expect(refusedVerify.code).toBe(1);
   expect(refusedVerify.stderr).toContain("implement-spec");
+});
 
-  // Adopter repository (not r3dlex/superman, no local skills/ or marketplace.json).
+test("skills sync keeps adopter overlay hashes and verify --ci passes when no local skills/ or marketplace.json exists", async () => {
+  const host = fakeGitHost({ [POCOCK_SHA]: upstreamFiles() }).host;
   const adopter = createRepoFixture({
     forgeRepo: "r3dlex/legiox-workspace",
     withCatalog: false,
@@ -690,9 +733,9 @@ function createLocalGitProxyHost(root: string, upstreamDir: string): ExecHost {
   return { Command: RealGitProxyCommand as unknown as ExecHost["Command"], kill() {}, cwd: () => root };
 }
 
-test("skills sync works end-to-end with real git commands including binary non-UTF-8 assets", async () => {
+function createRealGitUpstreamRepo() {
   const upstreamDir = mkdtempSync(join(tmpdir(), "superman-pocock-git-"));
-  directories.push(upstreamDir);
+  suiteDirectories.push(upstreamDir);
   const git = (...args: string[]) =>
     execFileSync("git", args, {
       cwd: upstreamDir,
@@ -716,7 +759,18 @@ test("skills sync works end-to-end with real git commands including binary non-U
   git("add", "-A");
   git("commit", "-qm", "pinned pocock snapshot");
   const realSha = git("rev-parse", "HEAD");
+  return { upstreamDir, binaryAsset, files, realSha };
+}
 
+let realGitUpstreamRepo: ReturnType<typeof createRealGitUpstreamRepo> | undefined;
+
+function sharedRealGitUpstreamRepo() {
+  realGitUpstreamRepo ??= createRealGitUpstreamRepo();
+  return realGitUpstreamRepo;
+}
+
+test("skills sync runs end-to-end with real git commands and hashes binary non-UTF-8 assets", async () => {
+  const { upstreamDir, binaryAsset, files, realSha } = sharedRealGitUpstreamRepo();
   const { root } = createRepoFixture({ sha: realSha, withLock: false });
   const result = await run(["skills", "sync", "--copy"], {
     cwd: root,
@@ -734,23 +788,35 @@ test("skills sync works end-to-end with real git commands including binary non-U
   expect(readFileSync(join(root, ".agents", "skills", "implement", "SKILL.md"), "utf8")).toBe(
     files["skills/engineering/implement/SKILL.md"],
   );
-  // No skillOverrides written even though code-review is configured.
+});
+
+test("skills sync writes no skillOverrides entry when code-review is configured", async () => {
+  const { upstreamDir, realSha } = sharedRealGitUpstreamRepo();
+  const { root } = createRepoFixture({ sha: realSha, withLock: false });
+  await run(["skills", "sync", "--copy"], {
+    cwd: root,
+    host: createLocalGitProxyHost(root, upstreamDir),
+    env: { PATH: "/bin" },
+  });
   const settings = JSON.parse(readFileSync(join(root, ".claude", "settings.json"), "utf8")) as Record<string, unknown>;
   expect(settings.skillOverrides).toBeUndefined();
 });
 
-test("skills verify rejects catalog path mismatches, lock traversal/bad digests, overlay symlinks, and missing catalog locally", async () => {
+test("skills verify rejects a catalog category subdir mismatching the locked directory", async () => {
   const host = fakeGitHost({}).host;
   const { root } = createRepoFixture();
 
-  // Wrong category subdir in catalog disagrees with locked directory.
   const wrongPaths = TWELVE_SKILLS.map((s) => (s.name === "tdd" ? "./wrong-bucket/tdd" : s.subdir));
   writeJson(join(root, ".claude-plugin", "marketplace.json"), marketplaceJson(POCOCK_SHA, wrongPaths));
   const wrongSubdir = await run(["skills", "verify", "--ci"], { cwd: root, host, env: { PATH: "/bin" } });
   expect(wrongSubdir.code).toBe(1);
   expect(wrongSubdir.stderr).toContain("disagrees with");
+});
 
-  // Missing catalog in catalog repo fails locally too (no local exemption).
+test("skills verify fails locally when marketplace.json is missing in the catalog repo", async () => {
+  const host = fakeGitHost({}).host;
+  const { root } = createRepoFixture();
+
   rmSync(join(root, ".claude-plugin", "marketplace.json"));
   const missingLocal = await run(["skills", "verify"], {
     cwd: root,
@@ -759,9 +825,12 @@ test("skills verify rejects catalog path mismatches, lock traversal/bad digests,
   });
   expect(missingLocal.code).toBe(1);
   expect(missingLocal.stderr).toContain("marketplace.json is missing");
+});
 
-  // Lock path traversal and bogus digest are refused.
-  writeJson(join(root, ".claude-plugin", "marketplace.json"), marketplaceJson(POCOCK_SHA));
+test("skills verify --ci rejects a lock with a traversing pocock path and an implement-spec overlay path", async () => {
+  const host = fakeGitHost({}).host;
+  const { root } = createRepoFixture();
+
   const lockPath = join(root, "superman.lock.json");
   const lock = JSON.parse(readFileSync(lockPath, "utf8")) as {
     pocock: { files: Record<string, string> };
@@ -776,22 +845,24 @@ test("skills verify rejects catalog path mismatches, lock traversal/bad digests,
   expect(badLock.stderr).toContain("implement-spec");
 });
 
-test("skills verify detects symlinks, extra copy files, malformed plugin cache, and never leaves partial lock writes", async () => {
-  const upstream = upstreamFiles();
-  const host = fakeGitHost({ [NEXT_SHA]: upstreamFiles("v2") }).host;
+test("skills verify --ci rejects a symlink inside the canonical overlay tree", async () => {
+  const host = fakeGitHost({}).host;
   const { root } = createRepoFixture();
 
-  // Symlink inside canonical overlay tree is rejected by verify --ci.
   symlinkSync(join(root, "superman.config.json"), join(root, "skills", "ship", "link.md"));
   const symlinkRes = await run(["skills", "verify", "--ci"], { cwd: root, host, env: { PATH: "/bin" } });
   expect(symlinkRes.code).toBe(1);
   expect(symlinkRes.stderr).toContain("symlink");
-  rmSync(join(root, "skills", "ship", "link.md"));
+});
 
-  // Extra injected file inside .agents/skills/tdd triggers local drift warning.
+test("skills verify warns locally on an extra injected file inside .agents/skills/tdd", async () => {
+  const upstream = upstreamFiles();
+  const host = fakeGitHost({ [POCOCK_SHA]: upstream }).host;
+  const { root } = createRepoFixture();
+
   const synced = await run(["skills", "sync", "--copy"], {
     cwd: root,
-    host: fakeGitHost({ [POCOCK_SHA]: upstream }).host,
+    host,
     env: { PATH: "/bin" },
   });
   expect(synced.code, synced.stderr).toBe(0);
@@ -803,8 +874,12 @@ test("skills verify detects symlinks, extra copy files, malformed plugin cache, 
   });
   expect(extraCopy.code).toBe(0);
   expect(extraCopy.stderr).toContain("unexpected file: tdd/extra.md");
+});
 
-  // Malformed installed_plugins.json warns cleanly instead of silently passing.
+test("skills verify warns cleanly on malformed installed_plugins.json", async () => {
+  const host = fakeGitHost({}).host;
+  const { root } = createRepoFixture();
+
   const badClaude = mkdtempSync(join(tmpdir(), "superman-bad-claude-"));
   directories.push(badClaude);
   writeJson(join(badClaude, "plugins", "installed_plugins.json"), { version: 2, plugins: "broken" });
@@ -815,8 +890,12 @@ test("skills verify detects symlinks, extra copy files, malformed plugin cache, 
   });
   expect(badCache.code).toBe(0);
   expect(badCache.stderr).toContain("invalid plugins structure");
+});
 
-  // skills lock leaves superman.config.json untouched if marketplace.json lacks pocock entry.
+test("skills lock leaves superman.config.json untouched when marketplace.json lacks a pocock entry", async () => {
+  const host = fakeGitHost({ [NEXT_SHA]: upstreamFiles("v2") }).host;
+  const { root } = createRepoFixture();
+
   const configBefore = readFileSync(join(root, "superman.config.json"), "utf8");
   writeJson(join(root, ".claude-plugin", "marketplace.json"), { name: "superman", plugins: [] });
   const failedLock = await run(["skills", "lock", "--pocock", NEXT_SHA], { cwd: root, host, env: { PATH: "/bin" } });
@@ -1172,7 +1251,7 @@ test("skills sync and skills lock fail closed when marketplace.json is missing i
   }
 });
 
-test("skills sync, lock, and verify fail closed on symlinks or non-directories at .agents, .claude, .claude-plugin, and manifest files", async () => {
+function createEscapeTargetFixture() {
   const upstream = upstreamFiles();
   const host = fakeGitHost({ [POCOCK_SHA]: upstream, [NEXT_SHA]: upstream }).host;
   const innocent = mkdtempSync(join(tmpdir(), "superman-escape-target-"));
@@ -1180,8 +1259,12 @@ test("skills sync, lock, and verify fail closed on symlinks or non-directories a
   mkdirSync(join(innocent, "skills"), { recursive: true });
   const sentinel = join(innocent, "skills", "keep.txt");
   writeFileSync(sentinel, "keep\n");
+  return { host, innocent, sentinel };
+}
 
-  // Symlinked .agents escapes .agents/skills check unless .agents itself is inspected.
+test("skills sync and verify fail closed when .agents itself is a symlink", async () => {
+  const { host, innocent, sentinel } = createEscapeTargetFixture();
+
   const symAgents = createRepoFixture().root;
   symlinkSync(innocent, join(symAgents, ".agents"));
   expect((await run(["skills", "sync", "--copy"], { cwd: symAgents, host, env: { PATH: "/bin" } })).code).toBe(1);
@@ -1189,8 +1272,11 @@ test("skills sync, lock, and verify fail closed on symlinks or non-directories a
     "symlink is not allowed at .agents",
   );
   expect(readFileSync(sentinel, "utf8")).toBe("keep\n");
+});
 
-  // Symlinked .claude and .claude/settings.json fail closed without touching target.
+test("skills sync and verify fail closed on symlinked .claude or .claude/settings.json without touching targets, and verify on .claude as a regular file", async () => {
+  const { host, innocent } = createEscapeTargetFixture();
+
   const symClaude = createRepoFixture().root;
   symlinkSync(innocent, join(symClaude, ".claude"));
   const syncSymClaude = await run(["skills", "sync"], { cwd: symClaude, host, env: { PATH: "/bin" } });
@@ -1217,8 +1303,11 @@ test("skills sync, lock, and verify fail closed on symlinks or non-directories a
     "symlink is not allowed at .claude/settings.json",
   );
   expect(readFileSync(targetSettings, "utf8")).toBe("{}\n");
+});
 
-  // Symlinked .claude-plugin and .claude-plugin/marketplace.json fail closed.
+test("skills sync and lock fail closed on a symlinked .claude-plugin, and verify on a symlinked marketplace.json", async () => {
+  const { host, innocent } = createEscapeTargetFixture();
+
   const symPluginDir = createRepoFixture({ withCatalog: false }).root;
   symlinkSync(innocent, join(symPluginDir, ".claude-plugin"));
   expect((await run(["skills", "sync"], { cwd: symPluginDir, host, env: { PATH: "/bin" } })).stderr).toContain(
@@ -1238,18 +1327,18 @@ test("skills sync, lock, and verify fail closed on symlinks or non-directories a
   ).toContain("symlink is not allowed at .claude-plugin/marketplace.json");
 });
 
-test("fetchUpstreamPocock enforces ls-tree -z modes, rejects skills/SKILL.md and nested implement-spec, and preserves binary/100755 files", async () => {
-  const adopter = (pocock: string[] = ["tdd"]) =>
-    createRepoFixture({
-      pocock,
-      overlay: ["ship"],
-      forgeRepo: "acme/app",
-      withCatalog: false,
-      withOverlayTree: false,
-      withLock: false,
-    }).root;
+function createAdopterForUpstreamFetch(pocock: string[] = ["tdd"]): string {
+  return createRepoFixture({
+    pocock,
+    overlay: ["ship"],
+    forgeRepo: "acme/app",
+    withCatalog: false,
+    withOverlayTree: false,
+    withLock: false,
+  }).root;
+}
 
-  // skills/SKILL.md cannot match a skill named "skills" (requires parts.length >= 3).
+test("fetchUpstreamPocock rejects top-level skills/SKILL.md that lacks a skill directory segment", async () => {
   const rootSkillHost = fakeGitHost({
     [POCOCK_SHA]: {
       "skills/SKILL.md": "# root\n",
@@ -1257,22 +1346,23 @@ test("fetchUpstreamPocock enforces ls-tree -z modes, rejects skills/SKILL.md and
     },
   }).host;
   const rootSkillRes = await runSkillsSync({
-    cwd: adopter(["skills"]),
+    cwd: createAdopterForUpstreamFetch(["skills"]),
     host: rootSkillHost,
     env: { PATH: "/bin" },
     copy: false,
   });
   expect(rootSkillRes.code).toBe(1);
   expect(rootSkillRes.stderr).toContain("missing Pocock skill skills");
+});
 
-  // Nested implement-spec inside a configured skill or as parent dir is rejected.
+test("fetchUpstreamPocock rejects nested implement-spec inside a configured skill or as a parent dir", async () => {
   const forbiddenTrees: FakeCommitTree[] = [
     { "skills/implement-spec/tdd/SKILL.md": "# nested\n" },
     { "skills/engineering/tdd/SKILL.md": "# tdd\n", "skills/engineering/tdd/implement-spec/extra.md": "# bad\n" },
   ];
   for (const tree of forbiddenTrees) {
     const res = await runSkillsSync({
-      cwd: adopter(),
+      cwd: createAdopterForUpstreamFetch(),
       host: fakeGitHost({ [POCOCK_SHA]: tree }).host,
       env: { PATH: "/bin" },
       copy: false,
@@ -1280,11 +1370,12 @@ test("fetchUpstreamPocock enforces ls-tree -z modes, rejects skills/SKILL.md and
     expect(res.code).toBe(1);
     expect(res.stderr).toContain("implement-spec");
   }
+});
 
-  // Symlink (120000) and submodule (160000) modes inside selected skill dirs are rejected.
+test("fetchUpstreamPocock rejects symlink 120000 and submodule 160000 modes inside selected skill dirs", async () => {
   for (const badMode of ["120000", "160000"]) {
     const res = await runSkillsSync({
-      cwd: adopter(),
+      cwd: createAdopterForUpstreamFetch(),
       host: fakeGitHost({
         [POCOCK_SHA]: {
           "skills/engineering/tdd/SKILL.md": "# tdd\n",
@@ -1297,10 +1388,11 @@ test("fetchUpstreamPocock enforces ls-tree -z modes, rejects skills/SKILL.md and
     expect(res.code, badMode).toBe(1);
     expect(res.stderr).toContain(`non-regular mode ${badMode}`);
   }
+});
 
-  // Malformed ls-tree -z output fails with exit 2; traversal companion path fails with exit 1.
+test("fetchUpstreamPocock exits 2 on malformed ls-tree -z output and exits 1 on companion path traversal", async () => {
   const badTreeRes = await runSkillsSync({
-    cwd: adopter(),
+    cwd: createAdopterForUpstreamFetch(),
     host: fakeGitHost({ [POCOCK_SHA]: {} }, { rawLsTree: "bad-entry-without-tab\0" }).host,
     env: { PATH: "/bin" },
     copy: false,
@@ -1309,7 +1401,7 @@ test("fetchUpstreamPocock enforces ls-tree -z modes, rejects skills/SKILL.md and
   expect(badTreeRes.stderr).toContain("malformed git ls-tree output");
 
   const traversalRes = await runSkillsSync({
-    cwd: adopter(),
+    cwd: createAdopterForUpstreamFetch(),
     host: fakeGitHost({
       [POCOCK_SHA]: {
         "skills/engineering/tdd/SKILL.md": "# tdd\n",
@@ -1321,10 +1413,11 @@ test("fetchUpstreamPocock enforces ls-tree -z modes, rejects skills/SKILL.md and
   });
   expect(traversalRes.code).toBe(1);
   expect(traversalRes.stderr).toContain("invalid upstream Pocock file path");
+});
 
-  // Mode 100755 + binary Buffer bytes are accepted and hashed byte-identically.
+test("fetchUpstreamPocock accepts mode 100755 and hashes binary Buffer bytes identically", async () => {
   const binary = Buffer.from([0x00, 0xff, 0xfe, 0x80, 0x41]);
-  const okDir = adopter();
+  const okDir = createAdopterForUpstreamFetch();
   const okRes = await runSkillsSync({
     cwd: okDir,
     host: fakeGitHost({
