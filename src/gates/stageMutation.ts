@@ -18,10 +18,11 @@ import { pathToFileURL } from "node:url";
 import { selectMutationFromChangeModel } from "../affected/mutationConsumer.ts";
 import type { AffectedReceiptBlock } from "../affected/types.ts";
 import { detectPlantedNonEligibleEntry } from "../cache/store.ts";
+import { sha256Hex } from "../core/hash.ts";
+import { asObject, nonEmptyText } from "../core/json.ts";
 import { type ExecHost, type ExecResult, sanitizeChildToolEnv } from "../exec.ts";
 import { showBlob } from "../git.ts";
 import { matchesAny } from "../glob.ts";
-import { asObject, nonEmptyText } from "../json.ts";
 import type { ReceiptResult, ReceiptResultInput } from "../receipt.ts";
 import { runTool } from "../runTool.ts";
 import {
@@ -101,7 +102,6 @@ import {
   lookupEngineQualityProfile,
   type QualityProfileRecord,
   readQualityRecord,
-  sha256Hex,
 } from "./qualityRecord.ts";
 import {
   readStrykerInstalledPackageVersion,

@@ -1,6 +1,6 @@
+import { asObject, nonEmptyText } from "../core/json.ts";
 import type { CoverageInventoryPolicy, CoverageMetricTotals } from "../gates/coverage.ts";
 import type { TicketKind } from "../gates/pathPolicy.ts";
-import { asObject, nonEmptyText } from "../json.ts";
 import { type CoverageRetirementDecision, retirementRefusalReason } from "./coverageRetirement.ts";
 import { isCommitSha, isSha256Hex, stringArray } from "./types.ts";
 

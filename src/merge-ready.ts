@@ -1,5 +1,6 @@
 import { resolve } from "node:path";
 import { loadConfigOrFail, type SupermanConfig } from "./config.ts";
+import { asObject } from "./core/json.ts";
 import { type ExecHost, exec } from "./exec.ts";
 import {
   type Carried,
@@ -20,7 +21,6 @@ import {
 import { parseStrictJsonObject } from "./gates/effectiveConfig.ts";
 import { branchTemplate } from "./glob.ts";
 import { createIdentity } from "./identity.ts";
-import { asObject } from "./json.ts";
 import { decideCoverageRetirement } from "./mergeReady/coverageRetirement.ts";
 import { evaluateExecutionIdentities } from "./mergeReady/executionIdentities.ts";
 import { loadShardTreeEvidence } from "./mergeReady/forgeTree.ts";
