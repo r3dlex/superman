@@ -1,6 +1,6 @@
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { TypecheckCommands } from "../config.ts";
 import { type ExecHost, type ExecResult, sanitizeChildToolEnv } from "../exec.ts";
 import { matchesAny } from "../glob.ts";
@@ -9,6 +9,7 @@ import type { ReceiptResultInput } from "../receipt.ts";
 import { listOutcome, runInTurn, runTool } from "../runTool.ts";
 import { runSkillsVerify } from "../skills.ts";
 import { archgateNpmShimMessage, findArchgateNpmShim, toolEnvironment } from "../toolEnv.ts";
+import { extractFrontmatter, parseYaml } from "../wiki/yaml.ts";
 import type { G2TargetUnit } from "./g2Units.ts";
 import {
   evaluateGateStatus,
@@ -198,6 +199,25 @@ function archgateViolationCount(report: Record<string, unknown>): number | undef
   return undefined;
 }
 
+function adrsWithRules(root: string): string[] {
+  const directory = join(root, ".archgate/adrs");
+  if (!existsSync(directory)) return [];
+  const files = readdirSync(directory).filter((name) => name.endsWith(".md"));
+  return files.flatMap((name) => {
+    const front = extractFrontmatter(readFileSync(join(directory, name), "utf8"));
+    const parsed = "yaml" in front ? parseYaml(front.yaml) : undefined;
+    const fields = parsed?.ok ? asObject(parsed.value) : undefined;
+    return fields?.rules === false ? [] : [nonEmptyText(fields?.id) ?? name];
+  });
+}
+
+function adrsNotRun(report: Record<string, unknown>, root: string): string[] {
+  const ran = Array.isArray(report.results) ? report.results.map((result) => asObject(result)?.adrId) : undefined;
+  return adrsWithRules(root)
+    .filter((id) => !ran?.includes(id))
+    .sort();
+}
+
 function evaluateArchgateReport(check: ExecResult, ctx: DirectGateContext, toolVersion: string): ReceiptResultInput {
   if (check.error) {
     return failResult("G1", "failed-command", `G1: archgate failed: ${check.error.message}`, toolVersion);
@@ -239,12 +259,22 @@ function evaluateArchgateReport(check: ExecResult, ctx: DirectGateContext, toolV
   if (!unarmedRules) {
     return failResult("G1", "incomplete-report", "G1: archgate report contains invalid unarmed entry", toolVersion);
   }
-  if (unarmedRules.length === 0) return { gate: "G1", status: "pass", toolVersion };
   const verdict = validateRuleUnarmed(unarmedRules, ctx.ruleDeclarations ?? [], { stage: ctx.stage, leg: ctx.leg });
   if (!verdict.ok) {
     return failResult("G1", "policy-refusal", `G1: ${verdict.errors.join("; ")}`, toolVersion);
   }
-  return { gate: "G1", status: "pass", toolVersion, evidence: { unarmed: verdict.declared } };
+  const notRun = adrsNotRun(report, ctx.scanRoot);
+  if (notRun.length > 0) {
+    return failResult(
+      "G1",
+      "incomplete-report",
+      `G1: archgate did not run the rules of ${notRun.join(", ")}`,
+      toolVersion,
+    );
+  }
+  const rulesRun = typeof report.total === "number" ? { rulesRun: report.total } : undefined;
+  if (unarmedRules.length === 0) return { gate: "G1", status: "pass", toolVersion, evidence: rulesRun };
+  return { gate: "G1", status: "pass", toolVersion, evidence: { ...rulesRun, unarmed: verdict.declared } };
 }
 
 export async function runG1Archgate(ctx: DirectGateContext): Promise<ReceiptResultInput> {
@@ -262,7 +292,8 @@ export async function runG1Archgate(ctx: DirectGateContext): Promise<ReceiptResu
     if (shimPath) return failResult("G1", "failed-command", `G1: ${archgateNpmShimMessage(shimPath)}`);
   }
   const cmd = explicitArchgate ? [explicitArchgate] : ["pnpm", "exec", "archgate"];
-  const env = { ...ctx.env, ARCHGATE_TELEMETRY: "0" };
+  const callerEnv = Object.fromEntries(Object.entries(ctx.env).filter(([name]) => !name.startsWith("GIT_")));
+  const env = { ...callerEnv, ARCHGATE_TELEMETRY: "0", GIT_CEILING_DIRECTORIES: dirname(ctx.scanRoot) };
   const ver = await runTool(ctx.scanRoot, [...cmd, "--version"], { host: ctx.host, env }, DEFAULT_TIMEOUT_MS);
   if (ver.error?.code === "ENOENT") return failResult("G1", "missing-tool", "G1: archgate is missing");
   if (ver.error || ver.status !== 0) return failResult("G1", "failed-command", "G1: archgate --version failed");
@@ -277,7 +308,7 @@ export async function runG1Archgate(ctx: DirectGateContext): Promise<ReceiptResu
   const toolVersion = expected ?? stripAnsi(ver.stdout).trim();
   const check = await runTool(
     ctx.scanRoot,
-    [...cmd, "check", "--strict", "--output", "json"],
+    [...cmd, "check", "--base", "HEAD", "--strict", "--verbose", "--output", "json"],
     { host: ctx.host, env, timeoutMs: ctx.timeoutMs },
     ARCHGATE_TIMEOUT_MS,
     TOOL_MAX_BYTES,
