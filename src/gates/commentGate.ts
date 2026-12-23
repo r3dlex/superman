@@ -3,6 +3,7 @@ import { dirname, resolve } from "node:path";
 import type { CommentSourceCanary, CommentSourceConfig, CommentsGateConfig } from "../config.ts";
 import { locateRegularFileInRoot } from "../core/fsSafe.ts";
 import { type ScannedComment, scanJsonComments } from "../core/syntax/jsonc.ts";
+import { scanYamlComments } from "../core/syntax/yamlScanner.ts";
 import type { ExecHost } from "../exec.ts";
 import { type GitOptions, type StagedEntry, showBlob, stagedMode } from "../git.ts";
 import type { ReceiptResultInput, ResultKind } from "../receipt.ts";
@@ -16,7 +17,6 @@ import {
 } from "./commentBaselines.ts";
 import { type CommentDirective, filterProseComments } from "./commentDirectives.ts";
 import { type CommentLanguageName, commentLanguageForPath, isBuiltinCommentLanguage } from "./commentLanguages.ts";
-import { scanYamlComments } from "./commentScanner.ts";
 import {
   type CommentSourceFile,
   type CommentSourceRuntime,

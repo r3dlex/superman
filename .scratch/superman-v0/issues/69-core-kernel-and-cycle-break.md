@@ -6,7 +6,7 @@
 
 **Blocked by:** 112, spec/superman-v0-wrk-rescope
 
-**Status:** blocked
+**Status:** resolved
 
 **Kind:** refactor
 
