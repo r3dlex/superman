@@ -1,6 +1,6 @@
+import { asObject } from "../core/json.ts";
 import { exec } from "../exec.ts";
 import { type ForgeContext, TOOL_TIMEOUT_MS, ToolFailure } from "../forge.ts";
-import { asObject } from "../json.ts";
 
 export type PolicyLoadResult =
   | { status: "ok"; source: "forge"; data: Record<string, unknown> }

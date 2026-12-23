@@ -5,8 +5,6 @@ import { sorted } from "./core/canonicalJson.ts";
 import { nonEmptyText } from "./core/json.ts";
 import { readSchema, validateSchema } from "./schema.ts";
 
-export { sorted };
-
 export type ReplayOutcome = {
   status: "pass" | "feature-red" | "blocked";
   classification?: "assertion" | "missing-symbol" | "missing-module";

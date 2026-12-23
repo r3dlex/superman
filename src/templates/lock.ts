@@ -1,4 +1,4 @@
-import { CODEGRAPH_PIN } from "../codegraph.ts";
+import { CODEGRAPH_PIN } from "../policy/defaults.ts";
 import { RELEASE_VERSION } from "../version.ts";
 import { DENO_VERSION } from "./runtime.ts";
 

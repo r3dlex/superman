@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, expect, test } from "vitest";
 import { loadConfig } from "../src/config.ts";
+import { sha256Hex } from "../src/core/hash.ts";
 import type { ExecHost } from "../src/exec.ts";
 import { validatePolicyInventories } from "../src/gates/inventories.ts";
 import { validateReviewedDispositions } from "../src/gates/mutation.ts";
@@ -24,7 +25,6 @@ import {
   computeSourceDigest,
   type QualityProfileRecord,
   readQualityRecord,
-  sha256Hex,
 } from "../src/gates/qualityRecord.ts";
 import { validateRatchetChange } from "../src/gates/ratchetPolicy.ts";
 import { executeStageG6, inspectQualityRatchet, type StageMutationContext } from "../src/gates/stageMutation.ts";

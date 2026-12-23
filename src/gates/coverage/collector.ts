@@ -14,6 +14,7 @@ import { extname, join, posix, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseTsSource } from "../../affected/tsParser.ts";
 import { isTsJsFile, matchesAnchored } from "../../affected/tsResolve.ts";
+import { sha256Hex } from "../../core/hash.ts";
 import { type ExecHost, execText, hostRuntimeIdentity, runOwned, sanitizeChildToolEnv } from "../../exec.ts";
 import {
   type CoverageInventoryPolicy,
@@ -26,7 +27,6 @@ import {
   parseCoverageInventoryPolicy,
   SOURCE_EXT,
 } from "../coverage.ts";
-import { sha256Hex } from "../qualityRecord.ts";
 import { CONVERSION_HOST, PRODUCT_TEST_HOST } from "./hosts.ts";
 
 export const COVERAGE_MODES = ["full", "incremental", "nightly"] as const;
