@@ -3,6 +3,15 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { loadConfigOrFail, type SkillsConfig, type SupermanConfig } from "./config.ts";
 import { sortedRecord } from "./core/canonicalJson.ts";
+import {
+  type DirectoryRootState,
+  inspectDirectoryRoot,
+  inspectNestedDirectory,
+  inspectOptionalRegularFile,
+  type RegularFileState,
+  walkRegularFiles,
+} from "./core/fsSafe.ts";
+import { isCommitSha, sha256Bytes } from "./core/hash.ts";
 import { asObject } from "./core/json.ts";
 import { type ExecHost, exec, hostRuntimeIdentity } from "./exec.ts";
 import { parseLsTreeZ, type TreeEntry } from "./git.ts";
@@ -20,25 +29,17 @@ import {
   collectCopyDirDrift,
   collectLockIssues,
   collectPluginCacheDrift,
-  type DirectoryRootState,
   defaultMarketplaceName,
   FORBIDDEN_SKILL,
-  inspectDirectoryRoot,
-  inspectNestedDirectory,
-  inspectOptionalRegularFile,
-  isCommitSha,
   isSafeRelativeSkillPath,
   loadMarketplace,
   type Marketplace,
   POCOCK_REPO,
-  type RegularFileState,
   readExistingLock,
   readJsonObject,
   SkillsFailure,
   scanCanonicalOverlayTree,
-  sha256Bytes,
   validateSkillsConfig,
-  walkRegularFiles,
 } from "./skills-policy.ts";
 import { RELEASE_VERSION } from "./version.ts";
 

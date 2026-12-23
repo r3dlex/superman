@@ -4,6 +4,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
 import { afterEach, expect, test } from "vitest";
+import { sha256Bytes } from "../src/core/hash.ts";
 import {
   buildFixtureReleaseArchive,
   decodeReleaseArchive,
@@ -14,7 +15,7 @@ import {
   type ReleaseArchive,
   verifyExtractedReleaseTree,
 } from "../src/release-tree.ts";
-import { SkillsFailure, sha256Bytes } from "../src/skills-policy.ts";
+import { SkillsFailure } from "../src/skills-policy.ts";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const tempDirs: string[] = [];

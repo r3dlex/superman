@@ -15,6 +15,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { afterAll, afterEach, expect, test } from "vitest";
+import { sha256Hex } from "../src/core/hash.ts";
 import { resolveOnDiskSkillsDir, resolveReleaseRoot } from "../src/harness.ts";
 import {
   assemblePlatformBundle,
@@ -27,7 +28,7 @@ import {
   verifyExtractedBundleTree,
   verifySha256Sums,
 } from "../src/release/assemble.ts";
-import { loadReleasePolicy, sha256Hex } from "../src/release/manifest.ts";
+import { loadReleasePolicy } from "../src/release/manifest.ts";
 import { decodeTarGz, encodeTarGz, type TarEntry, writeOctal } from "../src/release/tar.ts";
 import { prepareOnce } from "./support/prepareOnce.ts";
 
