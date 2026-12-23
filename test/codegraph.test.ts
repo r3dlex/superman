@@ -6,7 +6,6 @@ import {
   CODEGRAPH_HOST_CONFIG_PATHS,
   CODEGRAPH_IGNORE_ENTRIES,
   CODEGRAPH_OPT_OUT_ENV,
-  CODEGRAPH_PIN,
   inspectCodegraphGitignore,
   inspectHostMcpConfig,
   mergeCodegraphGitignore,
@@ -15,6 +14,7 @@ import {
   validateCodegraphLaunch,
 } from "../src/codegraph.ts";
 import * as harness from "../src/harness.ts";
+import { CODEGRAPH_PIN } from "../src/policy/defaults.ts";
 
 function codexConfigWithSkills(): string {
   return harness.buildCodexConfigToml(

@@ -26,6 +26,7 @@ import { configValue, type GitOptions, gitPath, isLinkedWorktree, repoRoot, setL
 import { type Harness, parseHarness } from "../harness.ts";
 import { hasDangerousKeys } from "../json.ts";
 import { HOOK_MANAGER_PATHS } from "../lefthookPaths.ts";
+import { normalizeAdrsDir } from "../policy/defaults.ts";
 import { npmrcTemplate, provisionArgv, provisioningErrors } from "../provision.ts";
 import { readSchema, validateSchema } from "../schema.ts";
 import { codeownersTemplate, mergeAgents } from "../templates/agents.ts";
@@ -39,13 +40,7 @@ import {
   requiredChecks,
 } from "../templates/ci.ts";
 import { commentBaselineTemplate } from "../templates/comments.ts";
-import {
-  type ConfigOptions,
-  configTemplate,
-  isSafeRepoPath,
-  normalizeAdrsDir,
-  type RepoKind,
-} from "../templates/config.ts";
+import { type ConfigOptions, configTemplate, isSafeRepoPath, type RepoKind } from "../templates/config.ts";
 import { gen001AdrTemplate, gen001RulesTemplate } from "../templates/gen001.ts";
 import { gen002AdrTemplate, gen002RulesTemplate, gen002WhyAdrPath, gen002WhyAdrTemplate } from "../templates/gen002.ts";
 import { isLogin, parseAppId } from "../templates/identity.ts";
