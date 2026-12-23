@@ -4,8 +4,8 @@ import { asObject } from "../core/json.ts";
 import { exec } from "../exec.ts";
 import { type GitTarget, showBlob } from "../git.ts";
 import { compileTicketBranch } from "../glob.ts";
+import { normalizeAdrsDir } from "../policy/defaults.ts";
 import { escapeRegex } from "../remote.ts";
-import { normalizeAdrsDir } from "../templates/config.ts";
 import {
   foldedGovernedIdentity,
   GOVERNED_FILE_MODE,

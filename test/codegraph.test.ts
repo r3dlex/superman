@@ -6,7 +6,6 @@ import {
   CODEGRAPH_HOST_CONFIG_PATHS,
   CODEGRAPH_IGNORE_ENTRIES,
   CODEGRAPH_OPT_OUT_ENV,
-  CODEGRAPH_PIN,
   inspectCodegraphGitignore,
   inspectHostMcpConfig,
   mergeCodegraphGitignore,
@@ -15,6 +14,7 @@ import {
   validateCodegraphLaunch,
 } from "../src/codegraph.ts";
 import * as harness from "../src/harness.ts";
+import { CODEGRAPH_PIN } from "../src/policy/defaults.ts";
 
 describe("Ticket 31 — pinned CodeGraph launcher, license metadata, and host MCP dialects", () => {
   test("records exact pinned MIT license, tarball notice omission, residual limits, and zero runtime redistribution", () => {
