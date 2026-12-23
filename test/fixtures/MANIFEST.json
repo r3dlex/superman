@@ -1,0 +1,54 @@
+{
+  "elixir_version": "1.20.5",
+  "erlang_otp_version": "Erlang/OTP 29 [erts-17.1.2]",
+  "source_file": "elixirXref.ts",
+  "command": ["mix", "xref", "graph", "--format", "json", "--output", "-"],
+  "minimum_elixir_version": "1.19.0",
+  "capture_environment": {
+    "fixture_kind": "local Mix umbrella fixture",
+    "compile_duration_ms": 822,
+    "xref_duration_ms": 447
+  },
+  "schema": {
+    "verified_via": ["mix", "help", "xref"],
+    "top_level": "JSON object mapping source .ex file path to object mapping sink .ex file path to edge label (\"compile\" | \"export\" | \"runtime\")",
+    "umbrella_root_paths": "When invoked at an umbrella root, Mix emits unprefixed app-relative paths (lib/...).",
+    "uncompiled_banners": "Uncompiled runs may precede the JSON line with \"==> <app>\", \"Compiling ...\", and \"Generated ...\" banners."
+  },
+  "lx_adoption_milestone": {
+    "live_recording_status": "pending",
+    "note": "Live lx adoption milestone recording remains pending the lx adoption milestone."
+  },
+  "fixtures": {
+    "RECORDED_UMBRELLA_XREF_JSON": {
+      "files": ["elixirXref.ts"],
+      "command": ["mix", "xref", "graph", "--format", "json", "--output", "-"],
+      "elixir_version": "1.20.5",
+      "description": "Exact stdout recorded from Elixir 1.20.5 on the three-app umbrella fixture (core, web, billing)."
+    },
+    "RECORDED_UNCOMPILED_UMBRELLA_XREF_STDOUT": {
+      "files": ["elixirXref.ts"],
+      "command": ["mix", "xref", "graph", "--format", "json", "--output", "-"],
+      "elixir_version": "1.20.5",
+      "description": "Uncompiled mix xref graph --format json --output - output with Mix compile banners preceding the recorded JSON."
+    },
+    "RECORDED_TWO_APP_XREF_JSON": {
+      "files": ["elixirXref.ts"],
+      "command": ["mix", "xref", "graph", "--format", "json", "--output", "-"],
+      "description": "Recorded two-app umbrella graph (core <- web) with lib/core/calc.ex -> lib/web/handler.ex."
+    },
+    "RECORDED_TWO_APP_XREF_EDGE_REMOVED_JSON": {
+      "files": ["elixirXref.ts"],
+      "description": "Miss-fixture graph removing the lib/web/handler.ex -> lib/core/calc.ex edge from the two-app graph."
+    },
+    "RECORDED_SINGLE_APP_XREF_JSON": {
+      "files": ["elixirXref.ts"],
+      "command": ["mix", "xref", "graph", "--format", "json", "--output", "-"],
+      "description": "Recorded single-app (non-umbrella) mix xref graph --format json --output - output."
+    },
+    "UMBRELLA_FIXTURE_FILES": {
+      "files": ["elixirXref.ts"],
+      "description": "Umbrella fixture files (core <- web, plus independent billing and process-mediated tests)."
+    }
+  }
+}

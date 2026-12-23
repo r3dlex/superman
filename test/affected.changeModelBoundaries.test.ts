@@ -94,18 +94,22 @@ function makeRepoCtx(
   };
 }
 
-describe("affected/forceFull exact branch and ordering coverage", () => {
-  test("compareText, normalizeRepoPath, unsafe paths, case-insensitive groups, and empty policy dirs", () => {
+describe("affected/forceFull classification, normalization, and record ordering", () => {
+  test("compareText returns -1, 1, or 0 for a smaller, larger, or equal string", () => {
     expect(compareText("a", "b")).toBe(-1);
     expect(compareText("b", "a")).toBe(1);
     expect(compareText("a", "a")).toBe(0);
+  });
 
+  test("normalizeRepoPath reduces . and ./ to an empty path, keeps a trailing slash, and composes characters to NFC", () => {
     expect(normalizeRepoPath(".")).toBe("");
     expect(normalizeRepoPath("./")).toBe("");
     expect(normalizeRepoPath("")).toBe("");
     expect(normalizeRepoPath("docs/adr/")).toBe("docs/adr/");
     expect(normalizeRepoPath("cafe\u0301.ts")).toBe("caf\u00e9.ts");
+  });
 
+  test("classifyForceFullPath puts empty, root, parent, escaping, and absolute paths in the policy group even without configured policy paths", () => {
     const bareCfg = makeConfig(
       { enabled: true, providers: ["glob"], typecheck: { mode: "verified-projects" }, globs: [] },
       { whyAdrs: "", rules: "", protected: [], protectedFields: [] },
@@ -116,16 +120,22 @@ describe("affected/forceFull exact branch and ordering coverage", () => {
     expect(classifyForceFullPath("..", bareCfg)).toMatchObject({ group: "policy", file: ".." });
     expect(classifyForceFullPath("../escape.ts", bareCfg)).toMatchObject({ group: "policy", file: "../escape.ts" });
     expect(classifyForceFullPath("/etc/passwd", bareCfg)).toMatchObject({ group: "policy", file: "/etc/passwd" });
+  });
 
-    // Case-insensitive classification across every built-in pattern family
+  test("classifyForceFullPath matches built-in force-full groups case-insensitively and leaves an ordinary source file unclassified", () => {
+    const bareCfg = makeConfig(
+      { enabled: true, providers: ["glob"], typecheck: { mode: "verified-projects" }, globs: [] },
+      { whyAdrs: "", rules: "", protected: [], protectedFields: [] },
+    );
     expect(classifyForceFullPath(".DENO-VERSION", bareCfg)).toMatchObject({ group: "deno-runtime" });
     expect(classifyForceFullPath("PNPM-LOCK.YAML", bareCfg)).toMatchObject({ group: "lock-toolchain" });
     expect(classifyForceFullPath("TSCONFIG.JSON", bareCfg)).toMatchObject({ group: "root-build" });
     expect(classifyForceFullPath(".MOON/WORKSPACE.YML", bareCfg)).toMatchObject({ group: "provider-global" });
     expect(classifyForceFullPath("codeowners", bareCfg)).toMatchObject({ group: "policy", file: "codeowners" });
     expect(classifyForceFullPath("src/ordinary.ts", bareCfg)).toBeUndefined();
+  });
 
-    // Custom policy dirs with trailing slash + case-insensitive protected + multi-entry protectedFields + knowledge exception
+  test("classifyForceFullPath honors custom policy dirs and canonical lowercase knowledge exceptions while keeping case aliases protected", () => {
     const customCfg = makeConfig(
       { enabled: true, providers: ["glob"], typecheck: { mode: "verified-projects" }, globs: [] },
       {
@@ -138,7 +148,6 @@ describe("affected/forceFull exact branch and ordering coverage", () => {
         ],
       },
     );
-    // Canonical lowercase knowledge exceptions bypass protected; case aliases stay protected under policy!
     expect(classifyForceFullPath("wiki/note.md", customCfg)).toBeUndefined();
     expect(classifyForceFullPath("WIKI/NOTE.MD", customCfg)).toMatchObject({ group: "policy", file: "WIKI/NOTE.MD" });
     expect(classifyForceFullPath("wiki/note.MD", customCfg)).toMatchObject({ group: "policy", file: "wiki/note.MD" });
@@ -195,7 +204,7 @@ describe("affected/forceFull exact branch and ordering coverage", () => {
     expect(isIgnorableDocumentation("docs/plain.md", noIgnoreCfg)).toBe(false);
   });
 
-  test("buildForceFullRecord deduplicates with optional file/provider and orders strictly by rank, file, provider, reason", () => {
+  test("buildForceFullRecord deduplicates and orders triggers by rank, file, provider, and reason", () => {
     const rec = buildForceFullRecord([
       { group: "unclaimed", file: "a.ts", reason: "a" },
       { group: "policy", file: "z.ts", reason: "z" },
@@ -216,7 +225,9 @@ describe("affected/forceFull exact branch and ordering coverage", () => {
       { group: "unclaimed", file: "a.ts", reason: "same" },
       { group: "unclaimed", file: "b.ts", reason: "a" },
     ]);
-    // Both orders kill left.provider ?? "" -> left.provider && ""
+  });
+
+  test("buildForceFullRecord keeps the order of providers that already arrive sorted", () => {
     const recAsc = buildForceFullRecord([
       { group: "provider-error", provider: "a", reason: "same" },
       { group: "provider-error", provider: "b", reason: "same" },
@@ -226,7 +237,7 @@ describe("affected/forceFull exact branch and ordering coverage", () => {
 });
 
 describe("affected/cli human output formatting", () => {
-  test("formats renamed files, forceFull with/without file, target reasons, and omits typecheckFallback when verified", async () => {
+  function makeCliFormatFixture(): { dir: string; sha: string } {
     const dir = mkdtempSync(join(tmpdir(), "superman-cli-fmt-"));
     dirs.push(dir);
     const sha = "a".repeat(40);
@@ -248,7 +259,11 @@ describe("affected/cli human output formatting", () => {
     });
     cfg.gates.typecheck = ["pnpm", "exec", "tsrs", "--noEmit", "-p", "apps/tsconfig.json"];
     writeFileSync(join(dir, "superman.config.json"), `${JSON.stringify(cfg, null, 2)}\n`);
+    return { dir, sha };
+  }
 
+  test("runAffectedCommand prints renamed files, target reasons, and no typecheckFallback line for a verified typecheck", async () => {
+    const { dir, sha } = makeCliFormatFixture();
     const verifiedHost = responderHost(
       [
         [({ args }: { args: string[] }) => args[1] === "--show-toplevel", { stdout: `${dir}\n` }],
@@ -274,8 +289,10 @@ describe("affected/cli human output formatting", () => {
     expect(okRes.stdout).toContain("targets (2):\n");
     expect(okRes.stdout).toContain("    reason: apps/new.ts");
     expect(okRes.stdout).not.toContain("typecheckFallback:");
+  });
 
-    // Also verify forceFull with file= AND typecheckFallback line in human summary
+  test("runAffectedCommand prints the forceFull group and file and the typecheckFallback line for a policy change", async () => {
+    const { dir, sha } = makeCliFormatFixture();
     const ffHost = responderHost(
       [
         [({ args }: { args: string[] }) => args[1] === "--show-toplevel", { stdout: `${dir}\n` }],
@@ -299,7 +316,7 @@ describe("affected/cli human output formatting", () => {
   });
 });
 
-describe("affected/gitDiff exact branch and edge coverage", () => {
+describe("affected/gitDiff parsing, staged diffs, and branch diff resolution", () => {
   test("parseNameStatusZ handles truncated records, leading NUL, and sorts same-path oldPaths in both orders", () => {
     expect(parseNameStatusZ("R100\0only-old")).toEqual([]);
     expect(parseNameStatusZ("R100")).toEqual([]);
@@ -320,7 +337,7 @@ describe("affected/gitDiff exact branch and edge coverage", () => {
     ]);
   });
 
-  test("collectStagedDiff verifies snapshotHash OID sensitivity, path sorting, ENOENT handling, readContent/readBlob, and error formatting", async () => {
+  test("collectStagedDiff hashes staged OIDs whatever the listing order, sorts base and candidate files, and reads staged content, a missing file as undefined, and blobs", async () => {
     const sha = "a".repeat(40);
     const sha2 = "e".repeat(40);
     const makeStaged = (
@@ -370,13 +387,14 @@ describe("affected/gitDiff exact branch and edge coverage", () => {
       expect(await r1.diff.readContent("missing.ts")).toBeUndefined();
       expect(await r1.diff.readBlob(sha, "apps/a.ts")).toBe("blob-body");
     }
+  });
 
-    // Spawn ENOENT propagates outcome.error.message
+  test("collectStagedDiff propagates ENOENT spawn errors and formats trimmed stderr or exit-code fallback messages", async () => {
+    const sha = "a".repeat(40);
     const enoentHost = responderHost([[() => true, { throwNotFound: true }]], "/repo");
     const enoentRes = await collectStagedDiff("/repo", { host: enoentHost.host, env: cleanAffectedEnv() });
     expect(enoentRes).toEqual({ ok: false, error: "cannot read staged diff: spawn git ENOENT" });
 
-    // Trimmed stderr vs empty stderr fallback ("git exit 128")
     const trimErr = responderHost(
       [
         [({ args }: { args: string[] }) => args[0] === "symbolic-ref", { stdout: "main\n" }],
@@ -402,14 +420,39 @@ describe("affected/gitDiff exact branch and edge coverage", () => {
     expect(resEmpty).toEqual({ ok: false, error: "cannot read staged diff: git exit 128" });
   });
 
-  test("collectBranchDiff covers HEAD error, PR event payloads, branch precedence, baseBranchPush, whitespace merge-base, and ls-tree count", async () => {
-    const shaB = "b".repeat(40);
-    const shaH = "c".repeat(40);
-    const shaOrigin = "9".repeat(40);
-    const eventDir = mkdtempSync(join(tmpdir(), "superman-ev-kill-"));
-    dirs.push(eventDir);
+  const shaB = "b".repeat(40);
+  const shaH = "c".repeat(40);
+  const shaOrigin = "9".repeat(40);
 
-    // 1. HEAD rev-parse failure returns ok: false
+  function makeBranchHost(opts: { branchOut?: string; mergeBaseOut?: string } = {}) {
+    return responderHost(
+      [
+        [
+          ({ args }: { args: string[] }) => args[0] === "rev-parse" && args.includes("HEAD^{commit}"),
+          { stdout: `${shaH}\n` },
+        ],
+        [({ args }: { args: string[] }) => args[0] === "rev-parse", { stdout: `${shaOrigin}\n` }],
+        [({ args }: { args: string[] }) => args[0] === "symbolic-ref", { stdout: opts.branchOut ?? "" }],
+        [({ args }: { args: string[] }) => args[0] === "merge-base", { stdout: opts.mergeBaseOut ?? `${shaOrigin}\n` }],
+        [({ args }: { args: string[] }) => args[0] === "diff", { stdout: "" }],
+        [({ args }: { args: string[] }) => args[0] === "ls-tree", { stdout: `100644 blob ${shaB}\ta.ts\0` }],
+      ],
+      "/repo",
+    );
+  }
+
+  function writeValidPullRequestEvent(): { eventDir: string; validEvent: string } {
+    const eventDir = mkdtempSync(join(tmpdir(), "superman-ev-"));
+    dirs.push(eventDir);
+    const validEvent = join(eventDir, "valid.json");
+    writeFileSync(
+      validEvent,
+      JSON.stringify({ pull_request: { head: { sha: shaH, ref: "ticket/from-ev" }, base: { sha: shaB } } }),
+    );
+    return { eventDir, validEvent };
+  }
+
+  test("collectBranchDiff returns ok false when git rev-parse HEAD fails", async () => {
     const noHead = responderHost([[() => true, { status: 128, stderr: "bad HEAD" }]], "/repo");
     const headErr = await collectBranchDiff({
       root: "/repo",
@@ -417,32 +460,10 @@ describe("affected/gitDiff exact branch and edge coverage", () => {
       target: { host: noHead.host, env: cleanAffectedEnv() },
     });
     expect(headErr).toEqual({ ok: false, error: "cannot resolve HEAD: bad HEAD" });
+  });
 
-    // 2. Valid PR event JSON supplies baseSha (distinct from origin/main!), headSha, and headRef!
-    const validEvent = join(eventDir, "valid.json");
-    writeFileSync(
-      validEvent,
-      JSON.stringify({ pull_request: { head: { sha: shaH, ref: "ticket/from-ev" }, base: { sha: shaB } } }),
-    );
-    const makeBranchHost = (opts: { branchOut?: string; mergeBaseOut?: string } = {}) =>
-      responderHost(
-        [
-          [
-            ({ args }: { args: string[] }) => args[0] === "rev-parse" && args.includes("HEAD^{commit}"),
-            { stdout: `${shaH}\n` },
-          ],
-          [({ args }: { args: string[] }) => args[0] === "rev-parse", { stdout: `${shaOrigin}\n` }],
-          [({ args }: { args: string[] }) => args[0] === "symbolic-ref", { stdout: opts.branchOut ?? "" }],
-          [
-            ({ args }: { args: string[] }) => args[0] === "merge-base",
-            { stdout: opts.mergeBaseOut ?? `${shaOrigin}\n` },
-          ],
-          [({ args }: { args: string[] }) => args[0] === "diff", { stdout: "" }],
-          [({ args }: { args: string[] }) => args[0] === "ls-tree", { stdout: `100644 blob ${shaB}\ta.ts\0` }],
-        ],
-        "/repo",
-      );
-
+  test("collectBranchDiff reads baseSha, headSha, and headRef from valid 40-hex and 64-hex pull_request event payloads", async () => {
+    const { eventDir, validEvent } = writeValidPullRequestEvent();
     const hValid = makeBranchHost();
     const prFromEvent = await collectBranchDiff({
       root: "/repo",
@@ -461,8 +482,30 @@ describe("affected/gitDiff exact branch and edge coverage", () => {
       expect(hValid.calls.filter((c: { args: string[] }) => c.args[0] === "ls-tree")).toHaveLength(2);
     }
 
-    // 3. Non-pull_request event with validEvent ignores PR event;
-    //    malformed/non-SHA/null/missing-pr event payloads fall back to origin/main (shaOrigin, NOT "short")
+    const sha64Head = "d".repeat(64);
+    const sha64Base = "e".repeat(64);
+    const sha64Event = join(eventDir, "sha64.json");
+    writeFileSync(
+      sha64Event,
+      JSON.stringify({ pull_request: { head: { sha: sha64Head, ref: "ticket/sha256" }, base: { sha: sha64Base } } }),
+    );
+    const sha64Res = await collectBranchDiff({
+      root: "/repo",
+      baseBranch: "main",
+      target: {
+        host: makeBranchHost().host,
+        env: cleanAffectedEnv({ GITHUB_EVENT_NAME: "pull_request", GITHUB_EVENT_PATH: sha64Event }),
+      },
+    });
+    expect(sha64Res.ok).toBe(true);
+    if (sha64Res.ok) {
+      expect(sha64Res.diff.head).toBe(sha64Head);
+      expect(sha64Res.diff.base).toBe(sha64Base);
+    }
+  });
+
+  test("collectBranchDiff falls back to origin/main, HEAD, and the checked-out branch on a malformed pull_request event payload", async () => {
+    const { eventDir } = writeValidPullRequestEvent();
     for (const payload of [
       "null",
       "{}",
@@ -493,30 +536,10 @@ describe("affected/gitDiff exact branch and edge coverage", () => {
         expect(r.diff.branch).toBe("local-branch");
       }
     }
+  });
 
-    // Valid 64-hex SHA-256 commit IDs are accepted from pull_request event payload
-    const sha64Head = "d".repeat(64);
-    const sha64Base = "e".repeat(64);
-    const sha64Event = join(eventDir, "sha64.json");
-    writeFileSync(
-      sha64Event,
-      JSON.stringify({ pull_request: { head: { sha: sha64Head, ref: "ticket/sha256" }, base: { sha: sha64Base } } }),
-    );
-    const sha64Res = await collectBranchDiff({
-      root: "/repo",
-      baseBranch: "main",
-      target: {
-        host: makeBranchHost().host,
-        env: cleanAffectedEnv({ GITHUB_EVENT_NAME: "pull_request", GITHUB_EVENT_PATH: sha64Event }),
-      },
-    });
-    expect(sha64Res.ok).toBe(true);
-    if (sha64Res.ok) {
-      expect(sha64Res.diff.head).toBe(sha64Head);
-      expect(sha64Res.diff.base).toBe(sha64Base);
-    }
-
-    // Non-pull_request event ignores validEvent; detached pull_request ignores GITHUB_REF_NAME="123/merge"
+  test("collectBranchDiff ignores a pull_request payload on a push event and GITHUB_REF_NAME 123/merge on a detached pull_request checkout", async () => {
+    const { validEvent } = writeValidPullRequestEvent();
     const pushWithPrFile = await collectBranchDiff({
       root: "/repo",
       baseBranch: "main",
@@ -541,8 +564,10 @@ describe("affected/gitDiff exact branch and edge coverage", () => {
     });
     expect(detachedPr.ok).toBe(true);
     if (detachedPr.ok) expect(detachedPr.diff.branch).toBe("");
+  });
 
-    // Branch precedence: request.branch > prEnv.headRef > HEAD_REF > GITHUB_HEAD_REF > currentBranch
+  test("collectBranchDiff prefers the requested branch over the event and env branches, HEAD_REF over GITHUB_HEAD_REF, and GITHUB_HEAD_REF over a detached HEAD", async () => {
+    const { validEvent } = writeValidPullRequestEvent();
     const fromReqBranch = await collectBranchDiff({
       root: "/repo",
       branch: "req-br",
@@ -578,8 +603,9 @@ describe("affected/gitDiff exact branch and edge coverage", () => {
       },
     });
     expect(fromGhHead.ok && fromGhHead.diff.branch).toBe("gh-head");
+  });
 
-    // Non-push event on main is NOT baseBranchPush; whitespace-only merge-base triggers shallowReason
+  test("collectBranchDiff reports a whitespace-only merge-base as missing and does not count a workflow_dispatch on main as a base-branch push", async () => {
     const dispatchMain = await collectBranchDiff({
       root: "/repo",
       baseBranch: "main",
@@ -593,8 +619,9 @@ describe("affected/gitDiff exact branch and edge coverage", () => {
       expect(dispatchMain.diff.baseBranchPush).toBe(false);
       expect(dispatchMain.diff.shallowReason).toContain("missing merge-base");
     }
+  });
 
-    // Tag push spoofing guard: refs/tags/main + GITHUB_REF_NAME=main + GITHUB_REF_TYPE=tag MUST NOT spoof branch main!
+  test("collectBranchDiff resolves main on a detached push only from refs/heads or GITHUB_REF_TYPE branch so that a tag named main is no base-branch push", async () => {
     const tagSpoofCases: readonly {
       label: string;
       env: Record<string, string | undefined>;
@@ -686,8 +713,8 @@ describe("affected/gitDiff exact branch and edge coverage", () => {
   });
 });
 
-describe("affected/providers exact coverage for glob, projects, links, cycles, inputs, and resolveProviders", () => {
-  test("expandChangedPaths, glob provider sorting/links/cli-process exclusions, and detect()", async () => {
+describe("affected/providers glob, projects, links, and provider resolution", () => {
+  test("expandChangedPaths tags changed and deleted files and splits a rename into renamed-from and renamed-to", () => {
     expect(
       expandChangedPaths([
         { path: "a.ts", status: "M" },
@@ -700,10 +727,10 @@ describe("affected/providers exact coverage for glob, projects, links, cycles, i
       { path: "old.ts", tag: "renamed-from" },
       { path: "new.ts", tag: "renamed-to" },
     ]);
+  });
 
-    const emptyCfg = makeConfig();
-    const resolvedEmpty = resolveProviders(emptyCfg);
-    expect(resolvedEmpty.map((p: { id: string }) => p.id)).toEqual([
+  test("resolveProviders lists every built-in provider without config.affected", () => {
+    expect(resolveProviders(makeConfig()).map((p: { id: string }) => p.id)).toEqual([
       "moon",
       "nx",
       "turbo",
@@ -715,10 +742,13 @@ describe("affected/providers exact coverage for glob, projects, links, cycles, i
       "ts",
       "glob",
     ]);
-    const globP = resolvedEmpty.find((p: { id: string }) => p.id === "glob");
+  });
+
+  test("glob provider selects nothing without config.affected, stays undetected with empty globs and links, and is detected with a link alone", async () => {
+    const emptyCfg = makeConfig();
+    const globP = resolveProviders(emptyCfg).find((p: { id: string }) => p.id === "glob");
     expect(globP?.id).toBe("glob");
     expect(await globP?.detect(makeRepoCtx(emptyCfg, [], []))).toBe(false);
-    // Calling glob.affected when config.affected is undefined returns empty targets/claimed safely
     const emptyGlobOut = await globP?.affected({
       changed: [{ path: "a.ts", status: "M" }],
       base: "1".repeat(40),
@@ -756,8 +786,10 @@ describe("affected/providers exact coverage for glob, projects, links, cycles, i
         ),
       ),
     ).toBe(true);
+  });
 
-    // Rich glob evaluation: unsorted rules/files/assets/nonImportInputs, bare link target, unmatched link, cli-process test/testSupport exclusion
+  test("glob provider sorts targets, files, assets, and nonImportInputs, resolves a bare link target, skips an unmatched link, and gives a cli-process target only non-test source", async () => {
+    const globP = resolveProviders(makeConfig()).find((p: { id: string }) => p.id === "glob");
     const richCfg = makeConfig(
       {
         enabled: true,
@@ -828,13 +860,12 @@ describe("affected/providers exact coverage for glob, projects, links, cycles, i
     expect(out?.targets[2]?.runtimeAssets).toBeUndefined();
     expect(out?.targets[2]?.files).toEqual(["apps/a/k.ts", "linked/file.txt"]);
     expect(out?.targets[2]?.nonImportInputs).toEqual(["linked/file.txt"]);
-    // cli-process target receives touched src/real.ts AND unchanged default src files (excluding tests/testSupport) in files!
     expect(out?.targets[3]?.files).toEqual(["src/real.ts", "test/cli.test.ts"]);
     expect(out?.targets[3]?.nonImportInputs).toBeUndefined();
+  });
 
-    // NB1: cli-process draft.files includes unchanged source dependencies (both default src/** and explicit sourceDependencies)
-    // and excludes non-cli-process rules, tests, and testSupport so target.identities.test reflects full source inputs!
-    const nb1Cfg = makeConfig(
+  test("glob provider seeds cli-process targets with unchanged default and explicit sourceDependencies so target identities reflect full source inputs", async () => {
+    const cliProcessCfg = makeConfig(
       {
         enabled: true,
         providers: ["glob"],
@@ -872,7 +903,7 @@ describe("affected/providers exact coverage for glob, projects, links, cycles, i
       },
       { tests: ["**/*.test.ts"], testSupport: ["src/support/**"] },
     );
-    const nb1BaseFiles = [
+    const cliProcessBaseFiles = [
       "src/cli.ts",
       "src/affected/model.ts",
       "src/unchanged.ts",
@@ -884,63 +915,64 @@ describe("affected/providers exact coverage for glob, projects, links, cycles, i
       "test/cli.narrow.test.ts",
       "test/cli.linked.test.ts",
     ];
-    const nb1Model1 = await evaluateChangeModel({
+    const cliProcessModel1 = await evaluateChangeModel({
       root: "/repo",
-      config: nb1Cfg,
+      config: cliProcessCfg,
       diff: makeDiff({
         changedFiles: [
           { path: "src/cli.ts", status: "M" },
           { path: "apps/ord/a.ts", status: "M" },
           { path: "skills/ship/SKILL.md", status: "M" },
         ],
-        baseFiles: nb1BaseFiles,
-        candidateFiles: nb1BaseFiles,
-        evaluatedFiles: nb1BaseFiles,
+        baseFiles: cliProcessBaseFiles,
+        candidateFiles: cliProcessBaseFiles,
+        evaluatedFiles: cliProcessBaseFiles,
       }),
     });
     const byId = (targets: readonly AffectedTarget[]): Map<string, AffectedTarget> =>
       new Map(targets.map((target) => [target.id, target]));
-    const nb1ById = byId(nb1Model1.targets);
-    expect(nb1ById.get("glob:cli-default")?.files).toEqual([
+    const cliProcessById = byId(cliProcessModel1.targets);
+    expect(cliProcessById.get("glob:cli-default")?.files).toEqual([
       "src/affected/model.ts",
       "src/cli.ts",
       "src/unchanged.ts",
       "test/cli.default.test.ts",
     ]);
-    expect(nb1ById.get("glob:cli-narrow")?.files).toEqual([
+    expect(cliProcessById.get("glob:cli-narrow")?.files).toEqual([
       "src/affected/model.ts",
       "src/cli.ts",
       "test/cli.narrow.test.ts",
     ]);
-    expect(nb1ById.get("glob:cli-linked")?.files).toEqual([
+    expect(cliProcessById.get("glob:cli-linked")?.files).toEqual([
       "skills/ship/SKILL.md",
       "src/affected/model.ts",
       "src/cli.ts",
       "src/unchanged.ts",
       "test/cli.linked.test.ts",
     ]);
-    expect(nb1ById.get("glob:ordinary-with-deps")?.files).toEqual(["apps/ord/a.ts"]);
+    expect(cliProcessById.get("glob:ordinary-with-deps")?.files).toEqual(["apps/ord/a.ts"]);
 
-    // Adding an unchanged source dependency changes target.identities.test for cli-process targets!
-    const nb1WithExtra = [...nb1BaseFiles, "src/affected/extra.ts"];
-    const nb1Model2 = await evaluateChangeModel({
+    const cliProcessWithExtra = [...cliProcessBaseFiles, "src/affected/extra.ts"];
+    const cliProcessModel2 = await evaluateChangeModel({
       root: "/repo",
-      config: nb1Cfg,
+      config: cliProcessCfg,
       diff: makeDiff({
         changedFiles: [{ path: "src/cli.ts", status: "M" }],
-        baseFiles: nb1WithExtra,
-        candidateFiles: nb1WithExtra,
-        evaluatedFiles: nb1WithExtra,
+        baseFiles: cliProcessWithExtra,
+        candidateFiles: cliProcessWithExtra,
+        evaluatedFiles: cliProcessWithExtra,
       }),
     });
-    const nb1ById2 = byId(nb1Model2.targets);
-    expect(nb1ById2.get("glob:cli-narrow")?.identities.test).not.toBe(nb1ById.get("glob:cli-narrow")?.identities.test);
-    expect(nb1ById2.get("glob:cli-default")?.identities.test).not.toBe(
-      nb1ById.get("glob:cli-default")?.identities.test,
+    const cliProcessById2 = byId(cliProcessModel2.targets);
+    expect(cliProcessById2.get("glob:cli-narrow")?.identities.test).not.toBe(
+      cliProcessById.get("glob:cli-narrow")?.identities.test,
+    );
+    expect(cliProcessById2.get("glob:cli-default")?.identities.test).not.toBe(
+      cliProcessById.get("glob:cli-default")?.identities.test,
     );
   });
 
-  test("verified projects provider handles diamond + cyclic graphs, inputs sorting, detect(), and resolveProviders ordering", async () => {
+  function makeCyclicProjectsConfig(): SupermanConfig {
     const cfg = makeConfig({
       enabled: true,
       providers: ["glob", "glob"],
@@ -988,7 +1020,11 @@ describe("affected/providers exact coverage for glob, projects, links, cycles, i
       "-p",
       `${dir}/tsconfig.json`,
     ]);
+    return cfg;
+  }
 
+  test("resolveProviders deduplicates explicit providers, adds projects only when configured, and sorts auto providers by id between the monorepo tools and glob", () => {
+    const cfg = makeCyclicProjectsConfig();
     const extraZ: AffectedProvider = {
       id: "zeta",
       async detect() {
@@ -1006,7 +1042,6 @@ describe("affected/providers exact coverage for glob, projects, links, cycles, i
     };
     const extraA: AffectedProvider = { ...extraZ, id: "alpha" };
 
-    // Explicit providers deduplicate and append projects + extras; empty projects omits "projects"
     const explicitResolved = resolveProviders(cfg, [extraZ, extraA]);
     expect(explicitResolved.map((p: { id: string }) => p.id)).toEqual(["glob", "zeta", "alpha", "projects"]);
     const noProjectsAuto = makeConfig({
@@ -1033,7 +1068,6 @@ describe("affected/providers exact coverage for glob, projects, links, cycles, i
     });
     expect(resolveProviders(noProjectsExplicit).map((p: { id: string }) => p.id)).toEqual(["glob"]);
 
-    // Auto mode sorts all providers deterministically by id
     const autoCfg = makeConfig({
       enabled: true,
       providers: "auto",
@@ -1057,9 +1091,16 @@ describe("affected/providers exact coverage for glob, projects, links, cycles, i
       "zeta",
       "glob",
     ]);
+  });
 
-    // Projects detect false when affected/projects missing or empty, true when populated; affected safe when config.affected undefined
-    const projectsP = explicitResolved.find((p: { id: string }) => p.id === "projects") as AffectedProvider;
+  test("projects provider is detected only with configured typecheck.projects and selects nothing without config.affected", async () => {
+    const cfg = makeCyclicProjectsConfig();
+    const noProjectsAuto = makeConfig({
+      enabled: true,
+      providers: "auto",
+      typecheck: { mode: "verified-projects", projects: [] },
+    });
+    const projectsP = resolveProviders(cfg).find((p: { id: string }) => p.id === "projects") as AffectedProvider;
     expect(await projectsP.detect(makeRepoCtx(makeConfig(), [], []))).toBe(false);
     expect(
       await projectsP.detect(
@@ -1075,8 +1116,11 @@ describe("affected/providers exact coverage for glob, projects, links, cycles, i
       repo: makeRepoCtx(makeConfig(), [], []),
     });
     expect(emptyProjOut.targets).toEqual([]);
+  });
 
-    // A changed project in a diamond with a cycle has project references, so the provider verifies no narrowed typecheck
+  test("projects provider declines a narrowed typecheck for a changed project in a cyclic diamond of references", async () => {
+    const cfg = makeCyclicProjectsConfig();
+    const projectsP = resolveProviders(cfg).find((p: { id: string }) => p.id === "projects") as AffectedProvider;
     const out = await projectsP.affected({
       changed: [
         { path: "pkgs/core/b.ts", status: "M" },
@@ -1103,8 +1147,9 @@ describe("affected/providers exact coverage for glob, projects, links, cycles, i
       status: "unavailable",
       reason: "changed compiler project z-core references a-app, so only the full typecheck compiles that edge",
     });
+  });
 
-    // Independent projects narrow: targets sort by id, inputs, files and reasons sort, and a project without inputs has none
+  test("projects provider narrows independent projects with sorted targets, inputs, files, and reasons", async () => {
     const independentCfg = makeConfig({
       enabled: true,
       providers: ["glob"],
@@ -1136,6 +1181,9 @@ describe("affected/providers exact coverage for glob, projects, links, cycles, i
       "-p",
       `${dir}/tsconfig.json`,
     ]);
+    const projectsP = resolveProviders(independentCfg).find(
+      (p: { id: string }) => p.id === "projects",
+    ) as AffectedProvider;
     const independentOut = await projectsP.affected({
       changed: [
         { path: "pkgs/core/b.ts", status: "M" },
@@ -1171,17 +1219,31 @@ describe("affected/providers exact coverage for glob, projects, links, cycles, i
   });
 });
 
-describe("affected/model exact branch coverage", () => {
-  test("bootstrap critical parsing, heuristic conservativeCoverage, provider version, ownership merge, safety ledger, and fallback sorting", async () => {
-    const cfg = makeConfig({
-      enabled: true,
-      providers: ["glob"],
-      typecheck: { mode: "verified-projects" },
-      ignore: ["docs/**"],
-      globs: [],
-    });
+describe("affected/model bootstrap parsing, ownership merge, safety ledger, and fallbacks", () => {
+  const baseModelCfg = makeConfig({
+    enabled: true,
+    providers: ["glob"],
+    typecheck: { mode: "verified-projects" },
+    ignore: ["docs/**"],
+    globs: [],
+  });
+  const verifiedProviderWithoutClaims: AffectedProvider = {
+    id: "empty-v",
+    async detect() {
+      return true;
+    },
+    async affected() {
+      return {
+        targets: [],
+        claimed: [],
+        precision: "project",
+        confidence: "exact",
+        typecheckGraph: { status: "verified", reason: "ok" },
+      };
+    },
+  };
 
-    // 1. Malformed / partial bootstrap.json cases filter cleanly and sort valid cases
+  test("evaluateChangeModel filters and sorts valid bootstrap critical cases from partial or malformed bootstrap.json", async () => {
     for (const raw of [
       undefined,
       "null",
@@ -1191,7 +1253,7 @@ describe("affected/model exact branch coverage", () => {
     ]) {
       const m = await evaluateChangeModel({
         root: "/repo",
-        config: cfg,
+        config: baseModelCfg,
         diff: makeDiff({ readContent: async () => raw }),
       });
       expect(m.criticalAcceptance.cases).toEqual([]);
@@ -1213,15 +1275,15 @@ describe("affected/model exact branch coverage", () => {
     });
     const critModel = await evaluateChangeModel({
       root: "/repo",
-      config: cfg,
+      config: baseModelCfg,
       diff: makeDiff({
         readContent: async (p: string) => (p === ".superman/ci/bootstrap.json" ? mixedBootstrap : undefined),
       }),
     });
     expect(critModel.criticalAcceptance.cases.map((c: { id: string }) => c.id)).toEqual(["a-case", "z-case"]);
+  });
 
-    // 2. Provider version default vs explicit, whitespace error/reason fallbacks, heuristic conservativeCoverage=true,
-    //    verified provider with empty claimed (no fallback), and verified provider claiming file outside target.files
+  test("evaluateChangeModel stays affected for a heuristic provider with conservativeCoverage, keeps its version, sorts its targets and their inputs, and explains a blank typecheck graph reason", async () => {
     const heuristicSafe: AffectedProvider = {
       id: "heur-safe",
       version: "9.9.9",
@@ -1256,7 +1318,7 @@ describe("affected/model exact branch coverage", () => {
     };
     const heurModel = await evaluateChangeModel({
       root: "/repo",
-      config: cfg,
+      config: baseModelCfg,
       diff: makeDiff({
         changedFiles: [
           { path: "docs/r1.md", status: "M" },
@@ -1283,40 +1345,33 @@ describe("affected/model exact branch coverage", () => {
     expect(heurModel.targets[1]?.runtimeAssets).toEqual(["docs/r1.md", "docs/r2.md"]);
     expect(heurModel.targets[1]?.nonImportInputs).toEqual(["docs/n1.md", "docs/n2.md"]);
     expect(heurModel.typecheckFallback?.reason).toContain("did not supply a verified typecheck graph");
+  });
 
-    // Verified provider with empty targets/claimed emits NO typecheckUnavailableReason even alongside an unavailable provider!
-    const emptyVerified: AffectedProvider = {
-      id: "empty-v",
-      async detect() {
-        return true;
-      },
-      async affected() {
-        return {
-          targets: [],
-          claimed: [],
-          precision: "project",
-          confidence: "exact",
-          typecheckGraph: { status: "verified", reason: "ok" },
-        };
-      },
-    };
-    const otherEmpty: AffectedProvider = { ...emptyVerified, id: "other-v" };
+  test("evaluateChangeModel gives different provider ids a different modelHash", async () => {
     const docsModel = await evaluateChangeModel({
       root: "/repo",
-      config: cfg,
+      config: baseModelCfg,
       diff: makeDiff({ changedFiles: [{ path: "docs/note.md", status: "M" }] }),
-      providers: [emptyVerified],
+      providers: [verifiedProviderWithoutClaims],
     });
     const docsModelOther = await evaluateChangeModel({
       root: "/repo",
-      config: cfg,
+      config: baseModelCfg,
       diff: makeDiff({ changedFiles: [{ path: "docs/note.md", status: "M" }] }),
-      providers: [otherEmpty],
+      providers: [{ ...verifiedProviderWithoutClaims, id: "other-v" }],
+    });
+    expect(docsModel.modelHash).not.toBe(docsModelOther.modelHash);
+  });
+
+  test("evaluateChangeModel takes no typecheck fallback reason from a verified provider without claims, alone or beside an unverified glob provider", async () => {
+    const docsModel = await evaluateChangeModel({
+      root: "/repo",
+      config: baseModelCfg,
+      diff: makeDiff({ changedFiles: [{ path: "docs/note.md", status: "M" }] }),
+      providers: [verifiedProviderWithoutClaims],
     });
     expect(docsModel.mode).toBe("affected");
     expect(docsModel.typecheckFallback).toBeNull();
-    // Different provider IDs produce distinct modelHash (kills providerIds.map(() => undefined))
-    expect(docsModel.modelHash).not.toBe(docsModelOther.modelHash);
 
     const emptyPlusUnavail = await evaluateChangeModel({
       root: "/repo",
@@ -1327,13 +1382,14 @@ describe("affected/model exact branch coverage", () => {
         globs: [{ match: "apps/**", target: "apps", test: ["vitest"] }],
       }),
       diff: makeDiff({ changedFiles: [{ path: "apps/a/index.ts", status: "M" }] }),
-      providers: [emptyVerified],
+      providers: [verifiedProviderWithoutClaims],
     });
     expect(emptyPlusUnavail.typecheckFallback?.reason).toBe(
       "glob provider does not supply a verified compiler project graph",
     );
+  });
 
-    // Individual declared runtimeAssets / nonImportInputs under docs/** still exempt path from doc-ignore!
+  test("evaluateChangeModel does not ignore a changed docs file that a target declares as a runtimeAsset or a nonImportInput", async () => {
     const onlyRtAsset: AffectedProvider = {
       id: "rt-only",
       async detect() {
@@ -1370,21 +1426,21 @@ describe("affected/model exact branch coverage", () => {
     };
     const rtAssetModel = await evaluateChangeModel({
       root: "/repo",
-      config: cfg,
+      config: baseModelCfg,
       diff: makeDiff({ changedFiles: [{ path: "docs/r.md", status: "M" }] }),
       providers: [onlyRtAsset],
     });
     expect(rtAssetModel.typecheckFallback).not.toBeNull();
     const niAssetModel = await evaluateChangeModel({
       root: "/repo",
-      config: cfg,
+      config: baseModelCfg,
       diff: makeDiff({ changedFiles: [{ path: "docs/n.md", status: "M" }] }),
       providers: [onlyNiAsset],
     });
     expect(niAssetModel.typecheckFallback).not.toBeNull();
+  });
 
-    // Verified provider claiming ["z.ts", "a.ts", "covered.ts"] where target only covers ["covered.ts"] ->
-    // uncovered sorted -> fallback names "a.ts" with no unavailableReasons!
+  test("evaluateChangeModel names the alphabetically first claimed file outside its verified provider's targets in the typecheck fallback", async () => {
     const partialVerified: AffectedProvider = {
       id: "part-v",
       async detect() {
@@ -1424,7 +1480,7 @@ describe("affected/model exact branch coverage", () => {
     };
     const partialModel = await evaluateChangeModel({
       root: "/repo",
-      config: cfg,
+      config: baseModelCfg,
       diff: makeDiff({
         changedFiles: [
           { path: "z.ts", status: "M" },
@@ -1437,8 +1493,9 @@ describe("affected/model exact branch coverage", () => {
     expect(partialModel.typecheckFallback?.reason).toBe(
       "no verified compiler project graph covers a.ts; falling back to full typecheck",
     );
+  });
 
-    // 3. Provider ownership merging in mergeContribution (prefix vs commands vs verified typecheck vs kind preservation)
+  test("evaluateChangeModel merges provider ownership across prefixes, commands, verified typechecks, and target kinds", async () => {
     const pAlpha: AffectedProvider = {
       id: "alpha",
       async detect() {
@@ -1497,7 +1554,7 @@ describe("affected/model exact branch coverage", () => {
     };
     const mergeModel = await evaluateChangeModel({
       root: "/repo",
-      config: cfg,
+      config: baseModelCfg,
       diff: makeDiff({ changedFiles: [{ path: "a.ts", status: "M" }] }),
       providers: [pAlpha, pBeta, pGamma],
     });
@@ -1507,11 +1564,12 @@ describe("affected/model exact branch coverage", () => {
     expect(byId.get("shared:tc-wins")).toMatchObject({ provider: "beta" });
     expect(byId.get("shared:keep-tc")).toMatchObject({ provider: "alpha" });
     expect(byId.get("shared:unver")).toMatchObject({ provider: "alpha" });
+  });
 
-    // 4. Safety ledger omitted vs whitespace vs custom reason, unsorted cacheQuarantines, protected not double-counted as unclaimed
+  test("evaluateChangeModel derives an omitted or blank safety ledger reason from the ledger state, keeps a custom reason, sorts cacheQuarantines, and does not count a protected path as unclaimed", async () => {
     const ledgerOmitted = await evaluateChangeModel({
       root: "/repo",
-      config: cfg,
+      config: baseModelCfg,
       diff: makeDiff({ changedFiles: [{ path: "biome.json", status: "M" }] }),
       safetyLedger: { state: "missing", selectionMissRate: null, cacheQuarantines: ["G6", "G2"] },
     });
@@ -1522,7 +1580,7 @@ describe("affected/model exact branch coverage", () => {
 
     const ledgerWhitespace = await evaluateChangeModel({
       root: "/repo",
-      config: cfg,
+      config: baseModelCfg,
       diff: makeDiff(),
       safetyLedger: { state: "missing", selectionMissRate: null, cacheQuarantines: [], reason: "   " },
     });
@@ -1531,24 +1589,27 @@ describe("affected/model exact branch coverage", () => {
 
     const ledgerCustom = await evaluateChangeModel({
       root: "/repo",
-      config: cfg,
+      config: baseModelCfg,
       diff: makeDiff(),
       safetyLedger: { state: "quarantined", selectionMissRate: 0.2, cacheQuarantines: [], reason: "custom reason" },
     });
     expect(ledgerCustom.forceFull?.reason).toBe("custom reason");
     expect(ledgerCustom.execution.reason).toBe("custom reason");
+  });
 
+  test("evaluateChangeModel refuses cache reuse but stays affected for a cache quarantine under a ledger that is on", async () => {
     const quarantinedAffected = await evaluateChangeModel({
       root: "/repo",
-      config: cfg,
+      config: baseModelCfg,
       diff: makeDiff({ changedFiles: [{ path: "docs/a.md", status: "M" }] }),
       safetyLedger: { state: "on", selectionMissRate: 0, cacheQuarantines: ["G2"] },
     });
     expect(quarantinedAffected.mode).toBe("affected");
     expect(quarantinedAffected.execution.cacheReuseAllowed).toBe(false);
     expect(quarantinedAffected.execution.uncachedFullRequired).toBe(false);
+  });
 
-    // 5. Whitespace Error message in provider falls back to "unknown provider error"
+  test("evaluateChangeModel reports a provider error with a blank message as unknown provider error", async () => {
     const wsErr: AffectedProvider = {
       id: "ws-err",
       async detect() {
@@ -1558,10 +1619,16 @@ describe("affected/model exact branch coverage", () => {
         throw new Error("   ");
       },
     };
-    const wsModel = await evaluateChangeModel({ root: "/repo", config: cfg, diff: makeDiff(), providers: [wsErr] });
+    const wsModel = await evaluateChangeModel({
+      root: "/repo",
+      config: baseModelCfg,
+      diff: makeDiff(),
+      providers: [wsErr],
+    });
     expect(wsModel.providers[0]?.error).toBe("unknown provider error");
+  });
 
-    // 6. B2: Typecheck-only provider claiming a changed file (single-file OR 2-file mixed ownership) MUST force full!
+  test("evaluateChangeModel forces full mode on single-file and mixed typecheck-only ownership while keeping ignorable docs files exempt", async () => {
     const mixedOwnCfg = makeConfig({
       enabled: true,
       providers: "auto",
@@ -1618,7 +1685,6 @@ describe("affected/model exact branch coverage", () => {
     expect(twoFileMixed.forceFull?.file).toBe("packages/app/b.ts");
     expect(twoFileMixed.forceFull?.reason).toContain("packages/app/b.ts");
 
-    // Single-file typecheck-only change also forces full under unknown-ownership
     const singleTcOnly = await evaluateChangeModel({
       root: "/repo",
       config: mixedOwnCfg,
@@ -1634,7 +1700,6 @@ describe("affected/model exact branch coverage", () => {
     expect(singleTcOnly.forceFull?.group).toBe("unknown-ownership");
     expect(singleTcOnly.forceFull?.file).toBe("packages/app/b.ts");
 
-    // Ignorable docs file claimed by a typecheck-only project does NOT emit unknown-ownership!
     const docsInTcCfg = makeConfig({
       enabled: true,
       providers: "auto",
@@ -1667,21 +1732,23 @@ describe("affected/model exact branch coverage", () => {
   });
 });
 
-describe("affected/mutationConsumer exact branch and sorting coverage", () => {
-  test("covers all path categories, transitive reverse imports, populations, criticalModules, and narrowing fallbacks", async () => {
+describe("affected/mutationConsumer path categories, reverse imports, and lane selection", () => {
+  async function makeEmptyMutationBaseModel(): Promise<AffectedReceiptBlock> {
     const cfg = makeConfig({
       enabled: true,
       providers: ["glob"],
       typecheck: { mode: "verified-projects" },
       globs: [{ match: "**", target: "all", test: ["vitest"] }],
     });
-    const baseModel = await evaluateChangeModel({
+    return await evaluateChangeModel({
       root: "/repo",
       config: cfg,
       diff: makeDiff({ changedFiles: [] }),
     });
+  }
 
-    // Case-insensitive dependency/runtime/policy, fixtures, tests vs non-tests, docs/adr/
+  test("selectMutationFromChangeModel classifies case-insensitive dependency, runtime, policy, fixture, test, and ADR paths", async () => {
+    const baseModel = await makeEmptyMutationBaseModel();
     const catCases: readonly [string, string, boolean][] = [
       ["PNPM-LOCK.YAML", "dependency", true],
       [".DENO-VERSION", "runtime", true],
@@ -1709,9 +1776,10 @@ describe("affected/mutationConsumer exact branch and sorting coverage", () => {
       expect(plan.categories, file).toEqual([expectedCat]);
       expect(plan.broadened, file).toBe(expectedBroad);
     }
+  });
 
-    // Populations, operationalNewFiles, overlapping product/operational scope, out-of-scope new file filtered,
-    // unsorted changed files/categories, transitive reverse imports, criticalModules non-match with existing file
+  test("selectMutationFromChangeModel partitions product vs operational populations, filters out-of-scope new files, and walks transitive reverse imports", async () => {
+    const baseModel = await makeEmptyMutationBaseModel();
     const complexModel: AffectedReceiptBlock = {
       ...baseModel,
       changedFiles: [
@@ -1771,8 +1839,10 @@ describe("affected/mutationConsumer exact branch and sorting coverage", () => {
     expect(complexPlan.selectionReasons).toEqual([...complexPlan.selectionReasons].sort(compareText));
     expect(complexPlan.selectionReasons.some((r: string) => r.includes("base source removed or renamed"))).toBe(true);
     expect(complexPlan.selectionReasons.some((r: string) => r.includes("new source measured separately"))).toBe(true);
+  });
 
-    // Mapped test targeting only a new or removed file broadens with unknown-test-impact
+  test("selectMutationFromChangeModel broadens with unknown-test-impact on a test mapped only to new or removed files", async () => {
+    const baseModel = await makeEmptyMutationBaseModel();
     const mappedNonExisting = selectMutationFromChangeModel(
       { ...baseModel, changedFiles: [{ path: "test/x.test.ts", status: "M" }] },
       {
@@ -1785,8 +1855,10 @@ describe("affected/mutationConsumer exact branch and sorting coverage", () => {
     );
     expect(mappedNonExisting.broadened).toBe(true);
     expect(mappedNonExisting.broadenedReasons).toEqual(["unknown-test-impact"]);
+  });
 
-    // Broadened run excludes brand-new files from existingFiles; force-full selectionReason is emitted
+  test("selectMutationFromChangeModel broadens a force-full model with its reason, keeps a brand-new file out of existingFiles, and refuses function narrowing", async () => {
+    const baseModel = await makeEmptyMutationBaseModel();
     const forceFullModel: AffectedReceiptBlock = {
       ...baseModel,
       mode: "full",
@@ -1816,8 +1888,10 @@ describe("affected/mutationConsumer exact branch and sorting coverage", () => {
     expect(
       ffPlan.selectionReasons.some((r: string) => r.includes("change-model force-full (policy: policy changed)")),
     ).toBe(true);
+  });
 
-    // Broad lane with non-broadened model selects ALL existing files and refuses narrowing
+  test("selectMutationFromChangeModel selects all existing files on the broad lane without broadening and refuses function narrowing", async () => {
+    const baseModel = await makeEmptyMutationBaseModel();
     const broadNotBroadened = selectMutationFromChangeModel(
       { ...baseModel, changedFiles: [{ path: "src/a.ts", status: "M" }] },
       {
@@ -1832,8 +1906,10 @@ describe("affected/mutationConsumer exact branch and sorting coverage", () => {
     expect(broadNotBroadened.existingFiles).toEqual(["src/a.ts", "src/b.ts"]);
     expect(broadNotBroadened.functionNarrowingApplied).toBe(false);
     expect(broadNotBroadened.functionNarrowingReason).toBe("broadened or broad lane selects complete enclosing files");
+  });
 
-    // Normal lane with proved: true and NO reason uses default proved reason; missing addedLinesByFile/sourceByFile falls back
+  test("selectMutationFromChangeModel applies proved function narrowing with a default reason and does not apply it when added lines and sources are omitted", async () => {
+    const baseModel = await makeEmptyMutationBaseModel();
     const fnSrc = "export function f(x: number): number {\n  return x + 1;\n}\n";
     const defaultProvedReason = selectMutationFromChangeModel(
       { ...baseModel, changedFiles: [{ path: "src/a.ts", status: "M" }] },
@@ -1864,9 +1940,8 @@ describe("affected/mutationConsumer exact branch and sorting coverage", () => {
   });
 });
 
-describe("affected/runtimeIdentity exact hashing, sorting, host version, and reuse coverage", () => {
-  test("hashCategoryInputs, sorted keys, Deno host version stub, computeTargetIdentities, computeModelHash, and canReuseSelectionModel", async () => {
-    // 1. Case-insensitive category match, order-independent hashing, content vs missing, absent categories omitted, sorted keys
+describe("affected/runtimeIdentity input hashing, host versions, and model reuse", () => {
+  test("resolveRuntimeIdentity matches input categories case-insensitively, hashes content independently of file order, omits absent categories, sorts inputHashes keys, and records the Node version", async () => {
     const rtA = await resolveRuntimeIdentity({
       evaluatedFiles: ["b/DENO.JSON", "a/deno.json", ".deno-version"],
       readContent: async (file: string) => (file === "a/deno.json" ? '{"v":1}' : undefined),
@@ -1888,14 +1963,14 @@ describe("affected/runtimeIdentity exact hashing, sorting, host version, and reu
     expect(rtA.inputHashes.config).not.toBe(rtC.inputHashes.config);
     expect(rtA.inputHashes.denort).toBeUndefined();
 
-    // Pure uppercase path proves case-insensitive runtime input matching
     const rtUpper = await resolveRuntimeIdentity({
       evaluatedFiles: ["DENO.JSON"],
       readContent: async () => "{}",
     });
     expect(rtUpper.inputHashes.config).toMatch(/^sha256-[a-f0-9]{64}$/u);
+  });
 
-    // 2. Stubbed globalThis.Deno verifies hostRuntimeVersion() path for engine, version, and nodeToolHostVersion omission
+  test("resolveRuntimeIdentity reads the globalThis.Deno version, lets overrides replace engine and version, and omits nodeToolHostVersion under Deno", async () => {
     const globalRef = globalThis as unknown as { Deno?: { version?: { deno?: string } } };
     const prevDeno = globalRef.Deno;
     globalRef.Deno = { version: { deno: "2.9.8" } };
@@ -1923,8 +1998,18 @@ describe("affected/runtimeIdentity exact hashing, sorting, host version, and reu
         globalRef.Deno = prevDeno;
       }
     }
+  });
 
-    // 3. computeTargetIdentities sorts inputs and omits test identity when only typecheck is present
+  async function resolveDenoConfigIdentity() {
+    return await resolveRuntimeIdentity({
+      evaluatedFiles: ["b/DENO.JSON", "a/deno.json", ".deno-version"],
+      readContent: async (file: string) => (file === "a/deno.json" ? '{"v":1}' : undefined),
+      overrides: { extraInputHashes: { zExtra: "sha256-z", aExtra: "sha256-a" } },
+    });
+  }
+
+  test("computeTargetIdentities ignores the input order and omits the test identity of a typecheck-only target", async () => {
+    const rtA = await resolveDenoConfigIdentity();
     const id1 = computeTargetIdentities({
       targetId: "t",
       provider: "p",
@@ -1955,8 +2040,10 @@ describe("affected/runtimeIdentity exact hashing, sorting, host version, and reu
     });
     expect(tcOnlyIds.test).toBeUndefined();
     expect(tcOnlyIds.typecheck).toMatch(/^sha256-[a-f0-9]{64}$/u);
+  });
 
-    // 4. computeModelHash handles undefined evaluatedSha, undefined affectedConfig, and unsorted providerIds
+  test("computeModelHash ignores the provider order, reads an undefined evaluatedSha as head and an undefined config as null, and changes with evaluatedSha and config", async () => {
+    const rtA = await resolveDenoConfigIdentity();
     const mh1 = computeModelHash({
       base: "1".repeat(40),
       head: "2".repeat(40),
@@ -1986,8 +2073,9 @@ describe("affected/runtimeIdentity exact hashing, sorting, host version, and reu
     });
     expect(mh1).toBe(mh2);
     expect(mh1).not.toBe(mhDiffCfg);
+  });
 
-    // 5. canReuseSelectionModel handles undefined evaluatedSha and avoids redundant modelHash reason when another mismatch exists
+  test("canReuseSelectionModel reads an undefined evaluatedSha as head, reports another evaluatedSha, and omits the modelHash reason beside a changed snapshotHash", async () => {
     const model = await evaluateChangeModel({
       root: "/repo",
       config: makeConfig({ enabled: true, providers: ["glob"], typecheck: { mode: "verified-projects" }, globs: [] }),
@@ -2010,7 +2098,7 @@ describe("affected/runtimeIdentity exact hashing, sorting, host version, and reu
   });
 });
 
-describe("B1-B3 gate integration exact changed-line coverage", () => {
+describe("gate integration with affected selection and typecheck/test execution", () => {
   const VITEST_OK = `${JSON.stringify({
     success: true,
     numTotalTests: 1,
@@ -2119,22 +2207,71 @@ describe("B1-B3 gate integration exact changed-line coverage", () => {
     );
   }
 
-  test("B1: stageQuality deduplicates argvs, handles full mode, commandless targets, empty docs-only, and loadGitTreesAndDiff reuse/oldPath", async () => {
-    const root = mkdtempSync(join(tmpdir(), "superman-sq-kill-"));
-    dirs.push(root);
-    const shaB = "1".repeat(40);
-    const shaH = "2".repeat(40);
-    const shaOther = "3".repeat(40);
-    const repoFiles: Record<string, string> = {
-      "src/a.ts": "export const a = 1;\n",
-      "test/a.test.ts": "export const ok = true;\n",
-      "docs/notes.md": "# notes\n",
-      "pnpm-lock.yaml": "lockfileVersion: 9\n",
-    };
+  const gateBaseSha = "1".repeat(40);
+  const gateHeadSha = "2".repeat(40);
+  const gateOtherSha = "3".repeat(40);
+  const gateRepoFiles: Record<string, string> = {
+    "src/a.ts": "export const a = 1;\n",
+    "test/a.test.ts": "export const ok = true;\n",
+    "docs/notes.md": "# notes\n",
+    "pnpm-lock.yaml": "lockfileVersion: 9\n",
+  };
 
-    // 1. Duplicate typecheck & test argvs across targets + overlapping critical case deduplicate to 1 execution each!
-    const hDedup = makeStageQualityHost(root, shaB, shaH, repoFiles);
-    const dedupModel = makeSyntheticAffectedModel(shaB, shaH, {
+  function makeStageQualityRoot(): string {
+    const root = mkdtempSync(join(tmpdir(), "superman-sq-"));
+    dirs.push(root);
+    return root;
+  }
+
+  function makeStageGateRoot(): {
+    root: string;
+    writeCfg: (enabled: boolean) => void;
+    makeGrHost: (branchOut?: string) => ReturnType<typeof responderHost>;
+  } {
+    const root = mkdtempSync(join(tmpdir(), "superman-gr-"));
+    dirs.push(root);
+    const gitDir = join(root, ".git");
+    mkdirSync(gitDir, { recursive: true });
+    const writeCfg = (enabled: boolean) => {
+      const cfg = makeConfig({
+        enabled,
+        providers: ["glob"],
+        typecheck: { mode: "verified-projects" },
+        globs: [{ match: "src/**", target: "src", test: ["pnpm", "exec", "vitest", "run", "src"] }],
+      });
+      writeFileSync(join(root, "superman.config.json"), `${JSON.stringify(cfg, null, 2)}\n`);
+    };
+    const makeGrHost = (branchOut = "") =>
+      responderHost(
+        [
+          [
+            ({ args }: { args: string[] }) => args[0] === "rev-parse" && args.includes("--absolute-git-dir"),
+            { stdout: `${gitDir}\n${gitDir}\n${root}\n` },
+          ],
+          [({ args }: { args: string[] }) => args[1] === "--show-toplevel", { stdout: `${root}\n` }],
+          [
+            ({ args }: { args: string[] }) => args[0] === "rev-parse" && args.includes("HEAD^{commit}"),
+            { stdout: `${gateHeadSha}\n` },
+          ],
+          [({ args }: { args: string[] }) => args[0] === "rev-parse", { stdout: `${gateBaseSha}\n` }],
+          [({ args }: { args: string[] }) => args[0] === "symbolic-ref", { stdout: branchOut }],
+          [({ args }: { args: string[] }) => args[0] === "merge-base", { stdout: `${gateBaseSha}\n` }],
+          [({ args }: { args: string[] }) => args[0] === "diff", { stdout: "M\0src/a.ts\0" }],
+          [
+            ({ args }: { args: string[] }) => args[0] === "ls-tree",
+            { stdout: `100644 blob ${gateHeadSha}\tsrc/a.ts\0` },
+          ],
+          [({ args }: { args: string[] }) => args[0] === "--literal-pathspecs", { stdout: "" }],
+        ],
+        root,
+      );
+    return { root, writeCfg, makeGrHost };
+  }
+
+  test("evaluateFullStageQuality deduplicates duplicate typecheck, test, and overlapping critical argvs to one execution each", async () => {
+    const root = makeStageQualityRoot();
+    const hDedup = makeStageQualityHost(root, gateBaseSha, gateHeadSha, gateRepoFiles);
+    const dedupModel = makeSyntheticAffectedModel(gateBaseSha, gateHeadSha, {
       targets: [
         {
           id: "p:t1",
@@ -2200,9 +2337,9 @@ describe("B1-B3 gate integration exact changed-line coverage", () => {
       asStageQualityOptions({
         root,
         stage: "pre-pr",
-        baseSha: shaB,
-        headSha: shaH,
-        evaluatedSha: shaH,
+        baseSha: gateBaseSha,
+        headSha: gateHeadSha,
+        evaluatedSha: gateHeadSha,
         branch: "ticket/demo-01",
         gate: "G2",
         typecheck: [["pnpm", "exec", "tsrs", "--noEmit"]],
@@ -2227,15 +2364,17 @@ describe("B1-B3 gate integration exact changed-line coverage", () => {
     expect(
       hDedup.calls.filter((c: { program: string; args: string[] }) => c.program === "git" && c.args[0] === "diff"),
     ).toHaveLength(0);
+  });
 
-    // 2. affectedModel.mode === "full" ignores narrowed targets, runs full typecheck/test + git diff, AND still runs critical acceptance fresh!
+  test("evaluateFullStageQuality ignores narrowed targets in full mode and still executes critical acceptance fresh", async () => {
+    const root = makeStageQualityRoot();
     const fullFiles: Record<string, string> = {
-      ...repoFiles,
+      ...gateRepoFiles,
       ".superman/deno-bootstrap/critical/vitest.config.mjs": "export default {};\n",
       ".superman/deno-bootstrap/critical/sample.critical.test.ts": "export const ok = true;\n",
     };
-    const hFull = makeStageQualityHost(root, shaB, shaH, fullFiles);
-    const fullModel = makeSyntheticAffectedModel(shaB, shaH, {
+    const hFull = makeStageQualityHost(root, gateBaseSha, gateHeadSha, fullFiles);
+    const fullModel = makeSyntheticAffectedModel(gateBaseSha, gateHeadSha, {
       mode: "full",
       targets: [
         {
@@ -2271,8 +2410,8 @@ describe("B1-B3 gate integration exact changed-line coverage", () => {
       asStageQualityOptions({
         root,
         stage: "pre-pr",
-        baseSha: shaB,
-        evaluatedSha: shaH,
+        baseSha: gateBaseSha,
+        evaluatedSha: gateHeadSha,
         branch: "ticket/demo-01",
         gate: "G2",
         typecheck: [["pnpm", "exec", "tsrs", "--noEmit"]],
@@ -2309,20 +2448,23 @@ describe("B1-B3 gate integration exact changed-line coverage", () => {
     expect(
       hFull.calls.filter((c: { program: string; args: string[] }) => c.program === "git" && c.args[0] === "diff"),
     ).toHaveLength(1);
+  });
 
-    // 3. hasCommandlessTarget alongside a test target forces full testArgv; typecheck-only target alongside test target stays narrow!
-    const hCmdless = makeStageQualityHost(root, shaB, shaH, repoFiles);
-    const cmdlessModel = makeSyntheticAffectedModel(shaB, shaH, {
+  test("evaluateFullStageQuality runs the full tests for a commandless target or a changed file that only a typecheck-only target covers, and stays narrow when the typecheck-only target covers a tested or an unchanged file", async () => {
+    const root = makeStageQualityRoot();
+    const hCmdless = makeStageQualityHost(root, gateBaseSha, gateHeadSha, gateRepoFiles);
+    const narrowTestTarget: AffectedReceiptBlock["targets"][number] = {
+      id: "g:t1",
+      provider: "glob",
+      kind: "ordinary",
+      files: ["src/a.ts"],
+      reasons: ["r1"],
+      commands: { test: ["pnpm", "exec", "vitest", "run", "apps/narrow"] },
+      identities: {},
+    };
+    const cmdlessModel = makeSyntheticAffectedModel(gateBaseSha, gateHeadSha, {
       targets: [
-        {
-          id: "g:t1",
-          provider: "glob",
-          kind: "ordinary",
-          files: ["src/a.ts"],
-          reasons: ["r1"],
-          commands: { test: ["pnpm", "exec", "vitest", "run", "apps/narrow"] },
-          identities: {},
-        },
+        narrowTestTarget,
         {
           id: "ext:empty",
           provider: "ext",
@@ -2338,8 +2480,8 @@ describe("B1-B3 gate integration exact changed-line coverage", () => {
       asStageQualityOptions({
         root,
         stage: "pre-pr",
-        baseSha: shaB,
-        evaluatedSha: shaH,
+        baseSha: gateBaseSha,
+        evaluatedSha: gateHeadSha,
         branch: "ticket/demo-01",
         gate: "G2",
         typecheck: [["pnpm", "exec", "tsrs", "--noEmit"]],
@@ -2360,11 +2502,10 @@ describe("B1-B3 gate integration exact changed-line coverage", () => {
       ),
     ).toBe(false);
 
-    // Typecheck-only + test target -> NOT commandless -> runs narrow apps/narrow (NOT full vitest.config.ts)
-    const hMixed = makeStageQualityHost(root, shaB, shaH, repoFiles);
-    const mixedModel = makeSyntheticAffectedModel(shaB, shaH, {
+    const hMixed = makeStageQualityHost(root, gateBaseSha, gateHeadSha, gateRepoFiles);
+    const mixedModel = makeSyntheticAffectedModel(gateBaseSha, gateHeadSha, {
       targets: [
-        cmdlessModel.targets[0] as AffectedReceiptBlock["targets"][number],
+        narrowTestTarget,
         {
           id: "projects:a",
           provider: "projects",
@@ -2380,8 +2521,8 @@ describe("B1-B3 gate integration exact changed-line coverage", () => {
       asStageQualityOptions({
         root,
         stage: "pre-pr",
-        baseSha: shaB,
-        evaluatedSha: shaH,
+        baseSha: gateBaseSha,
+        evaluatedSha: gateHeadSha,
         branch: "ticket/demo-01",
         gate: "G2",
         typecheck: [["pnpm", "exec", "tsrs", "--noEmit"]],
@@ -2402,16 +2543,17 @@ describe("B1-B3 gate integration exact changed-line coverage", () => {
       ),
     ).toBe(false);
 
-    // 3b. B2 defense-in-depth: 2-file mixed-ownership (test target covers src/a.ts, typecheck-only target covers src/b.ts)
-    //     MUST run FULL vitest.config.ts, NEVER silently skipping tests for src/b.ts!
-    const hMixedMiss = makeStageQualityHost(root, shaB, shaH, { ...repoFiles, "src/b.ts": "export const b = 1;\n" });
-    const mixedMissModel = makeSyntheticAffectedModel(shaB, shaH, {
+    const hMixedMiss = makeStageQualityHost(root, gateBaseSha, gateHeadSha, {
+      ...gateRepoFiles,
+      "src/b.ts": "export const b = 1;\n",
+    });
+    const mixedMissModel = makeSyntheticAffectedModel(gateBaseSha, gateHeadSha, {
       changedFiles: [
         { path: "src/a.ts", status: "M" },
         { path: "src/b.ts", status: "M" },
       ],
       targets: [
-        cmdlessModel.targets[0] as AffectedReceiptBlock["targets"][number],
+        narrowTestTarget,
         {
           id: "projects:b",
           provider: "projects",
@@ -2427,8 +2569,8 @@ describe("B1-B3 gate integration exact changed-line coverage", () => {
       asStageQualityOptions({
         root,
         stage: "pre-pr",
-        baseSha: shaB,
-        evaluatedSha: shaH,
+        baseSha: gateBaseSha,
+        evaluatedSha: gateHeadSha,
         branch: "ticket/demo-01",
         gate: "G2",
         typecheck: [["pnpm", "exec", "tsrs", "--noEmit"]],
@@ -2449,12 +2591,14 @@ describe("B1-B3 gate integration exact changed-line coverage", () => {
       ),
     ).toBe(false);
 
-    // 3b2. Reverse-dependent typecheck-only target whose files did NOT change does NOT force full tests!
-    const hRevDep = makeStageQualityHost(root, shaB, shaH, { ...repoFiles, "src/b.ts": "export const b = 1;\n" });
-    const revDepModel = makeSyntheticAffectedModel(shaB, shaH, {
+    const hRevDep = makeStageQualityHost(root, gateBaseSha, gateHeadSha, {
+      ...gateRepoFiles,
+      "src/b.ts": "export const b = 1;\n",
+    });
+    const revDepModel = makeSyntheticAffectedModel(gateBaseSha, gateHeadSha, {
       changedFiles: [{ path: "src/a.ts", status: "M" }],
       targets: [
-        cmdlessModel.targets[0] as AffectedReceiptBlock["targets"][number],
+        narrowTestTarget,
         {
           id: "projects:b",
           provider: "projects",
@@ -2470,8 +2614,8 @@ describe("B1-B3 gate integration exact changed-line coverage", () => {
       asStageQualityOptions({
         root,
         stage: "pre-pr",
-        baseSha: shaB,
-        evaluatedSha: shaH,
+        baseSha: gateBaseSha,
+        evaluatedSha: gateHeadSha,
         branch: "ticket/demo-01",
         gate: "G2",
         typecheck: [["pnpm", "exec", "tsrs", "--noEmit"]],
@@ -2491,11 +2635,12 @@ describe("B1-B3 gate integration exact changed-line coverage", () => {
         (c: { program: string; args: string[] }) => c.program === "pnpm" && c.args.includes("vitest.config.ts"),
       ),
     ).toBe(false);
+  });
 
-    // 3c. typecheckFallback overrides target.commands.typecheck, AND typecheck-only target + criticalAcceptance
-    //     MUST still run BOTH full testArgv AND the critical acceptance case (even when target.files has no overlap with changedFiles)!
-    const hTcOnlyFb = makeStageQualityHost(root, shaB, shaH, repoFiles);
-    const tcOnlyFbModel = makeSyntheticAffectedModel(shaB, shaH, {
+  test("evaluateFullStageQuality prefers typecheckFallback over the typecheck command of a typecheck-only target and runs both the full tests and the critical case", async () => {
+    const root = makeStageQualityRoot();
+    const hTcOnlyFb = makeStageQualityHost(root, gateBaseSha, gateHeadSha, gateRepoFiles);
+    const tcOnlyFbModel = makeSyntheticAffectedModel(gateBaseSha, gateHeadSha, {
       targets: [
         {
           id: "projects:a",
@@ -2530,8 +2675,8 @@ describe("B1-B3 gate integration exact changed-line coverage", () => {
       asStageQualityOptions({
         root,
         stage: "pre-pr",
-        baseSha: shaB,
-        evaluatedSha: shaH,
+        baseSha: gateBaseSha,
+        evaluatedSha: gateHeadSha,
         branch: "ticket/demo-01",
         gate: "G2",
         typecheck: [["pnpm", "exec", "tsrs", "--noEmit"]],
@@ -2563,21 +2708,22 @@ describe("B1-B3 gate integration exact changed-line coverage", () => {
         (c: { program: string; args: string[] }) => c.program === "pnpm" && c.args.includes("test/crit.test.ts"),
       ),
     ).toBe(true);
+  });
 
-    // 4. Empty targets + empty criticalAcceptance + null typecheckFallback -> falls back to default full typecheck & test;
-    //    omitted headSha reuses affectedModel when affectedModel.head === evaluatedSha!
-    const hEmpty = makeStageQualityHost(root, shaB, shaH, repoFiles);
+  test("evaluateFullStageQuality runs the full tests on empty targets and reuses affectedModel when headSha is omitted", async () => {
+    const root = makeStageQualityRoot();
+    const hEmpty = makeStageQualityHost(root, gateBaseSha, gateHeadSha, gateRepoFiles);
     await evaluateFullStageQuality(
       asStageQualityOptions({
         root,
         stage: "pre-pr",
-        baseSha: shaB,
-        evaluatedSha: shaH,
+        baseSha: gateBaseSha,
+        evaluatedSha: gateHeadSha,
         branch: "ticket/demo-01",
         gate: "G2",
         typecheck: [["pnpm", "exec", "tsrs", "--noEmit"]],
         testArgv: ["pnpm", "exec", "vitest", "run", "--config", "vitest.config.ts"],
-        affectedModel: makeSyntheticAffectedModel(shaB, shaH, { targets: [], typecheckFallback: null }),
+        affectedModel: makeSyntheticAffectedModel(gateBaseSha, gateHeadSha, { targets: [], typecheckFallback: null }),
         host: hEmpty.host,
         env: cleanAffectedEnv(),
       }),
@@ -2590,21 +2736,23 @@ describe("B1-B3 gate integration exact changed-line coverage", () => {
     expect(
       hEmpty.calls.filter((c: { program: string; args: string[] }) => c.program === "git" && c.args[0] === "diff"),
     ).toHaveLength(0);
+  });
 
-    // 5. Mismatched base, head, or evaluatedSha triggers fresh git diff (does NOT reuse affectedModel)!
+  test("evaluateFullStageQuality reads a fresh git diff when base, head, or evaluatedSha of affectedModel differs and reuses a model without evaluatedSha whose head matches", async () => {
+    const root = makeStageQualityRoot();
     for (const [mBase, mHead, mEval, optHead, optEval] of [
-      [shaOther, shaH, shaH, shaH, shaH],
-      [shaB, shaOther, shaH, shaH, shaH],
-      [shaB, shaOther, shaOther, undefined, shaH],
-      [shaB, shaH, shaOther, shaH, shaOther],
-      [shaB, shaH, shaOther, shaH, shaH],
+      [gateOtherSha, gateHeadSha, gateHeadSha, gateHeadSha, gateHeadSha],
+      [gateBaseSha, gateOtherSha, gateHeadSha, gateHeadSha, gateHeadSha],
+      [gateBaseSha, gateOtherSha, gateOtherSha, undefined, gateHeadSha],
+      [gateBaseSha, gateHeadSha, gateOtherSha, gateHeadSha, gateOtherSha],
+      [gateBaseSha, gateHeadSha, gateOtherSha, gateHeadSha, gateHeadSha],
     ] as const) {
-      const hMis = makeStageQualityHost(root, shaB, optEval, repoFiles);
+      const hMis = makeStageQualityHost(root, gateBaseSha, optEval, gateRepoFiles);
       await evaluateFullStageQuality(
         asStageQualityOptions({
           root,
           stage: "pre-pr",
-          baseSha: shaB,
+          baseSha: gateBaseSha,
           headSha: optHead,
           evaluatedSha: optEval,
           branch: "ticket/demo-01",
@@ -2621,16 +2769,15 @@ describe("B1-B3 gate integration exact changed-line coverage", () => {
       ).toHaveLength(1);
     }
 
-    // 5b. Model omitting evaluatedSha (undefined) still reuses when model.head === evaluatedSha (kills ?? -> &&)
-    const hNoEvalField = makeStageQualityHost(root, shaB, shaH, repoFiles);
-    const modelWithoutEval = makeSyntheticAffectedModel(shaB, shaH, { evaluatedSha: undefined });
+    const hNoEvalField = makeStageQualityHost(root, gateBaseSha, gateHeadSha, gateRepoFiles);
+    const modelWithoutEval = makeSyntheticAffectedModel(gateBaseSha, gateHeadSha, { evaluatedSha: undefined });
     await evaluateFullStageQuality(
       asStageQualityOptions({
         root,
         stage: "pre-pr",
-        baseSha: shaB,
-        headSha: shaH,
-        evaluatedSha: shaH,
+        baseSha: gateBaseSha,
+        headSha: gateHeadSha,
+        evaluatedSha: gateHeadSha,
         branch: "ticket/demo-01",
         gate: "G2",
         typecheck: [["pnpm", "exec", "tsrs", "--noEmit"]],
@@ -2645,8 +2792,10 @@ describe("B1-B3 gate integration exact changed-line coverage", () => {
         (c: { program: string; args: string[] }) => c.program === "git" && c.args[0] === "diff",
       ),
     ).toHaveLength(0);
+  });
 
-    // 6. loadGitTreesAndDiff oldPath + path inclusion in both rename directions vs non-renamed docs:
+  test("evaluateFullStageQuality runs Stryker for a rename whose oldPath or path is pnpm-lock.yaml and skips it for a modified docs file", async () => {
+    const root = makeStageQualityRoot();
     const g6Files: Record<string, string> = {
       "src/a.ts": "export const a = 1;\n",
       "test/a.test.ts": "export const ok = true;\n",
@@ -2657,51 +2806,51 @@ describe("B1-B3 gate integration exact changed-line coverage", () => {
         mutator: { excludedMutations: ["StringLiteral"] },
       }),
     };
-    const hRenOldG6 = makeStageQualityHost(root, shaB, shaH, g6Files);
+    const hRenOldG6 = makeStageQualityHost(root, gateBaseSha, gateHeadSha, g6Files);
     await evaluateFullStageQuality(
       asStageQualityOptions({
         root,
         stage: "pre-pr",
-        baseSha: shaB,
-        headSha: shaH,
-        evaluatedSha: shaH,
+        baseSha: gateBaseSha,
+        headSha: gateHeadSha,
+        evaluatedSha: gateHeadSha,
         branch: "ticket/demo-01",
         gate: "G6",
-        affectedModel: makeSyntheticAffectedModel(shaB, shaH, {
+        affectedModel: makeSyntheticAffectedModel(gateBaseSha, gateHeadSha, {
           changedFiles: [{ status: "R", oldPath: "pnpm-lock.yaml", path: "docs/notes.md" }],
         }),
         host: hRenOldG6.host,
         env: cleanAffectedEnv(),
       }),
     );
-    const hRenNewG6 = makeStageQualityHost(root, shaB, shaH, g6Files);
+    const hRenNewG6 = makeStageQualityHost(root, gateBaseSha, gateHeadSha, g6Files);
     await evaluateFullStageQuality(
       asStageQualityOptions({
         root,
         stage: "pre-pr",
-        baseSha: shaB,
-        headSha: shaH,
-        evaluatedSha: shaH,
+        baseSha: gateBaseSha,
+        headSha: gateHeadSha,
+        evaluatedSha: gateHeadSha,
         branch: "ticket/demo-01",
         gate: "G6",
-        affectedModel: makeSyntheticAffectedModel(shaB, shaH, {
+        affectedModel: makeSyntheticAffectedModel(gateBaseSha, gateHeadSha, {
           changedFiles: [{ status: "R", oldPath: "docs/old.md", path: "pnpm-lock.yaml" }],
         }),
         host: hRenNewG6.host,
         env: cleanAffectedEnv(),
       }),
     );
-    const hDocG6 = makeStageQualityHost(root, shaB, shaH, g6Files);
+    const hDocG6 = makeStageQualityHost(root, gateBaseSha, gateHeadSha, g6Files);
     const docG6 = await evaluateFullStageQuality(
       asStageQualityOptions({
         root,
         stage: "pre-pr",
-        baseSha: shaB,
-        headSha: shaH,
-        evaluatedSha: shaH,
+        baseSha: gateBaseSha,
+        headSha: gateHeadSha,
+        evaluatedSha: gateHeadSha,
         branch: "ticket/demo-01",
         gate: "G6",
-        affectedModel: makeSyntheticAffectedModel(shaB, shaH, {
+        affectedModel: makeSyntheticAffectedModel(gateBaseSha, gateHeadSha, {
           changedFiles: [{ status: "M", path: "docs/notes.md" }],
         }),
         host: hDocG6.host,
@@ -2714,51 +2863,14 @@ describe("B1-B3 gate integration exact changed-line coverage", () => {
     expect(docG6.results[0]?.reason).toContain("undeclared n/a");
   });
 
-  test("B2: runStageGate covers detached-HEAD GITHUB_REF without GITHUB_REF_NAME, non-push GITHUB_REF_NAME ignore, and enabled/affected matrix", async () => {
-    const root = mkdtempSync(join(tmpdir(), "superman-gr-kill-"));
-    dirs.push(root);
-    const gitDir = join(root, ".git");
-    mkdirSync(gitDir, { recursive: true });
-    const shaB = "1".repeat(40);
-    const shaH = "2".repeat(40);
-    const writeCfg = (enabled: boolean) => {
-      const cfg = makeConfig({
-        enabled,
-        providers: ["glob"],
-        typecheck: { mode: "verified-projects" },
-        globs: [{ match: "src/**", target: "src", test: ["pnpm", "exec", "vitest", "run", "src"] }],
-      });
-      writeFileSync(join(root, "superman.config.json"), `${JSON.stringify(cfg, null, 2)}\n`);
-    };
-    const makeGrHost = (branchOut = "") =>
-      responderHost(
-        [
-          [
-            ({ args }: { args: string[] }) => args[0] === "rev-parse" && args.includes("--absolute-git-dir"),
-            { stdout: `${gitDir}\n${gitDir}\n${root}\n` },
-          ],
-          [({ args }: { args: string[] }) => args[1] === "--show-toplevel", { stdout: `${root}\n` }],
-          [
-            ({ args }: { args: string[] }) => args[0] === "rev-parse" && args.includes("HEAD^{commit}"),
-            { stdout: `${shaH}\n` },
-          ],
-          [({ args }: { args: string[] }) => args[0] === "rev-parse", { stdout: `${shaB}\n` }],
-          [({ args }: { args: string[] }) => args[0] === "symbolic-ref", { stdout: branchOut }],
-          [({ args }: { args: string[] }) => args[0] === "merge-base", { stdout: `${shaB}\n` }],
-          [({ args }: { args: string[] }) => args[0] === "diff", { stdout: "M\0src/a.ts\0" }],
-          [({ args }: { args: string[] }) => args[0] === "ls-tree", { stdout: `100644 blob ${shaH}\tsrc/a.ts\0` }],
-          [({ args }: { args: string[] }) => args[0] === "--literal-pathspecs", { stdout: "" }],
-        ],
-        root,
-      );
-
-    // 1. Detached-HEAD push with GITHUB_REF="refs/heads/main" and NO GITHUB_REF_NAME -> branch="main", base-branch-push!
+  test("runStageGate resolves detached-HEAD push branch from GITHUB_REF and blocks tag-push spoofing via GITHUB_REF_TYPE", async () => {
+    const { root, writeCfg, makeGrHost } = makeStageGateRoot();
     writeCfg(true);
     const pushHeads = await runStageGate(
       asGateRunnerOptions({
         cwd: root,
         stage: "ci",
-        base: shaB,
+        base: gateBaseSha,
         gate: "G4",
         affected: true,
         receipt: ".superman-ci/push-heads.json",
@@ -2767,7 +2879,7 @@ describe("B1-B3 gate integration exact changed-line coverage", () => {
           GITHUB_ACTIONS: "true",
           GITHUB_EVENT_NAME: "push",
           GITHUB_REF: "refs/heads/main",
-          GITHUB_SHA: shaH,
+          GITHUB_SHA: gateHeadSha,
         }),
       }),
     );
@@ -2778,12 +2890,11 @@ describe("B1-B3 gate integration exact changed-line coverage", () => {
     expect(rPushHeads.branch).toBe("main");
     expect(rPushHeads.affected?.forceFull?.group).toBe("base-branch-push");
 
-    // 2. Detached-HEAD push with GITHUB_REF="refs/tags/main" + GITHUB_REF_NAME="main" + GITHUB_REF_TYPE="tag" MUST NOT spoof main!
     const pushTag = await runStageGate(
       asGateRunnerOptions({
         cwd: root,
         stage: "ci",
-        base: shaB,
+        base: gateBaseSha,
         gate: "G4",
         affected: true,
         receipt: ".superman-ci/push-tag.json",
@@ -2794,7 +2905,7 @@ describe("B1-B3 gate integration exact changed-line coverage", () => {
           GITHUB_REF: "refs/tags/main",
           GITHUB_REF_NAME: "main",
           GITHUB_REF_TYPE: "tag",
-          GITHUB_SHA: shaH,
+          GITHUB_SHA: gateHeadSha,
         }),
       }),
     );
@@ -2810,7 +2921,6 @@ describe("B1-B3 gate integration exact changed-line coverage", () => {
       reason: "G9: missing CI pull-request identity evidence",
     });
 
-    // 2b. Detached-HEAD push with absent GITHUB_REF and tag/unset/non-branch GITHUB_REF_TYPE refuses GITHUB_REF_NAME="main"
     for (const [suffix, refType] of [
       ["tag", "tag"],
       ["unset", undefined],
@@ -2820,7 +2930,7 @@ describe("B1-B3 gate integration exact changed-line coverage", () => {
         asGateRunnerOptions({
           cwd: root,
           stage: "ci",
-          base: shaB,
+          base: gateBaseSha,
           gate: "G4",
           affected: true,
           receipt: `.superman-ci/push-noref-${suffix}.json`,
@@ -2830,7 +2940,7 @@ describe("B1-B3 gate integration exact changed-line coverage", () => {
             GITHUB_EVENT_NAME: "push",
             GITHUB_REF_NAME: "main",
             ...(refType ? { GITHUB_REF_TYPE: refType } : {}),
-            GITHUB_SHA: shaH,
+            GITHUB_SHA: gateHeadSha,
           }),
         }),
       );
@@ -2847,12 +2957,11 @@ describe("B1-B3 gate integration exact changed-line coverage", () => {
       });
     }
 
-    // 2c. Detached-HEAD push with absent GITHUB_REF and non-tag GITHUB_REF_NAME="main" resolves branch="main"
     const pushNameOnly = await runStageGate(
       asGateRunnerOptions({
         cwd: root,
         stage: "ci",
-        base: shaB,
+        base: gateBaseSha,
         gate: "G4",
         affected: true,
         receipt: ".superman-ci/push-name-only.json",
@@ -2862,7 +2971,7 @@ describe("B1-B3 gate integration exact changed-line coverage", () => {
           GITHUB_EVENT_NAME: "push",
           GITHUB_REF_NAME: "main",
           GITHUB_REF_TYPE: "branch",
-          GITHUB_SHA: shaH,
+          GITHUB_SHA: gateHeadSha,
         }),
       }),
     );
@@ -2872,36 +2981,50 @@ describe("B1-B3 gate integration exact changed-line coverage", () => {
     };
     expect(rPushNameOnly.branch).toBe("main");
     expect(rPushNameOnly.affected?.forceFull?.group).toBe("base-branch-push");
+  });
 
-    // 3. Detached-HEAD non-push with GITHUB_REF_NAME="main" -> ignores GITHUB_REF_NAME, branch undefined!
+  async function runDetachedNonPushStageGate(
+    root: string,
+    host: ReturnType<typeof responderHost>["host"],
+  ): Promise<{ branch?: string; affected?: AffectedReceiptBlock }> {
     const nonPush = await runStageGate(
       asGateRunnerOptions({
         cwd: root,
         stage: "pre-pr",
-        base: shaB,
+        base: gateBaseSha,
         gate: "G4",
         affected: false,
         receipt: ".superman-ci/non-push.json",
-        host: makeGrHost("").host,
+        host,
         env: cleanAffectedEnv({ GITHUB_REF_NAME: "main", GITHUB_REF: "refs/heads/main" }),
       }),
     );
-    const rNonPush = JSON.parse(readFileSync(nonPush.receipt as string, "utf8")) as {
+    return JSON.parse(readFileSync(nonPush.receipt as string, "utf8")) as {
       branch?: string;
       affected?: AffectedReceiptBlock;
     };
+  }
+
+  test("runStageGate ignores GITHUB_REF_NAME and GITHUB_REF on detached non-push events", async () => {
+    const { root, writeCfg, makeGrHost } = makeStageGateRoot();
+    writeCfg(true);
+    const rNonPush = await runDetachedNonPushStageGate(root, makeGrHost("").host);
     expect(rNonPush.branch).toBeUndefined();
-    // (affected=false, config.affected.enabled=true) STILL writes receipt.affected in full mode!
+  });
+
+  test("runStageGate records a full-mode receipt.affected when --affected is not requested and when affected.enabled is false", async () => {
+    const { root, writeCfg, makeGrHost } = makeStageGateRoot();
+    writeCfg(true);
+    const rNonPush = await runDetachedNonPushStageGate(root, makeGrHost("").host);
     expect(rNonPush.affected?.mode).toBe("full");
     expect(rNonPush.affected?.forceFull?.reason).toContain("--affected not requested");
 
-    // 4. (affected=true, config.affected.enabled=false) STILL writes receipt.affected in full mode!
     writeCfg(false);
     const disabledReq = await runStageGate(
       asGateRunnerOptions({
         cwd: root,
         stage: "pre-pr",
-        base: shaB,
+        base: gateBaseSha,
         gate: "G4",
         affected: true,
         receipt: ".superman-ci/disabled-req.json",
@@ -2914,8 +3037,11 @@ describe("B1-B3 gate integration exact changed-line coverage", () => {
     };
     expect(rDisabledReq.affected?.mode).toBe("full");
     expect(rDisabledReq.affected?.forceFull?.reason).toContain("affected.enabled is false");
+  });
 
-    // 5. preCommit with config.affected.enabled=false omits receipt.affected!
+  test("preCommit omits receipt.affected when affected.enabled is false", async () => {
+    const { root, writeCfg } = makeStageGateRoot();
+    writeCfg(false);
     const pcHost = responderHost(
       [
         [({ args }: { args: string[] }) => args[1] === "--show-toplevel", { stdout: `${root}\n` }],
@@ -2929,9 +3055,9 @@ describe("B1-B3 gate integration exact changed-line coverage", () => {
           ({ args }: { args: string[] }) => args[0] === "rev-parse" && args[1] === "--verify",
           { status: 128, stderr: "not found" },
         ],
-        [({ args }: { args: string[] }) => args[0] === "rev-parse", { stdout: `${shaH}\n` }],
-        [({ args }: { args: string[] }) => args[0] === "ls-tree", { stdout: `100644 blob ${shaH}\tsrc/a.ts\0` }],
-        [({ args }: { args: string[] }) => args[0] === "ls-files", { stdout: `100644 ${shaH} 0\tsrc/a.ts\0` }],
+        [({ args }: { args: string[] }) => args[0] === "rev-parse", { stdout: `${gateHeadSha}\n` }],
+        [({ args }: { args: string[] }) => args[0] === "ls-tree", { stdout: `100644 blob ${gateHeadSha}\tsrc/a.ts\0` }],
+        [({ args }: { args: string[] }) => args[0] === "ls-files", { stdout: `100644 ${gateHeadSha} 0\tsrc/a.ts\0` }],
         [() => true, { stdout: "" }],
       ],
       root,
@@ -2946,7 +3072,7 @@ describe("B1-B3 gate integration exact changed-line coverage", () => {
     expect(pcReceipt.affected).toBeUndefined();
   });
 
-  test("B3: runG2TypecheckAndTests refuses an absent or empty typecheck list, falls back on empty testArgvs, and catches failures on secondary commands", async () => {
+  function makeG2WithoutTestArgvs() {
     const hFallback = responderHost(
       [
         [
@@ -2975,8 +3101,11 @@ describe("B1-B3 gate integration exact changed-line coverage", () => {
         testArgvs: [],
         ...typecheck,
       });
-    // The stage resolves the configured (or default) typecheck once; a context with none (a planned scope with no
-    // command passes none) never falls back to a default typecheck.
+    return { hFallback, g2Context };
+  }
+
+  test("runG2TypecheckAndTests refuses an absent typecheck command list without running a default command", async () => {
+    const { hFallback, g2Context } = makeG2WithoutTestArgvs();
     const refusal = {
       gate: "G2",
       status: "fail",
@@ -2985,7 +3114,10 @@ describe("B1-B3 gate integration exact changed-line coverage", () => {
     };
     expect(await runG2TypecheckAndTests(g2Context({}))).toEqual(refusal);
     expect(hFallback.calls).toEqual([]);
+  });
 
+  test("runG2TypecheckAndTests runs the default full tests on empty testArgvs", async () => {
+    const { hFallback, g2Context } = makeG2WithoutTestArgvs();
     const fallbackRes = await runG2TypecheckAndTests(
       g2Context({ typecheckCommands: [["pnpm", "exec", "tsrs", "--noEmit"]] }),
     );
@@ -2993,8 +3125,9 @@ describe("B1-B3 gate integration exact changed-line coverage", () => {
     expect(
       hFallback.calls.some((c: { args: string[] }) => c.args.includes("vitest") && c.args.includes("vitest.config.ts")),
     ).toBe(true);
+  });
 
-    // Secondary typecheck command fails
+  test("runG2TypecheckAndTests reports failure when a secondary typecheck command or secondary test command exits non-zero", async () => {
     const hTc2Fail = responderHost(
       [
         [({ args }: { args: string[] }) => args.includes("bad.json"), { status: 1, stderr: "type error in bad" }],
@@ -3025,7 +3158,6 @@ describe("B1-B3 gate integration exact changed-line coverage", () => {
     expect(tc2Res.status).toBe("fail");
     expect(tc2Res.reason).toContain("type error in bad");
 
-    // Secondary test command fails
     const hTest2Fail = responderHost(
       [
         [({ args }: { args: string[] }) => args.includes("t2.test.ts"), { status: 1, stderr: "t2 failed" }],

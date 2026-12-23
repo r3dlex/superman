@@ -53,8 +53,7 @@ function makeConfig(affectedPatch: Record<string, unknown> = {}): SupermanConfig
   return base as unknown as SupermanConfig;
 }
 
-/** Candidate tsconfig evidence for the compiler projects these fixtures declare (`composite` proves the edge). */
-async function compilerProjectsReadBlob(_revision: string, path: string): Promise<string | undefined> {
+async function compositeTsconfigReadBlob(_revision: string, path: string): Promise<string | undefined> {
   return path === "src/tsconfig.json" ? '{"compilerOptions":{"composite":true}}\n' : undefined;
 }
 
@@ -178,7 +177,7 @@ describe("monorepoShared helpers, SUP-008 guard, graph verification, and conserv
     expect(parseJsonStrict('{"ok":true}', "test-tool")).toEqual({ ok: true });
   });
 
-  test("isForbiddenMonorepoRunnerArgv handles launchers, paths, flags, Windows extensions, and allowed commands", () => {
+  test("isForbiddenMonorepoRunnerArgv rejects monorepo runner launchers, paths, flags, and Windows extensions", () => {
     expect(isForbiddenMonorepoRunnerArgv(["moon", "run", "core:test"])).toBe(true);
     expect(isForbiddenMonorepoRunnerArgv(["moon", "--quiet", "run", "core:test"])).toBe(true);
     expect(isForbiddenMonorepoRunnerArgv(["/usr/local/bin/moon", "ci"])).toBe(true);
@@ -189,10 +188,11 @@ describe("monorepoShared helpers, SUP-008 guard, graph verification, and conserv
     expect(isForbiddenMonorepoRunnerArgv(["nx", "run-many", "-t", "test"])).toBe(true);
     expect(isForbiddenMonorepoRunnerArgv(["turbo", "run", "test"])).toBe(true);
     expect(isForbiddenMonorepoRunnerArgv(["pnpm", "exec", "turbo", "run", "typecheck"])).toBe(true);
-
-    // Allowed invocations: non-launcher arg position and direct test/typecheck runners
     expect(isForbiddenMonorepoRunnerArgv(["moon", "query", "projects"])).toBe(true);
     expect(isForbiddenMonorepoRunnerArgv(["moon", "--version"])).toBe(true);
+  });
+
+  test("isForbiddenMonorepoRunnerArgv permits direct test/typecheck runners and non-launcher argument positions", () => {
     expect(isForbiddenMonorepoRunnerArgv(["vitest", "moon", "run"])).toBe(false);
     expect(isForbiddenMonorepoRunnerArgv(["pnpm", "exec", "vitest", "run", "packages/core"])).toBe(false);
     expect(
@@ -201,7 +201,7 @@ describe("monorepoShared helpers, SUP-008 guard, graph verification, and conserv
     expect(isForbiddenMonorepoRunnerArgv(["cargo", "test", "-p", "core"])).toBe(false);
   });
 
-  test("runMonorepoTool handles ENOENT, exit 127, other exec errors, non-zero exits, stderr fallback, allowNonZero, and signal status", async () => {
+  test("runMonorepoTool merges extraEnv into env, reports ENOENT and exit 127 as provider-missing, reports other non-zero exits with stderr or the exit code, and returns them under allowNonZero", async () => {
     const missingHost = responderHost([[() => true, { throwNotFound: true }]]);
     await expect(
       runMonorepoTool({
@@ -253,8 +253,9 @@ describe("monorepoShared helpers, SUP-008 guard, graph verification, and conserv
       allowNonZero: true,
     });
     expect(allowedNonZero).toEqual({ status: 2, stdout: "", stderr: "bad flag\n" });
+  });
 
-    // Signal-killed child (status: null) with allowNonZero returns status 1, and exec overflow reports error
+  test("runMonorepoTool maps signal-killed child status null under allowNonZero to status 1 and reports exec overflow", async () => {
     class SignalHost {
       constructor(private readonly program: string) {}
       spawn() {
@@ -302,7 +303,7 @@ describe("monorepoShared helpers, SUP-008 guard, graph verification, and conserv
     ).rejects.toThrow("overflow failed: spawn overflow ENOBUFS");
   });
 
-  test("evaluateMonorepoGraph covers diamond+cycle closure, deletes/renames, extraInputs/runtimeAssets/nonImportInputs, config fallbacks, over-selection, and typecheck unavailable", () => {
+  function makeDiamondMonorepoGraphFixture(): { graph: MonorepoNativeGraph; cfgWithExtra: SupermanConfig } {
     const cfg = makeConfig({
       targets: {
         "moon:core": {
@@ -368,7 +369,11 @@ describe("monorepoShared helpers, SUP-008 guard, graph verification, and conserv
       globs: cfg.affected?.globs,
       typecheck: cfg.affected?.typecheck,
     });
+    return { graph, cfgWithExtra };
+  }
 
+  test("evaluateMonorepoGraph closes diamond and cyclic graphs, handles deletes/renames, merges extra/runtime/non-import inputs, and tolerates conservative over-selection", () => {
+    const { graph, cfgWithExtra } = makeDiamondMonorepoGraphFixture();
     const out = evaluateMonorepoGraph(
       graph,
       makeInput({
@@ -427,8 +432,10 @@ describe("monorepoShared helpers, SUP-008 guard, graph verification, and conserv
     expect(out.targets[2]?.reasons).toEqual(["moon:extra (reported by moon affected query)"]);
     expect(out.targets[3]?.reasons).toEqual(["packages/mid-a/orig.ts → moon:mid-a (moon-root, renamed-from)"]);
     expect(out.targets[4]?.reasons).toEqual(["packages/mid-b/moved.ts → moon:mid-b (moon-root, renamed-to)"]);
+  });
 
-    // compilerGraphVerified: false disables typecheck commands even when typecheck argv is configured
+  test("evaluateMonorepoGraph disables target typecheck commands when compilerGraphVerified is false even if typecheck argv is configured", () => {
+    const { graph, cfgWithExtra } = makeDiamondMonorepoGraphFixture();
     const unverifiedOut = evaluateMonorepoGraph(
       { ...graph, compilerGraphVerified: false, compilerGraphReason: "graph incomplete for compiler scope" },
       makeInput({
@@ -446,7 +453,7 @@ describe("monorepoShared helpers, SUP-008 guard, graph verification, and conserv
     );
   });
 
-  test("evaluateMonorepoGraph fails closed on all invalid graph, ownership, and SUP-008 invariants", () => {
+  function makeInvalidGraphFixture(): { baseInput: AffectedProviderInput; baseGraph: MonorepoNativeGraph } {
     const cfg = makeConfig({
       targets: {
         core: { test: ["pnpm", "exec", "vitest", "run", "packages/core"] },
@@ -459,7 +466,6 @@ describe("monorepoShared helpers, SUP-008 guard, graph verification, and conserv
       changed: [{ path: "packages/core/index.ts", status: "M" }],
       candidateFiles: ["packages/core/index.ts", "packages/app/index.ts"],
     });
-
     const baseGraph: MonorepoNativeGraph = {
       providerId: "nx",
       precision: "project",
@@ -471,7 +477,11 @@ describe("monorepoShared helpers, SUP-008 guard, graph verification, and conserv
       compilerGraphVerified: true,
       compilerGraphReason: "ok",
     };
+    return { baseInput, baseGraph };
+  }
 
+  test("evaluateMonorepoGraph fails closed on a global trigger, an empty graph, empty or duplicate ids, invalid or overlapping roots, unknown dependencies or affected ids, and an omitted changed or dependent project", () => {
+    const { baseInput, baseGraph } = makeInvalidGraphFixture();
     expect(() => evaluateMonorepoGraph({ ...baseGraph, globalTriggerReason: "shared global" }, baseInput)).toThrow(
       "nx global/workspace input trigger: shared global",
     );
@@ -549,7 +559,10 @@ describe("monorepoShared helpers, SUP-008 guard, graph verification, and conserv
     expect(() => evaluateMonorepoGraph({ ...baseGraph, reportedAffected: ["core"] }, baseInput)).toThrow(
       "omitted reverse dependent app present in native graph",
     );
-    // Tool reported an extra project whose own reverse dependent was omitted
+  });
+
+  test("evaluateMonorepoGraph fails closed when a tool over-selects an extra project without including that project's reverse dependent", () => {
+    const { baseInput, baseGraph } = makeInvalidGraphFixture();
     expect(() =>
       evaluateMonorepoGraph(
         {
@@ -565,8 +578,10 @@ describe("monorepoShared helpers, SUP-008 guard, graph verification, and conserv
         baseInput,
       ),
     ).toThrow("omitted reverse dependent extra-dep of reported project");
+  });
 
-    // SUP-008 refusal on typecheck argv as well as test argv
+  test("evaluateMonorepoGraph rejects forbidden monorepo runners on typecheck argv as well as test argv", () => {
+    const { baseGraph } = makeInvalidGraphFixture();
     const badTcCfg = makeConfig({
       targets: {
         core: {
@@ -595,8 +610,10 @@ describe("monorepoShared helpers, SUP-008 guard, graph verification, and conserv
         makeInput({ config: badTestCfg, changed: [{ path: "packages/core/index.ts", status: "M" }] }),
       ),
     ).toThrow("SUP-008");
+  });
 
-    // Missing test argv fails closed (also exercises undefined config.affected branch)
+  test("evaluateMonorepoGraph fails closed on missing test argv without config.affected and names the alphabetically first project that lacks typecheck argv", () => {
+    const { baseInput, baseGraph } = makeInvalidGraphFixture();
     const noAffectedCfg = { ...makeConfig() } as unknown as Record<string, unknown>;
     delete noAffectedCfg.affected;
     expect(() =>
@@ -609,7 +626,6 @@ describe("monorepoShared helpers, SUP-008 guard, graph verification, and conserv
       ),
     ).toThrow("no configured test argv");
 
-    // First missing typecheck id is deterministic (alphabetical: app before core)
     const missingTcOut = evaluateMonorepoGraph(baseGraph, baseInput);
     expect(missingTcOut.typecheckGraph).toEqual({
       status: "unavailable",
@@ -650,7 +666,7 @@ describe("moonProvider parser and dialect branches", () => {
     expect(calls).toHaveLength(1);
   });
 
-  test("rejects malformed moon project-graph, malformed affected responses, source mismatch, and moon.yml changes", async () => {
+  test("moonProvider rejects malformed project-graph, malformed affected responses, and project source mismatches", async () => {
     const badGraphs: [string, RegExp][] = [
       ["[]", /non-object JSON/u],
       [JSON.stringify({ graph: {}, data: {} }), /missing required graph\.nodes/u],
@@ -722,8 +738,9 @@ describe("moonProvider parser and dialect branches", () => {
         moon.affected(makeInput({ config: cfg, changed: [{ path: "packages/core/a.ts", status: "M" }], host })),
       ).rejects.toThrow(pattern);
     }
+  });
 
-    // Project-level moon.yml config change forces full via globalTriggerReason
+  test("moonProvider forces full via globalTriggerReason on project-level moon.yml changes", async () => {
     const { host: cfgHost } = responderHost([
       [(call: Call) => call.args[0] === "project-graph", { stdout: validGraph }],
       [
@@ -740,8 +757,9 @@ describe("moonProvider parser and dialect branches", () => {
         makeInput({ config: cfg, changed: [{ path: "packages/core/moon.yml", status: "M" }], host: cfgHost }),
       ),
     ).rejects.toThrow("moon project config changed: packages/core/moon.yml");
+  });
 
-    // v1 without options.affected.projects still parses cleanly
+  test("moonProvider parses v1 query responses cleanly when options.affected.projects is omitted", async () => {
     const { host: v1BareHost } = responderHost([
       [(call: Call) => call.args[0] === "project-graph", { stdout: validGraph }],
       [
@@ -786,33 +804,34 @@ describe("nxProvider parser, global inputs, and error branches", () => {
     ]).host;
   }
 
-  test("handles externalNodes, self-edges, implicitDependencies, empty changed, object fileset namedInputs, and project.json", async () => {
+  const richNxGraph = JSON.stringify({
+    graph: {
+      nodes: {
+        core: { data: { root: "packages/core", implicitDependencies: ["core"] } },
+        app: { data: { root: "packages/app", implicitDependencies: ["core"] } },
+      },
+      externalNodes: { "npm:vitest": { name: "npm:vitest" } },
+      dependencies: {
+        core: [
+          { source: "core", target: "core" },
+          { source: "core", target: "npm:vitest" },
+        ],
+        app: [{ source: "app", target: "core" }],
+      },
+    },
+  });
+
+  test("nxProvider detects nx.json, parses self-edges and implicitDependencies, and selects nothing for an empty diff even though nx show projects would report projects", async () => {
     expect(await nx.detect(makeInput({ config: cfg, changed: [], candidateFiles: ["nx.json"] }).repo)).toBe(true);
     expect(await nx.detect(makeInput({ config: cfg, changed: [], candidateFiles: ["src/a.ts"] }).repo)).toBe(false);
 
-    const richGraph = JSON.stringify({
-      graph: {
-        nodes: {
-          core: { data: { root: "packages/core", implicitDependencies: ["core"] } },
-          app: { data: { root: "packages/app", implicitDependencies: ["core"] } },
-        },
-        externalNodes: { "npm:vitest": { name: "npm:vitest" } },
-        dependencies: {
-          core: [
-            { source: "core", target: "core" },
-            { source: "core", target: "npm:vitest" },
-          ],
-          app: [{ source: "app", target: "core" }],
-        },
-      },
-    });
-    const host = nxHostForGraph(richGraph);
-
-    // Empty changed paths does not run show projects
+    const host = nxHostForGraph(richNxGraph);
     const emptyOut = await nx.affected(makeInput({ config: cfg, changed: [], host }));
     expect(emptyOut.targets).toEqual([]);
+  });
 
-    // Valid affected run with externalNodes and object fileset namedInputs (non-matching)
+  test("nxProvider tolerates externalNodes and non-matching object fileset namedInputs while triggering global full on matching namedInputs or project.json", async () => {
+    const host = nxHostForGraph(richNxGraph);
     const okOut = await nx.affected(
       makeInput({
         config: cfg,
@@ -830,7 +849,6 @@ describe("nxProvider parser, global inputs, and error branches", () => {
     );
     expect(okOut.targets.map((t: { id: string }) => t.id)).toEqual(["nx:app", "nx:core"]);
 
-    // Matching object fileset namedInputs triggers global full
     await expect(
       nx.affected(
         makeInput({
@@ -846,12 +864,13 @@ describe("nxProvider parser, global inputs, and error branches", () => {
       ),
     ).rejects.toThrow("nx workspace global input changed: shared/global.json");
 
-    // project.json change triggers global full
     await expect(
       nx.affected(makeInput({ config: cfg, changed: [{ path: "packages/core/project.json", status: "M" }], host })),
     ).rejects.toThrow("nx project config changed: packages/core/project.json");
+  });
 
-    // Non-object nx.json and invalid nx.json both fail closed
+  test("nxProvider fails closed on non-object or malformed nx.json", async () => {
+    const host = nxHostForGraph(richNxGraph);
     await expect(
       nx.affected(
         makeInput({
@@ -1018,34 +1037,34 @@ describe("turboProvider parser, package.json graph cross-check, and error branch
     "packages/idle/package.json": JSON.stringify({ name: "@ws/idle" }),
   };
 
-  test("detects turbo.json and turbo.jsonc, reads base package.json fallback, handles external task inputs and turbo.jsonc", async () => {
+  const dryWithExternalInput = JSON.stringify({
+    globalCacheInputs: { files: { "package.json": "h" } },
+    packages: ["@ws/core", "@ws/app"],
+    tasks: [
+      {
+        package: "@ws/core",
+        directory: "packages/core",
+        dependencies: ["@ws/core#build"],
+        dependents: ["@ws/core#lint"],
+        inputs: { "index.ts": "h1", "../../shared/extra.json": "h2" },
+      },
+      {
+        package: "@ws/app",
+        directory: "packages/app",
+        dependencies: [],
+        dependents: [],
+        inputs: { "index.ts": "h3" },
+      },
+    ],
+  });
+
+  test("turboProvider detects turbo.json and turbo.jsonc and selects both packages for an external task input when @ws/app has its package.json only at the base revision", async () => {
     expect(await turbo.detect(makeInput({ config: cfg, changed: [], candidateFiles: ["turbo.json"] }).repo)).toBe(true);
     expect(await turbo.detect(makeInput({ config: cfg, changed: [], candidateFiles: ["turbo.jsonc"] }).repo)).toBe(
       true,
     );
     expect(await turbo.detect(makeInput({ config: cfg, changed: [], candidateFiles: ["src/a.ts"] }).repo)).toBe(false);
 
-    // Base package.json supplies reverse edge @ws/app -> @ws/core even when dry-run task omits dependencies!
-    const dryWithExternalInput = JSON.stringify({
-      globalCacheInputs: { files: { "package.json": "h" } },
-      packages: ["@ws/core", "@ws/app"],
-      tasks: [
-        {
-          package: "@ws/core",
-          directory: "packages/core",
-          dependencies: ["@ws/core#build"],
-          dependents: ["@ws/core#lint"],
-          inputs: { "index.ts": "h1", "../../shared/extra.json": "h2" },
-        },
-        {
-          package: "@ws/app",
-          directory: "packages/app",
-          dependencies: [],
-          dependents: [],
-          inputs: { "index.ts": "h3" },
-        },
-      ],
-    });
     const { host } = responderHost([
       [(call: Call) => call.args[0] === "ls", { stdout: lsTwo }],
       [(call: Call) => call.args[0] === "run", { stdout: dryWithExternalInput }],
@@ -1068,8 +1087,13 @@ describe("turboProvider parser, package.json graph cross-check, and error branch
     );
     expect(out.claimed).toEqual(["shared/extra.json"]);
     expect(out.targets.map((t: { id: string }) => t.id)).toEqual(["turbo:@ws/app", "turbo:@ws/core"]);
+  });
 
-    // globalDependencies match triggers full
+  test("turboProvider triggers full on matching globalDependencies and on a package-level turbo.jsonc change", async () => {
+    const { host } = responderHost([
+      [(call: Call) => call.args[0] === "ls", { stdout: lsTwo }],
+      [(call: Call) => call.args[0] === "run", { stdout: dryWithExternalInput }],
+    ]);
     await expect(
       turbo.affected(
         makeInput({
@@ -1081,7 +1105,6 @@ describe("turboProvider parser, package.json graph cross-check, and error branch
       ),
     ).rejects.toThrow("turbo globalDependencies input changed: global-only/a.txt");
 
-    // Package-level turbo.json / turbo.jsonc triggers full
     await expect(
       turbo.affected(
         makeInput({
@@ -1092,8 +1115,9 @@ describe("turboProvider parser, package.json graph cross-check, and error branch
         }),
       ),
     ).rejects.toThrow("turbo package config changed: packages/core/turbo.jsonc");
+  });
 
-    // Invalid turbo.jsonc fails closed; unaffected workspace pkg with no task works cleanly with empty globalDependencies
+  test("turboProvider allows an unaffected workspace package without tasks and an empty or non-object turbo.jsonc and fails closed on an unparseable turbo.json", async () => {
     const lsThree = JSON.stringify({
       packages: {
         items: [
@@ -1143,12 +1167,11 @@ describe("turboProvider parser, package.json graph cross-check, and error branch
     ).rejects.toThrow("turbo.json returned invalid JSON");
   });
 
-  test("rejects malformed turbo ls, dry-run, path mismatch, empty tasks, missing dependent package, and bad package.json", async () => {
+  test("turboProvider rejects unsafe git refs, malformed turbo ls output, and ls vs dry-run path mismatches", async () => {
     await expect(turbo.affected(makeInput({ config: cfg, changed: [], base: "--bad" }))).rejects.toThrow(
       "committed git base/head revisions",
     );
 
-    // Malformed turbo ls
     for (const [lsJson, pattern] of [
       ["[]", /missing packages\.items/u],
       ["{}", /missing packages\.items/u],
@@ -1168,7 +1191,6 @@ describe("turboProvider parser, package.json graph cross-check, and error branch
       ).rejects.toThrow(pattern);
     }
 
-    // Path mismatch between ls and dry-run
     const mismatchDry = JSON.stringify({
       globalCacheInputs: { files: {} },
       packages: ["@ws/core"],
@@ -1183,8 +1205,9 @@ describe("turboProvider parser, package.json graph cross-check, and error branch
         makeInput({ config: cfg, changed: [{ path: "packages/core/a.ts", status: "M" }], host: mismatchHost }),
       ),
     ).rejects.toThrow("path mismatch");
+  });
 
-    // Malformed dry-run payloads + empty tasks + unknown dependent package
+  test("turboProvider rejects malformed dry-run payloads, empty tasks, unknown dependent packages, and invalid package.json", async () => {
     const badDryPayloads: [string, RegExp][] = [
       ["[]", /missing required globalCacheInputs\.files/u],
       [JSON.stringify({ globalCacheInputs: null }), /missing required globalCacheInputs\.files/u],
@@ -1272,7 +1295,6 @@ describe("turboProvider parser, package.json graph cross-check, and error branch
       ).rejects.toThrow(pattern);
     }
 
-    // Invalid package.json fails closed
     const validDry = JSON.stringify({
       globalCacheInputs: { files: {} },
       packages: ["@ws/core", "@ws/app"],
@@ -1317,11 +1339,14 @@ describe("model.ts monorepo-to-language precedence and fallthrough branches", ()
     };
   }
 
-  test("skips language provider when monorepo claims 100% of files, forwards partial cross-boundary renames, and does not filter when monorepo fails", async () => {
-    const cfg = makeConfig({ providers: ["moon", "ts"] });
+  function makeMoonAndTsStubs(): {
+    stubMoon: AffectedProvider;
+    stubTs: AffectedProvider;
+    getTsCalls: () => number;
+    seenByTs: ChangedFile[][];
+  } {
     let tsCalls = 0;
     const seenByTs: ChangedFile[][] = [];
-
     const stubMoon: AffectedProvider = {
       id: "moon",
       async detect() {
@@ -1372,8 +1397,13 @@ describe("model.ts monorepo-to-language precedence and fallthrough branches", ()
         };
       },
     };
+    return { stubMoon, stubTs, getTsCalls: () => tsCalls, seenByTs };
+  }
 
-    // 1. 100% claimed by moon -> ts provider skipped cleanly
+  test("evaluateChangeModel skips downstream TS provider when moon claims 100% of changed files and forwards cross-boundary renames", async () => {
+    const cfg = makeConfig({ providers: ["moon", "ts"] });
+    const { stubMoon, stubTs, getTsCalls, seenByTs } = makeMoonAndTsStubs();
+
     const fullClaimed = await evaluateChangeModel({
       root: "/repo",
       config: cfg,
@@ -1382,10 +1412,9 @@ describe("model.ts monorepo-to-language precedence and fallthrough branches", ()
       criticalCases: [],
     });
     expect(fullClaimed.mode).toBe("affected");
-    expect(tsCalls).toBe(0);
+    expect(getTsCalls()).toBe(0);
     expect(fullClaimed.providers.map((p: { id: string }) => p.id)).toEqual(["moon"]);
 
-    // 2. Cross-boundary rename (oldPath outside packages/core, path inside packages/core) -> forwarded to ts!
     const crossRename = await evaluateChangeModel({
       root: "/repo",
       config: cfg,
@@ -1397,10 +1426,14 @@ describe("model.ts monorepo-to-language precedence and fallthrough branches", ()
       criticalCases: [],
     });
     expect(crossRename.mode).toBe("affected");
-    expect(tsCalls).toBe(1);
+    expect(getTsCalls()).toBe(1);
     expect(seenByTs[0]).toEqual([{ path: "packages/core/new.ts", oldPath: "scripts/old.ts", status: "R" }]);
+  });
 
-    // 3. Failing monorepo provider leaves changedFiles unfiltered for ts and records exact provider-missing reason
+  test("evaluateChangeModel forces full mode and still runs the ts provider when moon is missing", async () => {
+    const cfg = makeConfig({ providers: ["moon", "ts"] });
+    const { stubTs, getTsCalls } = makeMoonAndTsStubs();
+
     const failingMoon: AffectedProvider = {
       id: "moon",
       async detect() {
@@ -1419,9 +1452,10 @@ describe("model.ts monorepo-to-language precedence and fallthrough branches", ()
     });
     expect(failedModel.mode).toBe("full");
     expect(failedModel.forceFull?.reason).toBe("provider-missing:moon");
-    expect(tsCalls).toBe(2);
+    expect(getTsCalls()).toBe(1);
+  });
 
-    // 3b. Detailed provider-missing:<id>: <detail> messages (e.g. Ticket 18 C#) are preserved without double-prefixing
+  test("evaluateChangeModel keeps a detailed provider-missing message without a second prefix", async () => {
     const detailedMissingCsharp: AffectedProvider = {
       id: "csharp",
       async detect() {
@@ -1443,8 +1477,9 @@ describe("model.ts monorepo-to-language precedence and fallthrough branches", ()
     expect(detailedMissingModel.typecheckFallback?.reason).toBe(
       "provider-missing:csharp: dotnet executable not found on PATH",
     );
+  });
 
-    // 4. Generic non-missing failure wraps reason as `provider <id> failed: <msg>`
+  test("evaluateChangeModel names the provider in the reason of a generic provider failure", async () => {
     const genericFailMoon: AffectedProvider = {
       id: "moon",
       async detect() {
@@ -1456,14 +1491,16 @@ describe("model.ts monorepo-to-language precedence and fallthrough branches", ()
     };
     const genericFailModel = await evaluateChangeModel({
       root: "/repo",
-      config: cfg,
+      config: makeConfig({ providers: ["moon", "ts"] }),
       diff: makeDiff([{ path: "packages/core/new.ts", status: "M" }], ["packages/core/new.ts"]),
       providers: [genericFailMoon],
       criticalCases: [],
     });
     expect(genericFailModel.forceFull?.reason).toBe("provider moon failed: boom");
+  });
 
-    // 5. Empty diff with 0 monorepo claims STILL invokes language provider (kills monorepoClaimed.size >= 0 / true)
+  test("evaluateChangeModel invokes a language provider on an empty diff", async () => {
+    const { stubTs, getTsCalls } = makeMoonAndTsStubs();
     const emptyDiffModel = await evaluateChangeModel({
       root: "/repo",
       config: makeConfig({ providers: ["ts"] }),
@@ -1472,9 +1509,11 @@ describe("model.ts monorepo-to-language precedence and fallthrough branches", ()
       criticalCases: [],
     });
     expect(emptyDiffModel.providers.map((p: { id: string }) => p.id)).toEqual(["ts"]);
-    expect(tsCalls).toBe(3);
+    expect(getTsCalls()).toBe(1);
+  });
 
-    // 6. Ordinary glob rules skip monorepo-claimed files while affected.links still fires (and ts stays skipped!)
+  test("evaluateChangeModel fires affected.links but no ordinary glob rule for moon-claimed files and does not call the ts provider for them", async () => {
+    const { stubMoon, stubTs, getTsCalls } = makeMoonAndTsStubs();
     const cfgWithGlob = makeConfig({
       providers: ["moon", "ts", "glob"],
       globs: [
@@ -1500,41 +1539,41 @@ describe("model.ts monorepo-to-language precedence and fallthrough branches", ()
     });
     expect(withGlobModel.mode).toBe("affected");
     expect(withGlobModel.targets.map((t: { id: string }) => t.id)).toEqual(["glob:cli", "moon:core"]);
-    expect(tsCalls).toBe(3);
+    expect(getTsCalls()).toBe(0);
   });
 });
 
-describe("Stryker mutant killers for monorepoShared, moonProvider, nxProvider, turboProvider", () => {
-  test("monorepoShared: colon-in-middle root, .exe middle regex, ordered error determinism, 3-way typecheck.projects match, 2-hop transitive chain, sorting & optional fields", () => {
-    // Colon in non-leading position is valid; .exe in middle of token is not stripped
+describe("monorepoShared, moonProvider, nxProvider, and turboProvider boundary behavior", () => {
+  const sharedBoundaryCfg = makeConfig({
+    targets: {
+      p1: { test: ["pnpm", "exec", "vitest", "run", "packages/p1"] },
+      p2: { test: ["pnpm", "exec", "vitest", "run", "packages/p2"] },
+      p3: { test: ["pnpm", "exec", "vitest", "run", "packages/p3"] },
+      midA: { test: ["pnpm", "exec", "vitest", "run", "packages/midA"] },
+      midZ: { test: ["pnpm", "exec", "vitest", "run", "packages/midZ"] },
+      top: { test: ["pnpm", "exec", "vitest", "run", "packages/top"] },
+      "c:root": {
+        test: ["pnpm", "exec", "vitest", "run", "packages/a:b"],
+        runtimeAssets: ["rt/**"],
+        nonImportInputs: ["ni/**"],
+      },
+    },
+    typecheck: {
+      mode: "verified-projects",
+      projects: [
+        { id: "unrelated", root: "packages/unrelated", match: ["packages/unrelated/**"], command: ["tsrs", "wrong"] },
+        { id: "moon:p1", root: "packages/other1", match: ["packages/p1/**"], command: ["tsrs", "p1"] },
+        { id: "p2", root: "packages/other2", match: ["packages/p2/**"], command: ["tsrs", "p2"] },
+        { id: "alias-p3", root: "packages/p3/", match: ["packages/p3/**"], command: ["tsrs", "p3"] },
+      ],
+    },
+  });
+
+  test("isForbiddenMonorepoRunnerArgv does not strip .exe from the middle of a launcher name", () => {
     expect(isForbiddenMonorepoRunnerArgv(["mo.exeon", "run"])).toBe(false);
+  });
 
-    const cfg = makeConfig({
-      targets: {
-        p1: { test: ["pnpm", "exec", "vitest", "run", "packages/p1"] },
-        p2: { test: ["pnpm", "exec", "vitest", "run", "packages/p2"] },
-        p3: { test: ["pnpm", "exec", "vitest", "run", "packages/p3"] },
-        midA: { test: ["pnpm", "exec", "vitest", "run", "packages/midA"] },
-        midZ: { test: ["pnpm", "exec", "vitest", "run", "packages/midZ"] },
-        top: { test: ["pnpm", "exec", "vitest", "run", "packages/top"] },
-        "c:root": {
-          test: ["pnpm", "exec", "vitest", "run", "packages/a:b"],
-          runtimeAssets: ["rt/**"],
-          nonImportInputs: ["ni/**"],
-        },
-      },
-      typecheck: {
-        mode: "verified-projects",
-        projects: [
-          { id: "unrelated", root: "packages/unrelated", match: ["packages/unrelated/**"], command: ["tsrs", "wrong"] },
-          { id: "moon:p1", root: "packages/other1", match: ["packages/p1/**"], command: ["tsrs", "p1"] },
-          { id: "p2", root: "packages/other2", match: ["packages/p2/**"], command: ["tsrs", "p2"] },
-          { id: "alias-p3", root: "packages/p3/", match: ["packages/p3/**"], command: ["tsrs", "p3"] },
-        ],
-      },
-    });
-
-    // 1. 3-way typecheck.projects match (namespaced id, bare id, root with trailing slash)
+  test("evaluateMonorepoGraph matches typecheck.projects by namespaced id, bare id, or trailing-slash root and leaves absent runtimeAssets and nonImportInputs undefined", () => {
     const tcOut = evaluateMonorepoGraph(
       {
         providerId: "moon",
@@ -1549,7 +1588,7 @@ describe("Stryker mutant killers for monorepoShared, moonProvider, nxProvider, t
         compilerGraphReason: "ok",
       },
       makeInput({
-        config: cfg,
+        config: sharedBoundaryCfg,
         changed: [
           { path: "packages/p1/a.ts", status: "M" },
           { path: "packages/p2/a.ts", status: "M" },
@@ -1565,8 +1604,9 @@ describe("Stryker mutant killers for monorepoShared, moonProvider, nxProvider, t
     expect(tcOut.targets[0]?.nonImportInputs).toBeUndefined();
     expect(tcOut.targets[1]?.commands.typecheck).toEqual(["tsrs", "p2"]);
     expect(tcOut.targets[2]?.commands.typecheck).toEqual(["tsrs", "p3"]);
+  });
 
-    // 2. Colon in middle of root + sorted runtimeAssets + 2-hop transitive propagation (c:root -> {midZ, midA} -> top)
+  test("evaluateMonorepoGraph accepts a root with a colon in the middle, follows a two-hop chain, and names the alphabetically first path to a dependent whatever the input order", () => {
     const hopOut = evaluateMonorepoGraph(
       {
         providerId: "moon",
@@ -1582,7 +1622,7 @@ describe("Stryker mutant killers for monorepoShared, moonProvider, nxProvider, t
         compilerGraphReason: "test-only",
       },
       makeInput({
-        config: cfg,
+        config: sharedBoundaryCfg,
         changed: [{ path: "packages/a:b/index.ts", status: "M" }],
         candidateFiles: ["packages/a:b/index.ts", "rt/z.md", "rt/a.md", "ni/z.txt", "ni/a.txt"],
       }),
@@ -1595,10 +1635,8 @@ describe("Stryker mutant killers for monorepoShared, moonProvider, nxProvider, t
     ]);
     expect(hopOut.targets[0]?.runtimeAssets).toEqual(["rt/a.md", "rt/z.md"]);
     expect(hopOut.targets[0]?.nonImportInputs).toEqual(["ni/a.txt", "ni/z.txt"]);
-    // 2-hop chain deterministically routes through midA before midZ
     expect(hopOut.targets[3]?.reasons).toEqual(["moon:c:root → moon:midA → moon:top (moon-dependent)"]);
 
-    // 3. Unsorted startIds determinism: both p2 and p1 changed -> top routes from p1 (alphabetically first)
     const startSortOut = evaluateMonorepoGraph(
       {
         providerId: "moon",
@@ -1613,7 +1651,7 @@ describe("Stryker mutant killers for monorepoShared, moonProvider, nxProvider, t
         compilerGraphReason: "test-only",
       },
       makeInput({
-        config: cfg,
+        config: sharedBoundaryCfg,
         changed: [
           { path: "packages/p2/a.ts", status: "M" },
           { path: "packages/p1/a.ts", status: "M" },
@@ -1623,8 +1661,9 @@ describe("Stryker mutant killers for monorepoShared, moonProvider, nxProvider, t
     expect(startSortOut.targets.find((t: { id: string }) => t.id === "moon:top")?.reasons).toEqual([
       "moon:p1 → moon:top (moon-dependent)",
     ]);
+  });
 
-    // 4. Deterministic alphabetical error order across ordered projects, directClosure, and reportedClosure
+  test("evaluateMonorepoGraph names the alphabetically first project in unknown-dependency, omitted-changed, and omitted-reverse-dependent errors", () => {
     expect(() =>
       evaluateMonorepoGraph(
         {
@@ -1638,7 +1677,7 @@ describe("Stryker mutant killers for monorepoShared, moonProvider, nxProvider, t
           compilerGraphVerified: true,
           compilerGraphReason: "ok",
         },
-        makeInput({ config: cfg, changed: [] }),
+        makeInput({ config: sharedBoundaryCfg, changed: [] }),
       ),
     ).toThrow("a-proj references unknown dependency missing-a");
 
@@ -1656,7 +1695,7 @@ describe("Stryker mutant killers for monorepoShared, moonProvider, nxProvider, t
           compilerGraphReason: "ok",
         },
         makeInput({
-          config: cfg,
+          config: sharedBoundaryCfg,
           changed: [
             { path: "packages/z/a.ts", status: "M" },
             { path: "packages/a/a.ts", status: "M" },
@@ -1679,22 +1718,29 @@ describe("Stryker mutant killers for monorepoShared, moonProvider, nxProvider, t
           compilerGraphVerified: true,
           compilerGraphReason: "ok",
         },
-        makeInput({ config: cfg, changed: [] }),
+        makeInput({ config: sharedBoundaryCfg, changed: [] }),
       ),
     ).toThrow("omitted reverse dependent a-top of reported project");
   });
 
-  test("moonProvider: individual missing graph fields, independent node.dependencies vs graph.edges, first other=true, upstream reasons, v1-only without v2 fallback, missing source & unknown id", async () => {
-    const moon = createMoonProvider();
-    const cfg = makeConfig({
-      targets: {
-        core: { test: ["pnpm", "exec", "vitest", "run", "packages/core"] },
-        depOnly: { test: ["pnpm", "exec", "vitest", "run", "packages/depOnly"] },
-        edgeOnly: { test: ["pnpm", "exec", "vitest", "run", "packages/edgeOnly"] },
-      },
-    });
+  const moonBoundaryCfg = makeConfig({
+    targets: {
+      core: { test: ["pnpm", "exec", "vitest", "run", "packages/core"] },
+      depOnly: { test: ["pnpm", "exec", "vitest", "run", "packages/depOnly"] },
+      edgeOnly: { test: ["pnpm", "exec", "vitest", "run", "packages/edgeOnly"] },
+    },
+  });
+  const splitMoonEdgeGraph = JSON.stringify({
+    graph: { nodes: [0, 1, 2], edges: [[2, 0]], edge_property: "directed" },
+    data: {
+      "0": { id: "core", source: "packages/core" },
+      "1": { id: "depOnly", source: "packages/depOnly", dependencies: [{ id: "core" }] },
+      "2": { id: "edgeOnly", source: "packages/edgeOnly" },
+    },
+  });
 
-    // Individual missing graph/data/nodes/edges fields (exact error assertions!)
+  test("moonProvider rejects missing graph, data, nodes, and edges fields individually and rejects a non-integer node index", async () => {
+    const moon = createMoonProvider();
     for (const [bad, expected] of [
       [JSON.stringify({ data: {} }), /missing required graph\.nodes, graph\.edges, or data/u],
       [JSON.stringify({ graph: { nodes: [], edges: [] } }), /missing required graph\.nodes, graph\.edges, or data/u],
@@ -1703,22 +1749,14 @@ describe("Stryker mutant killers for monorepoShared, moonProvider, nxProvider, t
       [JSON.stringify({ graph: { nodes: [1.5], edges: [] }, data: {} }), /non-integer node index/u],
     ] as [string, RegExp][]) {
       const { host } = responderHost([[() => true, { stdout: bad }]]);
-      await expect(moon.affected(makeInput({ config: cfg, changed: [], host }))).rejects.toThrow(expected);
+      await expect(moon.affected(makeInput({ config: moonBoundaryCfg, changed: [], host }))).rejects.toThrow(expected);
     }
+  });
 
-    // Separate edges: depOnly ONLY via node.dependencies; edgeOnly ONLY via graph.edges
-    const splitEdgeGraph = JSON.stringify({
-      graph: { nodes: [0, 1, 2], edges: [[2, 0]], edge_property: "directed" },
-      data: {
-        "0": { id: "core", source: "packages/core" },
-        "1": { id: "depOnly", source: "packages/depOnly", dependencies: [{ id: "core" }] },
-        "2": { id: "edgeOnly", source: "packages/edgeOnly" },
-      },
-    });
-
-    // Omitting depOnly catches missing node.dependencies edge
+  test("moonProvider enforces node.dependencies edges and graph.edges edges independently", async () => {
+    const moon = createMoonProvider();
     const omitDepHost = responderHost([
-      [(call: Call) => call.args[0] === "project-graph", { stdout: splitEdgeGraph }],
+      [(call: Call) => call.args[0] === "project-graph", { stdout: splitMoonEdgeGraph }],
       [
         (call: Call) => call.args[1] === "projects",
         { stdout: JSON.stringify({ projects: [{ id: "core" }, { id: "edgeOnly" }] }) },
@@ -1727,13 +1765,16 @@ describe("Stryker mutant killers for monorepoShared, moonProvider, nxProvider, t
     ]).host;
     await expect(
       moon.affected(
-        makeInput({ config: cfg, changed: [{ path: "packages/core/a.ts", status: "M" }], host: omitDepHost }),
+        makeInput({
+          config: moonBoundaryCfg,
+          changed: [{ path: "packages/core/a.ts", status: "M" }],
+          host: omitDepHost,
+        }),
       ),
     ).rejects.toThrow("omitted reverse dependent depOnly");
 
-    // Omitting edgeOnly catches missing graph.edges edge
     const omitEdgeHost = responderHost([
-      [(call: Call) => call.args[0] === "project-graph", { stdout: splitEdgeGraph }],
+      [(call: Call) => call.args[0] === "project-graph", { stdout: splitMoonEdgeGraph }],
       [
         (call: Call) => call.args[1] === "projects",
         { stdout: JSON.stringify({ projects: [{ id: "core" }, { id: "depOnly" }] }) },
@@ -1742,13 +1783,19 @@ describe("Stryker mutant killers for monorepoShared, moonProvider, nxProvider, t
     ]).host;
     await expect(
       moon.affected(
-        makeInput({ config: cfg, changed: [{ path: "packages/core/a.ts", status: "M" }], host: omitEdgeHost }),
+        makeInput({
+          config: moonBoundaryCfg,
+          changed: [{ path: "packages/core/a.ts", status: "M" }],
+          host: omitEdgeHost,
+        }),
       ),
     ).rejects.toThrow("omitted reverse dependent edgeOnly");
+  });
 
-    // v1 primary succeeds WITHOUT invoking v2, preserves upstream reasons and ignores empty/non-string upstream entries, allows missing source on project entry
+  test("moonProvider succeeds on v1 without invoking v2 and keeps upstream reasons while ignoring empty or non-string entries", async () => {
+    const moon = createMoonProvider();
     const v1UpstreamHost = responderHost([
-      [(call: Call) => call.args[0] === "project-graph", { stdout: splitEdgeGraph }],
+      [(call: Call) => call.args[0] === "project-graph", { stdout: splitMoonEdgeGraph }],
       [
         (call: Call) => call.args[1] === "projects",
         {
@@ -1769,7 +1816,11 @@ describe("Stryker mutant killers for monorepoShared, moonProvider, nxProvider, t
       [(call: Call) => call.args[1] === "affected", { status: 1, stderr: "v2 must not be called when v1 exits 0" }],
     ]).host;
     const v1Out = await moon.affected(
-      makeInput({ config: cfg, changed: [{ path: "packages/core/a.ts", status: "M" }], host: v1UpstreamHost }),
+      makeInput({
+        config: moonBoundaryCfg,
+        changed: [{ path: "packages/core/a.ts", status: "M" }],
+        host: v1UpstreamHost,
+      }),
     );
     expect(v1Out.targets.find((t: { id: string }) => t.id === "moon:depOnly")?.reasons).toEqual([
       "moon:core → moon:depOnly (moon-dependent)",
@@ -1778,21 +1829,29 @@ describe("Stryker mutant killers for monorepoShared, moonProvider, nxProvider, t
     expect(v1Out.targets.find((t: { id: string }) => t.id === "moon:edgeOnly")?.reasons).toEqual([
       "moon:core → moon:edgeOnly (moon-dependent)",
     ]);
+  });
 
-    // Unknown id with source in v1 triggers unknown-project error (not source mismatch)
+  test("moonProvider rejects an affected project id that the native graph does not know even when it has a source", async () => {
+    const moon = createMoonProvider();
     const unknownWithSourceHost = responderHost([
-      [(call: Call) => call.args[0] === "project-graph", { stdout: splitEdgeGraph }],
+      [(call: Call) => call.args[0] === "project-graph", { stdout: splitMoonEdgeGraph }],
       [() => true, { stdout: JSON.stringify({ projects: [{ id: "ghost", source: "packages/ghost" }] }) }],
     ]).host;
     await expect(
       moon.affected(
-        makeInput({ config: cfg, changed: [{ path: "packages/core/a.ts", status: "M" }], host: unknownWithSourceHost }),
+        makeInput({
+          config: moonBoundaryCfg,
+          changed: [{ path: "packages/core/a.ts", status: "M" }],
+          host: unknownWithSourceHost,
+        }),
       ),
     ).rejects.toThrow("unknown affected project id not in native graph: ghost");
+  });
 
-    // Multiple other:true entries keep the first project id deterministically
+  test("moonProvider names the first other=true project when several projects report it", async () => {
+    const moon = createMoonProvider();
     const twoOtherHost = responderHost([
-      [(call: Call) => call.args[0] === "project-graph", { stdout: splitEdgeGraph }],
+      [(call: Call) => call.args[0] === "project-graph", { stdout: splitMoonEdgeGraph }],
       [
         () => true,
         {
@@ -1807,97 +1866,118 @@ describe("Stryker mutant killers for monorepoShared, moonProvider, nxProvider, t
     ]).host;
     await expect(
       moon.affected(
-        makeInput({ config: cfg, changed: [{ path: "packages/core/a.ts", status: "M" }], host: twoOtherHost }),
+        makeInput({
+          config: moonBoundaryCfg,
+          changed: [{ path: "packages/core/a.ts", status: "M" }],
+          host: twoOtherHost,
+        }),
       ),
     ).rejects.toThrow("other=true) for project first");
   });
 
-  test("nxProvider: distinct dependency vs implicitDependency enforcement, missing nodes/deps individually, string vs object namedInputs, and tempDir cleanup", async () => {
-    const nx = createNxProvider();
-    const cfg = makeConfig({
-      targets: {
-        core: { test: ["pnpm", "exec", "vitest", "run", "packages/core"] },
-        depOnly: { test: ["pnpm", "exec", "vitest", "run", "packages/depOnly"] },
-        implOnly: { test: ["pnpm", "exec", "vitest", "run", "packages/implOnly"] },
+  const nxBoundaryCfg = makeConfig({
+    targets: {
+      core: { test: ["pnpm", "exec", "vitest", "run", "packages/core"] },
+      depOnly: { test: ["pnpm", "exec", "vitest", "run", "packages/depOnly"] },
+      implOnly: { test: ["pnpm", "exec", "vitest", "run", "packages/implOnly"] },
+    },
+  });
+  const splitNxEdgeGraph = JSON.stringify({
+    graph: {
+      nodes: {
+        core: { data: { root: "packages/core" } },
+        depOnly: { data: { root: "packages/depOnly" } },
+        implOnly: { data: { root: "packages/implOnly", implicitDependencies: ["core"] } },
       },
-    });
+      dependencies: {
+        core: [],
+        depOnly: [{ source: "depOnly", target: "core" }],
+        implOnly: [],
+      },
+    },
+  });
 
+  function makeTrackedNxHost(graphJson: string, affectedJson: string, createdTempDirs: string[]): ExecHost {
+    return responderHost([
+      [
+        (call: Call) => call.args[0] === "graph",
+        (call: Call) => {
+          const flag = call.args.find((a: string) => a.startsWith("--file=")) as string;
+          const file = flag.slice("--file=".length);
+          createdTempDirs.push(dirname(file));
+          writeFileSync(file, graphJson, "utf8");
+          return { stdout: "" };
+        },
+      ],
+      [(call: Call) => call.args[0] === "show", { stdout: affectedJson }],
+    ]).host;
+  }
+
+  function expectTempDirsRemoved(createdTempDirs: readonly string[], runs: number): void {
+    expect(createdTempDirs).toHaveLength(runs);
+    for (const dir of createdTempDirs) expect(existsSync(dir)).toBe(false);
+  }
+
+  test("nxProvider rejects missing graph.nodes and missing graph.dependencies individually and removes the temp graph directory of each rejected run", async () => {
+    const nx = createNxProvider();
     const createdTempDirs: string[] = [];
-    const makeNxHost = (graphJson: string, affectedJson: string): ExecHost =>
-      responderHost([
-        [
-          (call: Call) => call.args[0] === "graph",
-          (call: Call) => {
-            const flag = call.args.find((a: string) => a.startsWith("--file=")) as string;
-            const file = flag.slice("--file=".length);
-            createdTempDirs.push(dirname(file));
-            writeFileSync(file, graphJson, "utf8");
-            return { stdout: "" };
-          },
-        ],
-        [(call: Call) => call.args[0] === "show", { stdout: affectedJson }],
-      ]).host;
-
-    // Missing nodes alone vs missing dependencies alone
     await expect(
       nx.affected(
-        makeInput({ config: cfg, changed: [], host: makeNxHost(JSON.stringify({ graph: { nodes: {} } }), "[]") }),
+        makeInput({
+          config: nxBoundaryCfg,
+          changed: [],
+          host: makeTrackedNxHost(JSON.stringify({ graph: { nodes: {} } }), "[]", createdTempDirs),
+        }),
       ),
     ).rejects.toThrow("missing required graph.nodes or graph.dependencies");
     await expect(
       nx.affected(
         makeInput({
-          config: cfg,
+          config: nxBoundaryCfg,
           changed: [],
-          host: makeNxHost(JSON.stringify({ graph: { dependencies: {} } }), "[]"),
+          host: makeTrackedNxHost(JSON.stringify({ graph: { dependencies: {} } }), "[]", createdTempDirs),
         }),
       ),
     ).rejects.toThrow("missing required graph.nodes or graph.dependencies");
 
-    const splitNxGraph = JSON.stringify({
-      graph: {
-        nodes: {
-          core: { data: { root: "packages/core" } },
-          depOnly: { data: { root: "packages/depOnly" } },
-          implOnly: { data: { root: "packages/implOnly", implicitDependencies: ["core"] } },
-        },
-        dependencies: {
-          core: [],
-          depOnly: [{ source: "depOnly", target: "core" }],
-          implOnly: [],
-        },
-      },
-    });
+    expectTempDirsRemoved(createdTempDirs, 2);
+  });
 
-    // Omitting depOnly proves graph.dependencies edge is enforced
+  test("nxProvider enforces graph.dependencies and implicitDependencies edges independently and removes the temp graph directory of each run", async () => {
+    const nx = createNxProvider();
+    const createdTempDirs: string[] = [];
     await expect(
       nx.affected(
         makeInput({
-          config: cfg,
+          config: nxBoundaryCfg,
           changed: [{ path: "packages/core/a.ts", status: "M" }],
-          host: makeNxHost(splitNxGraph, '["core","implOnly"]'),
+          host: makeTrackedNxHost(splitNxEdgeGraph, '["core","implOnly"]', createdTempDirs),
         }),
       ),
     ).rejects.toThrow("omitted reverse dependent depOnly");
 
-    // Omitting implOnly proves implicitDependencies edge is enforced
     await expect(
       nx.affected(
         makeInput({
-          config: cfg,
+          config: nxBoundaryCfg,
           changed: [{ path: "packages/core/a.ts", status: "M" }],
-          host: makeNxHost(splitNxGraph, '["core","depOnly"]'),
+          host: makeTrackedNxHost(splitNxEdgeGraph, '["core","depOnly"]', createdTempDirs),
         }),
       ),
     ).rejects.toThrow("omitted reverse dependent implOnly");
 
-    // String {workspaceRoot}/... namedInput + non-iterable namedInputs entry + null item in array
+    expectTempDirsRemoved(createdTempDirs, 2);
+  });
+
+  test("nxProvider triggers full on a string {workspaceRoot} namedInput, ignores malformed namedInputs entries, and removes the temp graph directory", async () => {
+    const nx = createNxProvider();
+    const createdTempDirs: string[] = [];
     await expect(
       nx.affected(
         makeInput({
-          config: cfg,
+          config: nxBoundaryCfg,
           changed: [{ path: "shared/str.json", status: "M" }],
-          host: makeNxHost(splitNxGraph, '["core","depOnly","implOnly"]'),
+          host: makeTrackedNxHost(splitNxEdgeGraph, '["core","depOnly","implOnly"]', createdTempDirs),
           blobs: {
             "nx.json": JSON.stringify({
               namedInputs: {
@@ -1910,30 +1990,31 @@ describe("Stryker mutant killers for monorepoShared, moonProvider, nxProvider, t
       ),
     ).rejects.toThrow("nx workspace global input changed: shared/str.json");
 
-    // Temp graph directories were all cleaned up in finally
-    expect(createdTempDirs.length).toBeGreaterThan(0);
-    for (const dir of createdTempDirs) expect(existsSync(dir)).toBe(false);
+    expectTempDirsRemoved(createdTempDirs, 1);
   });
 
-  test("turboProvider: individual missing fields, independent dependency/dependent/package.json edges, head-only package.json, non-object package.json, empty-affected dry-run, globalFiles-only trigger, and lsAll/lsAffected validation", async () => {
-    const turbo = createTurboProvider();
-    const cfg = makeConfig({
-      targets: {
-        "@ws/core": { test: ["pnpm", "exec", "vitest", "run", "packages/core"] },
-        "@ws/app": { test: ["pnpm", "exec", "vitest", "run", "packages/app"] },
-        "@ws/idle": { test: ["pnpm", "exec", "vitest", "run", "packages/idle"] },
-      },
-    });
-    const lsTwo = JSON.stringify({
-      packages: {
-        items: [
-          { name: "@ws/core", path: "packages/core/" },
-          { name: "@ws/app", path: "packages/app" },
-        ],
-      },
-    });
+  const turboBoundaryCfg = makeConfig({
+    targets: {
+      "@ws/core": { test: ["pnpm", "exec", "vitest", "run", "packages/core"] },
+      "@ws/app": { test: ["pnpm", "exec", "vitest", "run", "packages/app"] },
+      "@ws/idle": { test: ["pnpm", "exec", "vitest", "run", "packages/idle"] },
+    },
+  });
+  const turboBoundaryLsTwo = JSON.stringify({
+    packages: {
+      items: [
+        { name: "@ws/core", path: "packages/core/" },
+        { name: "@ws/app", path: "packages/app" },
+      ],
+    },
+  });
+  const turboBoundaryPkgTwo = {
+    "packages/core/package.json": JSON.stringify({ name: "@ws/core" }),
+    "packages/app/package.json": JSON.stringify({ name: "@ws/app" }),
+  };
 
-    // 1. Individual missing task fields & dry-run fields
+  test("turboProvider rejects missing task or dry-run fields, a non-zero exit of the unfiltered turbo ls, and a path mismatch between unfiltered and filtered turbo ls", async () => {
+    const turbo = createTurboProvider();
     for (const badTask of [
       { directory: "packages/core", dependencies: [], dependents: [], inputs: {} },
       { package: "@ws/core", dependencies: [], dependents: [], inputs: {} },
@@ -1942,14 +2023,16 @@ describe("Stryker mutant killers for monorepoShared, moonProvider, nxProvider, t
       { package: "@ws/core", directory: "packages/core", dependencies: [], inputs: {} },
     ]) {
       const { host } = responderHost([
-        [(call: Call) => call.args[0] === "ls", { stdout: lsTwo }],
+        [(call: Call) => call.args[0] === "ls", { stdout: turboBoundaryLsTwo }],
         [
           (call: Call) => call.args[0] === "run",
           { stdout: JSON.stringify({ globalCacheInputs: { files: {} }, packages: ["@ws/core"], tasks: [badTask] }) },
         ],
       ]);
       await expect(
-        turbo.affected(makeInput({ config: cfg, changed: [{ path: "packages/core/a.ts", status: "M" }], host })),
+        turbo.affected(
+          makeInput({ config: turboBoundaryCfg, changed: [{ path: "packages/core/a.ts", status: "M" }], host }),
+        ),
       ).rejects.toThrow("missing package, directory, dependencies, dependents, or inputs");
     }
 
@@ -1958,43 +2041,53 @@ describe("Stryker mutant killers for monorepoShared, moonProvider, nxProvider, t
       { globalCacheInputs: { files: {} }, packages: [] },
     ]) {
       const { host } = responderHost([
-        [(call: Call) => call.args[0] === "ls", { stdout: lsTwo }],
+        [(call: Call) => call.args[0] === "ls", { stdout: turboBoundaryLsTwo }],
         [(call: Call) => call.args[0] === "run", { stdout: JSON.stringify(badDry) }],
       ]);
       await expect(
-        turbo.affected(makeInput({ config: cfg, changed: [{ path: "packages/core/a.ts", status: "M" }], host })),
+        turbo.affected(
+          makeInput({ config: turboBoundaryCfg, changed: [{ path: "packages/core/a.ts", status: "M" }], host }),
+        ),
       ).rejects.toThrow("missing required globalCacheInputs.files, packages, or tasks");
     }
 
-    // 2. Non-zero exit on `turbo ls --output=json` fails directly with exit code (kills allowNonZero default true)
     const { host: lsAllFailHost } = responderHost([
       [
         (call: Call) => call.args[0] === "ls" && call.args.some((a: string) => a.startsWith("--filter=")),
-        { stdout: lsTwo },
+        { stdout: turboBoundaryLsTwo },
       ],
       [(call: Call) => call.args[0] === "ls", { status: 1, stderr: "ls all broke" }],
     ]);
     await expect(
       turbo.affected(
-        makeInput({ config: cfg, changed: [{ path: "packages/core/a.ts", status: "M" }], host: lsAllFailHost }),
+        makeInput({
+          config: turboBoundaryCfg,
+          changed: [{ path: "packages/core/a.ts", status: "M" }],
+          host: lsAllFailHost,
+        }),
       ),
     ).rejects.toThrow("turbo ls --output=json failed (1): ls all broke");
 
-    // 3. Path mismatch between lsAll and lsAffected (kills deleting lsAffected mergeRoot)
     const { host: lsConflictHost } = responderHost([
       [
         (call: Call) => call.args[0] === "ls" && call.args.some((a: string) => a.startsWith("--filter=")),
         { stdout: JSON.stringify({ packages: { items: [{ name: "@ws/core", path: "packages/wrong" }] } }) },
       ],
-      [(call: Call) => call.args[0] === "ls", { stdout: lsTwo }],
+      [(call: Call) => call.args[0] === "ls", { stdout: turboBoundaryLsTwo }],
     ]);
     await expect(
       turbo.affected(
-        makeInput({ config: cfg, changed: [{ path: "packages/core/a.ts", status: "M" }], host: lsConflictHost }),
+        makeInput({
+          config: turboBoundaryCfg,
+          changed: [{ path: "packages/core/a.ts", status: "M" }],
+          host: lsConflictHost,
+        }),
       ),
     ).rejects.toThrow("path mismatch");
+  });
 
-    // 4. lsAll discovers unaffected package @ws/idle; empty fullDry.tasks fails closed whenever files changed (B4)!
+  test("turboProvider fails closed on empty fullDry.tasks for changed files, accepts empty diffs and valid outside-file fallthrough, and enforces lsAll package coverage", async () => {
+    const turbo = createTurboProvider();
     const lsEmpty = JSON.stringify({ packages: { items: [] } });
     const dryEmpty = JSON.stringify({
       globalCacheInputs: { files: { "shared/only-cache.json": "h" } },
@@ -2011,7 +2104,7 @@ describe("Stryker mutant killers for monorepoShared, moonProvider, nxProvider, t
         (call: Call) => call.args[0] === "ls" && call.args.some((a: string) => a.startsWith("--filter=")),
         { stdout: lsEmpty },
       ],
-      [(call: Call) => call.args[0] === "ls", { stdout: lsTwo }],
+      [(call: Call) => call.args[0] === "ls", { stdout: turboBoundaryLsTwo }],
       [(call: Call) => call.args[0] === "run", { stdout: dryEmpty }],
     ]);
     const { host: emptyAffectedHost } = responderHost([
@@ -2019,87 +2112,97 @@ describe("Stryker mutant killers for monorepoShared, moonProvider, nxProvider, t
         (call: Call) => call.args[0] === "ls" && call.args.some((a: string) => a.startsWith("--filter=")),
         { stdout: lsEmpty },
       ],
-      [(call: Call) => call.args[0] === "ls", { stdout: lsTwo }],
+      [(call: Call) => call.args[0] === "ls", { stdout: turboBoundaryLsTwo }],
       [(call: Call) => call.args[0] === "run", { stdout: dryNonEmptyGlobal }],
     ]);
-    const pkgTwoBlobs = {
-      "packages/core/package.json": JSON.stringify({ name: "@ws/core" }),
-      "packages/app/package.json": JSON.stringify({ name: "@ws/app" }),
-    };
 
-    // B4: Outside file changed with empty fullDry.tasks MUST fail closed (no silent narrowing on broken dry-run)
     await expect(
       turbo.affected(
         makeInput({
-          config: cfg,
+          config: turboBoundaryCfg,
           changed: [{ path: "outside/a.ts", status: "M" }],
           host: emptyTasksHost,
-          blobs: pkgTwoBlobs,
+          blobs: turboBoundaryPkgTwo,
         }),
       ),
     ).rejects.toThrow("no task graph evidence");
 
-    // Empty diff (changed = []) with empty tasks succeeds cleanly
     const noChangeOut = await turbo.affected(
       makeInput({
-        config: cfg,
+        config: turboBoundaryCfg,
         changed: [],
         host: emptyTasksHost,
-        blobs: pkgTwoBlobs,
+        blobs: turboBoundaryPkgTwo,
       }),
     );
     expect(noChangeOut.targets).toEqual([]);
     expect(noChangeOut.claimed).toEqual([]);
 
-    // Outside file with valid non-empty fullDry.tasks succeeds with empty targets/claimed (falls through to language provider)
     const outsideOut = await turbo.affected(
       makeInput({
-        config: cfg,
+        config: turboBoundaryCfg,
         changed: [{ path: "outside/a.ts", status: "M" }],
         host: emptyAffectedHost,
-        blobs: pkgTwoBlobs,
+        blobs: turboBoundaryPkgTwo,
       }),
     );
     expect(outsideOut.targets).toEqual([]);
     expect(outsideOut.claimed).toEqual([]);
 
-    // File inside lsAll package when lsAffected is empty fails closed (kills deleting lsAll mergeRoot loop)
     await expect(
       turbo.affected(
         makeInput({
-          config: cfg,
+          config: turboBoundaryCfg,
           changed: [{ path: "packages/core/a.ts", status: "M" }],
           host: emptyAffectedHost,
-          blobs: pkgTwoBlobs,
+          blobs: turboBoundaryPkgTwo,
         }),
       ),
     ).rejects.toThrow("omitted changed project @ws/core");
+  });
 
-    // globalCacheInputs.files alone (no turbo.json globalDependencies) triggers full!
+  test("turboProvider triggers full on globalCacheInputs.files alone and on a package-level turbo.json", async () => {
+    const turbo = createTurboProvider();
+    const lsEmpty = JSON.stringify({ packages: { items: [] } });
+    const dryNonEmptyGlobal = JSON.stringify({
+      globalCacheInputs: { files: { "shared/only-cache.json": "h" } },
+      packages: ["@ws/app"],
+      tasks: [{ package: "@ws/app", directory: "packages/app", dependencies: [], dependents: [], inputs: {} }],
+    });
+    const { host: emptyAffectedHost } = responderHost([
+      [
+        (call: Call) => call.args[0] === "ls" && call.args.some((a: string) => a.startsWith("--filter=")),
+        { stdout: lsEmpty },
+      ],
+      [(call: Call) => call.args[0] === "ls", { stdout: turboBoundaryLsTwo }],
+      [(call: Call) => call.args[0] === "run", { stdout: dryNonEmptyGlobal }],
+    ]);
+
     await expect(
       turbo.affected(
         makeInput({
-          config: cfg,
+          config: turboBoundaryCfg,
           changed: [{ path: "shared/only-cache.json", status: "M" }],
           host: emptyAffectedHost,
-          blobs: pkgTwoBlobs,
+          blobs: turboBoundaryPkgTwo,
         }),
       ),
     ).rejects.toThrow("turbo globalCacheInputs file changed: shared/only-cache.json");
 
-    // Package-level turbo.json (not just turbo.jsonc) triggers full!
     await expect(
       turbo.affected(
         makeInput({
-          config: cfg,
+          config: turboBoundaryCfg,
           changed: [{ path: "packages/core/turbo.json", status: "M" }],
           host: emptyAffectedHost,
-          blobs: pkgTwoBlobs,
+          blobs: turboBoundaryPkgTwo,
         }),
       ),
     ).rejects.toThrow("turbo package config changed: packages/core/turbo.json");
+  });
 
-    // 5. Independent edge proofs: (a) ONLY task.dependencies, (b) ONLY task.dependents, (c) ONLY head package.json
+  test("turboProvider enforces reverse dependents from task.dependencies, task.dependents, and a head-only package.json independently", async () => {
+    const turbo = createTurboProvider();
     const lsOnlyCoreAffected = JSON.stringify({ packages: { items: [{ name: "@ws/core", path: "packages/core" }] } });
     const dryDepEdgeOnly = JSON.stringify({
       globalCacheInputs: { files: {} },
@@ -2120,16 +2223,16 @@ describe("Stryker mutant killers for monorepoShared, moonProvider, nxProvider, t
         (call: Call) => call.args[0] === "ls" && call.args.some((a: string) => a.startsWith("--filter=")),
         { stdout: lsOnlyCoreAffected },
       ],
-      [(call: Call) => call.args[0] === "ls", { stdout: lsTwo }],
+      [(call: Call) => call.args[0] === "ls", { stdout: turboBoundaryLsTwo }],
       [(call: Call) => call.args[0] === "run", { stdout: dryDepEdgeOnly }],
     ]);
     await expect(
       turbo.affected(
         makeInput({
-          config: cfg,
+          config: turboBoundaryCfg,
           changed: [{ path: "packages/core/a.ts", status: "M" }],
           host: depEdgeHost,
-          blobs: pkgTwoBlobs,
+          blobs: turboBoundaryPkgTwo,
         }),
       ),
     ).rejects.toThrow("omitted reverse dependent @ws/app");
@@ -2152,16 +2255,16 @@ describe("Stryker mutant killers for monorepoShared, moonProvider, nxProvider, t
         (call: Call) => call.args[0] === "ls" && call.args.some((a: string) => a.startsWith("--filter=")),
         { stdout: lsOnlyCoreAffected },
       ],
-      [(call: Call) => call.args[0] === "ls", { stdout: lsTwo }],
+      [(call: Call) => call.args[0] === "ls", { stdout: turboBoundaryLsTwo }],
       [(call: Call) => call.args[0] === "run", { stdout: dryRevEdgeOnly }],
     ]);
     await expect(
       turbo.affected(
         makeInput({
-          config: cfg,
+          config: turboBoundaryCfg,
           changed: [{ path: "packages/core/a.ts", status: "M" }],
           host: revEdgeHost,
-          blobs: pkgTwoBlobs,
+          blobs: turboBoundaryPkgTwo,
         }),
       ),
     ).rejects.toThrow("omitted reverse dependent @ws/app");
@@ -2184,14 +2287,13 @@ describe("Stryker mutant killers for monorepoShared, moonProvider, nxProvider, t
         (call: Call) => call.args[0] === "ls" && call.args.some((a: string) => a.startsWith("--filter=")),
         { stdout: lsOnlyCoreAffected },
       ],
-      [(call: Call) => call.args[0] === "ls", { stdout: lsTwo }],
+      [(call: Call) => call.args[0] === "ls", { stdout: turboBoundaryLsTwo }],
       [(call: Call) => call.args[0] === "run", { stdout: dryNoEdges }],
     ]);
-    // Head-only package.json (no base blob) enforces @ws/app dependent
     await expect(
       turbo.affected(
         makeInput({
-          config: cfg,
+          config: turboBoundaryCfg,
           changed: [{ path: "packages/core/a.ts", status: "M" }],
           host: pkgEdgeHost,
           blobs: {
@@ -2203,8 +2305,10 @@ describe("Stryker mutant killers for monorepoShared, moonProvider, nxProvider, t
         }),
       ),
     ).rejects.toThrow("omitted reverse dependent @ws/app");
+  });
 
-    // 6. Non-string entry in turbo.json globalDependencies is filtered out cleanly (does not throw inside matchesAny)
+  test("turboProvider does not trigger full when a globalDependencies pattern matches no changed file", async () => {
+    const turbo = createTurboProvider();
     const dryBoth = JSON.stringify({
       globalCacheInputs: { files: {} },
       packages: ["@ws/core", "@ws/app"],
@@ -2220,16 +2324,16 @@ describe("Stryker mutant killers for monorepoShared, moonProvider, nxProvider, t
       ],
     });
     const { host: gdHost } = responderHost([
-      [(call: Call) => call.args[0] === "ls", { stdout: lsTwo }],
+      [(call: Call) => call.args[0] === "ls", { stdout: turboBoundaryLsTwo }],
       [(call: Call) => call.args[0] === "run", { stdout: dryBoth }],
     ]);
     const gdOut = await turbo.affected(
       makeInput({
-        config: cfg,
+        config: turboBoundaryCfg,
         changed: [{ path: "packages/core/a.ts", status: "M" }],
         host: gdHost,
         blobs: {
-          ...pkgTwoBlobs,
+          ...turboBoundaryPkgTwo,
           "turbo.json": JSON.stringify({ globalDependencies: ["non-matching/**"] }),
         },
       }),
@@ -2238,8 +2342,8 @@ describe("Stryker mutant killers for monorepoShared, moonProvider, nxProvider, t
   });
 });
 
-describe("Ticket 15 adversarial cross-review regressions (Findings 1–7 + polish)", () => {
-  test("Finding 1: projects provider cannot override monorepo typecheckGraph unavailable when a reverse dependent lacks typecheck argv", async () => {
+describe("monorepo typecheck fallback, runner guard, graph extraction, and process targets", () => {
+  test("evaluateChangeModel keeps the full typecheck fallback when moon marks typecheck unavailable even if typecheck.projects and a custom verifier cover the changed file", async () => {
     const cfg = makeConfig({
       providers: "auto",
       targets: {
@@ -2324,7 +2428,6 @@ describe("Ticket 15 adversarial cross-review regressions (Findings 1–7 + polis
       readBlob: async () => undefined,
     };
 
-    // Even with `projects` AND a custom verifier claiming `packages/core/index.ts`, moon's unavailable typecheck forces full fallback!
     const model = await evaluateChangeModel({
       root: "/repo",
       config: cfg,
@@ -2339,7 +2442,7 @@ describe("Ticket 15 adversarial cross-review regressions (Findings 1–7 + polis
     expect(model.typecheckFallback?.reason).toContain("moon project app is missing explicit typecheck argv");
   });
 
-  test("Finding 2: isForbiddenMonorepoRunnerArgv blocks all 16 reproduced SUP-008 bypasses while permitting non-monorepo tools", () => {
+  test("isForbiddenMonorepoRunnerArgv blocks monorepo runner wrapper bypasses while permitting non-monorepo tools", () => {
     const forbiddenCases: string[][] = [
       ["turbo", "test"],
       ["turbo", "typecheck"],
@@ -2379,7 +2482,7 @@ describe("Ticket 15 adversarial cross-review regressions (Findings 1–7 + polis
     }
   });
 
-  test("Finding 3: dependent target.files and nonImportInputs include transitive dependency project files and workspace configs", () => {
+  test("evaluateMonorepoGraph includes transitive dependency project files and workspace configs in dependent target files and nonImportInputs", () => {
     const cfg = makeConfig({
       targets: {
         base: {
@@ -2440,97 +2543,98 @@ describe("Ticket 15 adversarial cross-review regressions (Findings 1–7 + polis
     ]);
   });
 
-  test("Finding 4: Turborepo runs unfiltered dry-run, normalizes $TURBO_ROOT$ globalDependencies, strips JSONC comments, and fails closed on unreadable package.json", async () => {
-    const turbo = createTurboProvider();
-    const cfg = makeConfig({
-      targets: {
-        "@ws/core": { test: ["pnpm", "exec", "vitest", "run", "packages/core"] },
-        "@ws/app": { test: ["pnpm", "exec", "vitest", "run", "packages/app"] },
-      },
-    });
-    const lsAll = JSON.stringify({
-      packages: {
-        items: [
-          { name: "@ws/core", path: "packages/core" },
-          { name: "@ws/app", path: "packages/app" },
-        ],
-      },
-    });
-    const lsEmpty = JSON.stringify({ packages: { items: [] } });
-    const fullDry = JSON.stringify({
-      globalCacheInputs: { files: {} },
-      packages: ["@ws/core", "@ws/app"],
-      tasks: [
-        {
-          package: "@ws/core",
-          directory: "packages/core",
-          dependencies: [],
-          dependents: ["@ws/app#test"],
-          inputs: { "index.ts": "h1", "../../docs/spec-fixture.md": "h2" },
-        },
-        {
-          package: "@ws/app",
-          directory: "packages/app",
-          dependencies: ["@ws/core#test"],
-          dependents: [],
-          inputs: { "index.ts": "h3" },
-        },
+  const turboDryFixtureCfg = makeConfig({
+    targets: {
+      "@ws/core": { test: ["pnpm", "exec", "vitest", "run", "packages/core"] },
+      "@ws/app": { test: ["pnpm", "exec", "vitest", "run", "packages/app"] },
+    },
+  });
+  const turboDryFixtureLsAll = JSON.stringify({
+    packages: {
+      items: [
+        { name: "@ws/core", path: "packages/core" },
+        { name: "@ws/app", path: "packages/app" },
       ],
-    });
-    const pkgBlobs = {
-      "packages/core/package.json": JSON.stringify({ name: "@ws/core" }),
-      "packages/app/package.json": JSON.stringify({ name: "@ws/app", dependencies: { "@ws/core": "workspace:*" } }),
-    };
+    },
+  });
+  const turboDryFixtureFullDry = JSON.stringify({
+    globalCacheInputs: { files: {} },
+    packages: ["@ws/core", "@ws/app"],
+    tasks: [
+      {
+        package: "@ws/core",
+        directory: "packages/core",
+        dependencies: [],
+        dependents: ["@ws/app#test"],
+        inputs: { "index.ts": "h1", "../../docs/spec-fixture.md": "h2" },
+      },
+      {
+        package: "@ws/app",
+        directory: "packages/app",
+        dependencies: ["@ws/core#test"],
+        dependents: [],
+        inputs: { "index.ts": "h3" },
+      },
+    ],
+  });
+  const turboDryFixturePkgBlobs = {
+    "packages/core/package.json": JSON.stringify({ name: "@ws/core" }),
+    "packages/app/package.json": JSON.stringify({ name: "@ws/app", dependencies: { "@ws/core": "workspace:*" } }),
+  };
 
-    // (a) Unfiltered dry-run catches external input ../../docs/spec-fixture.md even when turbo ls --filter returned empty!
+  test("turboProvider runs unfiltered dry-run to catch external task inputs even when turbo ls --filter returns empty and checks omitted changed projects", async () => {
+    const turbo = createTurboProvider();
+    const lsEmpty = JSON.stringify({ packages: { items: [] } });
     const unfilteredCalls: Call[] = [];
     const { host: unfilteredHost, calls } = responderHost([
       [
         (call: Call) => call.args[0] === "ls" && call.args.some((a: string) => a.startsWith("--filter=")),
         { stdout: lsEmpty },
       ],
-      [(call: Call) => call.args[0] === "ls", { stdout: lsAll }],
+      [(call: Call) => call.args[0] === "ls", { stdout: turboDryFixtureLsAll }],
       [
         (call: Call) => call.args[0] === "run" && !call.args.some((a: string) => a.startsWith("--filter=")),
-        { stdout: fullDry },
+        { stdout: turboDryFixtureFullDry },
       ],
     ]);
     await expect(
       turbo.affected(
         makeInput({
-          config: cfg,
+          config: turboDryFixtureCfg,
           changed: [{ path: "docs/spec-fixture.md", status: "M" }],
           host: unfilteredHost,
-          blobs: pkgBlobs,
+          blobs: turboDryFixturePkgBlobs,
         }),
       ),
     ).rejects.toThrow("omitted reverse dependent @ws/app");
     unfilteredCalls.push(...calls.filter((c: Call) => c.args[0] === "run"));
     expect(unfilteredCalls[0]?.args).toEqual(["run", "test", "--dry-run=json"]);
-    // Also verify omitting @ws/core specifically when @ws/app IS reported fails closed on changed project @ws/core
+
     const { host: onlyAppHost } = responderHost([
       [
         (call: Call) => call.args[0] === "ls" && call.args.some((a: string) => a.startsWith("--filter=")),
         { stdout: JSON.stringify({ packages: { items: [{ name: "@ws/app", path: "packages/app" }] } }) },
       ],
-      [(call: Call) => call.args[0] === "ls", { stdout: lsAll }],
+      [(call: Call) => call.args[0] === "ls", { stdout: turboDryFixtureLsAll }],
       [
         (call: Call) => call.args[0] === "run" && !call.args.some((a: string) => a.startsWith("--filter=")),
-        { stdout: fullDry },
+        { stdout: turboDryFixtureFullDry },
       ],
     ]);
     await expect(
       turbo.affected(
         makeInput({
-          config: cfg,
+          config: turboDryFixtureCfg,
           changed: [{ path: "docs/spec-fixture.md", status: "M" }],
           host: onlyAppHost,
-          blobs: pkgBlobs,
+          blobs: turboDryFixturePkgBlobs,
         }),
       ),
     ).rejects.toThrow("omitted changed project @ws/core");
+  });
 
-    // (b) $TURBO_ROOT$/docs/global.md and ./docs/local-global.md in JSONC turbo.jsonc both trigger global full; !negation & unsupported $ token fail closed
+  test("turboProvider normalizes $TURBO_ROOT$ and ./ globalDependencies in JSONC turbo.jsonc and rejects negations, unsupported $ tokens, and missing or non-object package.json", async () => {
+    const turbo = createTurboProvider();
     for (const [turboJsonc, changedPath, expected] of [
       [
         '// comment\n{"globalDependencies":["$TURBO_ROOT$/docs/global.md"]}',
@@ -2546,30 +2650,29 @@ describe("Ticket 15 adversarial cross-review regressions (Findings 1–7 + polis
       ['{"globalDependencies":["$TURBO_DEFAULT$"]}', "packages/core/index.ts", /unsupported token/u],
     ] as [string, string, RegExp][]) {
       const { host } = responderHost([
-        [(call: Call) => call.args[0] === "ls", { stdout: lsAll }],
-        [(call: Call) => call.args[0] === "run", { stdout: fullDry }],
+        [(call: Call) => call.args[0] === "ls", { stdout: turboDryFixtureLsAll }],
+        [(call: Call) => call.args[0] === "run", { stdout: turboDryFixtureFullDry }],
       ]);
       await expect(
         turbo.affected(
           makeInput({
-            config: cfg,
+            config: turboDryFixtureCfg,
             changed: [{ path: changedPath, status: "M" }],
             host,
-            blobs: { ...pkgBlobs, "turbo.jsonc": turboJsonc },
+            blobs: { ...turboDryFixturePkgBlobs, "turbo.jsonc": turboJsonc },
           }),
         ),
       ).rejects.toThrow(expected);
     }
 
-    // (c) Missing or non-object workspace package.json fails closed instead of silently returning empty deps!
     const { host: missingPkgHost } = responderHost([
-      [(call: Call) => call.args[0] === "ls", { stdout: lsAll }],
-      [(call: Call) => call.args[0] === "run", { stdout: fullDry }],
+      [(call: Call) => call.args[0] === "ls", { stdout: turboDryFixtureLsAll }],
+      [(call: Call) => call.args[0] === "run", { stdout: turboDryFixtureFullDry }],
     ]);
     await expect(
       turbo.affected(
         makeInput({
-          config: cfg,
+          config: turboDryFixtureCfg,
           changed: [{ path: "packages/core/index.ts", status: "M" }],
           host: missingPkgHost,
           blobs: { "packages/core/package.json": JSON.stringify({ name: "@ws/core" }) },
@@ -2579,7 +2682,7 @@ describe("Ticket 15 adversarial cross-review regressions (Findings 1–7 + polis
     await expect(
       turbo.affected(
         makeInput({
-          config: cfg,
+          config: turboDryFixtureCfg,
           changed: [{ path: "packages/core/index.ts", status: "M" }],
           host: missingPkgHost,
           blobs: {
@@ -2591,57 +2694,58 @@ describe("Ticket 15 adversarial cross-review regressions (Findings 1–7 + polis
     ).rejects.toThrow("non-object packages/core/package.json");
   });
 
-  test("Finding 5: Nx extracts {workspaceRoot} inputs from targetDefaults, top-level implicitDependencies, and project-level namedInputs/targets.*.inputs", async () => {
-    const nx = createNxProvider();
-    const cfg = makeConfig({
-      targets: {
-        core: { test: ["pnpm", "exec", "vitest", "run", "packages/core"] },
-        app: { test: ["pnpm", "exec", "vitest", "run", "packages/app"] },
-      },
-    });
-    const nodeScopedGraph = JSON.stringify({
-      graph: {
-        nodes: {
-          core: {
-            data: {
-              root: "packages/core",
-              namedInputs: { extra: ["{workspaceRoot}/shared/node-named.json"] },
-              targets: { test: { inputs: ["{projectRoot}/**/*", "{workspaceRoot}/shared/target-input/**"] } },
-            },
+  const nxNodeScopedCfg = makeConfig({
+    targets: {
+      core: { test: ["pnpm", "exec", "vitest", "run", "packages/core"] },
+      app: { test: ["pnpm", "exec", "vitest", "run", "packages/app"] },
+    },
+  });
+  const nxNodeScopedGraph = JSON.stringify({
+    graph: {
+      nodes: {
+        core: {
+          data: {
+            root: "packages/core",
+            namedInputs: { extra: ["{workspaceRoot}/shared/node-named.json"] },
+            targets: { test: { inputs: ["{projectRoot}/**/*", "{workspaceRoot}/shared/target-input/**"] } },
           },
-          app: { data: { root: "packages/app" } },
         },
-        dependencies: {
-          core: [],
-          app: [{ source: "app", target: "core" }],
-        },
+        app: { data: { root: "packages/app" } },
       },
-    });
-    const makeHost = (graphJson: string, affectedJson: string, deleteTempDir = false): ExecHost =>
-      responderHost([
-        [
-          (call: Call) => call.args[0] === "graph",
-          (call: Call) => {
-            const flag = call.args.find((a: string) => a.startsWith("--file=")) as string;
-            const file = flag.slice("--file=".length);
-            if (deleteTempDir) {
-              rmSync(dirname(file), { recursive: true, force: true });
-              return { stdout: "" };
-            }
-            writeFileSync(file, graphJson, "utf8");
-            return { stdout: "" };
-          },
-        ],
-        [(call: Call) => call.args[0] === "show", { stdout: affectedJson }],
-      ]).host;
+      dependencies: {
+        core: [],
+        app: [{ source: "app", target: "core" }],
+      },
+    },
+  });
 
-    // 1. targetDefaults.*.inputs {workspaceRoot} triggers global full
+  function makeNxGraphHost(graphJson: string, affectedJson: string, deleteTempDir = false): ExecHost {
+    return responderHost([
+      [
+        (call: Call) => call.args[0] === "graph",
+        (call: Call) => {
+          const flag = call.args.find((a: string) => a.startsWith("--file=")) as string;
+          const file = flag.slice("--file=".length);
+          if (deleteTempDir) {
+            rmSync(dirname(file), { recursive: true, force: true });
+            return { stdout: "" };
+          }
+          writeFileSync(file, graphJson, "utf8");
+          return { stdout: "" };
+        },
+      ],
+      [(call: Call) => call.args[0] === "show", { stdout: affectedJson }],
+    ]).host;
+  }
+
+  test("nxProvider triggers global full on targetDefaults and top-level wildcard implicitDependencies and maps project-targeted implicitDependencies to extraInputs", async () => {
+    const nx = createNxProvider();
     await expect(
       nx.affected(
         makeInput({
-          config: cfg,
+          config: nxNodeScopedCfg,
           changed: [{ path: "shared/defaults-global.json", status: "M" }],
-          host: makeHost(nodeScopedGraph, '["core","app"]'),
+          host: makeNxGraphHost(nxNodeScopedGraph, '["core","app"]'),
           blobs: {
             "nx.json": JSON.stringify({
               targetDefaults: { test: { inputs: ["{workspaceRoot}/shared/defaults-global.json"] } },
@@ -2651,13 +2755,12 @@ describe("Ticket 15 adversarial cross-review regressions (Findings 1–7 + polis
       ),
     ).rejects.toThrow("nx workspace");
 
-    // 2. Top-level nx.json implicitDependencies "*" triggers global full; project-targeted maps to extraInputs
     await expect(
       nx.affected(
         makeInput({
-          config: cfg,
+          config: nxNodeScopedCfg,
           changed: [{ path: "docs/global-impl.md", status: "M" }],
-          host: makeHost(nodeScopedGraph, '["core","app"]'),
+          host: makeNxGraphHost(nxNodeScopedGraph, '["core","app"]'),
           blobs: {
             "nx.json": JSON.stringify({ implicitDependencies: { "docs/global-impl.md": "*" } }),
           },
@@ -2666,9 +2769,9 @@ describe("Ticket 15 adversarial cross-review regressions (Findings 1–7 + polis
     ).rejects.toThrow("nx workspace global input changed: docs/global-impl.md");
     const nonMatchingStar = await nx.affected(
       makeInput({
-        config: cfg,
+        config: nxNodeScopedCfg,
         changed: [{ path: "packages/core/index.ts", status: "M" }],
-        host: makeHost(nodeScopedGraph, '["core","app"]'),
+        host: makeNxGraphHost(nxNodeScopedGraph, '["core","app"]'),
         blobs: {
           "nx.json": JSON.stringify({ implicitDependencies: { "docs/global-impl.md": "*" } }),
         },
@@ -2676,36 +2779,37 @@ describe("Ticket 15 adversarial cross-review regressions (Findings 1–7 + polis
     );
     expect(nonMatchingStar.targets.map((t: { id: string }) => t.id)).toEqual(["nx:app", "nx:core"]);
 
-    // Project-targeted implicitDependencies maps docs/core-impl.md to core -> omitting app fails closed!
     await expect(
       nx.affected(
         makeInput({
-          config: cfg,
+          config: nxNodeScopedCfg,
           changed: [{ path: "docs/core-impl.md", status: "M" }],
-          host: makeHost(nodeScopedGraph, '["core"]'),
+          host: makeNxGraphHost(nxNodeScopedGraph, '["core"]'),
           blobs: {
             "nx.json": JSON.stringify({ implicitDependencies: { "docs/core-impl.md": ["core"] } }),
           },
         }),
       ),
     ).rejects.toThrow("omitted reverse dependent app");
+  });
 
-    // 3. Project-level data.namedInputs and data.targets.*.inputs map to core.extraInputs -> omitting core fails closed!
+  test("nxProvider maps project-level namedInputs and target inputs to extraInputs and fails closed on negated or dynamic {workspaceRoot} patterns", async () => {
+    const nx = createNxProvider();
     await expect(
       nx.affected(
         makeInput({
-          config: cfg,
+          config: nxNodeScopedCfg,
           changed: [{ path: "shared/node-named.json", status: "M" }],
-          host: makeHost(nodeScopedGraph, "[]"),
+          host: makeNxGraphHost(nxNodeScopedGraph, "[]"),
         }),
       ),
     ).rejects.toThrow("omitted reverse dependent app");
     await expect(
       nx.affected(
         makeInput({
-          config: cfg,
+          config: nxNodeScopedCfg,
           changed: [{ path: "shared/node-named.json", status: "M" }],
-          host: makeHost(nodeScopedGraph, '["app"]'),
+          host: makeNxGraphHost(nxNodeScopedGraph, '["app"]'),
         }),
       ),
     ).rejects.toThrow("omitted changed project core");
@@ -2713,20 +2817,19 @@ describe("Ticket 15 adversarial cross-review regressions (Findings 1–7 + polis
     await expect(
       nx.affected(
         makeInput({
-          config: cfg,
+          config: nxNodeScopedCfg,
           changed: [{ path: "shared/target-input/a.json", status: "M" }],
-          host: makeHost(nodeScopedGraph, '["core"]'),
+          host: makeNxGraphHost(nxNodeScopedGraph, '["core"]'),
         }),
       ),
     ).rejects.toThrow("omitted reverse dependent app");
 
-    // 4. Negated / dynamic {workspaceRoot} patterns fail closed
     await expect(
       nx.affected(
         makeInput({
-          config: cfg,
+          config: nxNodeScopedCfg,
           changed: [{ path: "packages/core/index.ts", status: "M" }],
-          host: makeHost(nodeScopedGraph, '["core","app"]'),
+          host: makeNxGraphHost(nxNodeScopedGraph, '["core","app"]'),
           blobs: { "nx.json": JSON.stringify({ namedInputs: { bad: ["!{workspaceRoot}/shared/**"] } }) },
         }),
       ),
@@ -2734,21 +2837,25 @@ describe("Ticket 15 adversarial cross-review regressions (Findings 1–7 + polis
     await expect(
       nx.affected(
         makeInput({
-          config: cfg,
+          config: nxNodeScopedCfg,
           changed: [{ path: "packages/core/index.ts", status: "M" }],
-          host: makeHost(nodeScopedGraph, '["core","app"]'),
+          host: makeNxGraphHost(nxNodeScopedGraph, '["core","app"]'),
           blobs: { "nx.json": JSON.stringify({ namedInputs: { bad: ["{workspaceRoot}/{projectName}/a.json"] } }) },
         }),
       ),
     ).rejects.toThrow("unsupported dynamic");
+  });
 
-    // Polish: finally rmSync uses force:true so deleting tempDir does not mask the missing-file error
+  test("nxProvider reports the unwritten graph file and not a cleanup error when nx deletes the temp graph directory itself", async () => {
+    const nx = createNxProvider();
     await expect(
-      nx.affected(makeInput({ config: cfg, changed: [], host: makeHost(nodeScopedGraph, "[]", true) })),
+      nx.affected(
+        makeInput({ config: nxNodeScopedCfg, changed: [], host: makeNxGraphHost(nxNodeScopedGraph, "[]", true) }),
+      ),
     ).rejects.toThrow("without writing graph JSON");
   });
 
-  test("Finding 6: duplicate moon node indices/ids, unindexed moon data keys, and duplicate turbo package names fail closed", async () => {
+  test("moon and turbo providers fail closed on duplicate node indices or ids, unindexed data keys, and duplicate package names", async () => {
     const moon = createMoonProvider();
     const turbo = createTurboProvider();
     const cfg = makeConfig({ targets: { core: { test: ["pnpm", "exec", "vitest", "run", "packages/core"] } } });
@@ -2795,10 +2902,11 @@ describe("Ticket 15 adversarial cross-review regressions (Findings 1–7 + polis
     );
   });
 
-  test("Finding 7 + polish: cli-process/bootstrap-process monorepo targets react to non-test src/** (and sourceDependencies), WORKTREE ref rejected, and glob dedup preserves links", async () => {
-    // Polish: WORKTREE rejected in isSafeGitRevision
+  test("isSafeGitRevision rejects WORKTREE", () => {
     expect(isSafeGitRevision("WORKTREE")).toBe(false);
+  });
 
+  test("evaluateMonorepoGraph marks cli-process targets affected on non-test src/** changes, fails closed if omitted, and honors bootstrap-process sourceDependencies", () => {
     const cfg = makeConfig({
       targets: {
         cli: {
@@ -2824,7 +2932,6 @@ describe("Ticket 15 adversarial cross-review regressions (Findings 1–7 + polis
       compilerGraphReason: "test-only",
     };
 
-    // Non-test src/app.ts marks cli-process target affected and claims src/app.ts (while test/foo.test.ts does NOT)
     const cliOut = evaluateMonorepoGraph(
       graph,
       makeInput({
@@ -2841,7 +2948,6 @@ describe("Ticket 15 adversarial cross-review regressions (Findings 1–7 + polis
     expect(cliOut.targets[0]?.files).toContain("src/app.ts");
     expect(cliOut.targets[0]?.reasons).toContain("src/app.ts → moon:cli (cli-process: source change)");
 
-    // Omitting cli-process target when src/app.ts changed fails closed!
     expect(() =>
       evaluateMonorepoGraph(
         { ...graph, reportedAffected: [] },
@@ -2849,7 +2955,6 @@ describe("Ticket 15 adversarial cross-review regressions (Findings 1–7 + polis
       ),
     ).toThrow("omitted changed project cli");
 
-    // bootstrap-process with explicit sourceDependencies matches scripts/boot/** and ignores unrelated src/app.ts
     const bootOut = evaluateMonorepoGraph(
       { ...graph, reportedAffected: ["boot"] },
       makeInput({
@@ -2863,8 +2968,9 @@ describe("Ticket 15 adversarial cross-review regressions (Findings 1–7 + polis
     expect(bootOut.targets[0]?.reasons).toContain(
       "scripts/boot/init.ts → moon:boot (bootstrap-process: source-dependency)",
     );
+  });
 
-    // Polish: ordinary glob rule does NOT duplicate monorepo-claimed file, while affected.links STILL fires!
+  test("evaluateChangeModel avoids duplicating monorepo-claimed files in ordinary glob rules while keeping affected.links active", async () => {
     const moonStub: AffectedProvider = {
       id: "moon",
       async detect() {
@@ -2919,8 +3025,7 @@ describe("Ticket 15 adversarial cross-review regressions (Findings 1–7 + polis
     expect(dedupModel.targets.map((t: { id: string }) => t.id)).toEqual(["glob:linked-check", "moon:core"]);
   });
 
-  test("Round 2 Stryker mutant killers: launcher state resets, workspace config patterns, process targets, multi-monorepo precedence, nx implicitDeps, and turbo JSONC edge cases", async () => {
-    // 1. All launcher flags, subcommands, launchers, extensions, and boolean reset transitions
+  test("isForbiddenMonorepoRunnerArgv resets launcher state across flags, subcommands, and extensions", () => {
     for (const argv of [
       ["env", "-u", "A", "turbo"],
       ["env", "-C", "/tmp", "turbo"],
@@ -2957,8 +3062,9 @@ describe("Ticket 15 adversarial cross-review regressions (Findings 1–7 + polis
     ]) {
       expect(isForbiddenMonorepoRunnerArgv(argv), argv.join(" ")).toBe(false);
     }
+  });
 
-    // 2. All 6 workspace config patterns + process target test/testSupport/non-src exclusions + ordinary target exclusion + transitive dep process files
+  test("evaluateMonorepoGraph adds .moon, nx, turbo, package.json, and pnpm-workspace files to nonImportInputs and passes only non-test src changes of a process target on to its dependent", () => {
     const baseProcCfg = makeConfig({
       targets: {
         boot: { kind: "bootstrap-process", test: ["pnpm", "exec", "vitest", "run", "packages/boot"] },
@@ -3033,8 +3139,9 @@ describe("Ticket 15 adversarial cross-review regressions (Findings 1–7 + polis
     expect(appProc?.files).not.toContain("src/foo.test.ts");
     expect(appProc?.files).not.toContain("src/test-helpers/stub.ts");
     expect(appProc?.files).not.toContain("other/not-src.ts");
+  });
 
-    // 3. Multi-monorepo sequential precedence: moon claims 100% -> nx skipped; partial -> nx gets only remaining; empty diff -> nx runs
+  test("evaluateChangeModel enforces multi-monorepo precedence across full claim, partial claim, and empty diff", async () => {
     let nxSeen: ChangedFile[][] = [];
     const moonMulti: AffectedProvider = {
       id: "moon",
@@ -3106,7 +3213,6 @@ describe("Ticket 15 adversarial cross-review regressions (Findings 1–7 + polis
       readBlob: async () => undefined,
     });
 
-    // Full claim by moon -> nx skipped
     nxSeen = [];
     const multiFull = await evaluateChangeModel({
       root: "/repo",
@@ -3118,7 +3224,6 @@ describe("Ticket 15 adversarial cross-review regressions (Findings 1–7 + polis
     expect(nxSeen).toEqual([]);
     expect(multiFull.providers.map((p: { id: string }) => p.id)).toEqual(["moon"]);
 
-    // Partial claim by moon -> nx sees ONLY packages/nx/b.ts
     nxSeen = [];
     const multiPartial = await evaluateChangeModel({
       root: "/repo",
@@ -3133,7 +3238,6 @@ describe("Ticket 15 adversarial cross-review regressions (Findings 1–7 + polis
     expect(nxSeen).toEqual([[{ path: "packages/nx/b.ts", status: "M" }]]);
     expect(multiPartial.providers.map((p: { id: string }) => p.id)).toEqual(["moon", "nx"]);
 
-    // Empty diff (0 moon claims) -> nx still runs
     nxSeen = [];
     await evaluateChangeModel({
       root: "/repo",
@@ -3143,8 +3247,9 @@ describe("Ticket 15 adversarial cross-review regressions (Findings 1–7 + polis
       criticalCases: [],
     });
     expect(nxSeen).toEqual([[]]);
+  });
 
-    // 4. Nx edge cases: targetDefaults non-object entry, implicitDependencies errors + multi-pattern accumulation, closing brace & empty workspaceRoot, candidateFiles expansion
+  test("nxProvider adds multi-pattern implicitDependencies and candidate-file inputs to nonImportInputs, ignores null targets and targetDefaults, and rejects invalid {workspaceRoot} patterns and malformed implicitDependencies", async () => {
     const nx = createNxProvider();
     const nxCfg = makeConfig({
       targets: {
@@ -3177,7 +3282,6 @@ describe("Ticket 15 adversarial cross-review regressions (Findings 1–7 + polis
         [(call: Call) => call.args[0] === "show", { stdout: affectedJson }],
       ]).host;
 
-    // Multi-pattern implicitDependencies for same project + candidateFiles extraInputs + non-object targetDefaults entry
     const nxMultiPatOut = await nx.affected(
       makeInput({
         config: nxCfg,
@@ -3214,8 +3318,9 @@ describe("Ticket 15 adversarial cross-review regressions (Findings 1–7 + polis
         ),
       ).rejects.toThrow(expected);
     }
+  });
 
-    // 5. Turbo JSONC preserves "//" inside JSON strings ($schema URL + escaped quote) and rejects malformed globalDependencies
+  test("turboProvider preserves comment markers inside JSONC strings and rejects malformed globalDependencies", async () => {
     const turbo = createTurboProvider();
     const turboCfg = makeConfig({
       targets: { "@ws/core": { test: ["pnpm", "exec", "vitest", "run", "packages/core"] } },
@@ -3264,74 +3369,47 @@ describe("Ticket 15 adversarial cross-review regressions (Findings 1–7 + polis
   });
 });
 
-describe("Ticket 15 Round-2 cross-review surgical regressions (Findings 1–3 + polish)", () => {
-  test("Round-2 Finding 1: monorepo non-root claims (cli-process / extraInputs) fall through to downstream ts/projects and do not falsely verify typecheck scope", async () => {
-    const cliCfg = makeConfig({
-      providers: ["moon", "ts"],
-      targets: {
-        "cli-e2e": {
-          kind: "cli-process",
-          test: ["pnpm", "exec", "vitest", "run", "packages/cli-e2e"],
-          typecheck: ["pnpm", "exec", "tsrs", "--noEmit", "-p", "packages/cli-e2e/tsconfig.json"],
-        },
-        zpkg: {
-          test: ["pnpm", "exec", "vitest", "run", "packages/zpkg"],
-          typecheck: ["pnpm", "exec", "tsrs", "--noEmit", "-p", "packages/zpkg/tsconfig.json"],
-        },
-        apkg: {
-          test: ["pnpm", "exec", "vitest", "run", "packages/apkg"],
-          typecheck: ["pnpm", "exec", "tsrs", "--noEmit", "-p", "packages/apkg/tsconfig.json"],
-        },
+describe("monorepo non-root claim fallthrough, verified pairing, and turbo fallback", () => {
+  const nonRootCliCfg = makeConfig({
+    providers: ["moon", "ts"],
+    targets: {
+      "cli-e2e": {
+        kind: "cli-process",
+        test: ["pnpm", "exec", "vitest", "run", "packages/cli-e2e"],
+        typecheck: ["pnpm", "exec", "tsrs", "--noEmit", "-p", "packages/cli-e2e/tsconfig.json"],
       },
-    });
+      zpkg: {
+        test: ["pnpm", "exec", "vitest", "run", "packages/zpkg"],
+        typecheck: ["pnpm", "exec", "tsrs", "--noEmit", "-p", "packages/zpkg/tsconfig.json"],
+      },
+      apkg: {
+        test: ["pnpm", "exec", "vitest", "run", "packages/apkg"],
+        typecheck: ["pnpm", "exec", "tsrs", "--noEmit", "-p", "packages/apkg/tsconfig.json"],
+      },
+    },
+  });
 
-    // 1. evaluateMonorepoGraph populates rootClaimed ONLY with root-owned files (sorted) while keeping non-root claims in claimed
-    const mixedEval = evaluateMonorepoGraph(
-      {
-        providerId: "moon",
-        precision: "project",
-        projects: [
-          { id: "cli-e2e", root: "packages/cli-e2e", dependencies: [] },
-          { id: "zpkg", root: "packages/zpkg", dependencies: [] },
-          { id: "apkg", root: "packages/apkg", dependencies: [] },
-        ],
-        reportedAffected: ["cli-e2e", "zpkg", "apkg"],
-        compilerGraphVerified: true,
-        compilerGraphReason: "verified",
-      },
-      makeInput({
-        config: cliCfg,
-        changed: [
-          { path: "packages/zpkg/z.ts", status: "M" },
-          { path: "packages/apkg/a.ts", status: "M" },
-          { path: "src/cli.ts", status: "M" },
-        ],
-        candidateFiles: ["packages/zpkg/z.ts", "packages/apkg/a.ts", "packages/cli-e2e/index.ts", "src/cli.ts"],
-      }),
-    );
-    expect(mixedEval.claimed).toEqual(["packages/apkg/a.ts", "packages/zpkg/z.ts", "src/cli.ts"]);
-    expect((mixedEval as { rootClaimed?: string[] }).rootClaimed).toEqual(["packages/apkg/a.ts", "packages/zpkg/z.ts"]);
+  const nonRootMoonCliProvider: AffectedProvider = {
+    id: "moon",
+    async detect() {
+      return true;
+    },
+    async affected(input: AffectedProviderInput) {
+      return evaluateMonorepoGraph(
+        {
+          providerId: "moon",
+          precision: "project",
+          projects: [{ id: "cli-e2e", root: "packages/cli-e2e", dependencies: [] }],
+          reportedAffected: ["cli-e2e"],
+          compilerGraphVerified: true,
+          compilerGraphReason: "verified moon cli-e2e",
+        },
+        input,
+      );
+    },
+  };
 
-    // 2. Mixed repo: moon owns packages/cli-e2e (cli-process with typecheck argv), ts owns src/cli.ts -> ts STILL runs AND typecheckFallback triggers because src/cli.ts is outside moon's compiler project root!
-    const moonCliProvider: AffectedProvider = {
-      id: "moon",
-      async detect() {
-        return true;
-      },
-      async affected(input: AffectedProviderInput) {
-        return evaluateMonorepoGraph(
-          {
-            providerId: "moon",
-            precision: "project",
-            projects: [{ id: "cli-e2e", root: "packages/cli-e2e", dependencies: [] }],
-            reportedAffected: ["cli-e2e"],
-            compilerGraphVerified: true,
-            compilerGraphReason: "verified moon cli-e2e",
-          },
-          input,
-        );
-      },
-    };
+  function makeTrackingTsUnitProvider(): { tsProvider: AffectedProvider; seenByTs: ChangedFile[][] } {
     const seenByTs: ChangedFile[][] = [];
     const tsProvider: AffectedProvider = {
       id: "ts",
@@ -3357,26 +3435,60 @@ describe("Ticket 15 Round-2 cross-review surgical regressions (Findings 1–3 + 
         };
       },
     };
-    const cliDiff = {
-      base: SHA_A,
-      head: SHA_B,
-      evaluatedSha: SHA_B,
-      branch: "ticket/mono-15",
-      baseBranchPush: false,
-      staged: false,
-      changedFiles: [{ path: "src/cli.ts", status: "M" as const }],
-      baseFiles: ["packages/cli-e2e/index.ts", "src/cli.ts"],
-      candidateFiles: ["packages/cli-e2e/index.ts", "src/cli.ts"],
-      evaluatedFiles: ["packages/cli-e2e/index.ts", "src/cli.ts"],
-      snapshotHash: `sha256-${"0".repeat(64)}`,
-      readContent: async () => undefined,
-      readBlob: async () => undefined,
-    };
+    return { tsProvider, seenByTs };
+  }
+
+  const nonRootCliDiff = {
+    base: SHA_A,
+    head: SHA_B,
+    evaluatedSha: SHA_B,
+    branch: "ticket/mono-15",
+    baseBranchPush: false,
+    staged: false,
+    changedFiles: [{ path: "src/cli.ts", status: "M" as const }],
+    baseFiles: ["packages/cli-e2e/index.ts", "src/cli.ts"],
+    candidateFiles: ["packages/cli-e2e/index.ts", "src/cli.ts"],
+    evaluatedFiles: ["packages/cli-e2e/index.ts", "src/cli.ts"],
+    snapshotHash: `sha256-${"0".repeat(64)}`,
+    readContent: async () => undefined,
+    readBlob: async () => undefined,
+  };
+
+  test("evaluateMonorepoGraph keeps rootClaimed restricted to root-owned files while retaining non-root claims in claimed", () => {
+    const mixedEval = evaluateMonorepoGraph(
+      {
+        providerId: "moon",
+        precision: "project",
+        projects: [
+          { id: "cli-e2e", root: "packages/cli-e2e", dependencies: [] },
+          { id: "zpkg", root: "packages/zpkg", dependencies: [] },
+          { id: "apkg", root: "packages/apkg", dependencies: [] },
+        ],
+        reportedAffected: ["cli-e2e", "zpkg", "apkg"],
+        compilerGraphVerified: true,
+        compilerGraphReason: "verified",
+      },
+      makeInput({
+        config: nonRootCliCfg,
+        changed: [
+          { path: "packages/zpkg/z.ts", status: "M" },
+          { path: "packages/apkg/a.ts", status: "M" },
+          { path: "src/cli.ts", status: "M" },
+        ],
+        candidateFiles: ["packages/zpkg/z.ts", "packages/apkg/a.ts", "packages/cli-e2e/index.ts", "src/cli.ts"],
+      }),
+    );
+    expect(mixedEval.claimed).toEqual(["packages/apkg/a.ts", "packages/zpkg/z.ts", "src/cli.ts"]);
+    expect((mixedEval as { rootClaimed?: string[] }).rootClaimed).toEqual(["packages/apkg/a.ts", "packages/zpkg/z.ts"]);
+  });
+
+  test("evaluateChangeModel falls through non-root cli-process claims to downstream ts and triggers typecheckFallback when outside moon roots", async () => {
+    const { tsProvider, seenByTs } = makeTrackingTsUnitProvider();
     const cliModel = await evaluateChangeModel({
       root: "/repo",
-      config: cliCfg,
-      diff: cliDiff,
-      providers: [moonCliProvider, tsProvider],
+      config: nonRootCliCfg,
+      diff: nonRootCliDiff,
+      providers: [nonRootMoonCliProvider, tsProvider],
       criticalCases: [],
     });
     expect(cliModel.mode).toBe("affected");
@@ -3384,8 +3496,10 @@ describe("Ticket 15 Round-2 cross-review surgical regressions (Findings 1–3 + 
     expect(cliModel.targets.map((t: { id: string }) => t.id)).toEqual(["moon:cli-e2e", "ts:cli-unit"]);
     expect(cliModel.typecheckFallback).not.toBeNull();
     expect(cliModel.typecheckFallback?.command).toEqual(["pnpm", "exec", "tsrs", "--noEmit"]);
+  });
 
-    // 3. When moon has unavailable typecheck on a non-root cli-process claim (rootClaimed: []), `projects` STILL verifies src/cli.ts!
+  test("evaluateChangeModel allows projects provider to verify non-root files when moon has empty rootClaimed and unavailable typecheck", async () => {
+    const { tsProvider } = makeTrackingTsUnitProvider();
     const cliWithProjectsCfg = makeConfig({
       providers: ["moon", "ts"],
       targets: {
@@ -3412,8 +3526,8 @@ describe("Ticket 15 Round-2 cross-review surgical regressions (Findings 1–3 + 
     const cliVerifiedByProjects = await evaluateChangeModel({
       root: "/repo",
       config: cliWithProjectsCfg,
-      diff: { ...cliDiff, readBlob: compilerProjectsReadBlob },
-      providers: [moonCliProvider, tsProvider],
+      diff: { ...nonRootCliDiff, readBlob: compositeTsconfigReadBlob },
+      providers: [nonRootMoonCliProvider, tsProvider],
       criticalCases: [],
     });
     expect(cliVerifiedByProjects.mode).toBe("affected");
@@ -3423,8 +3537,10 @@ describe("Ticket 15 Round-2 cross-review surgical regressions (Findings 1–3 + 
       "projects:root-src",
       "ts:cli-unit",
     ]);
+  });
 
-    // 4. Nx extraInputs outside project roots (scripts/standalone.ts) ALSO falls through to ts!
+  test("evaluateChangeModel falls through Nx extraInputs outside project roots to downstream ts", async () => {
+    const { tsProvider, seenByTs } = makeTrackingTsUnitProvider();
     const nxExtraProvider: AffectedProvider = {
       id: "nx",
       async detect() {
@@ -3453,12 +3569,11 @@ describe("Ticket 15 Round-2 cross-review surgical regressions (Findings 1–3 + 
         },
       },
     });
-    seenByTs.length = 0;
     const nxExtraModel = await evaluateChangeModel({
       root: "/repo",
       config: nxExtraCfg,
       diff: {
-        ...cliDiff,
+        ...nonRootCliDiff,
         changedFiles: [{ path: "scripts/standalone.ts", status: "M" }],
         baseFiles: ["packages/app/index.ts", "scripts/standalone.ts"],
         candidateFiles: ["packages/app/index.ts", "scripts/standalone.ts"],
@@ -3472,7 +3587,7 @@ describe("Ticket 15 Round-2 cross-review surgical regressions (Findings 1–3 + 
     expect(nxExtraModel.typecheckFallback).not.toBeNull();
   });
 
-  test("Round-2 Finding 2: non-monorepo ts + projects (and python + projects) verified typecheck pairing is preserved", async () => {
+  test("evaluateChangeModel preserves verified typecheck pairing for non-monorepo ts and python providers with projects", async () => {
     const cfg = makeConfig({
       providers: ["ts", "python"],
       typecheck: {
@@ -3548,7 +3663,7 @@ describe("Ticket 15 Round-2 cross-review surgical regressions (Findings 1–3 + 
         evaluatedFiles: ["src/foo.ts"],
         snapshotHash: `sha256-${"0".repeat(64)}`,
         readContent: async () => undefined,
-        readBlob: compilerProjectsReadBlob,
+        readBlob: compositeTsconfigReadBlob,
       },
       providers: [tsProvider, pyProvider],
       criticalCases: [],
@@ -3558,7 +3673,7 @@ describe("Ticket 15 Round-2 cross-review surgical regressions (Findings 1–3 + 
     expect(model.targets.map((t: { id: string }) => t.id)).toEqual(["projects:core", "python:py", "ts:unit"]);
   });
 
-  test("Round-2 Finding 3 + polish: turbo ls fallback fails closed on packages lacking task directory, and stripJsoncComments separates adjacent tokens with space", async () => {
+  test("turboProvider fails closed when a package in fullDry.packages or filteredDry.packages lacks any task directory entry", async () => {
     const turbo = createTurboProvider();
     const cfg = makeConfig({
       targets: {
@@ -3571,7 +3686,6 @@ describe("Ticket 15 Round-2 cross-review surgical regressions (Findings 1–3 + 
       "packages/app/package.json": JSON.stringify({ name: "@ws/app" }),
     };
 
-    // 1. Package in fullDry.packages lacks any task entry in fullDry.tasks -> fails closed!
     const fullDryMissingCoreTask = JSON.stringify({
       globalCacheInputs: { files: {} },
       packages: ["@ws/core", "@ws/app"],
@@ -3601,7 +3715,6 @@ describe("Ticket 15 Round-2 cross-review surgical regressions (Findings 1–3 + 
       ),
     ).rejects.toThrow("turbo dry-run package @ws/core has no task directory in native graph");
 
-    // 2. Package in filteredDry.packages lacks any task entry -> also fails closed!
     const fullDryAppOnly = JSON.stringify({
       globalCacheInputs: { files: {} },
       packages: ["@ws/app"],
@@ -3630,8 +3743,21 @@ describe("Ticket 15 Round-2 cross-review surgical regressions (Findings 1–3 + 
         }),
       ),
     ).rejects.toThrow("turbo dry-run package @ws/ghost has no task directory in native graph");
+  });
 
-    // 3. Polish: stripJsoncComments replaces comments with " " so 1/*c*/2 does NOT paste into valid JSON 12!
+  test("stripJsoncComments replaces comments with spaces so adjacent tokens do not paste into valid JSON", async () => {
+    const turbo = createTurboProvider();
+    const cfg = makeConfig({
+      targets: {
+        "@ws/core": { test: ["pnpm", "exec", "vitest", "run", "packages/core"] },
+        "@ws/app": { test: ["pnpm", "exec", "vitest", "run", "packages/app"] },
+      },
+    });
+    const fullDryAppOnly = JSON.stringify({
+      globalCacheInputs: { files: {} },
+      packages: ["@ws/app"],
+      tasks: [{ package: "@ws/app", directory: "packages/app", dependencies: [], dependents: [], inputs: {} }],
+    });
     const lsOne = JSON.stringify({ packages: { items: [{ name: "@ws/app", path: "packages/app" }] } });
     const { host: pasteHost } = responderHost([
       [(call: Call) => call.args[0] === "ls", { stdout: lsOne }],
@@ -3653,23 +3779,25 @@ describe("Ticket 15 Round-2 cross-review surgical regressions (Findings 1–3 + 
   });
 });
 
-describe("Ticket 15 Round-3 adversarial cross-review regressions (B1–B4 + NB1–NB4)", () => {
-  test("B1: case-variant Nx.json / Turbo.json read exact matched blob, unreadable config fails closed, and dual turbo.json+turbo.jsonc rejects", async () => {
+describe("monorepo case-variant configs, glob guards, runner flags, and config formats", () => {
+  test("findRepoFiles matches config names case-insensitively, strips a leading ./, and returns each file once", () => {
     expect(
       findRepoFiles(["./Turbo.json", "turbo.jsonc", "Turbo.json", "src/a.ts"], ["turbo.json", "turbo.jsonc"]),
     ).toEqual(["Turbo.json", "turbo.jsonc"]);
+  });
+
+  test("assertSupportedGlobPattern accepts ** and literal parentheses and rejects character classes", () => {
     expect(() => assertSupportedGlobPattern("shared/**/*.json", "test")).not.toThrow();
     expect(() => assertSupportedGlobPattern("shared/foo(1).json", "test")).not.toThrow();
     expect(() => assertSupportedGlobPattern("shared/[ab].json", "test")).toThrow(
       "test uses unsupported dynamic/glob syntax",
     );
+  });
+
+  test("nxProvider reads exact case-variant Nx.json blobs and fails closed on unreadable, empty, or case-colliding nx.json files", async () => {
     const nx = createNxProvider();
-    const turbo = createTurboProvider();
     const nxCfg = makeConfig({
       targets: { core: { test: ["pnpm", "exec", "vitest", "run", "packages/core"] } },
-    });
-    const turboCfg = makeConfig({
-      targets: { "@ws/core": { test: ["pnpm", "exec", "vitest", "run", "packages/core"] } },
     });
     const nxGraph = JSON.stringify({
       graph: {
@@ -3690,7 +3818,6 @@ describe("Ticket 15 Round-3 adversarial cross-review regressions (B1–B4 + NB1�
         [(call: Call) => call.args[0] === "show", { stdout: affectedJson }],
       ]).host;
 
-    // 1. Nx: case-variant Nx.json in candidateFiles reads exact "Nx.json" blob and enforces its sharedGlobals
     await expect(
       nx.affected(
         makeInput({
@@ -3705,7 +3832,6 @@ describe("Ticket 15 Round-3 adversarial cross-review regressions (B1–B4 + NB1�
       ),
     ).rejects.toThrow("nx workspace global input changed: shared/env.json");
 
-    // 2. Nx: unreadable Nx.json when present in candidateFiles fails closed (never silent empty fallback)
     await expect(
       nx.affected(
         makeInput({
@@ -3718,7 +3844,6 @@ describe("Ticket 15 Round-3 adversarial cross-review regressions (B1–B4 + NB1�
       ),
     ).rejects.toThrow("nx workspace is missing readable Nx.json");
 
-    // 3. Nx: conflicting case-colliding nx.json + NX.JSON fails closed
     await expect(
       nx.affected(
         makeInput({
@@ -3731,7 +3856,6 @@ describe("Ticket 15 Round-3 adversarial cross-review regressions (B1–B4 + NB1�
       ),
     ).rejects.toThrow("nx workspace has conflicting config files: NX.JSON, nx.json");
 
-    // 4. Nx through evaluateChangeModel with unreadable Nx.json yields mode: "full"
     const nxFullModel = await evaluateChangeModel({
       root: "/repo",
       config: makeConfig({
@@ -3760,7 +3884,24 @@ describe("Ticket 15 Round-3 adversarial cross-review regressions (B1–B4 + NB1�
     expect(nxFullModel.forceFull?.group).toBe("provider-error");
     expect(nxFullModel.forceFull?.reason).toContain("missing readable Nx.json");
 
-    // 5. Turbo: case-variant Turbo.json reads exact "Turbo.json" blob and enforces globalDependencies
+    await expect(
+      nx.affected(
+        makeInput({
+          config: nxCfg,
+          changed: [{ path: "packages/core/index.ts", status: "M" }],
+          candidateFiles: ["nx.json", "packages/core/index.ts"],
+          host: makeNxHost('["core"]'),
+          blobs: { "nx.json": "" },
+        }),
+      ),
+    ).rejects.toThrow("nx.json returned empty JSON output");
+  });
+
+  test("turboProvider reads exact case-variant Turbo.json blobs and fails closed on unreadable, empty, or simultaneous turbo.json and turbo.jsonc files", async () => {
+    const turbo = createTurboProvider();
+    const turboCfg = makeConfig({
+      targets: { "@ws/core": { test: ["pnpm", "exec", "vitest", "run", "packages/core"] } },
+    });
     const lsOne = JSON.stringify({ packages: { items: [{ name: "@ws/core", path: "packages/core" }] } });
     const dryOne = JSON.stringify({
       globalCacheInputs: { files: {} },
@@ -3789,7 +3930,6 @@ describe("Ticket 15 Round-3 adversarial cross-review regressions (B1–B4 + NB1�
       ),
     ).rejects.toThrow("turbo globalDependencies input changed: shared/global.json");
 
-    // 6. Turbo: unreadable Turbo.json when present in candidateFiles fails closed
     await expect(
       turbo.affected(
         makeInput({
@@ -3802,18 +3942,6 @@ describe("Ticket 15 Round-3 adversarial cross-review regressions (B1–B4 + NB1�
       ),
     ).rejects.toThrow("turbo workspace is missing readable Turbo.json");
 
-    // 7. Polish: 0-byte empty nx.json and turbo.json fail closed directly via parseJsonStrict
-    await expect(
-      nx.affected(
-        makeInput({
-          config: nxCfg,
-          changed: [{ path: "packages/core/index.ts", status: "M" }],
-          candidateFiles: ["nx.json", "packages/core/index.ts"],
-          host: makeNxHost('["core"]'),
-          blobs: { "nx.json": "" },
-        }),
-      ),
-    ).rejects.toThrow("nx.json returned empty JSON output");
     await expect(
       turbo.affected(
         makeInput({
@@ -3826,7 +3954,6 @@ describe("Ticket 15 Round-3 adversarial cross-review regressions (B1–B4 + NB1�
       ),
     ).rejects.toThrow("turbo.json returned empty JSON output");
 
-    // 8. Turbo: simultaneous turbo.json + turbo.jsonc in candidateFiles fails closed to full
     const turboConflictModel = await evaluateChangeModel({
       root: "/repo",
       config: makeConfig({
@@ -3857,9 +3984,8 @@ describe("Ticket 15 Round-3 adversarial cross-review regressions (B1–B4 + NB1�
     expect(turboConflictModel.forceFull?.reason).toContain("conflicting config files: turbo.json, turbo.jsonc");
   });
 
-  test("B2: rejects unsupported glob syntax, bare {workspaceRoot}, {projectRoot}/.. traversal, and nx.json extends", async () => {
+  test("nxProvider rejects unsupported glob syntax, bare {workspaceRoot}, {projectRoot}/.. traversal, and nx.json extends while accepting double-dot filenames and literal parentheses", async () => {
     const nx = createNxProvider();
-    const turbo = createTurboProvider();
     const nxCfg = makeConfig({
       targets: { core: { test: ["pnpm", "exec", "vitest", "run", "packages/core"] } },
     });
@@ -3919,7 +4045,6 @@ describe("Ticket 15 Round-3 adversarial cross-review regressions (B1–B4 + NB1�
       ).rejects.toThrow(expected);
     }
 
-    // Valid {projectRoot}/foo..bar.ts and literal parens {workspaceRoot}/shared/foo(1).json are NOT false-positived
     const okNxOut = await nx.affected(
       makeInput({
         config: nxCfg,
@@ -3934,8 +4059,10 @@ describe("Ticket 15 Round-3 adversarial cross-review regressions (B1–B4 + NB1�
       }),
     );
     expect(okNxOut.targets.map((t: { id: string }) => t.id)).toEqual(["nx:core"]);
+  });
 
-    // Turbo globalDependencies rejects unsupported glob syntax too
+  test("turboProvider rejects unsupported glob syntax in globalDependencies", async () => {
+    const turbo = createTurboProvider();
     const lsOne = JSON.stringify({ packages: { items: [{ name: "@ws/core", path: "packages/core" }] } });
     const dryOne = JSON.stringify({
       globalCacheInputs: { files: {} },
@@ -3968,7 +4095,7 @@ describe("Ticket 15 Round-3 adversarial cross-review regressions (B1–B4 + NB1�
     }
   });
 
-  test("B3: SUP-008 runner refusal blocks filter/workspace/unset/chdir flags, corepack, yarn workspace, env -S, and versioned/scoped CLI packages", () => {
+  test("isForbiddenMonorepoRunnerArgv blocks filter, workspace, unset, chdir, corepack, yarn workspace, env -S, and versioned or scoped CLI runner invocations", () => {
     const blocked: readonly string[][] = [
       ["pnpm", "--filter", "@ws/app", "exec", "turbo", "run", "test"],
       ["pnpm", "-F", "@ws/app", "exec", "nx", "test"],
@@ -4058,7 +4185,7 @@ describe("Ticket 15 Round-3 adversarial cross-review regressions (B1–B4 + NB1�
     }
   });
 
-  test("B4: parseTurboTask rejects root/escaping/absolute/empty inputs and isSafeGitRevision rejects '..' and braces", async () => {
+  test("isSafeGitRevision rejects .. ranges and braces and accepts a remote branch name", () => {
     expect(isSafeGitRevision("main..HEAD")).toBe(false);
     expect(isSafeGitRevision("a...b")).toBe(false);
     expect(isSafeGitRevision("HEAD@{0}")).toBe(false);
@@ -4066,7 +4193,9 @@ describe("Ticket 15 Round-3 adversarial cross-review regressions (B1–B4 + NB1�
     expect(isSafeGitRevision("foo{")).toBe(false);
     expect(isSafeGitRevision("foo}")).toBe(false);
     expect(isSafeGitRevision("origin/main")).toBe(true);
+  });
 
+  test("turboProvider rejects empty, absolute, repository-root, and escaping task input paths", async () => {
     const turbo = createTurboProvider();
     const cfg = makeConfig({
       targets: { "@ws/core": { test: ["pnpm", "exec", "vitest", "run", "packages/core"] } },
@@ -4113,8 +4242,15 @@ describe("Ticket 15 Round-3 adversarial cross-review regressions (B1–B4 + NB1�
         JSON.stringify(badKey),
       ).rejects.toThrow(expected);
     }
+  });
 
-    // Valid task inputs: colon-in-middle intra-project file stays out of extraInputs/nonImportInputs while ../../shared/env.txt is included
+  test("turboProvider keeps intra-project colon-in-middle task inputs out of extraInputs while recording external ../../shared inputs", async () => {
+    const turbo = createTurboProvider();
+    const cfg = makeConfig({
+      targets: { "@ws/core": { test: ["pnpm", "exec", "vitest", "run", "packages/core"] } },
+    });
+    const lsOne = JSON.stringify({ packages: { items: [{ name: "@ws/core", path: "packages/core" }] } });
+    const corePkgBlob = { "packages/core/package.json": JSON.stringify({ name: "@ws/core" }) };
     const validDry = JSON.stringify({
       globalCacheInputs: { files: {} },
       packages: ["@ws/core"],
@@ -4143,8 +4279,7 @@ describe("Ticket 15 Round-3 adversarial cross-review regressions (B1–B4 + NB1�
     expect(validOut.targets[0]?.nonImportInputs).toEqual(["shared/env.txt"]);
   });
 
-  test("NB1, NB2, NB4: moon v2 config formats + meta.env trigger, turbo.jsonc trailing commas, and root tsconfig*.json workspace inputs", async () => {
-    // NB1: moon v2 config basenames (moon.toml, moon.json, moon.jsonc, moon.hcl) and non-empty meta.env trigger full
+  test("moonProvider triggers full on moon v2 config formats and non-empty meta.env while ignoring empty meta.env arrays or objects", async () => {
     const moon = createMoonProvider();
     const moonCfg = makeConfig({
       targets: { core: { test: ["pnpm", "exec", "vitest", "run", "packages/core"] } },
@@ -4170,7 +4305,6 @@ describe("Ticket 15 Round-3 adversarial cross-review regressions (B1–B4 + NB1�
       ).rejects.toThrow(`moon project config changed: ${cfgFile}`);
     }
 
-    // meta.env non-empty array or object triggers full, while empty [] and {} do NOT
     for (const envPayload of [["NODE_ENV"], { NODE_ENV: "test" }]) {
       const { host } = responderHost([
         [(call: Call) => call.args[0] === "project-graph", { stdout: moonGraph }],
@@ -4201,8 +4335,9 @@ describe("Ticket 15 Round-3 adversarial cross-review regressions (B1–B4 + NB1�
       );
       expect(out.targets.map((t: { id: string }) => t.id)).toEqual(["moon:core"]);
     }
+  });
 
-    // NB2: turbo.jsonc with trailing commas before } and ] (with/without whitespace) while preserving ",}" / ",]" inside strings
+  test("turboProvider strips trailing commas in turbo.jsonc while preserving comma-brace strings", async () => {
     const turbo = createTurboProvider();
     const turboCfg = makeConfig({
       targets: { "@ws/core": { test: ["pnpm", "exec", "vitest", "run", "packages/core"] } },
@@ -4243,9 +4378,13 @@ describe("Ticket 15 Round-3 adversarial cross-review regressions (B1–B4 + NB1�
         }),
       ),
     ).rejects.toThrow("turbo globalDependencies input changed: shared/a.json");
+  });
 
-    // NB4: root tsconfig.json and tsconfig.base.json are included in target nonImportInputs, while nested unrelated package configs are excluded
-    const nb4Out = evaluateMonorepoGraph(
+  test("evaluateMonorepoGraph includes root tsconfig*.json files in target nonImportInputs while excluding unrelated nested configs", () => {
+    const moonCfg = makeConfig({
+      targets: { core: { test: ["pnpm", "exec", "vitest", "run", "packages/core"] } },
+    });
+    const rootConfigOut = evaluateMonorepoGraph(
       {
         providerId: "moon",
         precision: "project",
@@ -4270,6 +4409,10 @@ describe("Ticket 15 Round-3 adversarial cross-review regressions (B1–B4 + NB1�
         ],
       }),
     );
-    expect(nb4Out.targets[0]?.nonImportInputs).toEqual([".MOON/workspace.yml", "TsConfig.JSON", "tsconfig.base.json"]);
+    expect(rootConfigOut.targets[0]?.nonImportInputs).toEqual([
+      ".MOON/workspace.yml",
+      "TsConfig.JSON",
+      "tsconfig.base.json",
+    ]);
   });
 });
