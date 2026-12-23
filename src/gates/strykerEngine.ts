@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { asObject, nonEmptyText } from "../core/json.ts";
 import { type ExecHost, exec } from "../exec.ts";
-import { asObject, nonEmptyText } from "../json.ts";
 import type {
   AllowedOptionSpec,
   EngineVersionResult,

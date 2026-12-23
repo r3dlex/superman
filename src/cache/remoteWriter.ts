@@ -1,6 +1,6 @@
 import type { SafetyLedgerSummary } from "../affected/types.ts";
 import { canonicalJson } from "../canonicalJson.ts";
-import { asObject, nonEmptyText } from "../json.ts";
+import { asObject, nonEmptyText } from "../core/json.ts";
 import { evaluateRemotePublishPermission } from "./eligibility.ts";
 import { isHexSha, isSha256Digest, normalizeSha256Digest, validateStageIdentities } from "./key.ts";
 import { loadSigningPrivateKeyFromEnv, type RemoteWriteProvenance, signRemoteCacheEnvelope } from "./remoteSigning.ts";

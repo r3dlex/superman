@@ -1,10 +1,10 @@
 import { isAbsolute, join, resolve } from "node:path";
 import type { SupermanConfig } from "./config.ts";
+import { asObject, text } from "./core/json.ts";
 import { type ExecHost, exec } from "./exec.ts";
 import { parseLsTreeZ } from "./git.ts";
 import { compileTicketBranch, parseTicketBranch } from "./glob.ts";
 import { createIdentity, type ForgeIdentity, type Http, IdentityError } from "./identity.ts";
-import { asObject, text } from "./json.ts";
 
 const COMMAND_TIMEOUT_MS = 30_000;
 const OPEN_TICKET_PRS_JQ = "[.[] | {number, head: {ref: .head.ref}}]";

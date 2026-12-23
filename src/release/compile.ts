@@ -1,8 +1,9 @@
 import { mkdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
+import { sortedRecord } from "../core/canonicalJson.ts";
 import { type ExecHost, runOwned } from "../exec.ts";
 import { SCHEMA_NAMES } from "../schema.ts";
-import { inspectDirectoryRoot, inspectOptionalRegularFile, sortedRecord } from "../skills-policy.ts";
+import { inspectDirectoryRoot, inspectOptionalRegularFile } from "../skills-policy.ts";
 import { isAllowlistedBundlePath } from "./assemble.ts";
 import { failPolicy, hasControlChars, sha256Hex } from "./common.ts";
 import { auditCompileImportGraph } from "./import-audit.ts";

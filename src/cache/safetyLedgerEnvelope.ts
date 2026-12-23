@@ -3,7 +3,7 @@ import { compareText } from "../affected/forceFull.ts";
 import { parseStrictUtcTimestamp } from "../affected/safetyLedger.ts";
 import type { SafetyLedgerSummary } from "../affected/types.ts";
 import { canonicalJson } from "../canonicalJson.ts";
-import { asObject, nonEmptyText } from "../json.ts";
+import { asObject, nonEmptyText } from "../core/json.ts";
 import { isHexSha, isSha256Digest } from "./key.ts";
 import { parseEd25519PublicKey, type RemoteWriteProvenance, validateRemoteWriteProvenance } from "./remoteSigning.ts";
 import type { LatestTrustedAuditIdentity } from "./types.ts";

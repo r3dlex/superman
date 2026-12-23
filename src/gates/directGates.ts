@@ -2,9 +2,9 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { TypecheckCommands } from "../config.ts";
+import { asObject, nonEmptyText } from "../core/json.ts";
 import { type ExecHost, type ExecResult, sanitizeChildToolEnv } from "../exec.ts";
 import { matchesAny } from "../glob.ts";
-import { asObject, nonEmptyText } from "../json.ts";
 import type { ReceiptResultInput } from "../receipt.ts";
 import { listOutcome, runInTurn, runTool } from "../runTool.ts";
 import { runSkillsVerify } from "../skills.ts";

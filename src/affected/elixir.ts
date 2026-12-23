@@ -1,7 +1,7 @@
 import { posix } from "node:path";
 import { type SupermanConfig, typecheckArgvs } from "../config.ts";
+import { asObject } from "../core/json.ts";
 import { exec } from "../exec.ts";
-import { asObject } from "../json.ts";
 import { RELEASE_VERSION } from "../version.ts";
 import {
   isSafeElixirPathSegment,

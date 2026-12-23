@@ -1,8 +1,8 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { join, posix } from "node:path";
+import { asObject, nonEmptyText } from "../core/json.ts";
 import { type ExecHost, type ExecResult, exec, runOwned, sanitizeChildToolEnv } from "../exec.ts";
 import { matchesAny } from "../glob.ts";
-import { asObject, nonEmptyText } from "../json.ts";
 import {
   type AllowedOptionSpec,
   type EngineMutantRecord,
