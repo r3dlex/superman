@@ -93,36 +93,38 @@ function makeMeasurement(mutants: StrykerMutantRecord[], files = ["src/legacy.ts
 }
 
 describe("mutation same-scope comparison, legacy improvement, critical survivors, and dispositions", () => {
-  it("fails a genuine same-scope mutation regression and passes a noncritical legacy file improving 20% -> 30% despite 80% whole-repo baseline", () => {
-    const legacyBase = makeMeasurement([
-      makeMutant({ id: "1", identity: "id1", status: "Killed" }),
-      makeMutant({ id: "2", identity: "id2", status: "Killed" }),
-      ...Array.from({ length: 8 }, (_, i) =>
-        makeMutant({ id: `s${i}`, identity: `s${i}`, status: "Survived", killedBy: undefined }),
-      ),
-    ]);
-    const legacyCandidate = makeMeasurement([
-      makeMutant({ id: "1", identity: "id1", status: "Killed" }),
-      makeMutant({ id: "2", identity: "id2", status: "Killed" }),
-      makeMutant({ id: "3", identity: "id3", status: "Killed" }),
-      ...Array.from({ length: 7 }, (_, i) =>
-        makeMutant({ id: `s${i}`, identity: `s${i}`, status: "Survived", killedBy: undefined }),
-      ),
-    ]);
-    expect(legacyBase.mutationScore).toBe(20);
-    expect(legacyCandidate.mutationScore).toBe(30);
+  const legacyBaseMeasurement = makeMeasurement([
+    makeMutant({ id: "1", identity: "id1", status: "Killed" }),
+    makeMutant({ id: "2", identity: "id2", status: "Killed" }),
+    ...Array.from({ length: 8 }, (_, i) =>
+      makeMutant({ id: `s${i}`, identity: `s${i}`, status: "Survived", killedBy: undefined }),
+    ),
+  ]);
+  const legacyCandidateMeasurement = makeMeasurement([
+    makeMutant({ id: "1", identity: "id1", status: "Killed" }),
+    makeMutant({ id: "2", identity: "id2", status: "Killed" }),
+    makeMutant({ id: "3", identity: "id3", status: "Killed" }),
+    ...Array.from({ length: 7 }, (_, i) =>
+      makeMutant({ id: `s${i}`, identity: `s${i}`, status: "Survived", killedBy: undefined }),
+    ),
+  ]);
+
+  it("evaluateMutationComparison passes a noncritical legacy file improving 20 percent to 30 percent despite an 80 percent whole-repo baseline", () => {
+    expect(legacyBaseMeasurement.mutationScore).toBe(20);
+    expect(legacyCandidateMeasurement.mutationScore).toBe(30);
 
     const improved = evaluateMutationComparison({
-      base: legacyBase,
-      candidate: legacyCandidate,
+      base: legacyBaseMeasurement,
+      candidate: legacyCandidateMeasurement,
       wholeRepoIllustrativeBaseline: 80,
     });
     expect(improved.status).toBe("pass");
+  });
 
-    // Genuine same-scope regression: 30% -> 20% MUST fail
+  it("evaluateMutationComparison fails a genuine same-scope mutation regression from 30 percent to 20 percent", () => {
     const regressed = evaluateMutationComparison({
-      base: legacyCandidate,
-      candidate: legacyBase,
+      base: legacyCandidateMeasurement,
+      candidate: legacyBaseMeasurement,
       wholeRepoIllustrativeBaseline: 80,
     });
     expect(regressed.status).toBe("fail");
@@ -152,24 +154,23 @@ describe("mutation same-scope comparison, legacy improvement, critical survivors
     expect(verdict.kind).toBe("critical-survivor");
   });
 
-  it("preserves raw statuses and Killed/totalMutants denominator when reviewed equivalence or confirmed temporal dispositions resolve a mutant", () => {
-    const source = "export function check(a: number): boolean {\n  return a > 0;\n}\n";
-    const shape = sourceShape(source);
-    const id = mutantIdentity(
-      {
-        mutatorName: "EqualityOperator",
-        replacement: "a >= 0",
-        location: { start: { line: 2, column: 10 }, end: { line: 2, column: 15 } },
-      },
-      shape,
-    );
+  const reviewedCheckSource = "export function check(a: number): boolean {\n  return a > 0;\n}\n";
+  const reviewedCheckId = mutantIdentity(
+    {
+      mutatorName: "EqualityOperator",
+      replacement: "a >= 0",
+      location: { start: { line: 2, column: 10 }, end: { line: 2, column: 15 } },
+    },
+    sourceShape(reviewedCheckSource),
+  );
 
+  it("validateReviewedDispositions keeps a reviewed equivalent disposition active and reopens it when assumption bytes change", () => {
     const dispositions = validateReviewedDispositions(
       {
         version: 1,
         dispositions: [
           {
-            identity: id.identity,
+            identity: reviewedCheckId.identity,
             file: "src/check.ts",
             kind: "equivalent",
             status: "Survived",
@@ -178,22 +179,21 @@ describe("mutation same-scope comparison, legacy improvement, critical survivors
             argument: "equivalent under domain invariant",
             evidence: "decision-61",
             approved: "2026-12-05",
-            assumptions: [{ path: "src/check.ts", sha256: sha256(source) }],
+            assumptions: [{ path: "src/check.ts", sha256: sha256(reviewedCheckSource) }],
           },
         ],
       },
-      (p: string) => (p === "src/check.ts" ? source : undefined),
+      (p: string) => (p === "src/check.ts" ? reviewedCheckSource : undefined),
     );
     expect(dispositions).toHaveLength(1);
     expect(dispositions[0].reopened).toBeUndefined();
 
-    // Moving the assumption bytes reopens the disposition
     const reopenedDisps = validateReviewedDispositions(
       {
         version: 1,
         dispositions: [
           {
-            identity: id.identity,
+            identity: reviewedCheckId.identity,
             file: "src/check.ts",
             kind: "equivalent",
             status: "Survived",
@@ -202,23 +202,31 @@ describe("mutation same-scope comparison, legacy improvement, critical survivors
             argument: "equivalent under domain invariant",
             evidence: "decision-61",
             approved: "2026-12-05",
-            assumptions: [{ path: "src/check.ts", sha256: sha256(source) }],
+            assumptions: [{ path: "src/check.ts", sha256: sha256(reviewedCheckSource) }],
           },
         ],
       },
-      () => `${source}// modified\n`,
+      () => `${reviewedCheckSource}// modified\n`,
     );
     expect(reopenedDisps[0].reopened).toContain("src/check.ts");
+  });
 
+  it("evaluateMutationComparison preserves raw Survived status and the uninflated Killed/totalMutants denominator under reviewed dispositions", () => {
     const base = makeMeasurement([
-      makeMutant({ id: "m1", file: "src/check.ts", identity: id.identity, status: "Survived", killedBy: undefined }),
+      makeMutant({
+        id: "m1",
+        file: "src/check.ts",
+        identity: reviewedCheckId.identity,
+        status: "Survived",
+        killedBy: undefined,
+      }),
       makeMutant({ id: "m2", file: "src/check.ts", identity: "other", status: "Killed" }),
     ]);
     const candidate = makeMeasurement([
       makeMutant({
         id: "m1",
         file: "src/check.ts",
-        identity: id.identity,
+        identity: reviewedCheckId.identity,
         status: "Survived",
         killedBy: undefined,
         critical: "policy-selection",
@@ -229,7 +237,6 @@ describe("mutation same-scope comparison, legacy improvement, critical survivors
 
     const res = evaluateMutationComparison({ base, candidate });
     expect(res.status).toBe("pass");
-    // Raw status stays Survived and Killed/totalMutants stays 1/2 = 50% (never inflated to 100%)
     expect(candidate.mutants[0].status).toBe("Survived");
     expect(candidate.counts.Killed).toBe(1);
     expect(candidate.totalMutants).toBe(2);
@@ -416,7 +423,7 @@ describe("Stryker report validation, discovery/activation/attribution, and timeo
     }
   });
 
-  it("confirms deterministic timeouts with at most 2 isolated replays inside remaining budget and fails unexplained timeouts", async () => {
+  it("confirmTimeouts confirms a deterministic timeout within 2 isolated replays inside remaining budget", async () => {
     let nowMs = 0;
     const budget = createMutationBudgetTracker("normal", () => nowMs);
     const timeoutMutant = makeMutant({
@@ -451,8 +458,11 @@ describe("Stryker report validation, discovery/activation/attribution, and timeo
     expect(confirmed.ok).toBe(true);
     expect(calls).toBe(1);
     expect(timeoutMutant.nontermination).toBe("confirmed");
+  });
 
-    // Unexplained timeout tries at most 2 times then invalidates measurement
+  it("confirmTimeouts stops after 2 replays and invalidates measurement on an unexplained timeout", async () => {
+    let nowMs = 0;
+    const budget = createMutationBudgetTracker("normal", () => nowMs);
     const badMutant = makeMutant({
       id: "bad-t",
       file: "src/loop.ts",
@@ -488,7 +498,7 @@ describe("Stryker report validation, discovery/activation/attribution, and timeo
 });
 
 describe("aggregate deadlines (5/60/60 min), job caps (15/120/120 min), slow-lane entry, and fresh critical cases", () => {
-  it("enforces §5.4 deadlines/caps across all phases and records target misses as performance debt", () => {
+  it("LANE_LIMITS sets the target, aggregate deadline, and job cap of each lane, and createMutationBudgetTracker reports the normal and slow targets", () => {
     expect(LANE_LIMITS.normal).toEqual({
       targetMs: 120_000,
       aggregateDeadlineMs: 300_000,
@@ -506,7 +516,9 @@ describe("aggregate deadlines (5/60/60 min), job caps (15/120/120 min), slow-lan
     });
     expect(createMutationBudgetTracker("normal", () => 0).checkStatus()).toMatchObject({ targetMs: 120_000 });
     expect(createMutationBudgetTracker("slow", () => 0).checkStatus()).toMatchObject({ targetMs: 1_800_000 });
+  });
 
+  it("createMutationBudgetTracker records performanceDebt between the target and hard deadline and fails past the 300s aggregate deadline", () => {
     let clock = 0;
     const tracker = createMutationBudgetTracker("normal", () => clock);
     tracker.recordPhase("startup", 10_000);
@@ -515,12 +527,10 @@ describe("aggregate deadlines (5/60/60 min), job caps (15/120/120 min), slow-lan
     clock += 80_000;
     tracker.recordPhase("candidateRun", 90_000);
     clock += 90_000;
-    // 180s > 120s target, but <= 300s hard deadline -> passes with performance debt!
     const mid = tracker.checkStatus();
     expect(mid.ok).toBe(true);
     if (mid.ok) expect(mid.performanceDebt?.exceededByMs).toBe(60_000);
 
-    // Exceeding 300s aggregate deadline fails closed!
     tracker.recordPhase("replays", 130_000);
     clock += 130_000;
     const over = tracker.checkStatus();
@@ -558,19 +568,42 @@ describe("aggregate deadlines (5/60/60 min), job caps (15/120/120 min), slow-lan
     }
   });
 
-  it("executes all 8 applicable ordinary critical cases fresh with --no-cache despite empty selection or planted cache", async () => {
-    const { host, calls } = responderHost([[() => true, { status: 0, stdout: PASS_VITEST_JSON, stderr: "" }]]);
+  const guardHardeningSource =
+    "export function guard(flag: boolean): boolean {\n  if (flag) return true;\n  return false;\n}\n";
+  const makeGuardHardeningReport = (mutants: Record<string, unknown>[], extraFiles: Record<string, unknown> = {}) => ({
+    schemaVersion: "1.0",
+    framework: { name: "StrykerJS", version: "10.1.1", dependencies: { typescript: "5.9.3" } },
+    projectRoot: "/repo",
+    thresholds: { high: 80, low: 60, break: null },
+    config: {
+      inPlace: true,
+      force: true,
+      incremental: false,
+      dryRunOnly: false,
+      testRunner: "vitest",
+      mutate: ["src/guard.ts"],
+      mutator: { excludedMutations: ["StringLiteral"] },
+    },
+    testFiles: { "test/guard.test.ts": { tests: [{ id: "t1", name: "guard" }] } },
+    files: {
+      "src/guard.ts": { language: "typescript", source: guardHardeningSource, mutants },
+      ...extraFiles,
+    },
+  });
 
-    const cases = Array.from({ length: 8 }, (_, i) => ({
-      id: `critical-${i + 1}`,
-      module: `src/mod${i + 1}.ts`,
-      case: `test/critical-${i + 1}.test.ts`,
-      runner: "vitest" as const,
-    }));
+  const eightCriticalCases = Array.from({ length: 8 }, (_, i) => ({
+    id: `critical-${i + 1}`,
+    module: `src/mod${i + 1}.ts`,
+    case: `test/critical-${i + 1}.test.ts`,
+    runner: "vitest" as const,
+  }));
+
+  it("executeFreshCriticalCases runs all 8 critical cases with --no-cache, the JSON reporter, and SUPERMAN_CRITICAL_CASE_CHILD=1", async () => {
+    const { host, calls } = responderHost([[() => true, { status: 0, stdout: PASS_VITEST_JSON, stderr: "" }]]);
 
     const result = await executeFreshCriticalCases({
       root: "/repo",
-      cases,
+      cases: eightCriticalCases,
       host,
       env: { PATH: "/usr/bin" },
     });
@@ -585,13 +618,16 @@ describe("aggregate deadlines (5/60/60 min), job caps (15/120/120 min), slow-lan
       expect(call.args).toContain("--reporter=json");
       expect(call.env?.SUPERMAN_CRITICAL_CASE_CHILD).toBe("1");
     }
+  });
 
-    expect(shouldRerunFaultControls(["README.md"], cases)).toBe(false);
-    expect(shouldRerunFaultControls(["src/mod1.ts"], cases)).toBe(true);
-    expect(shouldRerunFaultControls(["test/critical-1.test.ts"], cases)).toBe(true);
-    expect(shouldRerunFaultControls(["stryker.config.json"], cases)).toBe(true);
+  it("shouldRerunFaultControls ignores README.md and reruns for a changed critical module, critical case, or stryker.config.json", () => {
+    expect(shouldRerunFaultControls(["README.md"], eightCriticalCases)).toBe(false);
+    expect(shouldRerunFaultControls(["src/mod1.ts"], eightCriticalCases)).toBe(true);
+    expect(shouldRerunFaultControls(["test/critical-1.test.ts"], eightCriticalCases)).toBe(true);
+    expect(shouldRerunFaultControls(["stryker.config.json"], eightCriticalCases)).toBe(true);
+  });
 
-    // Optional host compiles and succeeds cleanly when cases is empty
+  it("executeFreshCriticalCases succeeds with an omitted host when cases is empty", async () => {
     const noHost = await executeFreshCriticalCases({
       root: "/repo",
       cases: [],
@@ -600,32 +636,9 @@ describe("aggregate deadlines (5/60/60 min), job caps (15/120/120 min), slow-lan
     expect(noHost).toEqual({ ok: true, outcomes: [] });
   });
 
-  it("enforces Batch B hardening: fail-closed controls default, expectedFiles & extra keys, location bounds, disposition paths, population equality, unconfirmed timeouts, and replay budget checks", async () => {
-    const source = "export function guard(flag: boolean): boolean {\n  if (flag) return true;\n  return false;\n}\n";
-    const mkReport = (mutants: Record<string, unknown>[], extraFiles: Record<string, unknown> = {}) => ({
-      schemaVersion: "1.0",
-      framework: { name: "StrykerJS", version: "10.1.1", dependencies: { typescript: "5.9.3" } },
-      projectRoot: "/repo",
-      thresholds: { high: 80, low: 60, break: null },
-      config: {
-        inPlace: true,
-        force: true,
-        incremental: false,
-        dryRunOnly: false,
-        testRunner: "vitest",
-        mutate: ["src/guard.ts"],
-        mutator: { excludedMutations: ["StringLiteral"] },
-      },
-      testFiles: { "test/guard.test.ts": { tests: [{ id: "t1", name: "guard" }] } },
-      files: {
-        "src/guard.ts": { language: "typescript", source, mutants },
-        ...extraFiles,
-      },
-    });
-
-    // Omitted controls fails closed when NoCoverage > 0
+  it("validateStrykerReport defaults controls fail-closed on NoCoverage and rejects empty expectedFiles and unexpected file keys", () => {
     const noControls = validateStrykerReport({
-      report: mkReport([
+      report: makeGuardHardeningReport([
         {
           id: "m1",
           mutatorName: "ConditionalExpression",
@@ -636,7 +649,7 @@ describe("aggregate deadlines (5/60/60 min), job caps (15/120/120 min), slow-lan
       ]),
       projectRoot: "/repo",
       expectedFiles: ["src/guard.ts"],
-      originals: new Map([["src/guard.ts", source]]),
+      originals: new Map([["src/guard.ts", guardHardeningSource]]),
       expectedSelectors: ["src/guard.ts"],
       pins: { stryker: "10.1.1", typescript: "5.9.3" },
       excludedMutations: ["StringLiteral"],
@@ -644,9 +657,8 @@ describe("aggregate deadlines (5/60/60 min), job caps (15/120/120 min), slow-lan
     expect(noControls.ok).toBe(false);
     if (!noControls.ok) expect(noControls.kind).toBe("incomplete-report");
 
-    // Empty expectedFiles rejected
     const emptyExpected = validateStrykerReport({
-      report: mkReport([]),
+      report: makeGuardHardeningReport([]),
       projectRoot: "/repo",
       expectedFiles: [],
       originals: new Map(),
@@ -657,20 +669,22 @@ describe("aggregate deadlines (5/60/60 min), job caps (15/120/120 min), slow-lan
     expect(emptyExpected.ok).toBe(false);
     if (!emptyExpected.ok) expect(emptyExpected.kind).toBe("incomplete-report");
 
-    // Unexpected extra key in report.files rejected
     const extraFile = validateStrykerReport({
-      report: mkReport([], { "src/sneaky.ts": { language: "typescript", source, mutants: [] } }),
+      report: makeGuardHardeningReport([], {
+        "src/sneaky.ts": { language: "typescript", source: guardHardeningSource, mutants: [] },
+      }),
       projectRoot: "/repo",
       expectedFiles: ["src/guard.ts"],
-      originals: new Map([["src/guard.ts", source]]),
+      originals: new Map([["src/guard.ts", guardHardeningSource]]),
       expectedSelectors: ["src/guard.ts"],
       pins: { stryker: "10.1.1", typescript: "5.9.3" },
       excludedMutations: ["StringLiteral"],
     });
     expect(extraFile.ok).toBe(false);
     if (!extraFile.ok) expect(extraFile.kind).toBe("incomplete-report");
+  });
 
-    // Out-of-bounds / invalid location rejected as incomplete-report
+  it("validateStrykerReport rejects out-of-bounds or invalid mutant locations as incomplete-report", () => {
     for (const badLoc of [
       null,
       { start: { line: 0, column: 1 }, end: { line: 1, column: 2 } },
@@ -681,7 +695,7 @@ describe("aggregate deadlines (5/60/60 min), job caps (15/120/120 min), slow-lan
       { start: { line: "2", column: 1 }, end: { line: 2, column: 3 } },
     ]) {
       const badLocRes = validateStrykerReport({
-        report: mkReport([
+        report: makeGuardHardeningReport([
           {
             id: "m1",
             mutatorName: "ConditionalExpression",
@@ -694,7 +708,7 @@ describe("aggregate deadlines (5/60/60 min), job caps (15/120/120 min), slow-lan
         ]),
         projectRoot: "/repo",
         expectedFiles: ["src/guard.ts"],
-        originals: new Map([["src/guard.ts", source]]),
+        originals: new Map([["src/guard.ts", guardHardeningSource]]),
         expectedSelectors: ["src/guard.ts"],
         pins: { stryker: "10.1.1", typescript: "5.9.3" },
         excludedMutations: ["StringLiteral"],
@@ -702,8 +716,9 @@ describe("aggregate deadlines (5/60/60 min), job caps (15/120/120 min), slow-lan
       expect(badLocRes.ok, `expected rejection for ${JSON.stringify(badLoc)}`).toBe(false);
       if (!badLocRes.ok) expect(badLocRes.kind).toBe("incomplete-report");
     }
+  });
 
-    // Unsafe disposition file or assumption path rejected
+  it("validateReviewedDispositions rejects unsafe file and assumption paths", () => {
     const baseDisp = {
       identity: "id1",
       file: "src/check.ts",
@@ -731,8 +746,9 @@ describe("aggregate deadlines (5/60/60 min), job caps (15/120/120 min), slow-lan
         () => "x",
       ),
     ).toThrow();
+  });
 
-    // Mismatched base.files vs candidate.files population refused
+  it("evaluateMutationComparison rejects mismatched base and candidate file populations and unconfirmed non-critical timeouts", () => {
     const mismatch = evaluateMutationComparison({
       base: makeMeasurement([makeMutant()], ["src/a.ts"]),
       candidate: makeMeasurement([makeMutant()], ["src/b.ts"]),
@@ -740,7 +756,6 @@ describe("aggregate deadlines (5/60/60 min), job caps (15/120/120 min), slow-lan
     expect(mismatch.status).toBe("fail");
     expect(mismatch.kind).toBe("policy-refusal");
 
-    // Unconfirmed non-critical Timeout fails closed in evaluateMutationComparison
     const unconfirmedTimeout = evaluateMutationComparison({
       base: makeMeasurement([makeMutant({ id: "1", identity: "id1", status: "Killed" })], ["src/a.ts"]),
       candidate: makeMeasurement(
@@ -750,8 +765,9 @@ describe("aggregate deadlines (5/60/60 min), job caps (15/120/120 min), slow-lan
     });
     expect(unconfirmedTimeout.status).toBe("fail");
     expect(unconfirmedTimeout.kind).toBe("incomplete-report");
+  });
 
-    // confirmTimeouts fails closed if budget is exceeded during replay (even if replay confirms)
+  it("confirmTimeouts fails closed when the budget is exceeded during replay even if replay confirms", async () => {
     let clock = 0;
     const tightBudget = createMutationBudgetTracker("normal", () => clock);
     const tMut = makeMutant({ id: "t1", identity: "tid", status: "Timeout", killedBy: undefined });
@@ -780,8 +796,7 @@ describe("aggregate deadlines (5/60/60 min), job caps (15/120/120 min), slow-lan
     }
   });
 
-  it("covers budget caps, broad target debt, slow-lane validations, campaign/disposition errors, report validations, timeout edge cases, and node-test runner", async () => {
-    // Default clock + jobCapMs exceeded + broad target debt
+  it("createMutationBudgetTracker passes on the default clock, fails past the normal job cap, and records debt past the broad target", () => {
     const defaultTracker = createMutationBudgetTracker("slow");
     expect(defaultTracker.checkStatus().ok).toBe(true);
 
@@ -798,8 +813,9 @@ describe("aggregate deadlines (5/60/60 min), job caps (15/120/120 min), slow-lan
     const broadMid = broadTracker.checkStatus();
     expect(broadMid.ok).toBe(true);
     if (broadMid.ok) expect(broadMid.performanceDebt?.exceededByMs).toBe(200_000);
+  });
 
-    // Slow-lane validation branches
+  it("evaluateSlowLaneEntry refuses a mutant count within budget and a blank timing detail and accepts a described timing", () => {
     const hbm = { headSha: "h1", baseSha: "b1", mergeSha: "m1" };
     expect(
       evaluateSlowLaneEntry({
@@ -825,8 +841,9 @@ describe("aggregate deadlines (5/60/60 min), job caps (15/120/120 min), slow-lan
         priorFailures: [],
       }).ok,
     ).toBe(true);
+  });
 
-    // Campaign validation errors & occurrence support
+  it("validateCriticalCampaign and validateReviewedDispositions reject schema errors and resolve occurrence and temporal dispositions", () => {
     expect(validateCriticalCampaign(undefined)).toEqual([]);
     const badCampaigns: unknown[] = [
       { version: 2, root: "src", groups: [] },
@@ -914,7 +931,6 @@ describe("aggregate deadlines (5/60/60 min), job caps (15/120/120 min), slow-lan
     });
     expect(withOcc[0].occurrence).toBe(0);
 
-    // Disposition validation errors & temporal valid disposition
     expect(validateReviewedDispositions(undefined, () => undefined)).toEqual([]);
     const okDisp = {
       identity: "id1",
@@ -941,8 +957,9 @@ describe("aggregate deadlines (5/60/60 min), job caps (15/120/120 min), slow-lan
     ]) {
       expect(() => validateReviewedDispositions(bad, () => undefined)).toThrow();
     }
+  });
 
-    // Stryker report validation branches: non-object, header/flag/excluded/threshold mismatches, bad testFiles, missing files map, bad file entry, bad mutant evidence, excluded Ignored, reopened status mismatch, ambiguous anchor
+  it("validateStrykerReport rejects malformed reports and ambiguous anchors, reopens a disposition of another status, excludes Ignored mutants, and scores an empty file 100 percent", () => {
     const src = "export function f(a: number): number {\n  return a + a;\n}\n";
     const mkBase = (mutants: Record<string, unknown>[], overrides: Record<string, unknown> = {}) => ({
       schemaVersion: "1.0",
@@ -1094,7 +1111,6 @@ describe("aggregate deadlines (5/60/60 min), job caps (15/120/120 min), slow-lan
       expect(validateStrykerReport(baseOpts(badReport)).ok).toBe(false);
     }
 
-    // Ambiguous campaign anchor ("a" occurs multiple times without occurrence) -> policy-refusal
     const ambigCampaign = validateCriticalCampaign({
       version: 1,
       root: "src",
@@ -1102,7 +1118,6 @@ describe("aggregate deadlines (5/60/60 min), job caps (15/120/120 min), slow-lan
     });
     expect(validateStrykerReport(baseOpts(mkBase([]), { campaign: ambigCampaign })).ok).toBe(false);
 
-    // Excluded Ignored mutant + Survived with coveredBy/statusReason and mismatched disposition status (reopened) + empty mutants score=100
     const mutLoc = { start: { line: 2, column: 10 }, end: { line: 2, column: 15 } };
     const ident = mutantIdentity(
       { mutatorName: "ArithmeticOperator", replacement: "a - a", location: mutLoc },
@@ -1150,9 +1165,13 @@ describe("aggregate deadlines (5/60/60 min), job caps (15/120/120 min), slow-lan
     }
     const zeroMutants = validateStrykerReport(baseOpts(mkBase([])));
     expect(zeroMutants.ok && zeroMutants.measurement.mutationScore === 100).toBe(true);
+  });
 
-    // confirmTimeouts: empty timeouts, unhealthy controls, not-regenerated replay, exhausted remaining budget
+  it("confirmTimeouts handles empty timeouts, unhealthy controls, non-regenerated replays, and exhausted budgets", async () => {
     const okBudget = createMutationBudgetTracker("normal", () => 0);
+    let capClock = 0;
+    const capTracker = createMutationBudgetTracker("normal", () => capClock);
+    capClock = 950_000;
     expect(
       (
         await confirmTimeouts({
@@ -1194,11 +1213,11 @@ describe("aggregate deadlines (5/60/60 min), job caps (15/120/120 min), slow-lan
         })
       ).ok,
     ).toBe(false);
+  });
 
-    // introducedSurvivors with optional fields
+  it("introducedSurvivors and evaluateMutationComparison handle optional fields, file-order independence, confirmed temporal dispositions, and length mismatches", () => {
     expect(introducedSurvivors([{}], [{ identity: "new" }])).toEqual([{ identity: "new" }]);
 
-    // evaluateMutationComparison: new-source pass, same files in different order, confirmed temporal critical disposition pass, reopened disposition fail, length mismatch
     expect(evaluateMutationComparison({ candidate: makeMeasurement([makeMutant()], ["src/a.ts"]) }).status).toBe(
       "pass",
     );
@@ -1239,8 +1258,9 @@ describe("aggregate deadlines (5/60/60 min), job caps (15/120/120 min), slow-lan
         ]),
       }).kind,
     ).toBe("critical-survivor");
+  });
 
-    // executeFreshCriticalCases: node-test runner + failing command + spawn error
+  it("executeFreshCriticalCases runs node-test cases and reports command failures and spawn errors", async () => {
     const nodeTestHost = responderHost([[({ program }) => program === "node", { status: 0 }]], "/repo");
     const ntRes = await executeFreshCriticalCases({
       root: "/repo",
@@ -1565,81 +1585,94 @@ describe("exhaustive boundary, schema, control, attribution, timeout, and compar
     }
   });
 
-  it("validates every Stryker report header, testFiles, file entry, location bound, evidence, excluded Ignored, controls, score, and survivors rule", () => {
-    const locSrc = "export function g(x: number) {\n  return x + 1;\n}";
-    const validConfig = {
-      inPlace: true,
-      force: true,
-      incremental: false,
-      dryRunOnly: false,
-      testRunner: "vitest",
-      mutate: ["src/g.ts"],
-      mutator: { excludedMutations: ["StringLiteral"] },
-    };
-    const mkReport = (mutants: Record<string, unknown>[], overrides: Record<string, unknown> = {}) => ({
-      schemaVersion: "1.0",
-      framework: { name: "StrykerJS", version: "10.1.1", dependencies: { typescript: "5.9.3" } },
+  const reportValidationSource = "export function g(x: number) {\n  return x + 1;\n}";
+  const reportValidationConfig = {
+    inPlace: true,
+    force: true,
+    incremental: false,
+    dryRunOnly: false,
+    testRunner: "vitest",
+    mutate: ["src/g.ts"],
+    mutator: { excludedMutations: ["StringLiteral"] },
+  };
+  const makeReportValidationFixture = (
+    mutants: Record<string, unknown>[],
+    overrides: Record<string, unknown> = {},
+  ) => ({
+    schemaVersion: "1.0",
+    framework: { name: "StrykerJS", version: "10.1.1", dependencies: { typescript: "5.9.3" } },
+    projectRoot: "/repo",
+    thresholds: { high: 80, low: 60, break: null },
+    config: reportValidationConfig,
+    testFiles: { "test/g.test.ts": { tests: [{ id: "t1", name: "g works" }] } },
+    files: { "src/g.ts": { language: "typescript", source: reportValidationSource, mutants } },
+    ...overrides,
+  });
+  const validateFixtureReport = (report: unknown, extra: Record<string, unknown> = {}) =>
+    validateStrykerReport({
+      report,
       projectRoot: "/repo",
-      thresholds: { high: 80, low: 60, break: null },
-      config: validConfig,
-      testFiles: { "test/g.test.ts": { tests: [{ id: "t1", name: "g works" }] } },
-      files: { "src/g.ts": { language: "typescript", source: locSrc, mutants } },
-      ...overrides,
+      expectedFiles: ["src/g.ts"],
+      originals: new Map([["src/g.ts", reportValidationSource]]),
+      expectedSelectors: ["src/g.ts"],
+      pins: { stryker: "10.1.1", typescript: "5.9.3" },
+      excludedMutations: ["StringLiteral"],
+      ...extra,
     });
-    const run = (report: unknown, extra: Record<string, unknown> = {}) =>
-      validateStrykerReport({
-        report,
-        projectRoot: "/repo",
-        expectedFiles: ["src/g.ts"],
-        originals: new Map([["src/g.ts", locSrc]]),
-        expectedSelectors: ["src/g.ts"],
-        pins: { stryker: "10.1.1", typescript: "5.9.3" },
-        excludedMutations: ["StringLiteral"],
-        ...extra,
-      });
+  const reportValidationLoc = { start: { line: 2, column: 10 }, end: { line: 2, column: 15 } };
+  const allPassingControls = { discoveryPassed: true, activationPassed: true, attributionPassed: true };
 
-    // Empty expectedFiles with empty files map
-    const emptyFilesRes = run(mkReport([], { files: {} }), { expectedFiles: [], originals: new Map() });
+  it("validateStrykerReport rejects empty expectedFiles, sorts unexpected file names, and checks header, testFiles, and file-entry schemas", () => {
+    const emptyFilesRes = validateFixtureReport(makeReportValidationFixture([], { files: {} }), {
+      expectedFiles: [],
+      originals: new Map(),
+    });
     expect(emptyFilesRes.ok).toBe(false);
     if (!emptyFilesRes.ok) expect(emptyFilesRes.reason).toContain("expectedFiles cannot be empty");
 
-    // Multiple unexpected files are sorted in diagnostic
-    const extraRes = run(
-      mkReport([], {
+    const extraRes = validateFixtureReport(
+      makeReportValidationFixture([], {
         files: {
-          "src/g.ts": { language: "typescript", source: locSrc, mutants: [] },
-          "src/z.ts": { language: "typescript", source: locSrc, mutants: [] },
-          "src/a.ts": { language: "typescript", source: locSrc, mutants: [] },
+          "src/g.ts": { language: "typescript", source: reportValidationSource, mutants: [] },
+          "src/z.ts": { language: "typescript", source: reportValidationSource, mutants: [] },
+          "src/a.ts": { language: "typescript", source: reportValidationSource, mutants: [] },
         },
       }),
     );
     expect(extraRes.ok).toBe(false);
     if (!extraRes.ok) expect(extraRes.reason).toContain("src/a.ts, src/z.ts");
 
-    // Header & config single-field mismatches
     for (const badHeaderReport of [
-      mkReport([], { framework: null }),
-      mkReport([], { framework: { name: "Other", version: "10.1.1", dependencies: { typescript: "5.9.3" } } }),
-      mkReport([], { framework: { name: "StrykerJS", version: "10.1.1", dependencies: null } }),
-      mkReport([], { framework: { name: "StrykerJS", version: "10.1.1", dependencies: { typescript: "5.0.0" } } }),
-      mkReport([], { projectRoot: "/other" }),
-      mkReport([], { config: null }),
-      mkReport([], { config: { ...validConfig, force: false } }),
-      mkReport([], { config: { ...validConfig, incremental: true } }),
-      mkReport([], { config: { ...validConfig, dryRunOnly: true } }),
-      mkReport([], { config: { ...validConfig, testRunner: "jest" } }),
-      mkReport([], { config: { ...validConfig, mutate: ["src/other.ts"] } }),
-      mkReport([], { config: { ...validConfig, mutator: undefined } }),
+      makeReportValidationFixture([], { framework: null }),
+      makeReportValidationFixture([], {
+        framework: { name: "Other", version: "10.1.1", dependencies: { typescript: "5.9.3" } },
+      }),
+      makeReportValidationFixture([], { framework: { name: "StrykerJS", version: "10.1.1", dependencies: null } }),
+      makeReportValidationFixture([], {
+        framework: { name: "StrykerJS", version: "10.1.1", dependencies: { typescript: "5.0.0" } },
+      }),
+      makeReportValidationFixture([], { projectRoot: "/other" }),
+      makeReportValidationFixture([], { config: null }),
+      makeReportValidationFixture([], { config: { ...reportValidationConfig, force: false } }),
+      makeReportValidationFixture([], { config: { ...reportValidationConfig, incremental: true } }),
+      makeReportValidationFixture([], { config: { ...reportValidationConfig, dryRunOnly: true } }),
+      makeReportValidationFixture([], { config: { ...reportValidationConfig, testRunner: "jest" } }),
+      makeReportValidationFixture([], { config: { ...reportValidationConfig, mutate: ["src/other.ts"] } }),
+      makeReportValidationFixture([], { config: { ...reportValidationConfig, mutator: undefined } }),
     ]) {
-      const res = run(badHeaderReport);
+      const res = validateFixtureReport(badHeaderReport);
       expect(res.ok).toBe(false);
       if (!res.ok) expect(res.kind).toBe("incomplete-report");
     }
-    expect(run(mkReport([], { config: { ...validConfig, mutator: undefined } }), { excludedMutations: [] }).ok).toBe(
-      true,
-    );
+    expect(
+      validateFixtureReport(
+        makeReportValidationFixture([], { config: { ...reportValidationConfig, mutator: undefined } }),
+        {
+          excludedMutations: [],
+        },
+      ).ok,
+    ).toBe(true);
 
-    // testFiles invalid entries alongside a valid testFile
     for (const badTestFiles of [
       { "test/good.test.ts": { tests: [{ id: "t1", name: "ok" }] }, "test/bad.test.ts": { tests: "" } },
       { "test/good.test.ts": { tests: [{ id: "t1", name: "ok" }] }, "test/bad.test.ts": null },
@@ -1647,21 +1680,28 @@ describe("exhaustive boundary, schema, control, attribution, timeout, and compar
       { "test/g.test.ts": { tests: [{ id: "", name: "ok" }] } },
       { "test/g.test.ts": { tests: [{ id: "t1", name: "" }] } },
     ]) {
-      expect(run(mkReport([], { testFiles: badTestFiles })).ok).toBe(false);
+      expect(validateFixtureReport(makeReportValidationFixture([], { testFiles: badTestFiles })).ok).toBe(false);
     }
 
-    // File entry mismatches
     expect(
-      run(mkReport([], { files: { "src/g.ts": { language: "typescript", source: undefined, mutants: [] } } }), {
-        originals: new Map(),
-      }).ok,
+      validateFixtureReport(
+        makeReportValidationFixture([], {
+          files: { "src/g.ts": { language: "typescript", source: undefined, mutants: [] } },
+        }),
+        { originals: new Map() },
+      ).ok,
     ).toBe(false);
-    expect(run(mkReport([], { files: {} })).ok).toBe(false);
+    expect(validateFixtureReport(makeReportValidationFixture([], { files: {} })).ok).toBe(false);
     expect(
-      run(mkReport([], { files: { "src/g.ts": { language: "typescript", source: "different", mutants: [] } } })).ok,
+      validateFixtureReport(
+        makeReportValidationFixture([], {
+          files: { "src/g.ts": { language: "typescript", source: "different", mutants: [] } },
+        }),
+      ).ok,
     ).toBe(false);
+  });
 
-    // Valid location boundaries: line 1 col 1, last line (line 3), exact maxCol on line 2 (16), zero-width start===end
+  it("validateStrykerReport accepts exact location boundaries and rejects out-of-bounds or non-integer location coordinates", () => {
     const validLocs = [
       { start: { line: 1, column: 1 }, end: { line: 1, column: 6 } },
       { start: { line: 3, column: 1 }, end: { line: 3, column: 2 } },
@@ -1669,8 +1709,8 @@ describe("exhaustive boundary, schema, control, attribution, timeout, and compar
       { start: { line: 2, column: 10 }, end: { line: 2, column: 10 } },
     ];
     for (const [idx, location] of validLocs.entries()) {
-      const res = run(
-        mkReport([
+      const res = validateFixtureReport(
+        makeReportValidationFixture([
           {
             id: `v${idx}`,
             mutatorName: "ArithmeticOperator",
@@ -1685,7 +1725,6 @@ describe("exhaustive boundary, schema, control, attribution, timeout, and compar
       expect(res.ok, `expected valid location ${JSON.stringify(location)}`).toBe(true);
     }
 
-    // Invalid location boundaries: null point, col 0, non-int col, non-number col, col > maxCol on line 1/2/last line
     for (const badLoc of [
       { start: null, end: { line: 1, column: 2 } },
       { start: { line: 2, column: 0 }, end: { line: 2, column: 2 } },
@@ -1695,8 +1734,8 @@ describe("exhaustive boundary, schema, control, attribution, timeout, and compar
       { start: { line: 2, column: 17 }, end: { line: 2, column: 17 } },
       { start: { line: 3, column: 3 }, end: { line: 3, column: 3 } },
     ]) {
-      const res = run(
-        mkReport([
+      const res = validateFixtureReport(
+        makeReportValidationFixture([
           {
             id: "b1",
             mutatorName: "ArithmeticOperator",
@@ -1710,25 +1749,51 @@ describe("exhaustive boundary, schema, control, attribution, timeout, and compar
       );
       expect(res.ok, `expected invalid location ${JSON.stringify(badLoc)}`).toBe(false);
     }
+  });
 
-    const okLoc = { start: { line: 2, column: 10 }, end: { line: 2, column: 15 } };
-    const allControls = { discoveryPassed: true, activationPassed: true, attributionPassed: true };
-
-    // Schema & evidence validation edge cases
+  it("validateStrykerReport validates mutant evidence, rejects NoCoverage with coveredBy, accepts Timeout with zero testsCompleted, and enforces the 3-way excluded Ignored check", () => {
     for (const badMutants of [
-      [{ id: "", mutatorName: "ArithmeticOperator", replacement: "-", location: okLoc, status: "Timeout" }],
       [
-        { id: "dup", mutatorName: "ArithmeticOperator", replacement: "-", location: okLoc, status: "Timeout" },
-        { id: "dup", mutatorName: "ArithmeticOperator", replacement: "*", location: okLoc, status: "Timeout" },
+        {
+          id: "",
+          mutatorName: "ArithmeticOperator",
+          replacement: "-",
+          location: reportValidationLoc,
+          status: "Timeout",
+        },
       ],
-      [{ id: "m1", mutatorName: "ArithmeticOperator", replacement: "-", location: okLoc, status: "Bogus" }],
-      [{ id: "m1", mutatorName: "", replacement: "-", location: okLoc, status: "Timeout" }],
+      [
+        {
+          id: "dup",
+          mutatorName: "ArithmeticOperator",
+          replacement: "-",
+          location: reportValidationLoc,
+          status: "Timeout",
+        },
+        {
+          id: "dup",
+          mutatorName: "ArithmeticOperator",
+          replacement: "*",
+          location: reportValidationLoc,
+          status: "Timeout",
+        },
+      ],
       [
         {
           id: "m1",
           mutatorName: "ArithmeticOperator",
           replacement: "-",
-          location: okLoc,
+          location: reportValidationLoc,
+          status: "Bogus",
+        },
+      ],
+      [{ id: "m1", mutatorName: "", replacement: "-", location: reportValidationLoc, status: "Timeout" }],
+      [
+        {
+          id: "m1",
+          mutatorName: "ArithmeticOperator",
+          replacement: "-",
+          location: reportValidationLoc,
           status: "Killed",
           killedBy: 123,
           testsCompleted: 1,
@@ -1739,7 +1804,7 @@ describe("exhaustive boundary, schema, control, attribution, timeout, and compar
           id: "m1",
           mutatorName: "ArithmeticOperator",
           replacement: "-",
-          location: okLoc,
+          location: reportValidationLoc,
           status: "Killed",
           killedBy: [123],
           testsCompleted: 1,
@@ -1750,7 +1815,7 @@ describe("exhaustive boundary, schema, control, attribution, timeout, and compar
           id: "m1",
           mutatorName: "ArithmeticOperator",
           replacement: "-",
-          location: okLoc,
+          location: reportValidationLoc,
           status: "Killed",
           killedBy: ["t1", "t1"],
           testsCompleted: 1,
@@ -1761,7 +1826,7 @@ describe("exhaustive boundary, schema, control, attribution, timeout, and compar
           id: "m1",
           mutatorName: "ArithmeticOperator",
           replacement: "-",
-          location: okLoc,
+          location: reportValidationLoc,
           status: "Killed",
           testsCompleted: 1,
         },
@@ -1771,7 +1836,7 @@ describe("exhaustive boundary, schema, control, attribution, timeout, and compar
           id: "m1",
           mutatorName: "ArithmeticOperator",
           replacement: "-",
-          location: okLoc,
+          location: reportValidationLoc,
           status: "Killed",
           killedBy: [],
           testsCompleted: 1,
@@ -1782,7 +1847,7 @@ describe("exhaustive boundary, schema, control, attribution, timeout, and compar
           id: "m1",
           mutatorName: "ArithmeticOperator",
           replacement: "-",
-          location: okLoc,
+          location: reportValidationLoc,
           status: "Killed",
           killedBy: ["t1"],
           testsCompleted: 0,
@@ -1793,18 +1858,26 @@ describe("exhaustive boundary, schema, control, attribution, timeout, and compar
           id: "m1",
           mutatorName: "ArithmeticOperator",
           replacement: "-",
-          location: okLoc,
+          location: reportValidationLoc,
           status: "Killed",
           killedBy: ["t1"],
         },
       ],
-      [{ id: "m1", mutatorName: "ArithmeticOperator", replacement: "-", location: okLoc, status: "Survived" }],
       [
         {
           id: "m1",
           mutatorName: "ArithmeticOperator",
           replacement: "-",
-          location: okLoc,
+          location: reportValidationLoc,
+          status: "Survived",
+        },
+      ],
+      [
+        {
+          id: "m1",
+          mutatorName: "ArithmeticOperator",
+          replacement: "-",
+          location: reportValidationLoc,
           status: "Survived",
           killedBy: ["unknown"],
           testsCompleted: 1,
@@ -1815,7 +1888,7 @@ describe("exhaustive boundary, schema, control, attribution, timeout, and compar
           id: "m1",
           mutatorName: "ArithmeticOperator",
           replacement: "-",
-          location: okLoc,
+          location: reportValidationLoc,
           status: "Survived",
           coveredBy: ["unknown"],
           testsCompleted: 1,
@@ -1826,7 +1899,7 @@ describe("exhaustive boundary, schema, control, attribution, timeout, and compar
           id: "m1",
           mutatorName: "ArithmeticOperator",
           replacement: "-",
-          location: okLoc,
+          location: reportValidationLoc,
           status: "Survived",
           testsCompleted: 0.5,
         },
@@ -1836,39 +1909,39 @@ describe("exhaustive boundary, schema, control, attribution, timeout, and compar
           id: "m1",
           mutatorName: "ArithmeticOperator",
           replacement: "-",
-          location: okLoc,
+          location: reportValidationLoc,
           status: "Timeout",
           testsCompleted: -1,
         },
       ],
     ]) {
-      expect(run(mkReport(badMutants), { controls: allControls }).ok).toBe(false);
+      expect(validateFixtureReport(makeReportValidationFixture(badMutants), { controls: allPassingControls }).ok).toBe(
+        false,
+      );
     }
 
-    // NoCoverage with coveredBy must fail even when controls pass
-    const noCovCovered = run(
-      mkReport([
+    const noCovCovered = validateFixtureReport(
+      makeReportValidationFixture([
         {
           id: "nc1",
           mutatorName: "ArithmeticOperator",
           replacement: "-",
-          location: okLoc,
+          location: reportValidationLoc,
           status: "NoCoverage",
           coveredBy: ["t1"],
         },
       ]),
-      { controls: allControls },
+      { controls: allPassingControls },
     );
     expect(noCovCovered.ok).toBe(false);
     if (!noCovCovered.ok) expect(noCovCovered.reason).toContain("NoCoverage mutant carries coveredBy");
 
-    // Timeout with testsCompleted: 0 and omitted replacement is valid
-    const timeoutZero = run(
-      mkReport([
+    const timeoutZero = validateFixtureReport(
+      makeReportValidationFixture([
         {
           id: "t0",
           mutatorName: "ArithmeticOperator",
-          location: okLoc,
+          location: reportValidationLoc,
           status: "Timeout",
           testsCompleted: 0,
           statusReason: 123,
@@ -1882,15 +1955,14 @@ describe("exhaustive boundary, schema, control, attribution, timeout, and compar
       expect("statusReason" in timeoutZero.measurement.mutants[0]).toBe(false);
     }
 
-    // Excluded Ignored mutant strict 3-way check
     expect(
-      run(
-        mkReport([
+      validateFixtureReport(
+        makeReportValidationFixture([
           {
             id: "ig1",
             mutatorName: "StringLiteral",
             replacement: '""',
-            location: okLoc,
+            location: reportValidationLoc,
             status: "Ignored",
             statusReason: "Ignored manually",
           },
@@ -1898,26 +1970,26 @@ describe("exhaustive boundary, schema, control, attribution, timeout, and compar
       ).ok,
     ).toBe(false);
     expect(
-      run(
-        mkReport([
+      validateFixtureReport(
+        makeReportValidationFixture([
           {
             id: "ig2",
             mutatorName: "ArithmeticOperator",
             replacement: "-",
-            location: okLoc,
+            location: reportValidationLoc,
             status: "Ignored",
             statusReason: 'Ignored because of excluded mutation "ArithmeticOperator"',
           },
         ]),
       ).ok,
     ).toBe(false);
-    const nonIgnoredWithExcludedReason = run(
-      mkReport([
+    const nonIgnoredWithExcludedReason = validateFixtureReport(
+      makeReportValidationFixture([
         {
           id: "sv1",
           mutatorName: "StringLiteral",
           replacement: '""',
-          location: okLoc,
+          location: reportValidationLoc,
           status: "Survived",
           statusReason: 'Ignored because of excluded mutation "StringLiteral"',
           testsCompleted: 1,
@@ -1929,27 +2001,33 @@ describe("exhaustive boundary, schema, control, attribution, timeout, and compar
       expect(nonIgnoredWithExcludedReason.measurement.excluded).toBe(0);
       expect(nonIgnoredWithExcludedReason.measurement.mutants).toHaveLength(1);
     }
+  });
 
-    // Controls: each individual false flag blocks NoCoverage
-    const noCovReport = mkReport([
-      { id: "nc", mutatorName: "ArithmeticOperator", replacement: "-", location: okLoc, status: "NoCoverage" },
+  it("validateStrykerReport requires every control flag for NoCoverage and computes score and survivor lists accurately", () => {
+    const noCovReport = makeReportValidationFixture([
+      {
+        id: "nc",
+        mutatorName: "ArithmeticOperator",
+        replacement: "-",
+        location: reportValidationLoc,
+        status: "NoCoverage",
+      },
     ]);
     for (const controls of [
       { discoveryPassed: false, activationPassed: true, attributionPassed: true },
       { discoveryPassed: true, activationPassed: false, attributionPassed: true },
       { discoveryPassed: true, activationPassed: true, attributionPassed: false },
     ]) {
-      expect(run(noCovReport, { controls }).ok).toBe(false);
+      expect(validateFixtureReport(noCovReport, { controls }).ok).toBe(false);
     }
 
-    // Score calculation (2 Killed / 5 total = 40%), survivors filtering (Survived + NoCoverage), restored, optional fields
-    const mixedRes = run(
-      mkReport([
+    const mixedRes = validateFixtureReport(
+      makeReportValidationFixture([
         {
           id: "m1",
           mutatorName: "ArithmeticOperator",
           replacement: "-",
-          location: okLoc,
+          location: reportValidationLoc,
           status: "Killed",
           killedBy: ["t1"],
           testsCompleted: 1,
@@ -1958,7 +2036,7 @@ describe("exhaustive boundary, schema, control, attribution, timeout, and compar
           id: "m2",
           mutatorName: "ArithmeticOperator",
           replacement: "*",
-          location: okLoc,
+          location: reportValidationLoc,
           status: "Killed",
           killedBy: ["t1"],
           testsCompleted: 1,
@@ -1967,14 +2045,26 @@ describe("exhaustive boundary, schema, control, attribution, timeout, and compar
           id: "m3",
           mutatorName: "ArithmeticOperator",
           replacement: "/",
-          location: okLoc,
+          location: reportValidationLoc,
           status: "Survived",
           testsCompleted: 1,
         },
-        { id: "m4", mutatorName: "ArithmeticOperator", replacement: "%", location: okLoc, status: "NoCoverage" },
-        { id: "m5", mutatorName: "ArithmeticOperator", replacement: "+", location: okLoc, status: "Timeout" },
+        {
+          id: "m4",
+          mutatorName: "ArithmeticOperator",
+          replacement: "%",
+          location: reportValidationLoc,
+          status: "NoCoverage",
+        },
+        {
+          id: "m5",
+          mutatorName: "ArithmeticOperator",
+          replacement: "+",
+          location: reportValidationLoc,
+          status: "Timeout",
+        },
       ]),
-      { controls: allControls },
+      { controls: allPassingControls },
     );
     expect(mixedRes.ok).toBe(true);
     if (mixedRes.ok) {
@@ -1987,49 +2077,52 @@ describe("exhaustive boundary, schema, control, attribution, timeout, and compar
     }
   });
 
-  it("verifies campaign anchor resolution, span boundaries, overlapping fault ownership, intendedKill, and disposition matching", () => {
-    const src =
-      "export function guard(flag: boolean): boolean {\n  if (flag) return true;\n  if (flag) return false;\n  return false;\n}\n";
-    const mkReport = (mutants: Record<string, unknown>[]) => ({
-      schemaVersion: "1.0",
-      framework: { name: "StrykerJS", version: "10.1.1", dependencies: { typescript: "5.9.3" } },
-      projectRoot: "/repo",
-      thresholds: { high: 80, low: 60, break: null },
-      config: {
-        inPlace: true,
-        force: true,
-        incremental: false,
-        dryRunOnly: false,
-        testRunner: "vitest",
-        mutate: ["src/guard.ts"],
-        mutator: { excludedMutations: [] },
-      },
-      testFiles: {
-        "test/guard.test.ts": {
-          tests: [
-            { id: "t1", name: "guard refuses false" },
-            { id: "t2", name: "other guard test" },
-          ],
-        },
-        "test/other.test.ts": {
-          tests: [{ id: "t3", name: "guard refuses false" }],
-        },
-      },
-      files: { "src/guard.ts": { language: "typescript", source: src, mutants } },
-    });
-    const run = (mutants: Record<string, unknown>[], extra: Record<string, unknown> = {}) =>
-      validateStrykerReport({
-        report: mkReport(mutants),
+  const campaignAttributionSource =
+    "export function guard(flag: boolean): boolean {\n  if (flag) return true;\n  if (flag) return false;\n  return false;\n}\n";
+  const validateCampaignAttributionReport = (mutants: Record<string, unknown>[], extra: Record<string, unknown> = {}) =>
+    validateStrykerReport({
+      report: {
+        schemaVersion: "1.0",
+        framework: { name: "StrykerJS", version: "10.1.1", dependencies: { typescript: "5.9.3" } },
         projectRoot: "/repo",
-        expectedFiles: ["src/guard.ts"],
-        originals: new Map([["src/guard.ts", src]]),
-        expectedSelectors: ["src/guard.ts"],
-        pins: { stryker: "10.1.1", typescript: "5.9.3" },
-        excludedMutations: [],
-        ...extra,
-      });
+        thresholds: { high: 80, low: 60, break: null },
+        config: {
+          inPlace: true,
+          force: true,
+          incremental: false,
+          dryRunOnly: false,
+          testRunner: "vitest",
+          mutate: ["src/guard.ts"],
+          mutator: { excludedMutations: [] },
+        },
+        testFiles: {
+          "test/guard.test.ts": {
+            tests: [
+              { id: "t1", name: "guard refuses false" },
+              { id: "t2", name: "other guard test" },
+            ],
+          },
+          "test/other.test.ts": {
+            tests: [{ id: "t3", name: "guard refuses false" }],
+          },
+        },
+        files: { "src/guard.ts": { language: "typescript", source: campaignAttributionSource, mutants } },
+      },
+      projectRoot: "/repo",
+      expectedFiles: ["src/guard.ts"],
+      originals: new Map([["src/guard.ts", campaignAttributionSource]]),
+      expectedSelectors: ["src/guard.ts"],
+      pins: { stryker: "10.1.1", typescript: "5.9.3" },
+      excludedMutations: [],
+      ...extra,
+    });
+  const campaignFlagLoc = { start: { line: 2, column: 7 }, end: { line: 2, column: 11 } };
+  const campaignFlagIdent = mutantIdentity(
+    { mutatorName: "ConditionalExpression", replacement: "false", location: campaignFlagLoc },
+    sourceShape(campaignAttributionSource),
+  );
 
-    // Missing anchor fails closed
+  it("validateStrykerReport fails closed on missing campaign anchors and resolves repeated anchors with explicit occurrence", () => {
     const missingCampaign = validateCriticalCampaign({
       version: 1,
       root: "src",
@@ -2043,11 +2136,10 @@ describe("exhaustive boundary, schema, control, attribution, timeout, and compar
         },
       ],
     });
-    const missingRes = run([], { campaign: missingCampaign });
+    const missingRes = validateCampaignAttributionReport([], { campaign: missingCampaign });
     expect(missingRes.ok).toBe(false);
     if (!missingRes.ok) expect(missingRes.kind).toBe("policy-refusal");
 
-    // Repeated anchor resolved with explicit occurrence + span for another file ignored
     const occCampaign = validateCriticalCampaign({
       version: 1,
       root: "src",
@@ -2064,9 +2156,10 @@ describe("exhaustive boundary, schema, control, attribution, timeout, and compar
         },
       ],
     });
-    expect(run([], { campaign: occCampaign }).ok).toBe(true);
+    expect(validateCampaignAttributionReport([], { campaign: occCampaign }).ok).toBe(true);
+  });
 
-    // Overlapping spans: outer-group has no faults, guard-group owns the named fault
+  it("validateStrykerReport evaluates overlapping span boundaries, mutator/replacement/slice matching, intendedKill attribution, and non-matching disposition filtering", () => {
     const overlapCampaign = validateCriticalCampaign({
       version: 1,
       root: "src",
@@ -2101,17 +2194,11 @@ describe("exhaustive boundary, schema, control, attribution, timeout, and compar
       ],
     });
 
-    const flagLoc = { start: { line: 2, column: 7 }, end: { line: 2, column: 11 } };
     const trueLoc = { start: { line: 2, column: 20 }, end: { line: 2, column: 24 } };
     const exactSpanLoc = { start: { line: 2, column: 3 }, end: { line: 2, column: 25 } };
-    const flagIdent = mutantIdentity(
-      { mutatorName: "ConditionalExpression", replacement: "false", location: flagLoc },
-      sourceShape(src),
-    );
 
-    const res = run(
+    const res = validateCampaignAttributionReport(
       [
-        // Before span
         {
           id: "before",
           mutatorName: "ConditionalExpression",
@@ -2121,7 +2208,6 @@ describe("exhaustive boundary, schema, control, attribution, timeout, and compar
           killedBy: ["t1"],
           testsCompleted: 1,
         },
-        // After span
         {
           id: "after",
           mutatorName: "BooleanLiteral",
@@ -2131,7 +2217,6 @@ describe("exhaustive boundary, schema, control, attribution, timeout, and compar
           killedBy: ["t1"],
           testsCompleted: 1,
         },
-        // Exact start and end boundary of span
         {
           id: "exact",
           mutatorName: "BlockStatement",
@@ -2141,27 +2226,24 @@ describe("exhaustive boundary, schema, control, attribution, timeout, and compar
           killedBy: ["t1"],
           testsCompleted: 1,
         },
-        // Inside span: wrong mutatorName
         {
           id: "wrong-mut",
           mutatorName: "BooleanLiteral",
           replacement: "false",
-          location: flagLoc,
+          location: campaignFlagLoc,
           status: "Killed",
           killedBy: ["t1"],
           testsCompleted: 1,
         },
-        // Inside span: wrong replacement
         {
           id: "wrong-repl",
           mutatorName: "ConditionalExpression",
           replacement: "true",
-          location: flagLoc,
+          location: campaignFlagLoc,
           status: "Killed",
           killedBy: ["t1"],
           testsCompleted: 1,
         },
-        // Inside span: wrong replaced slice ("true" instead of "flag")
         {
           id: "wrong-slice",
           mutatorName: "ConditionalExpression",
@@ -2171,41 +2253,37 @@ describe("exhaustive boundary, schema, control, attribution, timeout, and compar
           killedBy: ["t1"],
           testsCompleted: 1,
         },
-        // Matching fault: intended kill by t1
         {
           id: "intended",
           mutatorName: "ConditionalExpression",
           replacement: "false",
-          location: flagLoc,
+          location: campaignFlagLoc,
           status: "Killed",
           killedBy: ["t1"],
           testsCompleted: 1,
         },
-        // Matching fault: Survived (not killed even though t1 exists in testFiles)
         {
           id: "survived",
           mutatorName: "ConditionalExpression",
           replacement: "false",
-          location: flagLoc,
+          location: campaignFlagLoc,
           status: "Survived",
           testsCompleted: 1,
         },
-        // Matching fault: Killed by same file, different test name
         {
           id: "wrong-name",
           mutatorName: "ConditionalExpression",
           replacement: "false",
-          location: flagLoc,
+          location: campaignFlagLoc,
           status: "Killed",
           killedBy: ["t2"],
           testsCompleted: 1,
         },
-        // Matching fault: Killed by different file, same test name
         {
           id: "wrong-file",
           mutatorName: "ConditionalExpression",
           replacement: "false",
-          location: flagLoc,
+          location: campaignFlagLoc,
           status: "Killed",
           killedBy: ["t3"],
           testsCompleted: 1,
@@ -2213,10 +2291,9 @@ describe("exhaustive boundary, schema, control, attribution, timeout, and compar
       ],
       {
         campaign: overlapCampaign,
-        // Non-matching dispositions (wrong file, wrong identity) must not attach
         dispositions: [
           {
-            identity: flagIdent.identity,
+            identity: campaignFlagIdent.identity,
             file: "src/other.ts",
             kind: "equivalent",
             status: "Survived",
@@ -2264,15 +2341,16 @@ describe("exhaustive boundary, schema, control, attribution, timeout, and compar
       expect(byId.get("wrong-name")?.namedFault?.intendedKill).toBe(false);
       expect(byId.get("wrong-file")?.namedFault?.intendedKill).toBe(false);
     }
+  });
 
-    // Matching disposition with matching status omits reopened; pre-reopened disposition preserves reopened reason
-    const cleanDispRes = run(
+  it("validateStrykerReport omits reopened on matching active dispositions and preserves reopened reason on pre-reopened dispositions", () => {
+    const cleanDispRes = validateCampaignAttributionReport(
       [
         {
           id: "s-clean",
           mutatorName: "ConditionalExpression",
           replacement: "false",
-          location: flagLoc,
+          location: campaignFlagLoc,
           status: "Survived",
           testsCompleted: 1,
         },
@@ -2280,7 +2358,7 @@ describe("exhaustive boundary, schema, control, attribution, timeout, and compar
       {
         dispositions: [
           {
-            identity: flagIdent.identity,
+            identity: campaignFlagIdent.identity,
             file: "src/guard.ts",
             kind: "equivalent",
             status: "Survived",
@@ -2296,13 +2374,13 @@ describe("exhaustive boundary, schema, control, attribution, timeout, and compar
       expect("reopened" in (disp ?? {})).toBe(false);
     }
 
-    const preReopenedRes = run(
+    const preReopenedRes = validateCampaignAttributionReport(
       [
         {
           id: "s-reopened",
           mutatorName: "ConditionalExpression",
           replacement: "false",
-          location: flagLoc,
+          location: campaignFlagLoc,
           status: "Survived",
           testsCompleted: 1,
         },
@@ -2310,7 +2388,7 @@ describe("exhaustive boundary, schema, control, attribution, timeout, and compar
       {
         dispositions: [
           {
-            identity: flagIdent.identity,
+            identity: campaignFlagIdent.identity,
             file: "src/guard.ts",
             kind: "equivalent",
             status: "Survived",
@@ -2328,8 +2406,7 @@ describe("exhaustive boundary, schema, control, attribution, timeout, and compar
     }
   });
 
-  it("enforces timeout hit-limit regex anchors, replay budget cap, healthy sibling checks, and control gating", async () => {
-    // Non-string, prefix, and suffix hit-limit statusReason values must be rejected
+  it("confirmTimeouts rejects non-string and non-anchored hit-limit statusReason values", async () => {
     for (const badReason of [
       ["Hit limit reached (10001/10000)"] as unknown as string,
       "prefix Hit limit reached (10001/10000)",
@@ -2352,8 +2429,9 @@ describe("exhaustive boundary, schema, control, attribution, timeout, and compar
       });
       expect(res.ok).toBe(false);
     }
+  });
 
-    // Exact remaining === 0 (at deadline, budget still ok) performs 0 replays
+  it("confirmTimeouts performs zero replays when remaining budget is zero and caps replay timeout at min(120s, remaining)", async () => {
     let exactClock = 0;
     const zeroRemBudget = createMutationBudgetTracker("normal", () => exactClock);
     exactClock = 300_000;
@@ -2381,7 +2459,6 @@ describe("exhaustive boundary, schema, control, attribution, timeout, and compar
     expect(zeroRemCalls).toBe(0);
     if (!zeroRemRes.ok) expect(zeroRemRes.reason).toContain("after 0 replay(s)");
 
-    // Replay timeoutMs cap: min(120_000, remaining), durationMs + phase recording, sibling Killed + confirmed Timeout
     let clock = 1_000;
     const budget = createMutationBudgetTracker("normal", () => clock);
     const seenTimeouts: number[] = [];
@@ -2425,8 +2502,7 @@ describe("exhaustive boundary, schema, control, attribution, timeout, and compar
     expect(budgetAfterA.ok).toBe(true);
     if (budgetAfterA.ok) expect(budgetAfterA.phases.replays).toBe(500);
 
-    // Remaining < 120_000 passes exact remaining to replayMutant
-    clock = 251_000; // elapsed = 250_000 -> remaining = 50_000
+    clock = 251_000;
     const targetB = makeMutant({ id: "tb", identity: "id-b", status: "Timeout", killedBy: undefined });
     const confirmB = await confirmTimeouts({
       mutants: [targetB],
@@ -2449,8 +2525,9 @@ describe("exhaustive boundary, schema, control, attribution, timeout, and compar
     });
     expect(confirmB.ok).toBe(true);
     expect(seenTimeouts[1]).toBe(50_000);
+  });
 
-    // Unhealthy sibling timeout invalidates replay even if target mutant hit limit
+  it("confirmTimeouts invalidates on unhealthy sibling timeout, records not-regenerated replays, gates on unhealthy controls, and uses default clock", async () => {
     let unhealthyClock = 0;
     const unhealthyBudget = createMutationBudgetTracker("normal", () => unhealthyClock);
     const targetC = makeMutant({ id: "tc", identity: "id-c", status: "Timeout", killedBy: undefined });
@@ -2481,7 +2558,6 @@ describe("exhaustive boundary, schema, control, attribution, timeout, and compar
     });
     expect(unhealthyRes.ok).toBe(false);
 
-    // Not-regenerated replay records status === "not-regenerated"
     const missingMut = makeMutant({ id: "tm", identity: "id-missing", status: "Timeout", killedBy: undefined });
     const missingReplay = await confirmTimeouts({
       mutants: [missingMut],
@@ -2493,7 +2569,6 @@ describe("exhaustive boundary, schema, control, attribution, timeout, and compar
     expect(missingReplay.ok).toBe(false);
     expect(missingMut.replays?.[0].status).toBe("not-regenerated");
 
-    // Unhealthy controls fails closed without calling replayMutant even if replay would confirm
     let gatedCalls = 0;
     const gatedMut = makeMutant({ id: "tg", identity: "id-g", status: "Timeout", killedBy: undefined });
     const gatedRes = await confirmTimeouts({
@@ -2517,7 +2592,6 @@ describe("exhaustive boundary, schema, control, attribution, timeout, and compar
     expect(gatedCalls).toBe(0);
     if (!gatedRes.ok) expect(gatedRes.reason).toContain("healthy control checks");
 
-    // Default clock (now omitted) records finite non-negative durationMs
     const defaultClockMut = makeMutant({ id: "td", identity: "id-d", status: "Timeout", killedBy: undefined });
     const defaultClockRes = await confirmTimeouts({
       mutants: [defaultClockMut],
@@ -2539,7 +2613,7 @@ describe("exhaustive boundary, schema, control, attribution, timeout, and compar
     expect(defaultClockMut.replays?.[0].durationMs).toBeGreaterThanOrEqual(0);
   });
 
-  it("verifies introducedSurvivors filtering, comparison dispositions/population/reasons, fresh case diagnostics, and fault-control triggers", async () => {
+  it("introducedSurvivors filters introduced survivors and evaluateMutationComparison enforces kind-specific dispositions, killed critical pass, and sorted file populations", () => {
     expect(
       introducedSurvivors(
         [{ identity: "id-old", file: "src/a.ts" }],
@@ -2552,7 +2626,6 @@ describe("exhaustive boundary, schema, control, attribution, timeout, and compar
     expect(introducedSurvivors([{}], [{}])).toEqual([]);
     expect(introducedSurvivors([{ identity: "a" }], [{}])).toEqual([{ identity: "" }]);
 
-    // Equivalent NoCoverage critical disposition passes
     expect(
       evaluateMutationComparison({
         candidate: makeMeasurement([
@@ -2566,7 +2639,6 @@ describe("exhaustive boundary, schema, control, attribution, timeout, and compar
       }).status,
     ).toBe("pass");
 
-    // Equivalent disposition cannot resolve confirmed Timeout; temporal disposition cannot resolve Survived
     expect(
       evaluateMutationComparison({
         candidate: makeMeasurement([
@@ -2593,14 +2665,12 @@ describe("exhaustive boundary, schema, control, attribution, timeout, and compar
       }).kind,
     ).toBe("critical-survivor");
 
-    // Killed critical mutant without namedFault passes
     expect(
       evaluateMutationComparison({
         candidate: makeMeasurement([makeMutant({ status: "Killed", critical: "g1" })]),
       }).status,
     ).toBe("pass");
 
-    // sameFilePopulation sorts right side and requires every file to match
     expect(
       evaluateMutationComparison({
         base: makeMeasurement([makeMutant()], ["src/a.ts", "src/b.ts"]),
@@ -2613,8 +2683,9 @@ describe("exhaustive boundary, schema, control, attribution, timeout, and compar
         candidate: makeMeasurement([makeMutant()], ["src/a.ts", "src/c.ts"]),
       }),
     ).toMatchObject({ status: "fail", kind: "policy-refusal" });
+  });
 
-    // Unconfirmed timeout & unresolved critical reasons include formatted mutant identifiers
+  it("evaluateMutationComparison formats unconfirmed timeout and unresolved critical mutant identifiers", () => {
     const unconfirmed = evaluateMutationComparison({
       candidate: makeMeasurement(
         [makeMutant({ file: "src/a.ts", identity: "id-timeout", status: "Timeout", killedBy: undefined })],
@@ -2629,8 +2700,9 @@ describe("exhaustive boundary, schema, control, attribution, timeout, and compar
       ]),
     });
     expect(unresolved.reason).toContain("g1:crit-id");
+  });
 
-    // executeFreshCriticalCases failure reason distinguishes exit code vs spawn error message
+  it("executeFreshCriticalCases distinguishes exit-code vs spawn-error diagnostics and shouldRerunFaultControls checks module and case prefixes", async () => {
     const failHost = responderHost([[() => true, { status: 1 }]], "/repo").host;
     const failCrit = await executeFreshCriticalCases({
       root: "/repo",
@@ -2654,7 +2726,6 @@ describe("exhaustive boundary, schema, control, attribution, timeout, and compar
       expect(errCrit.reason).not.toContain("exit ");
     }
 
-    // shouldRerunFaultControls checks critical module/case outside src/test, multi-path .some(), and startsWith prefixes
     const customCases = [
       { id: "c1", module: "scripts/verify.ts", case: "checks/verify.test.ts", runner: "vitest" as const },
     ];
@@ -2665,11 +2736,10 @@ describe("exhaustive boundary, schema, control, attribution, timeout, and compar
     expect(shouldRerunFaultControls(["docs/src/", "docs/test/"], customCases)).toBe(false);
   });
 
-  it("selects bootstrap critical vitest config when present, sets recursion guard env, and fails closed on invalid critical Vitest JSON reports", async () => {
+  it("executeFreshCriticalCases selects bootstrap critical vitest.config.mjs when present, falls back to vitest.config.ts when absent, and uses root config for ordinary cases", async () => {
     const critCase = ".superman/deno-bootstrap/critical/path-and-process-safety.critical.test.ts";
     const critConfig = ".superman/deno-bootstrap/critical/vitest.config.mjs";
 
-    // When case is under .superman/deno-bootstrap/critical/ AND critical vitest.config.mjs exists -> uses critical config
     const withConfigRoot = makeTempRepo({ [critConfig]: "export default {};\n" });
     const nestedBannerJson =
       'Running critical suite...\n{"meta":{"nested":true},"numTotalTests":2,"numPassedTests":2,"numFailedTests":0,"numPendingTests":0,"numTodoTests":0,"success":true}\ndone\n';
@@ -2698,7 +2768,6 @@ describe("exhaustive boundary, schema, control, attribution, timeout, and compar
       critCase,
     ]);
     expect(withConfigHost.calls[0].env?.SUPERMAN_CRITICAL_CASE_CHILD).toBe("1");
-    // Ordinary case in the same repo still uses root vitest.config.ts
     expect(withConfigHost.calls[1].args).toEqual([
       "exec",
       "vitest",
@@ -2712,7 +2781,6 @@ describe("exhaustive boundary, schema, control, attribution, timeout, and compar
       "test/ordinary.test.ts",
     ]);
 
-    // When case is under .superman/deno-bootstrap/critical/ BUT critical vitest.config.mjs does NOT exist -> falls back to vitest.config.ts
     const withoutConfigRoot = makeTempRepo({});
     const minimalValidJson = JSON.stringify({
       success: true,
@@ -2731,8 +2799,10 @@ describe("exhaustive boundary, schema, control, attribution, timeout, and compar
     expect(fallbackPass.ok).toBe(true);
     expect(withoutConfigHost.calls[0].args).toContain("vitest.config.ts");
     expect(withoutConfigHost.calls[0].args).not.toContain(critConfig);
+  });
 
-    // Unreadable / malformed / non-object JSON stdout fails closed as incomplete-report
+  it("executeFreshCriticalCases fails closed as incomplete-report on malformed, zero-test, failed, pending, or todo Vitest JSON stdout", async () => {
+    const withoutConfigRoot = makeTempRepo({});
     for (const badStdout of ["", "ok", "{bad json", "[1, 2]"]) {
       const badHost = responderHost([[() => true, { status: 0, stdout: badStdout }]], withoutConfigRoot).host;
       const res = await executeFreshCriticalCases({
@@ -2748,7 +2818,6 @@ describe("exhaustive boundary, schema, control, attribution, timeout, and compar
       });
     }
 
-    // 0-test, success:false, failed, pending, todo, or passed !== total reports fail closed as incomplete-report
     for (const payload of [
       { success: true, numTotalTests: 0, numPassedTests: 0, numFailedTests: 0, numPendingTests: 0 },
       { success: false, numTotalTests: 1, numPassedTests: 1, numFailedTests: 0, numPendingTests: 0 },
@@ -2773,8 +2842,10 @@ describe("exhaustive boundary, schema, control, attribution, timeout, and compar
         expect(res.reason).toContain("c-reject");
       }
     }
+  });
 
-    // node-test runner does not require Vitest JSON stdout and still sets SUPERMAN_CRITICAL_CASE_CHILD=1
+  it("executeFreshCriticalCases runs node-test cases without Vitest JSON stdout while setting SUPERMAN_CRITICAL_CASE_CHILD=1", async () => {
+    const withoutConfigRoot = makeTempRepo({});
     const nodeHost = responderHost([[() => true, { status: 0, stdout: "TAP version 13\nok 1\n" }]], withoutConfigRoot);
     const nodePass = await executeFreshCriticalCases({
       root: withoutConfigRoot,
@@ -2786,8 +2857,7 @@ describe("exhaustive boundary, schema, control, attribution, timeout, and compar
     expect(nodeHost.calls[0].env?.SUPERMAN_CRITICAL_CASE_CHILD).toBe("1");
   });
 
-  it("enforces requireAllKilled for new files: blocks non-critical Survived/NoCoverage/unresolved Timeout while permitting reviewed dispositions", () => {
-    // All Killed passes under requireAllKilled: true
+  it("evaluateMutationComparison under requireAllKilled passes when all mutants are killed or resolved by reviewed dispositions", () => {
     expect(
       evaluateMutationComparison({
         candidate: makeMeasurement([makeMutant({ id: "k1", file: "src/new.ts", status: "Killed" })], ["src/new.ts"]),
@@ -2795,33 +2865,6 @@ describe("exhaustive boundary, schema, control, attribution, timeout, and compar
       }).status,
     ).toBe("pass");
 
-    // Non-critical Survived and NoCoverage fail closed with kind "mutation-survivor"
-    const survFail = evaluateMutationComparison({
-      candidate: makeMeasurement(
-        [
-          makeMutant({ id: "k1", file: "src/new.ts", identity: "k1", status: "Killed" }),
-          makeMutant({ id: "s1", file: "src/new.ts", identity: "surv-1", status: "Survived", killedBy: undefined }),
-          makeMutant({
-            id: "n1",
-            file: "src/new.ts",
-            identity: "nocov-1",
-            status: "NoCoverage",
-            killedBy: undefined,
-            testsCompleted: 0,
-          }),
-        ],
-        ["src/new.ts"],
-      ),
-      requireAllKilled: true,
-    });
-    expect(survFail).toEqual({
-      gate: "G6",
-      status: "fail",
-      kind: "mutation-survivor",
-      reason: "G6: unresolved new-source mutant(s): src/new.ts:surv-1, src/new.ts:nocov-1",
-    });
-
-    // Reviewed equivalent (Survived/NoCoverage) and temporal (confirmed Timeout) dispositions pass under requireAllKilled: true
     const dispPass = evaluateMutationComparison({
       candidate: makeMeasurement(
         [
@@ -2856,8 +2899,34 @@ describe("exhaustive boundary, schema, control, attribution, timeout, and compar
       requireAllKilled: true,
     });
     expect(dispPass.status).toBe("pass");
+  });
 
-    // Confirmed Timeout without disposition and reopened disposition fail as mutation-survivor under requireAllKilled: true
+  it("evaluateMutationComparison under requireAllKilled fails non-critical Survived, NoCoverage, un-dispositioned confirmed Timeout, and reopened dispositions as mutation-survivor", () => {
+    const survFail = evaluateMutationComparison({
+      candidate: makeMeasurement(
+        [
+          makeMutant({ id: "k1", file: "src/new.ts", identity: "k1", status: "Killed" }),
+          makeMutant({ id: "s1", file: "src/new.ts", identity: "surv-1", status: "Survived", killedBy: undefined }),
+          makeMutant({
+            id: "n1",
+            file: "src/new.ts",
+            identity: "nocov-1",
+            status: "NoCoverage",
+            killedBy: undefined,
+            testsCompleted: 0,
+          }),
+        ],
+        ["src/new.ts"],
+      ),
+      requireAllKilled: true,
+    });
+    expect(survFail).toEqual({
+      gate: "G6",
+      status: "fail",
+      kind: "mutation-survivor",
+      reason: "G6: unresolved new-source mutant(s): src/new.ts:surv-1, src/new.ts:nocov-1",
+    });
+
     expect(
       evaluateMutationComparison({
         candidate: makeMeasurement(
@@ -2894,8 +2963,9 @@ describe("exhaustive boundary, schema, control, attribution, timeout, and compar
         requireAllKilled: true,
       }).kind,
     ).toBe("mutation-survivor");
+  });
 
-    // Critical survivor still takes precedence over mutation-survivor when both are present
+  it("evaluateMutationComparison gives critical-survivor precedence over mutation-survivor and allows non-critical Survived when requireAllKilled is false", () => {
     expect(
       evaluateMutationComparison({
         candidate: makeMeasurement(
@@ -2909,7 +2979,6 @@ describe("exhaustive boundary, schema, control, attribution, timeout, and compar
       }).kind,
     ).toBe("critical-survivor");
 
-    // Without requireAllKilled, non-critical Survived in candidate still passes
     expect(
       evaluateMutationComparison({
         candidate: makeMeasurement(
@@ -2920,47 +2989,47 @@ describe("exhaustive boundary, schema, control, attribution, timeout, and compar
     ).toBe("pass");
   });
 
-  it("ticket 48: fails closed as policy-refusal when allowOmittedZeroMutantFiles omits a declared critical campaign file", () => {
-    const critSrc = "export function guard(flag: boolean): boolean {\n  if (flag) return true;\n  return false;\n}\n";
-    const typeSrc = "export type Marker = { id: string };\n";
-    const campaign = validateCriticalCampaign({
-      version: 1,
-      root: "src",
-      groups: [
-        {
-          id: "guard-critical",
-          case: "test/guard.test.ts",
-          name: "guard",
-          platform: "all",
-          spans: [{ module: "guard.ts", anchor: "if (flag) return true;" }],
-        },
-      ],
-    });
-    const mkReport = (files: Record<string, unknown>, mutate: string[]) => ({
-      schemaVersion: "1.0",
-      framework: { name: "StrykerJS", version: "10.1.1", dependencies: { typescript: "5.9.3" } },
-      projectRoot: "/repo",
-      thresholds: { high: 80, low: 60, break: null },
-      config: {
-        inPlace: true,
-        force: true,
-        incremental: false,
-        dryRunOnly: false,
-        testRunner: "vitest",
-        mutate,
-        mutator: { excludedMutations: ["StringLiteral"] },
+  const omittedZeroMutantCritSrc =
+    "export function guard(flag: boolean): boolean {\n  if (flag) return true;\n  return false;\n}\n";
+  const omittedZeroMutantTypeSrc = "export type Marker = { id: string };\n";
+  const omittedZeroMutantCampaign = validateCriticalCampaign({
+    version: 1,
+    root: "src",
+    groups: [
+      {
+        id: "guard-critical",
+        case: "test/guard.test.ts",
+        name: "guard",
+        platform: "all",
+        spans: [{ module: "guard.ts", anchor: "if (flag) return true;" }],
       },
-      testFiles: { "test/guard.test.ts": { tests: [{ id: "t1", name: "guard" }] } },
-      files,
-    });
+    ],
+  });
+  const makeOmittedZeroMutantReport = (files: Record<string, unknown>, mutate: string[]) => ({
+    schemaVersion: "1.0",
+    framework: { name: "StrykerJS", version: "10.1.1", dependencies: { typescript: "5.9.3" } },
+    projectRoot: "/repo",
+    thresholds: { high: 80, low: 60, break: null },
+    config: {
+      inPlace: true,
+      force: true,
+      incremental: false,
+      dryRunOnly: false,
+      testRunner: "vitest",
+      mutate,
+      mutator: { excludedMutations: ["StringLiteral"] },
+    },
+    testFiles: { "test/guard.test.ts": { tests: [{ id: "t1", name: "guard" }] } },
+    files,
+  });
 
-    // Omitted non-campaign type-only file still passes when campaign covers a present file
+  it("validateStrykerReport allows omitting a non-campaign zero-mutant file when allowOmittedZeroMutantFiles is enabled", () => {
     const nonCritOmitted = validateStrykerReport({
-      report: mkReport(
+      report: makeOmittedZeroMutantReport(
         {
           "src/guard.ts": {
             language: "typescript",
-            source: critSrc,
+            source: omittedZeroMutantCritSrc,
             mutants: [
               {
                 id: "m1",
@@ -2979,24 +3048,25 @@ describe("exhaustive boundary, schema, control, attribution, timeout, and compar
       projectRoot: "/repo",
       expectedFiles: ["src/guard.ts", "src/types.ts"],
       originals: new Map([
-        ["src/guard.ts", critSrc],
-        ["src/types.ts", typeSrc],
+        ["src/guard.ts", omittedZeroMutantCritSrc],
+        ["src/types.ts", omittedZeroMutantTypeSrc],
       ]),
       expectedSelectors: ["src/guard.ts", "src/types.ts"],
       pins: { stryker: "10.1.1", typescript: "5.9.3" },
       excludedMutations: ["StringLiteral"],
-      campaign,
+      campaign: omittedZeroMutantCampaign,
       allowOmittedZeroMutantFiles: true,
     });
     expect(nonCritOmitted.ok).toBe(true);
+  });
 
-    // Omitted critical campaign file MUST fail closed as policy-refusal!
+  it("validateStrykerReport fails closed as policy-refusal when allowOmittedZeroMutantFiles omits a declared critical campaign file", () => {
     const critOmitted = validateStrykerReport({
-      report: mkReport(
+      report: makeOmittedZeroMutantReport(
         {
           "src/other.ts": {
             language: "typescript",
-            source: typeSrc,
+            source: omittedZeroMutantTypeSrc,
             mutants: [],
           },
         },
@@ -3005,13 +3075,13 @@ describe("exhaustive boundary, schema, control, attribution, timeout, and compar
       projectRoot: "/repo",
       expectedFiles: ["src/guard.ts", "src/other.ts"],
       originals: new Map([
-        ["src/guard.ts", critSrc],
-        ["src/other.ts", typeSrc],
+        ["src/guard.ts", omittedZeroMutantCritSrc],
+        ["src/other.ts", omittedZeroMutantTypeSrc],
       ]),
       expectedSelectors: ["src/guard.ts", "src/other.ts"],
       pins: { stryker: "10.1.1", typescript: "5.9.3" },
       excludedMutations: ["StringLiteral"],
-      campaign,
+      campaign: omittedZeroMutantCampaign,
       allowOmittedZeroMutantFiles: true,
     });
     expect(critOmitted.ok).toBe(false);

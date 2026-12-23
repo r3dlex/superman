@@ -493,40 +493,13 @@ test("G6 nightly refuses malformed, non-object, incomplete broad-audit-state.jso
   });
 });
 
-test("G6 nightly falls back to lastAccepted.completedAt, hashes sorted+missing policyInputs, checks declared n/a, and blocks on clock.blocked or releaseRevision mismatch", async () => {
-  const dir = setupRepo();
-  const { host } = makeHost(dir);
-
-  const badRel = await executeStageG6(
-    makeCtx(dir, host, { stage: "nightly", releaseRevision: BASE_SHA, evaluatedSha: MERGE_SHA }),
-  );
-  expect(badRel.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
-  expect(badRel.result.reason).toContain("releaseRevision");
-
-  // Missing policy input fails closed with policy-refusal!
-  writeFile(
-    dir,
-    ".superman/ci/broad-audit-state.json",
-    JSON.stringify({
-      lastAccepted: { sha: BASE_SHA, completedAt: "2026-12-05T00:00:00.000Z", qualityInputsHash: "a".repeat(64) },
-    }),
-  );
-  const missingInput = await executeStageG6(
-    makeCtx(dir, host, {
-      stage: "nightly",
-      policyInputs: ["z.json", "a.json"],
-      readGitBlob: async (_sha: string, p: string) => (p === "a.json" ? '{"ok":true}' : undefined),
-    }),
-  );
-  expect(missingInput.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
-  expect(missingInput.result.reason).toContain("quality policy input is missing from the candidate: z.json");
-
+function expectedNightlySortedPolicyHash(): string {
   const blobLine = (path: string, text: string): [string, string] => {
     const bytes = Buffer.from(text, "utf8");
     const oid = createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
     return [path, `100644 blob ${oid}\t${path}\0`];
   };
-  const expectedHash = sha256(
+  return sha256(
     JSON.stringify({
       schema: "superman.bootstrap-quality/3",
       tools: { stryker: "10.1.1", typescript: "5.9.3" },
@@ -543,6 +516,40 @@ test("G6 nightly falls back to lastAccepted.completedAt, hashes sorted+missing p
       snapshotRunner: "superman-cli",
     }),
   );
+}
+
+test("executeStageG6 nightly fails closed as policy-refusal on a releaseRevision mismatch or a policy input missing from the candidate", async () => {
+  const dir = setupRepo();
+  const { host } = makeHost(dir);
+
+  const badRel = await executeStageG6(
+    makeCtx(dir, host, { stage: "nightly", releaseRevision: BASE_SHA, evaluatedSha: MERGE_SHA }),
+  );
+  expect(badRel.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+  expect(badRel.result.reason).toContain("releaseRevision");
+
+  writeFile(
+    dir,
+    ".superman/ci/broad-audit-state.json",
+    JSON.stringify({
+      lastAccepted: { sha: BASE_SHA, completedAt: "2026-12-05T00:00:00.000Z", qualityInputsHash: "a".repeat(64) },
+    }),
+  );
+  const missingInput = await executeStageG6(
+    makeCtx(dir, host, {
+      stage: "nightly",
+      policyInputs: ["z.json", "a.json"],
+      readGitBlob: async (_sha: string, p: string) => (p === "a.json" ? '{"ok":true}' : undefined),
+    }),
+  );
+  expect(missingInput.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+  expect(missingInput.result.reason).toContain("quality policy input is missing from the candidate: z.json");
+});
+
+test("executeStageG6 nightly returns the declared n/a when it falls back to lastAccepted.completedAt and the hash of the sorted policyInputs still matches", async () => {
+  const dir = setupRepo();
+  const { host } = makeHost(dir);
+  const expectedHash = expectedNightlySortedPolicyHash();
   writeFile(
     dir,
     ".superman/ci/broad-audit-state.json",
@@ -595,8 +602,12 @@ test("G6 nightly falls back to lastAccepted.completedAt, hashes sorted+missing p
   expect(ba.clock.invalidOwnershipFindings).toEqual([]);
   expect(ba.clock.attemptHistory).toEqual([]);
   expect(ba.clock.blocked).toBe(false);
+});
 
-  // Even when !app.required, clock.blocked === true must FAIL CLOSED with policy-refusal!
+test("executeStageG6 nightly fails closed as policy-refusal when clock.blocked is true even if broad audit is not required", async () => {
+  const dir = setupRepo();
+  const { host } = makeHost(dir);
+  const expectedHash = expectedNightlySortedPolicyHash();
   writeFile(
     dir,
     ".superman/ci/broad-audit-state.json",
@@ -646,9 +657,8 @@ test("G6 nightly refuses undeclared n/a and preserves broadAudit on downstream p
   expect(missingCfg.broadAudit).toBeDefined();
 });
 
-test("G6 nightly handles broadAudit firstAudit, releaseRevision, compareBaseSha override, default approver, and attempts/activatedAt priority", async () => {
+test("executeStageG6 nightly runs the broad lane in first-audit mode for broadAudit and in release mode for a matching releaseRevision", async () => {
   const dir = setupRepo();
-  const baseDir = setupRepo();
   const { host } = makeHost(dir);
 
   const first = await executeStageG6(makeCtx(dir, host, { stage: "nightly", broadAudit: true }));
@@ -660,8 +670,13 @@ test("G6 nightly handles broadAudit firstAudit, releaseRevision, compareBaseSha 
   expect(rel.result.status).toBe("pass");
   expect(rel.quality).toMatchObject({ lane: "broad" });
   expect((rel.broadAudit as { applicability: { mode: string } }).applicability.mode).toBe("release");
+});
 
-  // Weekly audit (8.5 days old, <14d stop window): runs and compares against app.compareBaseSha!
+test("executeStageG6 nightly compares a weekly audit with the last accepted SHA after 8.5 days, keeps activatedAt and the attempt history, and accepts the default approver as finding owner", async () => {
+  const dir = setupRepo();
+  const baseDir = setupRepo();
+  const { host } = makeHost(dir);
+
   const prevAuditSha = "d".repeat(40);
   writeFile(
     dir,
@@ -718,8 +733,12 @@ test("G6 nightly handles broadAudit firstAudit, releaseRevision, compareBaseSha 
   expect(clock.attemptHistory).toHaveLength(1);
   expect(clock.nonResettingAttemptIds).toEqual(["a1"]);
   expect(clock.invalidOwnershipFindings).toEqual([]);
+});
 
-  // Overdue (>14 days) broad audit clock is blocked and fails closed even when lastAccepted is non-object
+test("executeStageG6 nightly fails closed on an overdue broad audit clock even when lastAccepted is non-object", async () => {
+  const dir = setupRepo();
+  const { host } = makeHost(dir);
+
   writeFile(
     dir,
     ".superman/ci/broad-audit-state.json",
@@ -959,16 +978,19 @@ test("G6 budget boundaries pass at exact limit or unbounded and route CI defer v
   });
 });
 
-test("G6 slow lane handles in-budget n/a, dry-run exceedance auto-justification, H/B/M env validation, and prior failures", async () => {
-  const dir = setupRepo();
-  const { host } = makeHost(dir, {
+function makeFortyTwoMutantHost(dir: string) {
+  return makeHost(dir, {
     dryRun: { stdout: "Instrumented 1 source file(s) with 42 mutant(s)\n" },
     onRun: () => ({
       mutantsByFile: { "src/a.ts": Array.from({ length: 42 }, (_, idx) => makeMutant(idx + 1)) },
     }),
   });
+}
 
-  // In-budget slow-lane selection without SUPERMAN_SLOW_REASON returns declared n/a (42 <= 300, and exact 42 <= 42)
+test("executeStageG6 slow lane returns declared n/a when selection is within budget without SUPERMAN_SLOW_REASON", async () => {
+  const dir = setupRepo();
+  const { host } = makeFortyTwoMutantHost(dir);
+
   const inBudget = await executeStageG6(makeCtx(dir, host, { stage: "ci", mutationLane: "slow", env: {} }));
   expect(inBudget.result).toMatchObject({ gate: "G6", status: "n/a", reason: "declared ci n/a" });
 
@@ -981,8 +1003,12 @@ test("G6 slow lane handles in-budget n/a, dry-run exceedance auto-justification,
     }),
   );
   expect(exactInBudget.result).toMatchObject({ gate: "G6", status: "n/a", reason: "declared ci n/a" });
+});
 
-  // Exact in-budget WITH explicit SUPERMAN_SLOW_REASON enters slow lane via normal-budget-exhausted
+test("executeStageG6 slow lane enters slow lane on explicit SUPERMAN_SLOW_REASON and fails closed when unbounded without reason", async () => {
+  const dir = setupRepo();
+  const { host } = makeFortyTwoMutantHost(dir);
+
   const exactWithReason = await executeStageG6(
     makeCtx(dir, host, {
       stage: "ci",
@@ -993,7 +1019,6 @@ test("G6 slow lane handles in-budget n/a, dry-run exceedance auto-justification,
   );
   expect(exactWithReason.result.status).toBe("pass");
 
-  // Unbounded without SUPERMAN_SLOW_REASON fails closed (missing justification)
   const noReason = await executeStageG6(
     makeCtx(dir, host, {
       stage: "ci",
@@ -1004,8 +1029,12 @@ test("G6 slow lane handles in-budget n/a, dry-run exceedance auto-justification,
   );
   expect(noReason.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
   expect(noReason.result.reason).toContain("slow lane entry requires");
+});
 
-  // Dry-run budget exceedance (42 > 10) auto-justifies slow lane WITHOUT SUPERMAN_SLOW_REASON!
+test("executeStageG6 slow lane auto-justifies on dry-run budget exceedance without SUPERMAN_SLOW_REASON", async () => {
+  const dir = setupRepo();
+  const { host } = makeFortyTwoMutantHost(dir);
+
   const autoJustified = await executeStageG6(
     makeCtx(dir, host, {
       stage: "ci",
@@ -1016,8 +1045,12 @@ test("G6 slow lane handles in-budget n/a, dry-run exceedance auto-justification,
   );
   expect(autoJustified.result.status).toBe("pass");
   expect(autoJustified.quality).toMatchObject({ lane: "slow" });
+});
 
-  // Originating H/B/M env mismatch fails closed for HEAD, BASE, and MERGE
+test("executeStageG6 slow lane rejects mismatched originating H/B/M env values and passes on matching H/B/M", async () => {
+  const dir = setupRepo();
+  const { host } = makeFortyTwoMutantHost(dir);
+
   for (const env of [
     { SUPERMAN_ORIGINATING_HEAD_SHA: "f".repeat(40) },
     { SUPERMAN_ORIGINATING_BASE_SHA: "f".repeat(40) },
@@ -1035,7 +1068,6 @@ test("G6 slow lane handles in-budget n/a, dry-run exceedance auto-justification,
     expect(mismatch.result.reason).toContain("exact same H/B/M identity");
   }
 
-  // Originating H/B/M matching env passes
   const matchingHbm = await executeStageG6(
     makeCtx(dir, host, {
       stage: "ci",
@@ -1049,6 +1081,11 @@ test("G6 slow lane handles in-budget n/a, dry-run exceedance auto-justification,
     }),
   );
   expect(matchingHbm.result.status).toBe("pass");
+});
+
+test("executeStageG6 slow lane refuses malformed SUPERMAN_PRIOR_FAILURES and passes on a valid failure list", async () => {
+  const dir = setupRepo();
+  const { host } = makeFortyTwoMutantHost(dir);
 
   for (const raw of ["{bad", "{}"]) {
     const res = await executeStageG6(
@@ -1159,11 +1196,10 @@ test("G6 enforces framework pins, supports default/custom pins, and passes NoCov
   expect(noCovOk.result.status).toBe("pass");
 });
 
-test("G6 compares base snapshot: skips on same SHA, fails closed on missing snapshot/base error/base timeout/regression, and matches file populations", async () => {
+test("executeStageG6 skips base comparison when baseSha equals evaluatedSha", async () => {
   const dir = setupRepo();
   const baseDir = setupRepo();
 
-  // Same SHA skips base comparison and measures the enclosing file on the candidate (no narrowing proof)
   let matCalls = 0;
   const sameShaHost = makeHost(dir);
   const sameSha = await executeStageG6(
@@ -1181,8 +1217,11 @@ test("G6 compares base snapshot: skips on same SHA, fails closed on missing snap
   expect(matCalls).toBe(0);
   const sameShaCand = sameShaHost.calls.find((c) => c.args.includes("stryker") && !c.args.includes("--dryRunOnly"));
   expect(sameShaCand?.args).toContain("src/a.ts");
+});
 
-  // Missing base snapshot when baseSha !== evaluatedSha FAILS CLOSED (never skips!)
+test("executeStageG6 fails closed when base snapshot materialization is missing for differing SHAs", async () => {
+  const dir = setupRepo();
+
   const undefSnap = await executeStageG6(
     makeCtx(dir, makeHost(dir).host, { materializeBaseSnapshot: async () => undefined }),
   );
@@ -1193,6 +1232,11 @@ test("G6 compares base snapshot: skips on same SHA, fails closed on missing snap
     toolVersion: "10.1.1",
   });
   expect(undefSnap.result.reason).toContain("failed to materialize base snapshot");
+});
+
+test("executeStageG6 fails as failed-command when the Stryker run on the base snapshot fails", async () => {
+  const dir = setupRepo();
+  const baseDir = setupRepo();
 
   const baseFailHost = makeHost(dir, {
     onRun: (call) => (call.cwd === baseDir ? { status: 1, stderr: "base failed" } : {}),
@@ -1206,8 +1250,12 @@ test("G6 compares base snapshot: skips on same SHA, fails closed on missing snap
     kind: "failed-command",
     reason: "G6: Stryker run failed: base failed",
   });
+});
 
-  // Base measurement runs confirmMeasurementTimeouts too (unconfirmed base timeout fails closed!)
+test("executeStageG6 runs timeout confirmation on base measurements, failing unconfirmed timeouts and passing confirmed ones", async () => {
+  const dir = setupRepo();
+  const baseDir = setupRepo();
+
   const baseTimeoutFailHost = makeHost(dir, {
     onRun: (call) =>
       call.cwd === baseDir
@@ -1220,7 +1268,6 @@ test("G6 compares base snapshot: skips on same SHA, fails closed on missing snap
   expect(baseTimeoutFail.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
   expect(baseTimeoutFail.result.reason).toContain("unexplained mutant timeout");
 
-  // Base confirmed timeout succeeds
   let baseRuns = 0;
   const baseTimeoutOkHost = makeHost(dir, {
     onRun: (call) => {
@@ -1242,6 +1289,11 @@ test("G6 compares base snapshot: skips on same SHA, fails closed on missing snap
     makeCtx(dir, baseTimeoutOkHost.host, { materializeBaseSnapshot: async () => baseDir }),
   );
   expect(baseTimeoutOk.result.status).toBe("pass");
+});
+
+test("executeStageG6 refuses a same-scope mutation regression when a mutant killed on the base survives on the candidate", async () => {
+  const dir = setupRepo();
+  const baseDir = setupRepo();
 
   const regHost = makeHost(dir, {
     onRun: (call) =>
@@ -1252,9 +1304,12 @@ test("G6 compares base snapshot: skips on same SHA, fails closed on missing snap
   const reg = await executeStageG6(makeCtx(dir, regHost.host, { materializeBaseSnapshot: async () => baseDir }));
   expect(reg.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal", toolVersion: "10.1.1" });
   expect(reg.result.reason).toContain("same-scope mutation regression");
+});
 
-  // Candidate & base run on strictly equivalent file population (existingFiles) when baseSha !== evaluatedSha,
-  // and receipt.quality records the enclosing-file selectors (no narrowing proof)
+test("executeStageG6 runs base and candidate on equivalent existingFiles populations and records enclosing-file selectors", async () => {
+  const dir = setupRepo();
+  const baseDir = setupRepo();
+
   const okHost = makeHost(dir);
   const okBase = await executeStageG6(
     makeCtx(dir, okHost.host, {
@@ -1272,7 +1327,7 @@ test("G6 compares base snapshot: skips on same SHA, fails closed on missing snap
   expect(okBase.quality?.existingSelectors).toEqual(["src/a.ts"]);
 });
 
-test("G6 measures new-only and mixed files, enforces requireAllKilled on new files, and combines counts/scores", async () => {
+test("executeStageG6 measures new-only files and fails closed on any non-critical survivor under requireAllKilled", async () => {
   const dir = setupRepo();
   writeFile(dir, "src/newOnly.ts", SRC_A);
 
@@ -1286,7 +1341,6 @@ test("G6 measures new-only and mixed files, enforces requireAllKilled on new fil
   expect(passNew.result).toMatchObject({ status: "pass", score: 100, metrics: { mutants: 1, dryRunMutants: 1 } });
   expect(passNew.quality).toMatchObject({ existingFiles: [], newFiles: ["src/newOnly.ts"] });
 
-  // Non-critical survivor in a new file FAILS CLOSED (requireAllKilled: true)
   const newSurvHost = makeHost(dir, {
     onRun: () => ({ mutantsByFile: { "src/newOnly.ts": [makeMutant(1, { status: "Survived" })] } }),
   });
@@ -1303,8 +1357,12 @@ test("G6 measures new-only and mixed files, enforces requireAllKilled on new fil
     kind: "mutation-survivor",
     toolVersion: "10.1.1",
   });
+});
 
-  // Mixed existing + new combines counts and scores (existing 1/2 Killed + new 1/1 Killed -> 2/3 = 66.67%, totalMutants = 3)
+test("executeStageG6 combines existing and new file mutant counts and scores accurately", async () => {
+  const dir = setupRepo();
+  writeFile(dir, "src/newOnly.ts", SRC_A);
+
   const mixedHost = makeHost(dir, {
     dryRun: { stdout: "Instrumented 2 source file(s) with 3 mutant(s)\n" },
     onRun: (_call, parsed): RunHookResult =>
@@ -1327,8 +1385,12 @@ test("G6 measures new-only and mixed files, enforces requireAllKilled on new fil
   expect(mixedPass.result.metrics).toEqual({ mutants: 3, dryRunMutants: 3 });
   expect(mixedPass.result.score).toBeCloseTo(200 / 3, 5);
   expect(mixedPass.quality).toMatchObject({ totalMutants: 3 });
+});
 
-  // Mixed existing + new with 0 mutants in both still computes 100% cleanly
+test("executeStageG6 computes a 100 percent score cleanly when mixed existing and new files produce zero mutants", async () => {
+  const dir = setupRepo();
+  writeFile(dir, "src/newOnly.ts", SRC_A);
+
   const zeroMixedHost = makeHost(dir, {
     dryRun: { stdout: "Instrumented 2 source file(s) with 0 mutant(s)\n" },
     onRun: (_call, parsed) => ({ mutantsByFile: Object.fromEntries(parsed.files.map((f) => [f, []])) }),
@@ -1341,6 +1403,11 @@ test("G6 measures new-only and mixed files, enforces requireAllKilled on new fil
     }),
   );
   expect(zeroMixed.result).toMatchObject({ status: "pass", score: 100, metrics: { mutants: 0, dryRunMutants: 0 } });
+});
+
+test("executeStageG6 fails as failed-command when the Stryker run of the new files fails after the existing files pass", async () => {
+  const dir = setupRepo();
+  writeFile(dir, "src/newOnly.ts", SRC_A);
 
   const failCmd = await executeStageG6(
     makeCtx(
@@ -1361,6 +1428,11 @@ test("G6 measures new-only and mixed files, enforces requireAllKilled on new fil
     kind: "failed-command",
     reason: "G6: Stryker run failed: new failed",
   });
+});
+
+test("executeStageG6 reports a survivor in a new-only campaign file as critical-survivor", async () => {
+  const dir = setupRepo();
+  writeFile(dir, "src/newOnly.ts", SRC_A);
 
   writeCampaign(dir, "grp-1", "newOnly.ts");
   const critHost = makeHost(dir, {
@@ -1381,11 +1453,10 @@ test("G6 measures new-only and mixed files, enforces requireAllKilled on new fil
   });
 });
 
-test("G6 evaluates bounded fault controls and derives real control flags and healthyControls", async () => {
+test("executeStageG6 fails closed when triggered fault controls observe zero dry-run mutants or missing campaign files in sorted order", async () => {
   const dir = setupRepo();
   writeCampaign(dir, "grp-a", "a.ts");
 
-  // Triggered fault controls with 0 dry-run mutants fails closed
   const zeroDryHost = makeHost(dir, {
     dryRun: { stdout: "Instrumented 1 source file(s) with 0 mutant(s)\n" },
     onRun: () => ({ mutantsByFile: { "src/a.ts": [] } }),
@@ -1394,7 +1465,6 @@ test("G6 evaluates bounded fault controls and derives real control flags and hea
   expect(zeroDryFail.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
   expect(zeroDryFail.result.reason).toContain("dry run instrumented 0 mutants");
 
-  // Triggered fault controls with campaign file absent from candidateFiles fails closed
   writeFile(dir, "src/b.ts", SRC_B);
   const missingFromScope = await executeStageG6(
     makeCtx(dir, makeHost(dir).host, {
@@ -1406,7 +1476,6 @@ test("G6 evaluates bounded fault controls and derives real control flags and hea
   expect(missingFromScope.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
   expect(missingFromScope.result.reason).toContain("missing campaign file(s): src/a.ts");
 
-  // Triggered fault controls with campaign file in candidateFiles but missing on disk fails closed
   const missingOnDisk = await executeStageG6(
     makeCtx(dir, makeHost(dir).host, {
       baseFiles: ["src/a.ts", "src/ghost.ts"],
@@ -1414,7 +1483,6 @@ test("G6 evaluates bounded fault controls and derives real control flags and hea
       changedFiles: ["src/a.ts"],
     }),
   );
-  // First write campaign pointing to src/ghost.ts (in candidateFiles, not on disk)
   writeCampaign(dir, "grp-ghost", "ghost.ts");
   const ghostDiskFail = await executeStageG6(
     makeCtx(dir, makeHost(dir).host, {
@@ -1427,7 +1495,6 @@ test("G6 evaluates bounded fault controls and derives real control flags and hea
   expect(ghostDiskFail.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
   expect(ghostDiskFail.result.reason).toContain("missing campaign file(s): src/ghost.ts");
 
-  // Unsorted multiple missing campaign files are reported in sorted deterministic order (kills L538 .sort())
   writeFile(
     dir,
     ".superman/ci/critical-campaign.json",
@@ -1452,12 +1519,12 @@ test("G6 evaluates bounded fault controls and derives real control flags and hea
   expect(multiMissingFail.result.reason).toBe(
     "G6: bounded fault controls failed: missing campaign file(s): src/b.ts, src/z.ts",
   );
+});
 
-  // Restore single-file ghost campaign for broadMissingCamp check
+test("executeStageG6 passes a Killed broad run without triggered fault controls but marks activationPassed and attributionPassed false when the campaign file is missing", async () => {
+  const dir = setupRepo();
   writeCampaign(dir, "grp-ghost", "ghost.ts");
 
-  // When faultControlsTriggered is false (broad audit on docs change):
-  // missing campaign file sets activationPassed=false, attributionPassed=false (does not hard-fail Killed)
   const broadMissingCamp = await executeStageG6(
     makeCtx(dir, makeHost(dir).host, {
       stage: "ci",
@@ -1471,9 +1538,15 @@ test("G6 evaluates bounded fault controls and derives real control flags and hea
     activationPassed: false,
     attributionPassed: false,
   });
+});
 
-  // Remove campaign; 0 dry-run mutants with faultControlsTriggered=true and empty campaign still passes Killed (kills L524)
-  rmSync(join(dir, ".superman/ci/critical-campaign.json"));
+test("executeStageG6 passes with zero dry-run mutants and an empty campaign, with or without triggered fault controls, and marks only activationPassed true", async () => {
+  const dir = setupRepo();
+  const zeroDryHost = makeHost(dir, {
+    dryRun: { stdout: "Instrumented 1 source file(s) with 0 mutant(s)\n" },
+    onRun: () => ({ mutantsByFile: { "src/a.ts": [] } }),
+  });
+
   const zeroTriggeredEmptyCamp = await executeStageG6(makeCtx(dir, zeroDryHost.host, { changedFiles: ["src/a.ts"] }));
   expect(zeroTriggeredEmptyCamp.result.status).toBe("pass");
   expect(zeroTriggeredEmptyCamp.quality?.controls).toEqual({
@@ -1491,6 +1564,10 @@ test("G6 evaluates bounded fault controls and derives real control flags and hea
     activationPassed: true,
     attributionPassed: false,
   });
+});
+
+test("executeStageG6 refuses NoCoverage and Timeout mutants when zero dry-run mutants leave the controls unhealthy", async () => {
+  const dir = setupRepo();
 
   const zeroNoCovHost = makeHost(dir, {
     dryRun: { stdout: "Instrumented 1 source file(s) with 0 mutant(s)\n" },
@@ -1515,7 +1592,7 @@ test("G6 evaluates bounded fault controls and derives real control flags and hea
   expect(zeroTimeout.result.reason).toContain("without healthy control checks");
 });
 
-test("G6 confirms timeout replays, rejects unconfirmed timeouts, and fails closed on unexpected replay exceptions", async () => {
+test("executeStageG6 confirms valid timeout replays and rejects unconfirmed timeouts", async () => {
   const dir = setupRepo();
 
   let runCount = 0;
@@ -1554,6 +1631,10 @@ test("G6 confirms timeout replays, rejects unconfirmed timeouts, and fails close
     toolVersion: "10.1.1",
   });
   expect(unconfirmed.result.reason).toContain("unexplained mutant timeout");
+});
+
+test("executeStageG6 fails as failed-command when the Stryker run of a timeout replay crashes", async () => {
+  const dir = setupRepo();
 
   let failCount = 0;
   const crashHost = makeHost(dir, {
@@ -1571,8 +1652,11 @@ test("G6 confirms timeout replays, rejects unconfirmed timeouts, and fails close
     kind: "failed-command",
     reason: "G6: Stryker run failed: replay crashed",
   });
+});
 
-  // Unexpected non-replayFailure throws inside replayMutant (both Error and non-Error) MUST fail closed (never undefined!)
+test("executeStageG6 fails closed on unexpected Error and non-Error throws inside replayMutant", async () => {
+  const dir = setupRepo();
+
   for (const thrown of [new Error("unexpected replay error"), "raw-replay-throw"] as const) {
     let seenRuns = 0;
     const baseHost = makeHost(dir, {
@@ -1625,20 +1709,19 @@ test("G6 fails timeout confirmation when replay exceeds the lane deadline", asyn
       };
     },
   });
-  // Advance clock so candidate finishes inside budget, replay spawns inside budget, and replay pushes elapsed > 300s
   let step = 0;
-  const times = [
+  const timestampsOverrunningDuringReplay = [
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 100_000, 100_000, 100_000, 100_000, 100_000, 100_000, 100_000, 350_000,
   ];
-  const clock = () => new Date(times[Math.min(step++, times.length - 1)]);
-  const res = await executeStageG6(makeCtx(dir, slowReplayHost.host, { now: clock }));
+  const clockOverrunningDuringReplay = () =>
+    new Date(timestampsOverrunningDuringReplay[Math.min(step++, timestampsOverrunningDuringReplay.length - 1)]);
+  const res = await executeStageG6(makeCtx(dir, slowReplayHost.host, { now: clockOverrunningDuringReplay }));
   expect(runCount).toBe(2);
   expect(res.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
   expect(res.result.reason).toContain("exceeded aggregate mutation deadline");
 });
 
-test("G6 passes remaining lane budget, fails closed BEFORE spawn when exhausted, and emits wallMs and §13 phases", async () => {
-  const dir = setupRepo();
+async function recordTimeoutDelays(run: (delays: readonly number[]) => Promise<void>): Promise<void> {
   const origSetTimeout = globalThis.setTimeout;
   const delays: number[] = [];
   const spy = vi.spyOn(globalThis, "setTimeout").mockImplementation(((
@@ -1650,6 +1733,15 @@ test("G6 passes remaining lane budget, fails closed BEFORE spawn when exhausted,
     return origSetTimeout(fn, ms, ...rest);
   }) as typeof globalThis.setTimeout);
   try {
+    await run(delays);
+  } finally {
+    spy.mockRestore();
+  }
+}
+
+test("executeStageG6 runs normal-lane dry-run under the decoupled 660s timeout and grants measurement a fresh 300s cap while emitting wallMs and phase timings", async () => {
+  const dir = setupRepo();
+  await recordTimeoutDelays(async (delays) => {
     let clockMs = 0;
     const timedHost = makeHost(dir, {
       onDryRun: () => {
@@ -1663,7 +1755,6 @@ test("G6 passes remaining lane budget, fails closed BEFORE spawn when exhausted,
     });
     const res = await executeStageG6(makeCtx(dir, timedHost.host, { now: () => new Date(clockMs) }));
     expect(res.result.status).toBe("pass");
-    // Decision 66: normal-lane --dryRunOnly runs under decoupled 660s timeout; post-routing measurement gets fresh 300s cap.
     expect(delays).toContain(660_000);
     expect(delays).toContain(300_000);
     expect(res.quality?.wallMs).toBe(5_000);
@@ -1677,11 +1768,11 @@ test("G6 passes remaining lane budget, fails closed BEFORE spawn when exhausted,
       reporting: 0,
       cleanup: 0,
     });
-  } finally {
-    spy.mockRestore();
-  }
+  });
+});
 
-  // Slow lane budget exhausted BEFORE dry-run: fails closed WITHOUT spawning Stryker!
+test("executeStageG6 fails closed before spawning dry-run when the slow-lane budget is already exhausted", async () => {
+  const dir = setupRepo();
   let preDryStep = 0;
   const preDryTimes = [0, 0, 0, 3_600_000, 3_600_000, 3_600_000];
   const preDryHost = makeHost(dir, {
@@ -1696,8 +1787,10 @@ test("G6 passes remaining lane budget, fails closed BEFORE spawn when exhausted,
   expect(preDryFail.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
   expect(preDryFail.result.reason).toContain("before spawn");
   expect(preDryHost.calls.some((c) => c.args.includes("stryker"))).toBe(false);
+});
 
-  // Slow lane budget exhausted BEFORE candidate run (exact 3_600_000 ms spent in dry-run): fails closed WITHOUT spawning candidate Stryker!
+test("executeStageG6 fails closed before spawning candidate Stryker when slow-lane or normal-lane budget is exhausted", async () => {
+  const dir = setupRepo();
   let slowClockMs = 0;
   const preCandHost = makeHost(dir, {
     onDryRun: () => {
@@ -1715,7 +1808,6 @@ test("G6 passes remaining lane budget, fails closed BEFORE spawn when exhausted,
   expect(preCandFail.result.reason).toContain("before spawn");
   expect(preCandHost.calls.filter((c) => c.args.includes("stryker"))).toHaveLength(1);
 
-  // Normal lane budget exhausted AFTER routing before candidate spawn: fails closed WITHOUT spawning candidate Stryker!
   let normStep = 0;
   const normTimes = [0, 0, 0, 0, 0, 0, 0, 0, 300_000, 300_000, 300_000];
   const normHost = makeHost(dir);
@@ -1729,30 +1821,46 @@ test("G6 passes remaining lane budget, fails closed BEFORE spawn when exhausted,
   expect(normHost.calls.filter((c) => c.args.includes("stryker"))).toHaveLength(1);
 });
 
-test("G6 enforces broad floor with real base readGitBlob and fresh candidate source digests", async () => {
-  const dir = setupRepo();
-  const profile100 = makeBroadProfile(dir, ["src/a.ts"], 1, 0);
-  const DEP_SRC = "export const dep = 1;\n";
-  const readBaseA = async (sha: string, path: string) => {
-    if (sha === BASE_SHA && path === "src/a.ts") return SRC_A;
-    if (sha === BASE_SHA && path === "src/dep.ts") return DEP_SRC;
-    return path === "stryker.config.json" ? '{"testRunner":"vitest"}' : undefined;
-  };
+const MODIFIED_SRC_A = "export function add(a: number, b: number): number {\n  return a + b + 0;\n}\n";
+const SRC_DEP = "export const dep = 1;\n";
 
-  const survHost = makeHost(dir, {
+async function readApprovedBaseBlob(sha: string, path: string): Promise<string | undefined> {
+  if (sha === BASE_SHA && path === "src/a.ts") return SRC_A;
+  if (sha === BASE_SHA && path === "src/dep.ts") return SRC_DEP;
+  return path === "stryker.config.json" ? '{"testRunner":"vitest"}' : undefined;
+}
+
+function makeSurvivorHost(dir: string) {
+  return makeHost(dir, {
     onRun: () => ({ mutantsByFile: { "src/a.ts": [makeMutant(1, { status: "Survived" })] } }),
   });
+}
+
+function setupCandidateChangedSinceApproval(): { dir: string; approvedProfile: QualityProfileRecord } {
+  const dir = setupRepo();
+  const approvedProfile = makeBroadProfile(dir, ["src/a.ts"], 1, 0);
+  writeFile(dir, "src/a.ts", MODIFIED_SRC_A);
+  return { dir, approvedProfile };
+}
+
+test("executeStageG6 passes a survivor in the normal lane without applying the broad floor", async () => {
+  const dir = setupRepo();
+  const approvedProfile = makeBroadProfile(dir, ["src/a.ts"], 1, 0);
+
   const normalSkipFloor = await executeStageG6(
-    makeCtx(dir, survHost.host, { baseBroadProfile: profile100, readGitBlob: readBaseA }),
+    makeCtx(dir, makeSurvivorHost(dir).host, {
+      baseBroadProfile: approvedProfile,
+      readGitBlob: readApprovedBaseBlob,
+    }),
   );
   expect(normalSkipFloor.result.status).toBe("pass");
+});
 
-  // Candidate modifies src/a.ts vs base: base read-back uses readGitBlob(BASE_SHA), candidate read-back hashes scanRoot!
-  const modifiedA = "export function add(a: number, b: number): number {\n  return a + b + 0;\n}\n";
-  writeFile(dir, "src/a.ts", modifiedA);
+test("executeStageG6 passes the broad floor for a changed candidate by checking the approved profile against readGitBlob base bytes", async () => {
+  const { dir, approvedProfile } = setupCandidateChangedSinceApproval();
   const profileWithDisp: QualityProfileRecord = {
-    ...profile100,
-    counts: { ...profile100.counts, Killed: 1, Survived: 1, totalMutants: 2 },
+    ...approvedProfile,
+    counts: { ...approvedProfile.counts, Killed: 1, Survived: 1, totalMutants: 2 },
     mutationScore: 50,
     dispositions: [
       {
@@ -1767,7 +1875,7 @@ test("G6 enforces broad floor with real base readGitBlob and fresh candidate sou
         evidence: "e",
         assumptions: [
           { path: "src/a.ts", sha256: sha256(SRC_A) },
-          { path: "src/dep.ts", sha256: sha256(DEP_SRC) },
+          { path: "src/dep.ts", sha256: sha256(SRC_DEP) },
         ],
       },
     ],
@@ -1777,37 +1885,48 @@ test("G6 enforces broad floor with real base readGitBlob and fresh candidate sou
       stage: "ci",
       broadAudit: true,
       baseBroadProfile: profileWithDisp,
-      readGitBlob: readBaseA,
+      readGitBlob: readApprovedBaseBlob,
     }),
   );
   expect(broadPass.result.status).toBe("pass");
+});
 
-  // Tampered base bytes fail [approved-base] source bytes mismatch
+test("executeStageG6 fails closed on approved-base source bytes mismatch when base bytes are tampered", async () => {
+  const { dir, approvedProfile } = setupCandidateChangedSinceApproval();
+
   const tamperedBase = await executeStageG6(
     makeCtx(dir, makeHost(dir).host, {
       stage: "ci",
       broadAudit: true,
-      baseBroadProfile: profile100,
+      baseBroadProfile: approvedProfile,
       readGitBlob: async (_sha: string, path: string) => (path === "src/a.ts" ? "// tampered base\n" : undefined),
     }),
   );
   expect(tamperedBase.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
   expect(tamperedBase.result.reason).toContain("source bytes mismatch");
+});
+
+test("executeStageG6 refuses a broad floor regression when the candidate source differs from the approved base", async () => {
+  const { dir, approvedProfile } = setupCandidateChangedSinceApproval();
 
   const broadReg = await executeStageG6(
-    makeCtx(dir, survHost.host, {
+    makeCtx(dir, makeSurvivorHost(dir).host, {
       stage: "ci",
       broadAudit: true,
-      baseBroadProfile: profile100,
-      readGitBlob: readBaseA,
+      baseBroadProfile: approvedProfile,
+      readGitBlob: readApprovedBaseBlob,
     }),
   );
   expect(broadReg.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
   expect(broadReg.result.reason).toContain("broad floor regression");
+});
+
+test("executeStageG6 refuses an approved broad profile that binds a source file missing from the base", async () => {
+  const { dir, approvedProfile } = setupCandidateChangedSinceApproval();
 
   const missingFiles = { "src/deleted.ts": "3".repeat(64) };
   const missingProfile: QualityProfileRecord = {
-    ...profile100,
+    ...approvedProfile,
     files: missingFiles,
     sourceDigest: computeSourceDigest(missingFiles),
   };
@@ -1816,21 +1935,24 @@ test("G6 enforces broad floor with real base readGitBlob and fresh candidate sou
       stage: "ci",
       broadAudit: true,
       baseBroadProfile: missingProfile,
-      readGitBlob: readBaseA,
+      readGitBlob: readApprovedBaseBlob,
     }),
   );
   expect(broadMissing.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
   expect(broadMissing.result.reason).toContain("missing bound source file");
 });
 
-test("G6 records performanceDebt above target and fails closed when aggregate deadline is exceeded after run", async () => {
+test("executeStageG6 records performanceDebt when duration exceeds target inside the aggregate deadline", async () => {
   const dir = setupRepo();
 
   const debtRes = await executeStageG6(makeCtx(dir, makeHost(dir).host, { now: makeClock(15_000) }));
   expect(debtRes.result.status).toBe("pass");
   expect(debtRes.quality?.performanceDebt).toMatchObject({ targetMs: 120_000 });
+});
 
-  // Candidate starts inside budget (200_000 < 300_000), finishes past aggregate deadline (350_000 > 300_000)
+test("executeStageG6 fails closed when a candidate run starts inside budget and finishes past the aggregate deadline", async () => {
+  const dir = setupRepo();
+
   let overStep = 0;
   const overTimes = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 350_000, 350_000, 350_000, 350_000];
   const overRes = await executeStageG6(
@@ -1840,20 +1962,9 @@ test("G6 records performanceDebt above target and fails closed when aggregate de
   expect(overRes.result.reason).toContain("exceeded aggregate mutation deadline");
 });
 
-test("ticket 48: G6 timeout replay honors SINGLE_REPLAY_CAP_MS (120s) and caps at Math.min(replayTimeoutMs, remainingMs)", async () => {
+test("executeStageG6 caps slow-lane isolated timeout replays at 120s while allowing the main run the full 3600s budget", async () => {
   const dir = setupRepo();
-  const origSetTimeout = globalThis.setTimeout;
-  const delays: number[] = [];
-  const spy = vi.spyOn(globalThis, "setTimeout").mockImplementation(((
-    fn: Parameters<typeof setTimeout>[0],
-    ms?: number,
-    ...rest: unknown[]
-  ) => {
-    if (typeof ms === "number") delays.push(ms);
-    return origSetTimeout(fn, ms, ...rest);
-  }) as typeof globalThis.setTimeout);
-  try {
-    // 1. Slow lane with 3_600_000 ms remaining: main measurement uses 3_600_000, isolated replay MUST cap at 120_000 (SINGLE_REPLAY_CAP_MS)!
+  await recordTimeoutDelays(async (delays) => {
     let runs = 0;
     const slowReplayHost = makeHost(dir, {
       dryRun: { stdout: "Instrumented 1 source file(s) with 2 mutant(s)\n" },
@@ -1885,18 +1996,20 @@ test("ticket 48: G6 timeout replay honors SINGLE_REPLAY_CAP_MS (120s) and caps a
     );
     expect(slowRes.result.status, slowRes.result.reason).toBe("pass");
     expect(runs).toBe(2);
-    // Dry-run=660_000, main run=3_600_000, isolated replay=120_000 (NOT 3_600_000!)
     expect(delays).toContain(120_000);
     expect(delays.filter((d) => d === 3_600_000)).toHaveLength(1);
+  });
+});
 
-    // 2. When remainingMs shrinks below replayTimeoutMs (e.g., 45_000 < 120_000), replay caps at remainingMs!
-    delays.length = 0;
+test("executeStageG6 caps isolated timeout replays at remainingMs when remaining time is below 120s", async () => {
+  const dir = setupRepo();
+  await recordTimeoutDelays(async (delays) => {
     let tightRuns = 0;
     let tightClock = 0;
     const tightHost = makeHost(dir, {
       onRun: () => {
         tightRuns += 1;
-        if (tightRuns === 1) tightClock += 255_000; // normal cap 300_000 -> 45_000 remaining!
+        if (tightRuns === 1) tightClock += 255_000;
         return {
           mutantsByFile: {
             "src/a.ts": [
@@ -1917,9 +2030,12 @@ test("ticket 48: G6 timeout replay honors SINGLE_REPLAY_CAP_MS (120s) and caps a
     expect(tightRes.result.status, tightRes.result.reason).toBe("pass");
     expect(delays).toContain(45_000);
     expect(delays).not.toContain(120_000);
+  });
+});
 
-    // 3. If clock ticks between confirmTimeouts computing replayTimeoutMs (80_000) and runSingleStrykerMeasurement checking budget (65_000), uses Math.min(80_000, 65_000) = 65_000!
-    delays.length = 0;
+test("executeStageG6 re-caps an isolated timeout replay to the smaller remainingMs when the clock advances after the replay timeout is computed but before the spawn checks the budget", async () => {
+  const dir = setupRepo();
+  await recordTimeoutDelays(async (delays) => {
     let shrinkRuns = 0;
     let shrinkClock = 0;
     let inReplaySetup = false;
@@ -1927,7 +2043,7 @@ test("ticket 48: G6 timeout replay honors SINGLE_REPLAY_CAP_MS (120s) and caps a
       onRun: () => {
         shrinkRuns += 1;
         if (shrinkRuns === 1) {
-          shrinkClock = 220_000; // 80_000 remaining
+          shrinkClock = 220_000;
           inReplaySetup = true;
         }
         return {
@@ -1942,14 +2058,14 @@ test("ticket 48: G6 timeout replay honors SINGLE_REPLAY_CAP_MS (120s) and caps a
         };
       },
     });
+    const clockReadOfSpawnBudgetCheck = 4;
     let replayTicks = 0;
     const shrinkRes = await executeStageG6(
       makeCtx(dir, shrinkHost.host, {
         now: () => {
           if (inReplaySetup) {
             replayTicks += 1;
-            // After candidate end + confirmTimeouts remainingMs() + began(), advance 15_000 before runSingleStrykerMeasurement requireRemainingBudget()
-            if (replayTicks === 4) shrinkClock += 15_000;
+            if (replayTicks === clockReadOfSpawnBudgetCheck) shrinkClock += 15_000;
           }
           return new Date(shrinkClock);
         },
@@ -1958,15 +2074,12 @@ test("ticket 48: G6 timeout replay honors SINGLE_REPLAY_CAP_MS (120s) and caps a
     expect(shrinkRes.result.status, shrinkRes.result.reason).toBe("pass");
     expect(delays).toContain(65_000);
     expect(delays).not.toContain(80_000);
-  } finally {
-    spy.mockRestore();
-  }
+  });
 });
 
 const TWO_SOURCES = ["src/a.ts", "src/b.ts", "README.md"];
 
-/** The `--mutate` value of every Stryker invocation, in call order. */
-function mutateValues(calls: readonly Call[]): string[] {
+function recordedStrykerMutateArgs(calls: readonly Call[]): string[] {
   return calls
     .filter((call) => call.args.includes("stryker"))
     .map((call) => call.args[call.args.indexOf("--mutate") + 1]);
@@ -1978,7 +2091,7 @@ function twoSourceRepo(): string {
   return dir;
 }
 
-test("AC 3 (ticket 13): the risk-affected lane mutates whole enclosing files unless function narrowing is proved", async () => {
+test("executeStageG6 mutates whole enclosing files in the risk-affected lane unless function narrowing is proved", async () => {
   const dir = twoSourceRepo();
   const { host, calls } = makeHost(dir);
 
@@ -1991,19 +2104,14 @@ test("AC 3 (ticket 13): the risk-affected lane mutates whole enclosing files unl
   );
 
   expect(outcome.result.status, outcome.result.reason).toBe("pass");
-  expect(new Set(mutateValues(calls))).toEqual(new Set(["src/a.ts"]));
+  expect(new Set(recordedStrykerMutateArgs(calls))).toEqual(new Set(["src/a.ts"]));
 });
 
-/**
- * The change model's force-full record for the stage context. A spread, not a literal property, so the
- * replay on base (whose context lacks the field) runs and fails by assertion rather than by an
- * excess-property type error.
- */
-function forcedFull(reason: string, group: "unknown-ownership" | "unclaimed" = "unknown-ownership") {
+function affectedForceFullOption(reason: string, group: "unknown-ownership" | "unclaimed" = "unknown-ownership") {
   return { affectedForceFull: { group, reason, triggers: [{ group, reason }] } };
 }
 
-test("AC 3 (ticket 13): a change-model force-full trigger broadens the risk-affected lane to every existing file", async () => {
+test("executeStageG6 broadens the risk-affected lane to every existing file when the change model reports a force-full trigger", async () => {
   const dir = twoSourceRepo();
   const { host, calls } = makeHost(dir);
 
@@ -2011,15 +2119,15 @@ test("AC 3 (ticket 13): a change-model force-full trigger broadens the risk-affe
     makeCtx(dir, host, {
       baseFiles: TWO_SOURCES,
       candidateFiles: TWO_SOURCES,
-      ...forcedFull("README.md has no owner"),
+      ...affectedForceFullOption("README.md has no owner"),
     }),
   );
 
   expect(outcome.result.status, outcome.result.reason).toBe("pass");
-  expect(new Set(mutateValues(calls))).toEqual(new Set(["src/a.ts,src/b.ts"]));
+  expect(new Set(recordedStrykerMutateArgs(calls))).toEqual(new Set(["src/a.ts,src/b.ts"]));
 });
 
-test("AC 3 (ticket 13): a change no provider claims is unknown impact, so its force-full trigger broadens the risk-affected lane like unknown ownership", async () => {
+test("executeStageG6 broadens the risk-affected lane when a force-full trigger reports an unclaimed path", async () => {
   const dir = twoSourceRepo();
   const { host, calls } = makeHost(dir);
 
@@ -2027,15 +2135,15 @@ test("AC 3 (ticket 13): a change no provider claims is unknown impact, so its fo
     makeCtx(dir, host, {
       baseFiles: TWO_SOURCES,
       candidateFiles: TWO_SOURCES,
-      ...forcedFull("src/a.ts is claimed by no provider", "unclaimed"),
+      ...affectedForceFullOption("src/a.ts is claimed by no provider", "unclaimed"),
     }),
   );
 
   expect(outcome.result.status, outcome.result.reason).toBe("pass");
-  expect(new Set(mutateValues(calls))).toEqual(new Set(["src/a.ts,src/b.ts"]));
+  expect(new Set(recordedStrykerMutateArgs(calls))).toEqual(new Set(["src/a.ts,src/b.ts"]));
 });
 
-test("AC 3 (ticket 13): a test-only change selects its mapped unchanged source, or broadens when unmapped, and never yields n/a", async () => {
+test("executeStageG6 selects mapped unchanged source or broadens on a test-only change and never returns n/a", async () => {
   const dir = twoSourceRepo();
   const mapped = makeHost(dir);
   const critical = [{ id: "crit-b", module: "src/b.ts", case: "test/b.test.ts", runner: "vitest" as const }];
@@ -2050,7 +2158,7 @@ test("AC 3 (ticket 13): a test-only change selects its mapped unchanged source, 
   );
 
   expect(mappedOutcome.result.status, mappedOutcome.result.reason).toBe("pass");
-  expect(new Set(mutateValues(mapped.calls))).toEqual(new Set(["src/b.ts"]));
+  expect(new Set(recordedStrykerMutateArgs(mapped.calls))).toEqual(new Set(["src/b.ts"]));
 
   const unmapped = makeHost(dir);
   const unmappedOutcome = await executeStageG6(
@@ -2062,10 +2170,10 @@ test("AC 3 (ticket 13): a test-only change selects its mapped unchanged source, 
   );
 
   expect(unmappedOutcome.result.status, unmappedOutcome.result.reason).toBe("pass");
-  expect(new Set(mutateValues(unmapped.calls))).toEqual(new Set(["src/a.ts,src/b.ts"]));
+  expect(new Set(recordedStrykerMutateArgs(unmapped.calls))).toEqual(new Set(["src/a.ts,src/b.ts"]));
 });
 
-test("AC 4 (ticket 13): G6 records the scope of the lane that ran, never a blanket plan label", async () => {
+test("executeStageG6 records the scope of the lane that actually ran rather than a blanket plan label", async () => {
   const dir = twoSourceRepo();
   const run = (overrides: Partial<StageMutationContext>) =>
     executeStageG6(
@@ -2082,7 +2190,7 @@ test("AC 4 (ticket 13): G6 records the scope of the lane that ran, never a blank
   expect(none.result).toMatchObject({ status: "n/a" });
   expect(none.result.evidence).toEqual({ scope: { mode: "affected", cache: "never", reason: risk, files: [] } });
 
-  const forced = await run({ changedFiles: ["src/a.ts"], ...forcedFull("x") });
+  const forced = await run({ changedFiles: ["src/a.ts"], ...affectedForceFullOption("x") });
   expect(forced.result.evidence).toEqual({
     scope: {
       mode: "full",
@@ -2173,7 +2281,7 @@ function setupRestoreFixture() {
   return { dir, files, tamperTree, expectTreeClean };
 }
 
-test("ticket 59: restores modified and deleted originals without churning clean files and cleans .stryker-tmp across dryRun and measurement failures", async () => {
+test("executeStageG6 restores modified and deleted originals without touching clean files and removes .stryker-tmp across dry-run and measurement failures", async () => {
   const { dir, files, tamperTree, expectTreeClean } = setupRestoreFixture();
 
   const measFailHost = makeHost(dir, {
@@ -2206,7 +2314,7 @@ test("ticket 59: restores modified and deleted originals without churning clean 
   expectTreeClean();
 });
 
-test("ticket 59: keeps exit-0 unrestored-file failure closed before cleaning originals and .stryker-tmp", async () => {
+test("executeStageG6 fails closed on exit-0 unrestored files before restoring originals and removing .stryker-tmp", async () => {
   const { dir, files, tamperTree, expectTreeClean } = setupRestoreFixture();
 
   const measExitZeroDeletedHost = makeHost(dir, {
@@ -2252,7 +2360,7 @@ test("ticket 59: keeps exit-0 unrestored-file failure closed before cleaning ori
   expectTreeClean();
 });
 
-test("ticket 59: restores originals and cleans .stryker-tmp when Stryker spawn throws", async () => {
+test("executeStageG6 restores originals and removes .stryker-tmp when Stryker spawn throws", async () => {
   const { dir, files, tamperTree, expectTreeClean } = setupRestoreFixture();
   const makeThrowingHost = (throwOnDryRun: boolean) =>
     interceptCommand(makeHost(dir).host as NonNullable<StageMutationContext["host"]>, (opts, delegate) => {
@@ -2279,7 +2387,7 @@ test("ticket 59: restores originals and cleans .stryker-tmp when Stryker spawn t
   expectTreeClean();
 });
 
-test("ticket 59: detects symlinked original on exit-0 and replaces it with a regular file", async () => {
+test("executeStageG6 detects a symlinked original on exit-0 and restores it as a regular file", async () => {
   const dir = twoSourceRepo();
   const outsideDir = makeDir("superman-g6-outside-");
   const outsideSameContent = join(outsideDir, "same-b.ts");
@@ -2306,7 +2414,7 @@ test("ticket 59: detects symlinked original on exit-0 and replaces it with a reg
   expect(readFileSync(join(dir, "src/b.ts"), "utf8")).toBe(SRC_B);
 });
 
-test("ticket 59: replaces symlink or directory safely without following symlink, preserves mode, and isolates restore errors", async () => {
+test("executeStageG6 replaces a symlinked or directory original safely without following symlinks, preserves mode, and isolates restore errors", async () => {
   const dir = twoSourceRepo();
   const outsideDir = makeDir("superman-g6-outside-");
   const outsideSentinel = join(outsideDir, "sentinel.txt");
@@ -2349,7 +2457,7 @@ test("ticket 59: replaces symlink or directory safely without following symlink,
   }
 });
 
-test("ticket 59: handles real ETIMEDOUT with partial stdout, preserving strykerTail, failureTail, quality, and restoring originals", async () => {
+test("executeStageG6 preserves strykerTail, failureTail, quality, and original files on ETIMEDOUT with partial stdout", async () => {
   const dir = setupRepo();
   const baseHost = makeHost(dir).host as NonNullable<StageMutationContext["host"]>;
   const hangingHost = interceptCommand(baseHost, (opts, delegate) => {
@@ -2396,7 +2504,7 @@ test("ticket 59: handles real ETIMEDOUT with partial stdout, preserving strykerT
   expect(existsSync(join(dir, ".stryker-tmp"))).toBe(false);
 });
 
-test("ticket 95: removes leftover stryker-setup-<worker>.js files after Stryker run or dry-run failure while preserving pre-existing and unrelated entries", async () => {
+test("executeStageG6 removes leftover stryker-setup-<worker>.js files after Stryker runs or dry-run failures while preserving pre-existing and unrelated files", async () => {
   const dir = setupRepo();
   writeFile(dir, "stryker-setup-existing.js", "preexisting\n");
   const outsideDir = makeDir("superman-g6-setup-outside-");
@@ -2456,7 +2564,7 @@ function expectResidueSwept(dir: string): void {
   expect(existsSync(join(dir, ".stryker-tmp"))).toBe(false);
 }
 
-test("ticket 97: restores non-scope in-place residue from the Stryker backup and removes root setup files after a hard-killed run", async () => {
+test("executeStageG6 restores non-scope in-place residue from the Stryker backup and removes root setup files after a hard-killed run", async () => {
   const dir = setupRepo();
   const baseHost = makeHost(dir).host as NonNullable<StageMutationContext["host"]>;
   const killedHost = interceptCommand(baseHost, (opts, delegate) => {
@@ -2486,7 +2594,7 @@ test("ticket 97: restores non-scope in-place residue from the Stryker backup and
   expectResidueSwept(dir);
 });
 
-test("ticket 97: sweeps in-place residue at gate entry so a previously hard-killed run cannot poison the next gate run", async () => {
+test("executeStageG6 sweeps in-place residue at gate entry so a previously hard-killed run cannot poison the next gate run", async () => {
   const dir = setupRepo();
   plantInPlaceResidue(dir);
 
@@ -2499,7 +2607,7 @@ function sweepAtEntry(dir: string) {
   return executeStageG6(makeCtx(dir, makeHost(dir).host, { changedFiles: ["README.md"] }));
 }
 
-test("ticket 97: restores newest backups first so the oldest original wins", async () => {
+test("executeStageG6 restores newest Stryker backups first so the oldest original wins", async () => {
   const dir = setupRepo();
   const backupDir = join(dir, ".stryker-tmp");
   const names = ["backup-01", "backup-02", "backup-03"];
@@ -2524,7 +2632,7 @@ test("ticket 97: restores newest backups first so the oldest original wins", asy
   expect(existsSync(backupDir)).toBe(false);
 });
 
-test("ticket 97: leaves content-equal targets untouched and restores regular targets in place", async () => {
+test("executeStageG6 leaves content-equal backup targets untouched and restores regular targets in place", async () => {
   const dir = setupRepo();
   writeFile(dir, "test/equal.ts", "export const equal = 1;\n");
   writeFile(dir, ".stryker-tmp/backup-1/test/equal.ts", "export const equal = 1;\n");
@@ -2544,7 +2652,7 @@ test("ticket 97: leaves content-equal targets untouched and restores regular tar
   expect(existsSync(join(dir, ".stryker-tmp"))).toBe(false);
 });
 
-test("ticket 97: restores missing targets and nested backup paths", async () => {
+test("executeStageG6 restores missing targets and nested Stryker backup paths", async () => {
   const dir = setupRepo();
   writeFile(dir, ".stryker-tmp/backup-1/test/nested/deep/aux.test.ts", AUX_ORIGINAL);
   const outcome = await sweepAtEntry(dir);
@@ -2554,7 +2662,7 @@ test("ticket 97: restores missing targets and nested backup paths", async () => 
   expect(existsSync(join(dir, ".stryker-tmp"))).toBe(false);
 });
 
-test("ticket 97: replaces symlink and directory targets without following symlinks and skips non-file backup entries", async () => {
+test("executeStageG6 replaces symlink and directory targets without following symlinks and skips non-file backup entries", async () => {
   const dir = setupRepo();
   const outsideDir = makeDir("superman-g6-residue-outside-");
   const outsideSentinel = join(outsideDir, "sentinel.txt");
@@ -2577,7 +2685,7 @@ test("ticket 97: replaces symlink and directory targets without following symlin
   expect(existsSync(join(dir, ".stryker-tmp"))).toBe(false);
 });
 
-test("ticket 97: ignores non-backup entries inside the Stryker temp directory", async () => {
+test("executeStageG6 ignores non-backup entries inside the Stryker temp directory", async () => {
   const dir = setupRepo();
   writeFile(dir, "test/aux.test.ts", `// @ts-nocheck\n${AUX_ORIGINAL}`);
   writeFile(dir, ".stryker-tmp/backup-1/test/aux.test.ts", AUX_ORIGINAL);
@@ -2594,7 +2702,7 @@ test("ticket 97: ignores non-backup entries inside the Stryker temp directory", 
   expect(existsSync(join(dir, ".stryker-tmp"))).toBe(false);
 });
 
-test("ticket 97: isolates a target restore failure while restoring readable files and retaining backups", async () => {
+test("executeStageG6 isolates a target restore failure while restoring readable files and retaining backups", async () => {
   const dir = setupRepo();
   const lockedDir = join(dir, "locked");
   writeFile(dir, "locked/.keep", "keep\n");
@@ -2615,7 +2723,7 @@ test("ticket 97: isolates a target restore failure while restoring readable file
   }
 });
 
-test("ticket 97: isolates an unreadable backup file while restoring readable files and retaining backups", async () => {
+test("executeStageG6 isolates an unreadable backup file while restoring readable files and retaining backups", async () => {
   const dir = setupRepo();
   writeFile(dir, ".stryker-tmp/backup-1/test/unreadable.test.ts", "export const unreadable = 1;\n");
   writeFile(dir, ".stryker-tmp/backup-1/test/good.test.ts", "export const good = 1;\n");
@@ -2633,7 +2741,7 @@ test("ticket 97: isolates an unreadable backup file while restoring readable fil
   }
 });
 
-test("ticket 97: retains backups and fails when backup metadata is unreadable", async () => {
+test("executeStageG6 retains backups and fails closed when backup metadata is unreadable", async () => {
   const dir = setupRepo();
   writeFile(dir, ".stryker-tmp/backup-1/test/aux.test.ts", AUX_ORIGINAL);
   writeFile(dir, "test/aux.test.ts", "tampered\n");
@@ -2650,7 +2758,7 @@ test("ticket 97: retains backups and fails when backup metadata is unreadable", 
   }
 });
 
-test("ticket 97: retains backups and fails when the Stryker temp directory is unreadable", async () => {
+test("executeStageG6 retains backups and fails closed when the Stryker temp directory is unreadable", async () => {
   const dir = setupRepo();
   writeFile(dir, ".stryker-tmp/backup-1/test/aux.test.ts", AUX_ORIGINAL);
   const tempDir = join(dir, ".stryker-tmp");
@@ -2665,7 +2773,7 @@ test("ticket 97: retains backups and fails when the Stryker temp directory is un
   }
 });
 
-test("ticket 97: isolates an unreadable backup subdirectory while restoring readable files", async () => {
+test("executeStageG6 isolates an unreadable backup subdirectory while restoring readable files", async () => {
   const dir = setupRepo();
   writeFile(dir, ".stryker-tmp/backup-1/blocked/aux.test.ts", AUX_ORIGINAL);
   writeFile(dir, ".stryker-tmp/backup-1/test/good.test.ts", "export const good = 1;\n");
@@ -2682,7 +2790,7 @@ test("ticket 97: isolates an unreadable backup subdirectory while restoring read
   }
 });
 
-test("ticket 97: retains the temp directory and fails when it cannot be removed", async () => {
+test("executeStageG6 retains the Stryker temp directory and fails closed when it cannot be removed", async () => {
   const dir = setupRepo();
   mkdirSync(join(dir, ".stryker-tmp/backup-empty"), { recursive: true });
   chmodSync(dir, 0o555);
@@ -2696,7 +2804,7 @@ test("ticket 97: retains the temp directory and fails when it cannot be removed"
   }
 });
 
-test("ticket 97: does not follow a symlinked .stryker-tmp during entry sweep", async () => {
+test("executeStageG6 does not follow a symlinked .stryker-tmp during entry sweep", async () => {
   const dir = setupRepo();
   const outsideDir = makeDir("superman-g6-residue-outside-");
   writeFile(outsideDir, "backup-1/test/aux.test.ts", AUX_ORIGINAL);
@@ -2711,7 +2819,7 @@ test("ticket 97: does not follow a symlinked .stryker-tmp during entry sweep", a
   expect(existsSync(join(dir, "stryker-setup-0.js"))).toBe(false);
 });
 
-test("ticket 97: removes a symlinked .stryker-tmp after a run without following it", async () => {
+test("executeStageG6 removes a symlinked .stryker-tmp after a run without following it", async () => {
   const dir = setupRepo();
   const outsideDir = makeDir("superman-g6-residue-outside-");
   writeFile(outsideDir, "backup-1/test/aux.test.ts", AUX_ORIGINAL);
@@ -2729,7 +2837,7 @@ test("ticket 97: removes a symlinked .stryker-tmp after a run without following 
   expect(existsSync(join(dir, ".stryker-tmp"))).toBe(false);
 });
 
-test("ticket 97: entry sweep removes only new regular setup files and preserves non-regular ones", async () => {
+test("executeStageG6 entry sweep removes only new regular setup files and preserves non-regular entries", async () => {
   const dir = setupRepo();
   const outsideDir = makeDir("superman-g6-residue-outside-");
   const outsideSentinel = join(outsideDir, "sentinel.txt");
@@ -2753,7 +2861,7 @@ test("ticket 97: entry sweep removes only new regular setup files and preserves 
   expect(existsSync(join(dir, ".stryker-tmp"))).toBe(false);
 });
 
-test("ticket 97: entry sweep leaves a pre-existing setup file untouched when .stryker-tmp is absent", async () => {
+test("executeStageG6 entry sweep leaves a pre-existing setup file untouched when .stryker-tmp is absent", async () => {
   const dir = setupRepo();
   writeFile(dir, "stryker-setup-existing.js", "preexisting\n");
   const outcome = await sweepAtEntry(dir);
@@ -2761,7 +2869,7 @@ test("ticket 97: entry sweep leaves a pre-existing setup file untouched when .st
   expect(readFileSync(join(dir, "stryker-setup-existing.js"), "utf8")).toBe("preexisting\n");
 });
 
-test("ticket 97: surfaces cleanup failure and retains .stryker-tmp after a Stryker run", async () => {
+test("executeStageG6 surfaces cleanup failure and retains .stryker-tmp after a Stryker run", async () => {
   const dir = setupRepo();
   const lockedDir = join(dir, "locked");
   writeFile(dir, "locked/.keep", "keep\n");
@@ -2784,7 +2892,7 @@ test("ticket 97: surfaces cleanup failure and retains .stryker-tmp after a Stryk
   }
 });
 
-test("ticket 97: surfaces cleanup failure and retains .stryker-tmp after a dry run", async () => {
+test("executeStageG6 surfaces cleanup failure and retains .stryker-tmp after a dry run", async () => {
   const dir = setupRepo();
   const lockedDir = join(dir, "locked");
   writeFile(dir, "locked/.keep", "keep\n");
@@ -2898,7 +3006,7 @@ function fullStageHost(root: string): NonNullable<StageMutationContext["host"]> 
   return responderHost(rows, root).host;
 }
 
-test("ticket 97: full stage run sweeps residue before the pre-run status snapshot", async () => {
+test("evaluateFullStageQuality sweeps Stryker residue before the pre-run status snapshot", async () => {
   const { root, baseSha } = setupFullStageRepo();
   writeFile(root, "test/aux.test.ts", `// @ts-nocheck\n${AUX_ORIGINAL}`);
   writeFile(root, ".stryker-tmp/backup-1/test/aux.test.ts", AUX_ORIGINAL);
@@ -2922,7 +3030,7 @@ test("ticket 97: full stage run sweeps residue before the pre-run status snapsho
   expect(existsSync(join(root, "stryker-setup-0.js"))).toBe(false);
 });
 
-test("ticket 97: full stage run fails closed and retains .stryker-tmp when residue recovery is incomplete", async () => {
+test("evaluateFullStageQuality fails closed and retains .stryker-tmp when Stryker residue recovery is incomplete", async () => {
   const { root, baseSha } = setupFullStageRepo();
   const lockedDir = join(root, "locked");
   writeFile(root, "locked/.keep", "keep\n");
@@ -2951,7 +3059,7 @@ test("ticket 97: full stage run fails closed and retains .stryker-tmp when resid
   }
 });
 
-test("ticket 97: retains .stryker-tmp and fails closed when a mutation-scope original cannot be restored", async () => {
+test("executeStageG6 retains .stryker-tmp and fails closed when a mutation-scope original cannot be restored", async () => {
   const dir = setupRepo();
   const aPath = join(dir, "src/a.ts");
   const host = makeHost(dir, {
@@ -2975,7 +3083,7 @@ test("ticket 97: retains .stryker-tmp and fails closed when a mutation-scope ori
   }
 });
 
-test("ticket 97: surfaces post-run temp-directory removal failure and retains .stryker-tmp", async () => {
+test("executeStageG6 surfaces post-run temp-directory removal failure and retains .stryker-tmp", async () => {
   const dir = setupRepo();
   const host = makeHost(dir, {
     onRun: () => {
@@ -2995,7 +3103,7 @@ test("ticket 97: surfaces post-run temp-directory removal failure and retains .s
   expect(existsSync(join(dir, ".stryker-tmp"))).toBe(true);
 });
 
-test("ticket 97: surfaces dry-run temp-directory removal failure and retains .stryker-tmp", async () => {
+test("executeStageG6 surfaces dry-run temp-directory removal failure and retains .stryker-tmp", async () => {
   const dir = setupRepo();
   const host = makeHost(dir, {
     onDryRun: () => {
@@ -3019,7 +3127,7 @@ test("ticket 97: surfaces dry-run temp-directory removal failure and retains .st
   expect(existsSync(join(dir, ".stryker-tmp"))).toBe(true);
 });
 
-test("ticket 97: surfaces post-run setup-file removal failure and retains .stryker-tmp", async () => {
+test("executeStageG6 surfaces post-run setup-file removal failure and retains .stryker-tmp", async () => {
   const dir = setupRepo();
   const host = makeHost(dir, {
     onRun: () => {
@@ -3045,7 +3153,7 @@ test("ticket 97: surfaces post-run setup-file removal failure and retains .stryk
   expect(existsSync(join(dir, ".stryker-tmp"))).toBe(true);
 });
 
-test("ticket 97: surfaces post-run setup-file removal failure after a dry run and retains .stryker-tmp", async () => {
+test("executeStageG6 surfaces post-run setup-file removal failure after a dry run and retains .stryker-tmp", async () => {
   const dir = setupRepo();
   const host = makeHost(dir, {
     onDryRun: () => {
@@ -3071,7 +3179,7 @@ test("ticket 97: surfaces post-run setup-file removal failure after a dry run an
   expect(existsSync(join(dir, ".stryker-tmp"))).toBe(true);
 });
 
-test("ticket 97: post-run cleanup fails closed when root setup files cannot be listed", async () => {
+test("executeStageG6 post-run cleanup fails closed when root setup files cannot be listed", async () => {
   const dir = setupRepo();
   const host = makeHost(dir, {
     onRun: () => {
@@ -3093,7 +3201,7 @@ test("ticket 97: post-run cleanup fails closed when root setup files cannot be l
   expect(outcome?.result.reason).toContain("G6: cannot list Stryker setup files");
 });
 
-test("ticket 97: returns incomplete-report when cleanup fails on Stryker spawn errors", async () => {
+test("executeStageG6 returns incomplete-report when cleanup fails on Stryker spawn errors", async () => {
   for (const failDryRun of [true, false]) {
     const dir = setupRepo();
     const host = interceptCommand(makeHost(dir).host as NonNullable<StageMutationContext["host"]>, (opts, delegate) => {
@@ -3118,7 +3226,7 @@ test("ticket 97: returns incomplete-report when cleanup fails on Stryker spawn e
   }
 });
 
-test("ticket 97: entry sweep surfaces setup-file removal failure and retains .stryker-tmp", async () => {
+test("executeStageG6 entry sweep surfaces setup-file removal failure and retains .stryker-tmp", async () => {
   const dir = setupRepo();
   mkdirSync(join(dir, ".stryker-tmp/backup-empty"), { recursive: true });
   writeFile(dir, "stryker-setup-0.js", "export {};\n");
@@ -3135,7 +3243,7 @@ test("ticket 97: entry sweep surfaces setup-file removal failure and retains .st
   expect(existsSync(join(dir, ".stryker-tmp"))).toBe(true);
 });
 
-test("ticket 97: entry sweep fails closed when the root setup listing cannot be read", async () => {
+test("executeStageG6 entry sweep fails closed when the root setup listing cannot be read", async () => {
   const dir = setupRepo();
   writeFile(dir, ".stryker-tmp/backup-1/test/aux.test.ts", AUX_ORIGINAL);
   writeFile(dir, "test/aux.test.ts", "tampered\n");
@@ -3153,7 +3261,7 @@ test("ticket 97: entry sweep fails closed when the root setup listing cannot be 
   expect(existsSync(join(dir, ".stryker-tmp"))).toBe(true);
 });
 
-test("ticket 97: dry-run setup listing failure fails closed and preserves pre-existing setup files", async () => {
+test("executeStageG6 dry-run setup listing failure fails closed and preserves pre-existing setup files", async () => {
   const dir = setupRepo();
   writeFile(dir, "stryker-setup-existing.js", "preexisting\n");
   const host = makeHost(dir, {
@@ -3178,7 +3286,7 @@ test("ticket 97: dry-run setup listing failure fails closed and preserves pre-ex
   expect(readFileSync(join(dir, "stryker-setup-existing.js"), "utf8")).toBe("preexisting\n");
 });
 
-test("ticket 97: entry sweep fails closed when the Stryker temp entry cannot be inspected", async () => {
+test("executeStageG6 entry sweep fails closed when the Stryker temp entry cannot be inspected", async () => {
   const dir = setupRepo();
   mkdirSync(join(dir, ".stryker-tmp"), { recursive: true });
   chmodSync(dir, 0o444);
@@ -3193,7 +3301,7 @@ test("ticket 97: entry sweep fails closed when the Stryker temp entry cannot be 
   expect(existsSync(join(dir, ".stryker-tmp"))).toBe(true);
 });
 
-test("ticket 97: post-run cleanup fails closed when the Stryker temp entry cannot be inspected", async () => {
+test("executeStageG6 post-run cleanup fails closed when the Stryker temp entry cannot be inspected", async () => {
   const dir = setupRepo();
   const host = makeHost(dir, {
     onRun: () => {
@@ -3213,7 +3321,7 @@ test("ticket 97: post-run cleanup fails closed when the Stryker temp entry canno
   expect(existsSync(join(dir, ".stryker-tmp"))).toBe(true);
 });
 
-test("ticket 97: unscoped full stage failure reports the stage-named incomplete recovery", async () => {
+test("evaluateFullStageQuality reports the stage-named incomplete recovery on unscoped full-stage failure", async () => {
   const { root, baseSha } = setupFullStageRepo();
   const lockedDir = join(root, "locked");
   writeFile(root, "locked/.keep", "keep\n");
@@ -3242,7 +3350,7 @@ test("ticket 97: unscoped full stage failure reports the stage-named incomplete 
   expect(existsSync(join(root, ".stryker-tmp"))).toBe(true);
 });
 
-test("ticket 59: preserves dryRun phases, fallback reason, and numeric zeros on normal-lane and pre-spawn dryRun failures", async () => {
+test("executeStageG6 preserves dryRun phases, fallback reason, and zero counts on normal-lane and pre-spawn dry-run failures", async () => {
   const dir = setupRepo();
   writeFile(dir, "test/crit.test.ts", "export const ok = true;\n");
   const esc = String.fromCharCode(27);
@@ -3300,7 +3408,7 @@ test("ticket 59: preserves dryRun phases, fallback reason, and numeric zeros on 
   expect(Object.hasOwn(hunksDryFail.quality ?? {}, "dryRunMutants")).toBe(false);
 });
 
-test("ticket 59: uses exit fallback and numeric zeros on empty-output and pre-spawn dryRun failures", async () => {
+test("executeStageG6 records exit-code fallback and zero counts on empty-output and pre-spawn dry-run failures", async () => {
   const dir = setupRepo();
   const emptyDryFail = await executeStageG6(
     makeCtx(dir, makeHost(dir, { dryRun: { status: 2, stdout: "  \r\n ", stderr: "   " } }).host),
@@ -3330,7 +3438,7 @@ test("ticket 59: uses exit fallback and numeric zeros on empty-output and pre-sp
   });
 });
 
-test("ticket 59: strips OSC, full CSI, and C0/DEL control chars, bounds 64 KiB scan window, and protects UTF-16 surrogate pairs in strykerTail", async () => {
+test("executeStageG6 strips OSC, CSI, and C0/DEL control characters, bounds the 64 KiB scan window, and preserves UTF-16 surrogate pairs in strykerTail", async () => {
   const dir = setupRepo();
   const esc = String.fromCharCode(27);
   const bel = String.fromCharCode(7);
@@ -3369,7 +3477,7 @@ test("ticket 59: strips OSC, full CSI, and C0/DEL control chars, bounds 64 KiB s
   expect(bmpHighTail).toBe(`\uFFFD${"z".repeat(999)}`);
 });
 
-test("ticket 59: preserves quality phases, timings, and capped failureTail on nightly corpus and risk-affected failures", async () => {
+test("executeStageG6 preserves quality phases, timings, and capped failureTail on nightly corpus and risk-affected failures", async () => {
   const dir = setupRepo();
 
   let broadClock = Date.parse(FIXED_TIME);
@@ -3426,7 +3534,7 @@ test("ticket 59: preserves quality phases, timings, and capped failureTail on ni
   expect(riskFail.quality?.phases).toMatchObject({ dryRun: 500, candidateRun: 2_000 });
 });
 
-test("ticket 59: preserves quality on changed-hunks measurement failure and reuses a single budget snapshot on post-run deadline", async () => {
+test("executeStageG6 preserves quality on changed-hunks measurement failure and reuses one budget snapshot on post-run deadline exceedance", async () => {
   const dir = setupRepo();
   let hunksClock = Date.parse(FIXED_TIME);
   const hunksMeasFailHost = makeHost(dir, {
@@ -3514,7 +3622,7 @@ function ratchetBlobReader(base: Record<string, unknown>, cand: Record<string, u
     path === "superman.ratchet.json" ? (sha === BASE_SHA ? baseJson : candJson) : undefined;
 }
 
-test("ticket 59: preserves quality on whole-scope critical survivor, empty scope, and forged baseline failures", async () => {
+test("executeStageG6 preserves quality on whole-scope critical survivor, empty-scope, and forged-baseline failures", async () => {
   const critDir = setupRepo();
   writeCampaign(critDir, "grp-a", "a.ts");
   const critFailHost = makeHost(critDir, {
@@ -3569,7 +3677,7 @@ test("ticket 59: preserves quality on whole-scope critical survivor, empty scope
   });
 });
 
-test("ticket 59: preserves quality on below-ratchet-floor failures and passes exact equality boundaries", async () => {
+test("executeStageG6 preserves quality on below-ratchet-floor failures and passes at exact floor equality", async () => {
   const dir = setupRepo();
   const hash = computeTestRatchetHash();
   const hunksHash = computeTestRatchetHash({ pullRequestSelection: "changed-hunks" });
@@ -4102,7 +4210,7 @@ function isTimeoutReplay(call: Call): boolean {
   return call.args[call.args.indexOf("--concurrency") + 1] === "1";
 }
 
-test("ticket 59: preserves primary .superman-ci/mutation.json across confirmed and multi-attempt timeout replays without rewriting non-timeout reports", async () => {
+test("executeStageG6 preserves primary .superman-ci/mutation.json across confirmed and multi-attempt timeout replays without rewriting non-timeout reports", async () => {
   const { dir, reportPath, twoFileCtx, expectPrimaryReportPreserved } = makeReplayFixture();
 
   const confirmedHost = makeHost(dir, {
@@ -4145,7 +4253,7 @@ test("ticket 59: preserves primary .superman-ci/mutation.json across confirmed a
   expect(statSync(reportPath).mtimeMs).toBe(sentinelTime.getTime());
 });
 
-test("ticket 59: preserves primary .superman-ci/mutation.json across failed, deleted-dir, and throwing timeout replays", async () => {
+test("executeStageG6 preserves primary .superman-ci/mutation.json across failed, deleted-dir, and throwing timeout replays", async () => {
   const { dir, reportPath, twoFileCtx, expectPrimaryReportPreserved } = makeReplayFixture();
 
   const deletedDirHost = makeHost(dir, {
@@ -4176,7 +4284,7 @@ test("ticket 59: preserves primary .superman-ci/mutation.json across failed, del
   expectPrimaryReportPreserved();
 });
 
-test("ticket 59: returns incomplete-report when primary mutation.json is missing before timeout replay", async () => {
+test("executeStageG6 returns incomplete-report when primary mutation.json is absent before timeout replay", async () => {
   const { dir, reportPath, twoFileCtx } = makeReplayFixture();
   let primaryTicks = 0;
   let primaryStarted = false;
@@ -4202,7 +4310,7 @@ test("ticket 59: returns incomplete-report when primary mutation.json is missing
   expect(missingPrimary.result.reason).toContain("failed to read primary Stryker report");
 });
 
-test("ticket 59: reports restore I/O errors on passing replays without masking failing replays", async () => {
+test("executeStageG6 reports restore I/O errors on passing replays without masking failing replays", async () => {
   const { dir, reportPath, twoFileCtx } = makeReplayFixture();
   let replayDone = false;
   let replayTicks = 0;
@@ -4905,7 +5013,7 @@ describe.each(["refresh", "tightening"] as const)("G6 on two slow shards in a %s
   });
 });
 
-test("ticket 106: scopes timeout replay to covering test files from the primary report", async () => {
+test("executeStageG6 scopes timeout replay to covering test files from the primary report", async () => {
   const dir = setupRepo();
   const primaryTestFiles = {
     "test/a.test.ts": { tests: [{ id: "t1", name: "kills add" }] },
@@ -4952,7 +5060,7 @@ test("ticket 106: scopes timeout replay to covering test files from the primary 
   expect(replay.args[replay.args.indexOf("--concurrency") + 1]).toBe("1");
 });
 
-test("ticket 106: leaves timeout replay unscoped when covering test files are unavailable", async () => {
+test("executeStageG6 leaves timeout replay unscoped when covering test files are unavailable", async () => {
   const dir = setupRepo();
   const multiTestFiles = {
     "test/a.test.ts": { tests: [{ id: "t1", name: "kills add" }] },
@@ -5044,19 +5152,9 @@ test("ticket 106: leaves timeout replay unscoped when covering test files are un
   expect(readFileSync(reportPath, "utf8")).toBe("{not-json");
 });
 
-test("ticket 106: scoped timeout replay preserves the primary report and keeps the 120s replay cap", async () => {
+test("executeStageG6 scoped timeout replay preserves the primary report and keeps the 120s replay cap", async () => {
   const { dir, twoFileCtx, expectPrimaryReportPreserved } = makeReplayFixture();
-  const origSetTimeout = globalThis.setTimeout;
-  const delays: number[] = [];
-  const spy = vi.spyOn(globalThis, "setTimeout").mockImplementation(((
-    fn: Parameters<typeof setTimeout>[0],
-    ms?: number,
-    ...rest: unknown[]
-  ) => {
-    if (typeof ms === "number") delays.push(ms);
-    return origSetTimeout(fn, ms, ...rest);
-  }) as typeof globalThis.setTimeout);
-  try {
+  await recordTimeoutDelays(async (delays) => {
     const host = makeHost(dir, {
       dryRun: { stdout: "Instrumented 2 source file(s) with 2 mutant(s)\n" },
       onRun: (call): RunHookResult => {
@@ -5092,12 +5190,10 @@ test("ticket 106: scoped timeout replay preserves the primary report and keeps t
     );
     expect(replay?.args[replay.args.indexOf("--testFiles") + 1]).toBe("test/a.test.ts");
     expect(delays).toContain(120_000);
-  } finally {
-    spy.mockRestore();
-  }
+  });
 });
 
-test("ticket 106: falls back unscoped for an empty coveredBy test ID list", async () => {
+test("executeStageG6 falls back to unscoped timeout replay for an empty coveredBy test ID list", async () => {
   const dir = setupRepo();
   const testFiles = {
     "test/a.test.ts": { tests: [{ id: "t1", name: "kills add" }] },
@@ -5128,7 +5224,7 @@ test("ticket 106: falls back unscoped for an empty coveredBy test ID list", asyn
   expect(replay?.args).not.toContain("--testFiles");
 });
 
-test("ticket 106: scopes each of two timeout mutants to its own covering test files", async () => {
+test("executeStageG6 scopes each of two timeout mutants to its own covering test files", async () => {
   const dir = setupRepo();
   const firstLocation = { start: { line: 2, column: 3 }, end: { line: 2, column: 6 } };
   const secondLocation = { start: { line: 2, column: 10 }, end: { line: 2, column: 15 } };
@@ -5188,7 +5284,7 @@ test("ticket 106: scopes each of two timeout mutants to its own covering test fi
   expect(scoped.sort()).toEqual(["test/a.test.ts", "test/z.test.ts"]);
 });
 
-test("ticket 106: parses primary report entries defensively and keeps the first duplicate test id", async () => {
+test("executeStageG6 parses primary report entries defensively and keeps the first duplicate test id", async () => {
   const dir = setupRepo();
   const reportPath = join(dir, ".superman-ci", "mutation.json");
   let primaryStarted = false;
@@ -5239,7 +5335,7 @@ test("ticket 106: parses primary report entries defensively and keeps the first 
   expect(readFileSync(reportPath, "utf8")).toBe(customReport);
 });
 
-test("ticket 106: falls back unscoped when the primary report testFiles is not an object", async () => {
+test("executeStageG6 falls back to unscoped timeout replay when the primary report testFiles is not an object", async () => {
   const dir = setupRepo();
   const reportPath = join(dir, ".superman-ci", "mutation.json");
   let primaryStarted = false;
@@ -5281,7 +5377,7 @@ test("ticket 106: falls back unscoped when the primary report testFiles is not a
   expect(readFileSync(reportPath, "utf8")).toBe(customReport);
 });
 
-test("ticket 106: sorts covering test files regardless of coveredBy order", async () => {
+test("executeStageG6 sorts covering test files for timeout replay regardless of coveredBy order", async () => {
   const dir = setupRepo();
   const primaryTestFiles = {
     "test/z.test.ts": { tests: [{ id: "t-z", name: "last" }] },
@@ -5314,7 +5410,7 @@ test("ticket 106: sorts covering test files regardless of coveredBy order", asyn
   expect(replay.args[replay.args.indexOf("--testFiles") + 1]).toBe("test/a.test.ts,test/z.test.ts");
 });
 
-test("ticket 106: falls back unscoped for mixed usable and unusable coveredBy ids", async () => {
+test("executeStageG6 falls back to unscoped timeout replay for mixed usable and unusable coveredBy ids", async () => {
   const dir = setupRepo();
   const primaryTestFiles = {
     "test/a.test.ts": { tests: [{ id: "t-ok", name: "usable" }] },
@@ -5350,7 +5446,7 @@ test("ticket 106: falls back unscoped for mixed usable and unusable coveredBy id
   }
 });
 
-test("ticket 106: falls back unscoped when a coveredBy id maps to no test file", async () => {
+test("executeStageG6 falls back to unscoped timeout replay when a coveredBy id maps to no test file", async () => {
   const dir = setupRepo();
   const reportPath = join(dir, ".superman-ci", "mutation.json");
   let primaryStarted = false;
@@ -5434,7 +5530,7 @@ function changedLineCtx(
 const INSIDE_LINE_2 = { start: { line: 2, column: 10 }, end: { line: 2, column: 15 } };
 const SPANS_LINE_2 = { start: { line: 1, column: 1 }, end: { line: 3, column: 2 } };
 
-test("AC 1 (ticket 54): a mutant wholly inside an added line is selected and blocks, while a node spanning past it is not measured", async () => {
+test("executeStageG6 selects and blocks on a mutant wholly inside an added line while leaving a spanning node unmeasured", async () => {
   const dir = setupRepo();
 
   const selected = changedLineHost(dir, { selected: 1, whole: 2 }, () => ({
@@ -5483,7 +5579,7 @@ test("AC 1 (ticket 54): a mutant wholly inside an added line is selected and blo
   expect(refused.result.reason).toContain("outside the changed-line selection");
 });
 
-test("AC 2 (ticket 54): the pull-request lane's --mutate is the added lines per changed file in the fast lane and g6-slow", async () => {
+test("executeStageG6 passes added-line --mutate selectors per changed file in both the fast lane and g6-slow", async () => {
   const dir = setupRepo();
   writeFile(
     dir,
@@ -5548,7 +5644,7 @@ test("AC 2 (ticket 54): the pull-request lane's --mutate is the added lines per 
   expect(slowRuns[0].args[slowRuns[0].args.indexOf("--mutate") + 1]).toBe("src/a.ts:3-3,src/a.ts:8-8");
 });
 
-test("AC 3 (ticket 54): a new source file stays whole-file, and its surviving mutant blocks", async () => {
+test("executeStageG6 keeps a new source file whole-file and blocks on any surviving mutant in it", async () => {
   const dir = setupRepo();
   writeFile(dir, "src/b.ts", SRC_B);
   const files = ["src/a.ts", "src/b.ts", "README.md"];
@@ -5596,7 +5692,7 @@ test("AC 3 (ticket 54): a new source file stays whole-file, and its surviving mu
   expect(measurement[0].args[measurement[0].args.indexOf("--mutate") + 1]).toBe("src/a.ts:2-2,src/b.ts");
 });
 
-test("AC 4 (ticket 54): the routed count and the measurement use the changed-line selection, and the whole-file count never routes", async () => {
+test("executeStageG6 routes and measures using the changed-line mutant count rather than the whole-file count", async () => {
   const dir = setupRepo();
   const inBudget = changedLineHost(dir, { selected: 6, whole: 400 }, () => ({
     mutantsByFile: {
@@ -5633,7 +5729,7 @@ test("AC 4 (ticket 54): the routed count and the measurement use the changed-lin
   expect(overBudget.calls.filter((call) => !call.args.includes("--dryRunOnly"))).toHaveLength(0);
 });
 
-test("AC 4 (ticket 54): a new-file-only selection needs no whole-file count, and a negative exclusion fails closed", async () => {
+test("executeStageG6 skips the whole-file exclusion count for new-file-only selections and fails closed on a negative exclusion", async () => {
   const dir = setupRepo();
   writeFile(dir, "src/b.ts", SRC_B);
   const newOnly = changedLineHost(dir, { selected: 1, whole: 1 }, () => ({
@@ -5672,7 +5768,7 @@ test("AC 4 (ticket 54): a new-file-only selection needs no whole-file count, and
   expect(refused.result.reason).toContain("more than the 2 the whole file(s) hold");
 });
 
-test("AC 5 (ticket 54): a changed in-scope file whose unified diff cannot be read fails closed", async () => {
+test("executeStageG6 fails closed when a changed in-scope file's unified diff cannot be read", async () => {
   const dir = setupRepo();
   const { host } = changedLineHost(dir, { selected: 1, whole: 2 }, () => ({ mutantsByFile: {} }));
   const outcome = await executeStageG6(changedLineCtx(dir, host, { readUnifiedDiff: async () => undefined }));
@@ -5680,7 +5776,7 @@ test("AC 5 (ticket 54): a changed in-scope file whose unified diff cannot be rea
   expect(outcome.result.reason).toContain("cannot read the unified diff of changed file src/a.ts");
 });
 
-test("AC 5 (ticket 54): a deletion-only changed file is not part of the selection, even beside an added-line file", async () => {
+test("executeStageG6 excludes a deletion-only changed file from the changed-line selection even alongside an added-line file", async () => {
   const dir = setupRepo();
   writeFile(dir, "src/b.ts", SRC_B);
   const host = changedLineHost(dir, { selected: 1, whole: 2 }, () => ({
@@ -5704,7 +5800,7 @@ test("AC 5 (ticket 54): a deletion-only changed file is not part of the selectio
   expect(run?.args[run.args.indexOf("--mutate") + 1]).toBe("src/a.ts:2-2");
 });
 
-test("AC 5 (ticket 54): a failing whole-file exclusion count fails closed, and a deletion-only change selects nothing", async () => {
+test("executeStageG6 fails closed on a failing whole-file exclusion count and selects nothing for a deletion-only change", async () => {
   const dir = setupRepo();
   let dryRuns = 0;
   const { host, calls } = makeHost(dir, {
@@ -5731,7 +5827,7 @@ test("AC 5 (ticket 54): a failing whole-file exclusion count fails closed, and a
   expect(deletionOnly.calls).toHaveLength(0);
 });
 
-test("AC 4 (ticket 54): the broad lane allows a changed file that instruments no mutants to be omitted from the report", async () => {
+test("executeStageG6 allows a changed file that instruments zero mutants to be omitted from the broad-lane report", async () => {
   const dir = setupRepo();
   writeFile(dir, "src/b.ts", "export type OnlyType = { id: string };\n");
   const { host } = makeHost(dir, {
@@ -5780,7 +5876,7 @@ test("AC 4 (ticket 54): the broad lane allows a changed file that instruments no
   expect(outcome.quality?.existingFiles).toEqual(["src/a.ts", "src/b.ts"]);
 });
 
-test("ticket 55: the 30 s provisional deadline is recorded while the lane's aggregate deadline still bounds the run", async () => {
+test("executeStageG6 records the 30 s provisional deadline while bounding the changed-line run with the lane's aggregate deadline", async () => {
   const dir = setupRepo();
   let clock = Date.parse(FIXED_TIME);
   const { host } = changedLineHost(dir, { selected: 1, whole: 2 }, () => {
@@ -5797,7 +5893,7 @@ test("ticket 55: the 30 s provisional deadline is recorded while the lane's aggr
   });
 });
 
-test("ticket 55: a changed-line measurement past the enforced aggregate deadline fails as incomplete evidence", async () => {
+test("executeStageG6 fails a changed-line measurement past the enforced aggregate deadline as incomplete-report", async () => {
   const dir = setupRepo();
   let clock = Date.parse(FIXED_TIME);
   const { host } = changedLineHost(dir, { selected: 1, whole: 2 }, () => {
@@ -5809,7 +5905,7 @@ test("ticket 55: a changed-line measurement past the enforced aggregate deadline
   expect(outcome.result.reason).toContain("exceeded aggregate mutation deadline");
 });
 
-test("ticket 55: a changed-line measurement between the 15 s p95 target and the deadline passes with performanceDebt", async () => {
+test("executeStageG6 passes a changed-line measurement between the 15 s p95 target and the deadline with performanceDebt", async () => {
   const dir = setupRepo();
   let clock = Date.parse(FIXED_TIME);
   const { host } = changedLineHost(dir, { selected: 1, whole: 2 }, () => {
@@ -5825,7 +5921,7 @@ test("ticket 55: a changed-line measurement between the 15 s p95 target and the 
   });
 });
 
-test("ticket 55: a changed-line measurement under the 15 s target records no performance debt", async () => {
+test("executeStageG6 records no performanceDebt for a changed-line measurement under the 15 s p95 target", async () => {
   const dir = setupRepo();
   let clock = Date.parse(FIXED_TIME);
   const { host } = changedLineHost(dir, { selected: 1, whole: 2 }, () => {
@@ -5841,7 +5937,7 @@ test("ticket 55: a changed-line measurement under the 15 s target records no per
   });
 });
 
-test("ticket 57: a slow-lane measurement over the 30 min p95 target records performanceDebt", async () => {
+test("executeStageG6 records performanceDebt for a slow-lane measurement over the 30 min p95 target", async () => {
   const dir = setupRepo();
   let clock = Date.parse(FIXED_TIME);
   const { host } = changedLineHost(dir, { selected: 1, whole: 1 }, () => {
@@ -5865,7 +5961,7 @@ test("ticket 57: a slow-lane measurement over the 30 min p95 target records perf
   expect(outcome.quality?.mutationBudget).toMatchObject({ targetMs: 1_800_000, deadlineMs: 3_600_000 });
 });
 
-test("ticket 57: a slow-lane measurement under the 30 min p95 target records no performanceDebt", async () => {
+test("executeStageG6 records no performanceDebt for a slow-lane measurement under the 30 min p95 target", async () => {
   const dir = setupRepo();
   let clock = Date.parse(FIXED_TIME);
   const { host } = changedLineHost(dir, { selected: 1, whole: 1 }, () => {
@@ -5889,7 +5985,7 @@ test("ticket 57: a slow-lane measurement under the 30 min p95 target records no 
   });
 });
 
-test("ticket 52: a local changed-line measurement passes --incremental to Stryker, and the ci stage refuses it", async () => {
+test("executeStageG6 passes --incremental to Stryker on local changed-line runs and refuses --incremental on the ci stage", async () => {
   const dir = setupRepo();
   const { host, calls } = changedLineHost(dir, { selected: 1, whole: 1 }, () => ({
     mutantsByFile: { "src/a.ts": [makeMutant(1, { status: "Killed", location: INSIDE_LINE_2 })] },
@@ -5924,7 +6020,7 @@ test("ticket 52: a local changed-line measurement passes --incremental to Stryke
   expect(plainMeasured[0].args).not.toContain("--incremental");
 });
 
-test("ticket 79: preserves DryRunExecutor stdout failure summary in reason and strykerTail when stderr throws a 12-line ConfigError stack trace", async () => {
+test("executeStageG6 preserves the DryRunExecutor stdout failure summary in reason and strykerTail when stderr throws a 12-line ConfigError stack trace", async () => {
   const dir = setupRepo();
   const esc = String.fromCharCode(27);
   const dryStdout = [
@@ -5975,7 +6071,7 @@ async function runDryFailure(dir: string, stdout: string, stderr: string) {
   return { outcome, tail };
 }
 
-test("ticket 79: enforces two-stream line budgets across DryRunExecutor and plain tails", async () => {
+test("executeStageG6 enforces two-stream line budgets across DryRunExecutor and plain failure tails", async () => {
   const dir = setupRepo();
   const dryAtZero = await runDryFailure(
     dir,
@@ -6010,7 +6106,7 @@ test("ticket 79: enforces two-stream line budgets across DryRunExecutor and plai
   );
 });
 
-test("ticket 79: enforces single-stream line and two-stream character budgets", async () => {
+test("executeStageG6 enforces single-stream line budgets and two-stream character budgets in strykerTail", async () => {
   const dir = setupRepo();
   const stderrOnly = await runDryFailure(
     dir,
@@ -6053,7 +6149,7 @@ test("ticket 79: enforces single-stream line and two-stream character budgets", 
   );
 });
 
-test("ticket 79: combines spawn ETIMEDOUT with DryRunExecutor stdout summary", async () => {
+test("executeStageG6 combines spawn ETIMEDOUT with the DryRunExecutor stdout failure summary", async () => {
   const dir = setupRepo();
   const baseHost = makeHost(dir).host as NonNullable<StageMutationContext["host"]>;
   const timedOutHost = interceptCommand(baseHost, (opts, delegate) => {
@@ -6092,7 +6188,7 @@ test("ticket 79: combines spawn ETIMEDOUT with DryRunExecutor stdout summary", a
   );
 });
 
-test("ticket 79: protects UTF-16 surrogate pairs at head-cap, two-stream join, and 64 KiB scan boundaries", async () => {
+test("executeStageG6 preserves UTF-16 surrogate pairs at head-cap, two-stream join, and 64 KiB scan boundaries", async () => {
   const dir = setupRepo();
   const prefix399 = `ERROR DryRunExecutor ${"k".repeat(378)}`;
   const highMin = await runDryFailure(dir, `${prefix399}${String.fromCodePoint(0x10000)}`, "err");
@@ -6162,7 +6258,7 @@ function writeZeroMutantStrykerReport(
   return { skipReport: true };
 }
 
-test("ticket 90: changed-line lane passes bounded fault controls when selected lines hold 0 mutants but whole-file dry run discovers mutants, keeping fast-lane routing", async () => {
+test("executeStageG6 passes bounded fault controls in the changed-line lane when selected lines hold 0 mutants but whole-file dry run discovers mutants", async () => {
   const dir = setupRepo();
   writeFile(
     dir,
@@ -6236,7 +6332,7 @@ test("ticket 90: changed-line lane passes bounded fault controls when selected l
   });
 });
 
-test("ticket 90: changed-line lane still fails closed when both changed-line and whole-file dry runs instrument 0 mutants", async () => {
+test("executeStageG6 fails closed in the changed-line lane when both changed-line and whole-file dry runs instrument 0 mutants", async () => {
   const dir = setupRepo();
   writeFile(dir, "src/b.ts", SRC_A);
   writeCampaign(dir, "grp-b", "b.ts");
@@ -6260,7 +6356,7 @@ test("ticket 90: changed-line lane still fails closed when both changed-line and
   expect(zeroBoth.calls.filter((call) => !call.args.includes("--dryRunOnly"))).toHaveLength(0);
 });
 
-test("ticket 90: changed-line ratchet tightening counts full-scope dry-run mutants for discovery and routing when changed file holds 0 mutants", async () => {
+test("executeStageG6 counts full-scope dry-run mutants for discovery and routing during changed-line ratchet tightening when the changed file holds 0 mutants", async () => {
   const dir = setupRepo();
   writeFile(dir, "src/a.ts", "export type Marker = { id: string };\n");
   writeFile(dir, "src/b.ts", SRC_A);
@@ -6308,7 +6404,7 @@ test("ticket 90: changed-line ratchet tightening counts full-scope dry-run mutan
   });
 });
 
-test("ticket 90: new-file-only changed-line selection passes bounded fault controls when wholeCount is 0", async () => {
+test("executeStageG6 passes bounded fault controls for a new-file-only changed-line selection when wholeCount is 0", async () => {
   const dir = setupRepo();
   writeFile(dir, "src/b.ts", SRC_A);
   writeFile(dir, "src/c.ts", SRC_B);
@@ -6334,7 +6430,7 @@ test("ticket 90: new-file-only changed-line selection passes bounded fault contr
   });
 });
 
-test("ticket 96: names the killing signal in the reason of a signal-killed Stryker run", async () => {
+test("executeStageG6 names the killing signal in the reason of a signal-killed Stryker run", async () => {
   const dir = setupRepo();
   const baseHost = makeHost(dir).host as NonNullable<StageMutationContext["host"]>;
   const killedHost = interceptCommand(baseHost, (opts, delegate) => {
@@ -6361,7 +6457,7 @@ test("ticket 96: names the killing signal in the reason of a signal-killed Stryk
   expect(killed.result.reason).toBe("G6: Stryker run failed: exit signal SIGKILL");
 });
 
-test("ticket 96: names the error code in the reason of an errored Stryker run", async () => {
+test("executeStageG6 names the error code in the reason of an errored Stryker run", async () => {
   const dir = setupRepo();
   const baseHost = makeHost(dir).host as NonNullable<StageMutationContext["host"]>;
   const timedOutHost = interceptCommand(baseHost, (opts, delegate) => {
@@ -6435,7 +6531,7 @@ function setupMultiFileShardRepo(): { dir: string; files: string[]; sizes: Map<s
   return { dir, files: Object.keys(sources).sort(), sizes };
 }
 
-test("ticket 98: nightly shard runs Stryker only on ownedFiles, records notMeasured, skips --dryRunOnly, and partitions disjointly with consistent partitionDigest", async () => {
+test("executeStageG6 nightly shard runs Stryker only on ownedFiles, records notMeasured, skips --dryRunOnly, and partitions disjointly with consistent partitionDigest", async () => {
   const { dir, files, sizes } = setupMultiFileShardRepo();
   const allOwned: string[] = [];
   const digests = new Set<string>();
@@ -6519,7 +6615,7 @@ test("ticket 98: nightly shard runs Stryker only on ownedFiles, records notMeasu
   ]);
 });
 
-test("ticket 98: nightly shard verifies discovery directly from measured Stryker report and fails closed on 0 discovered mutants", async () => {
+test("executeStageG6 nightly shard verifies discovery directly from the measured Stryker report and fails closed on 0 discovered mutants", async () => {
   const { dir, files, sizes } = setupMultiFileShardRepo();
   const { host, calls } = makeHost(dir, {
     onRun: (_call, parsed) => writeZeroMutantStrykerReport(dir, parsed.selectors),
@@ -6545,7 +6641,7 @@ test("ticket 98: nightly shard verifies discovery directly from measured Stryker
   });
 });
 
-test("ticket 98: nightly shard enforces internal shard deadline strictly below 60 minutes and flushes receipt metadata on breach", async () => {
+test("executeStageG6 nightly shard enforces the internal shard deadline strictly below 60 minutes and flushes receipt metadata on breach", async () => {
   const { dir, files, sizes } = setupMultiFileShardRepo();
   const fastHost = makeHost(dir);
   const fast = await executeStageG6({
@@ -6630,7 +6726,7 @@ test("ticket 98: nightly shard enforces internal shard deadline strictly below 6
   expect(slowCritHost.calls.some((c) => c.args.includes("stryker"))).toBe(false);
 });
 
-test("ticket 98: nightly shard replays confirmTimeouts inside the shard budget and flushes quality.shard on deadline breach", async () => {
+test("executeStageG6 nightly shard replays confirmTimeouts inside the shard budget and flushes quality.shard on deadline breach", async () => {
   const { dir, files, sizes } = setupMultiFileShardRepo();
   let clock = Date.parse(FIXED_TIME);
   const host = makeHost(dir, {
@@ -6672,7 +6768,7 @@ test("ticket 98: nightly shard replays confirmTimeouts inside the shard budget a
   expect(res.result.notMeasured).toBeDefined();
 });
 
-test("ticket 98: nightly shard runs all 8 fresh critical acceptance cases natively and fails closed on any critical-case failure", async () => {
+test("executeStageG6 nightly shard runs all 8 fresh critical acceptance cases natively and fails closed on any critical-case failure", async () => {
   const { dir, files, sizes } = setupMultiFileShardRepo();
   const eightCases = makeEightCriticalCases();
   const { host, calls } = makeHost(dir);
@@ -6751,7 +6847,7 @@ test("ticket 98: nightly shard runs all 8 fresh critical acceptance cases native
   expect(failed.result.notMeasured).toEqual([...files].filter((file) => !failedShard?.ownedFiles?.includes(file)));
 });
 
-test("ticket 98: partial shard skips whole-repo superman.ratchet.json floor comparison and marks satisfiesFullBar=false in stageQuality", async () => {
+test("evaluateFullStageQuality partial shard skips whole-repo superman.ratchet.json floor comparison and marks satisfiesFullBar false", async () => {
   const { dir, files, sizes } = setupMultiFileShardRepo();
   const hash = computeTestRatchetHash();
   const ratchetJson = JSON.stringify({ jscpdPct: 0, mutationScore: 95, qualityInputsHash: hash });
@@ -6866,7 +6962,7 @@ test("ticket 98: partial shard skips whole-repo superman.ratchet.json floor comp
   expect(fullStage.quality?.shard).toMatchObject({ shardIndex: 0, shardCount: 3, dryRunSkipped: true });
 });
 
-test("ticket 98: nightly shard spreads temporal dispositions, handles sparse K > |S|, and fails closed on critical survivor, blob lookup failure, or invalid shard args", async () => {
+test("executeStageG6 nightly shard spreads temporal dispositions, handles sparse K > |S|, and fails closed on critical survivor, blob lookup failure, or invalid shard args", async () => {
   const { dir, files, sizes } = setupMultiFileShardRepo();
   const f4Id = mutantIdentity(
     {
@@ -7160,7 +7256,7 @@ test("ticket 98: nightly shard spreads temporal dispositions, handles sparse K >
   expect(emptyScope.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
 });
 
-test("ticket 98: nightly shard records critical and activation control phases and tolerates triggered fault controls with no missing campaign files", async () => {
+test("executeStageG6 nightly shard records critical and activation control phases and tolerates triggered fault controls with no missing campaign files", async () => {
   const { dir, files, sizes } = setupMultiFileShardRepo();
   const { host, calls } = makeHost(dir);
   const out = await executeStageG6({
@@ -7180,7 +7276,7 @@ test("ticket 98: nightly shard records critical and activation control phases an
   expect(calls.some((c) => c.args.includes("--dryRunOnly"))).toBe(false);
 });
 
-test("ticket 98: nightly shard bounded fault controls report sorted missing campaign files and fail on missing candidate or disk spans", async () => {
+test("executeStageG6 nightly shard bounded fault controls report sorted missing campaign files and fail on missing candidate or disk spans", async () => {
   const sortedRepo = setupMultiFileShardRepo();
   writeFile(
     sortedRepo.dir,
@@ -7281,7 +7377,7 @@ test("ticket 98: nightly shard bounded fault controls report sorted missing camp
   });
 });
 
-test("ticket 98: nightly shard critical failure without readable Stryker policy omits shard metadata", async () => {
+test("executeStageG6 nightly shard critical failure without readable Stryker policy omits shard metadata", async () => {
   const { dir, files, sizes } = setupMultiFileShardRepo();
   const eightCases = makeEightCriticalCases();
   rmSync(join(dir, "stryker.config.json"));
@@ -7305,7 +7401,7 @@ test("ticket 98: nightly shard critical failure without readable Stryker policy 
   expect(out.quality).toBeUndefined();
 });
 
-test("ticket 98: nightly shard fails closed when the measured Stryker run fails", async () => {
+test("executeStageG6 nightly shard fails closed when the measured Stryker run fails", async () => {
   const { dir, files, sizes } = setupMultiFileShardRepo();
   const { host } = makeHost(dir, { onRun: () => ({ status: 1, stderr: "shard crashed\n" }) });
   const out = await executeStageG6({
@@ -7328,7 +7424,7 @@ test("ticket 98: nightly shard fails closed when the measured Stryker run fails"
   expect(out.quality?.shard).not.toHaveProperty("counts");
 });
 
-test("ticket 98: nightly shard caps critical survivor summary at 20", async () => {
+test("executeStageG6 nightly shard caps the critical survivor summary at 20", async () => {
   const { dir, files, sizes } = setupMultiFileShardRepo();
   writeCampaign(dir, "grp-f0", "f0.ts");
   const { host } = makeHost(dir, {
@@ -7406,7 +7502,7 @@ function tighteningSlowRatchet() {
   };
 }
 
-test("ticket 102: sharded g6-slow whole-scope refresh runs only ownedFiles, skips dryRun, records full quality.shard, runs 8 critical cases, and ignores SUPERMAN_LEG", async () => {
+test("executeStageG6 sharded g6-slow whole-scope refresh runs only ownedFiles, skips dryRun, records full quality.shard, runs 8 critical cases, and ignores SUPERMAN_LEG", async () => {
   const { dir, files, sizes } = setupMultiFileShardRepo();
   const eightCases = makeEightCriticalCases();
   const ratchet = proposedSlowRatchet(eightCases);
@@ -7483,7 +7579,7 @@ test("ticket 102: sharded g6-slow whole-scope refresh runs only ownedFiles, skip
   expect(outcome.result.status).not.toBe("n/a");
 });
 
-test("ticket 102: sharded g6-slow derives discovery and healthy controls from measured report so NoCoverage and confirmed Timeout shards pass controls", async () => {
+test("executeStageG6 sharded g6-slow derives discovery and healthy controls from the measured report so NoCoverage and confirmed Timeout shards pass controls", async () => {
   const { dir, files, sizes } = setupMultiFileShardRepo();
   const ratchet = proposedSlowRatchet();
   const noCoverageHost = makeHost(dir, {
@@ -7558,7 +7654,7 @@ test("ticket 102: sharded g6-slow derives discovery and healthy controls from me
   expect((timeout.quality?.shard as { counts?: { Timeout?: number } } | undefined)?.counts?.Timeout).toBeGreaterThan(0);
 });
 
-test("ticket 102: sharded g6-slow enforces the 45m deadline and replays inside the shard budget, flushing quality.shard and failing closed", async () => {
+test("executeStageG6 sharded g6-slow enforces the 45m deadline and replays inside the shard budget, flushing quality.shard and failing closed", async () => {
   const { dir, files, sizes } = setupMultiFileShardRepo();
   const ratchet = proposedSlowRatchet();
   let clock = Date.parse(FIXED_TIME);
@@ -7647,7 +7743,7 @@ test("ticket 102: sharded g6-slow enforces the 45m deadline and replays inside t
   ).toBeGreaterThan(0);
 });
 
-test("ticket 102: sharded g6-slow tightening enforces changed-line/new-file blocking kills on owned files and records provenance", async () => {
+test("executeStageG6 sharded g6-slow tightening enforces changed-line and new-file blocking kills on owned files and records provenance", async () => {
   const dir = setupRepo();
   writeFile(
     dir,
@@ -7818,7 +7914,7 @@ test("ticket 102: sharded g6-slow tightening enforces changed-line/new-file bloc
   });
 });
 
-test("ticket 102: sharded g6-slow verifies the assigned canonical leg strictly against runtime and never env.SUPERMAN_LEG", async () => {
+test("executeStageG6 sharded g6-slow verifies the assigned canonical leg strictly against runtime and never env.SUPERMAN_LEG", async () => {
   const { dir, files, sizes } = setupMultiFileShardRepo();
   const ratchet = proposedSlowRatchet();
   const host = makeHost(dir);
@@ -7846,7 +7942,7 @@ test("ticket 102: sharded g6-slow verifies the assigned canonical leg strictly a
   expect(host.calls.some((call) => call.args.includes("stryker"))).toBe(false);
 });
 
-test("ticket 102: sharded g6-slow refuses non-Stryker engines and ordinary changed-line PRs in stage execution", async () => {
+test("executeStageG6 sharded g6-slow refuses non-Stryker engines and ordinary changed-line PRs in stage execution", async () => {
   const { dir, files, sizes } = setupMultiFileShardRepo();
   const ratchet = proposedSlowRatchet();
   const baseOverrides: Partial<StageMutationContext> = {
@@ -7904,7 +8000,7 @@ test("ticket 102: sharded g6-slow refuses non-Stryker engines and ordinary chang
   expect(makeHost(dir).calls.some((call) => call.args.includes("stryker"))).toBe(false);
 });
 
-test("ticket 102: evaluateFullStageQuality binds sharded g6-slow meta/executionIdentity leg to runtime and emits partial-feedback or fail", async () => {
+test("evaluateFullStageQuality binds sharded g6-slow meta and executionIdentity leg to runtime and emits partial-feedback or fail", async () => {
   const dir = makeDir("superman-g6-slow-stage-");
   writeFile(
     dir,
@@ -8091,7 +8187,7 @@ test("ticket 102: evaluateFullStageQuality binds sharded g6-slow meta/executionI
   expect(mismatch.quality?.shard).toMatchObject({ leg: spoofLeg, shardIndex: 0, shardCount: 2 });
 });
 
-test("ticket 102: slow-lane inspection reads ratchet/policy/scope from Git trees only and rejects scope or policy symlinks", async () => {
+test("inspectStrykerSlowLane reads the ratchet and scope from the evaluated Git tree despite a corrupt ratchet on disk and refuses a symlink in the mutation scope", async () => {
   const dir = makeDir("superman-slow-inspect-");
   const gitEnv = {
     PATH: process.env.PATH,
@@ -8198,7 +8294,7 @@ test("ticket 102: slow-lane inspection reads ratchet/policy/scope from Git trees
   }
 });
 
-test("ticket 102: sharded whole-scope scope excludes negated test paths from ownedFiles and notMeasured", async () => {
+test("executeStageG6 sharded whole-scope selection excludes negated test paths from ownedFiles and notMeasured", async () => {
   const { dir, files, sizes } = setupMultiFileShardRepo();
   const extra = "src/ignored.test.ts";
   const sized = new Map(sizes);
@@ -9677,7 +9773,7 @@ test("G6 nightly shard keeps the nightly deadline and routes mutation engines th
   expect(seam.result.reason).toContain("deferred");
 });
 
-test("ticket 102: evaluateFullStageQuality uses an explicit leg when a sharded stage is not gate ci", async () => {
+test("evaluateFullStageQuality uses an explicit leg when a sharded stage is not gate ci", async () => {
   const dir = makeDir("superman-g6s-stage-quality-");
   const runtimeLeg = `${process.platform}-${process.arch}`;
   const explicitLeg = runtimeLeg === "linux-x64" ? "darwin-arm64" : "linux-x64";
@@ -10023,7 +10119,7 @@ test("G6 ci seam routing applies when no mutation shard is requested", async () 
   expect(seam.result.reason).toContain("deferred");
 });
 
-test("ticket 102: evaluateFullStageQuality rejects malformed bootstrap mutation policy in preflight", async () => {
+test("evaluateFullStageQuality rejects malformed bootstrap mutation policy in preflight", async () => {
   const dir = makeDir("superman-g6s-invalid-policy-");
   const toolAssets = JSON.stringify({
     deno: {
