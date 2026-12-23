@@ -3,6 +3,7 @@ import { createServer } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, expect, test } from "vitest";
+import { sortedRecord } from "../src/core/canonicalJson.ts";
 import type { Lock } from "../src/lock.ts";
 import {
   collectCanonicalOverlayIssues,
@@ -24,7 +25,6 @@ import {
   SkillsFailure,
   scanCanonicalOverlayTree,
   sha256Bytes,
-  sortedRecord,
   validateSkillList,
   validateSkillsConfig,
 } from "../src/skills-policy.ts";

@@ -2,7 +2,7 @@ import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { canonicalJson } from "../canonicalJson.ts";
 import type { SupermanConfig } from "../config.ts";
-import { asObject, nonEmptyText } from "../json.ts";
+import { asObject, nonEmptyText } from "../core/json.ts";
 import { compareText } from "./forceFull.ts";
 import { sha256Prefixed } from "./runtimeIdentity.ts";
 import type { SafetyLedgerSummary } from "./types.ts";

@@ -3,8 +3,8 @@ import { lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync }
 import { dirname, join } from "node:path";
 import { parseStrictUtcTimestamp } from "../affected/safetyLedger.ts";
 import type { SafetyLedgerSummary } from "../affected/types.ts";
-import { asObject, nonEmptyText } from "../json.ts";
-import { sorted } from "../receipt.ts";
+import { sorted } from "../core/canonicalJson.ts";
+import { asObject, nonEmptyText } from "../core/json.ts";
 import { isHexSha } from "./key.ts";
 import type { CacheEligibleGate, CacheTier, CorpusScope, StalePassLockoutRecord } from "./types.ts";
 

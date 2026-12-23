@@ -2,8 +2,8 @@ import { compareText } from "../affected/forceFull.ts";
 import { expandChangedPaths } from "../affected/providers.ts";
 import type { AffectedReceiptBlock, ForceFullTrigger } from "../affected/types.ts";
 import { type TypecheckCommands, typecheckArgvs } from "../config.ts";
+import { asObject } from "../core/json.ts";
 import { matchesAny } from "../glob.ts";
-import { asObject } from "../json.ts";
 import type { ReceiptResult, ReceiptResultInput } from "../receipt.ts";
 import { targetsGovernedRoot } from "../vault.ts";
 

@@ -9,9 +9,9 @@ import {
   inspectCodegraphGitignore,
   inspectHostMcpConfig,
 } from "./codegraph.ts";
+import { asObject } from "./core/json.ts";
 import { type ExecHost, type ExecResult, exec, runOwned } from "./exec.ts";
 import type { Harness } from "./harness.ts";
-import { asObject } from "./json.ts";
 import type { Lock } from "./lock.ts";
 import { findSymlinkSegment } from "./vault.ts";
 import { RELEASE_VERSION } from "./version.ts";
