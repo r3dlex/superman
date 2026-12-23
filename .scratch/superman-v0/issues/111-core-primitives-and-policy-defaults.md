@@ -6,7 +6,7 @@
 
 **Blocked by:** spec/superman-v0-architecture-resume
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 **Kind:** refactor
 
