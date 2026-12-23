@@ -1,6 +1,13 @@
 import { chmodSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { sortedRecord } from "../core/canonicalJson.ts";
+import {
+  inspectDirectoryRoot,
+  inspectNestedDirectory,
+  inspectOptionalRegularFile,
+  walkRegularFiles,
+} from "../core/fsSafe.ts";
+import { sha256Bytes, sha256Hex } from "../core/hash.ts";
 import { matchesAny } from "../glob.ts";
 import {
   renderClaudePluginManifest,
@@ -10,14 +17,7 @@ import {
   validateCodexPluginManifest,
 } from "../harness.ts";
 import { embeddedSchemaDigests, verifyEmbeddedSchemaParity } from "../schema.ts";
-import {
-  inspectDirectoryRoot,
-  inspectNestedDirectory,
-  inspectOptionalRegularFile,
-  sha256Bytes,
-  walkRegularFiles,
-} from "../skills-policy.ts";
-import { assertSafeRelPath, assertValidVersion, failPolicy, sha256Hex } from "./common.ts";
+import { assertSafeRelPath, assertValidVersion, failPolicy } from "./common.ts";
 import type { LoadedReleasePolicy, ReleasePlatform } from "./manifest.ts";
 import { decodeTarGz, encodeTarGz, type TarEntry } from "./tar.ts";
 

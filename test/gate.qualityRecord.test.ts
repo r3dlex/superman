@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { describe, expect, test } from "vitest";
+import { sha256Hex } from "../src/core/hash.ts";
 import {
   compareQualityRecordTransition,
   computeSourceDigest,
@@ -12,7 +13,6 @@ import {
   type QualityProfileRecord,
   type ReviewedDisposition,
   readQualityRecord,
-  sha256Hex,
   validateProfileReadBack,
 } from "../src/gates/qualityRecord.ts";
 
