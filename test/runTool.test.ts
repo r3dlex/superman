@@ -1,4 +1,4 @@
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 
 import type { ExecHost } from "../src/exec.ts";
 import { runTool } from "../src/runTool.ts";
@@ -82,13 +82,27 @@ test("runTool accepts output exactly at an explicit byte bound", async () => {
 });
 
 test("runTool falls back to the caller timeout and reports ETIMEDOUT", async () => {
-  const host = fakeHost(() => ({ afterMs: 40 }));
-  const result = await runTool("/repo", ["slow"], { host }, 5);
-  expect(result.error).toMatchObject({ code: "ETIMEDOUT" });
+  vi.useFakeTimers();
+  try {
+    const host = fakeHost(() => ({ afterMs: 40 }));
+    const pending = runTool("/repo", ["slow"], { host }, 5);
+    await vi.advanceTimersByTimeAsync(40);
+    const result = await pending;
+    expect(result.error).toMatchObject({ code: "ETIMEDOUT" });
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 test("runTool honors an explicit timeout over the fallback", async () => {
-  const host = fakeHost(() => ({ afterMs: 40 }));
-  const result = await runTool("/repo", ["slow"], { host, timeoutMs: 5 }, 1000);
-  expect(result.error).toMatchObject({ code: "ETIMEDOUT" });
+  vi.useFakeTimers();
+  try {
+    const host = fakeHost(() => ({ afterMs: 40 }));
+    const pending = runTool("/repo", ["slow"], { host, timeoutMs: 5 }, 1000);
+    await vi.advanceTimersByTimeAsync(40);
+    const result = await pending;
+    expect(result.error).toMatchObject({ code: "ETIMEDOUT" });
+  } finally {
+    vi.useRealTimers();
+  }
 });
