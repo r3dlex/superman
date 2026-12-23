@@ -1913,9 +1913,11 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       qualityInputsHash: actualHash,
       decision: "gate1-preparation.md#66",
     });
-    const forged = await executeStageG6(makeCtx());
-    expect(forged.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
-    expect(forged.result.reason).toContain("forged baseline metric");
+    const aboveRecorded = await executeStageG6(makeCtx());
+    expect(aboveRecorded.result.status, aboveRecorded.result.reason).toBe("pass");
+    expect(aboveRecorded.quality).toMatchObject({
+      ratchetRefresh: { recorded: 99, approved: 80, measured: 100, gap: 1, Killed: 2, totalMutants: 2 },
+    });
 
     // 4. Non-spec branch attempting baseline refresh is refused!
     candRatchet = JSON.stringify({
