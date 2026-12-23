@@ -4,14 +4,16 @@ import { asObject, parseJsonObject } from "./core/json.ts";
 import { stripJsoncCommentsToLineFeed } from "./core/syntax/jsonc.ts";
 import {
   escapeTomlString,
-  type Harness,
   parseTomlStatements,
   readTomlBasicString,
   readTomlDottedKey,
   readTomlLiteralString,
   scanTomlInlineTableTopKeys,
-  stripManagedTomlSections,
-} from "./harness.ts";
+  scanTomlLine,
+  splitTomlItems,
+  splitTomlList,
+} from "./core/syntax/toml.ts";
+import { type Harness, stripManagedTomlSections } from "./harness.ts";
 import { SYSTEM_NAMES } from "./toolEnv.ts";
 
 export const CODEGRAPH_OPT_OUT_ENV = {
@@ -348,62 +350,10 @@ type ParsedCodexCodegraph = {
   seenHeaders: Set<string>;
 };
 
-function walkUnquotedToml(input: string, visit: (ch: string, index: number) => boolean | undefined): void {
-  let quote: '"' | "'" | null = null;
-  let escaped = false;
-  let index = 0;
-  for (const ch of input) {
-    const pos = index;
-    index += ch.length;
-    if (quote === '"') {
-      if (escaped) escaped = false;
-      else if (ch === "\\") escaped = true;
-      else if (ch === '"') quote = null;
-      continue;
-    }
-    if (quote === "'") {
-      if (ch === "'") quote = null;
-      continue;
-    }
-    if (ch === '"' || ch === "'") quote = ch;
-    else if (visit(ch, pos) === true) break;
-  }
-}
-
 const CODEX_MANAGED_TARGETS = [
   ["mcp_servers", CODEGRAPH_SERVER_KEY],
   ["mcp_servers", CODEGRAPH_SERVER_KEY, "env"],
 ] as const;
-
-function stripTomlInlineComments(input: string): string {
-  let out = "";
-  let quote: '"' | "'" | null = null;
-  let escaped = false;
-  let inComment = false;
-  for (const ch of input) {
-    if (inComment) {
-      if (ch === "\n") {
-        inComment = false;
-        out += ch;
-      }
-      continue;
-    }
-    if (quote !== null) {
-      if (quote === '"') {
-        if (escaped) escaped = false;
-        else if (ch === "\\") escaped = true;
-        else if (ch === '"') quote = null;
-      } else if (ch === "'") quote = null;
-    } else if (ch === "#") {
-      inComment = true;
-      continue;
-    } else if (ch === '"' || ch === "'") {
-      quote = ch;
-    }
-    out += ch;
-  }
-  return out;
-}
 
 function parseTomlStringToken(raw: string): string | undefined {
   if (raw[0] === '"') {
@@ -417,27 +367,15 @@ function parseTomlStringToken(raw: string): string | undefined {
   return undefined;
 }
 
-function splitTopLevelCommas(inner: string): string[] {
-  const items: string[] = [];
-  let start = 0;
-  walkUnquotedToml(inner, (ch, index) => {
-    if (ch === ",") {
-      items.push(inner.slice(start, index).trim());
-      start = index + 1;
-    }
-    return false;
-  });
-  items.push(inner.slice(start).trim());
-  return items;
-}
-
 function parseTomlStringArray(raw: string): string[] | undefined {
   if (!raw.startsWith("[")) return undefined;
-  const cleaned = stripTomlInlineComments(raw.slice(1, -1));
-  const rawTokens = splitTopLevelCommas(cleaned);
-  const tokens = rawTokens.at(-1) === "" ? rawTokens.slice(0, -1) : rawTokens;
+  const cleaned = raw
+    .slice(1, -1)
+    .split("\n")
+    .map((line) => scanTomlLine(line, null).cleaned)
+    .join("\n");
   const values: string[] = [];
-  for (const token of tokens) {
+  for (const token of splitTomlList(cleaned)) {
     const parsed = parseTomlStringToken(token);
     if (parsed === undefined) return undefined;
     values.push(parsed);
@@ -463,7 +401,7 @@ function parseTomlInlineEnv(raw: string): Record<string, string> | undefined {
   if (!raw.startsWith("{")) return undefined;
   const inner = raw.slice(1, -1).trim();
   if (!inner) return {};
-  const entries = splitTopLevelCommas(inner);
+  const entries = splitTomlItems(inner);
   const env: Record<string, string> = {};
   for (const entry of entries) {
     const parsed = parseInlineEnvEntry(entry);
@@ -619,7 +557,7 @@ function parseCodexCodegraph(raw: string): ParsedCodexCodegraph {
       detectUnsupportedCodexDefinition(currentTable, stmt.segments, stmt.rawValue, state);
     }
   }
-  if (error) state.errors.push(`.codex/config.toml: ${error}`);
+  if (error) state.errors.push(`.codex/config.toml: malformed Codex config.toml: ${error}`);
   return state;
 }
 
