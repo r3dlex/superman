@@ -4,7 +4,7 @@
 
 **Blocked by:** 24, spec/comment-policy-burn-test-2
 
-**Status:** blocked
+**Status:** ready-for-agent
 
 **Kind:** refactor
 
