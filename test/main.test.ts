@@ -2,7 +2,11 @@ import { cpSync, existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { expect, test, vi } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
+
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 // The entry reads its host when it loads, so each test installs a recording
 // Deno first and then imports the entry afresh. A missing entry fails the
@@ -11,6 +15,7 @@ import { expect, test, vi } from "vitest";
 async function runEntry(
   args: string[],
   cwd = process.cwd(),
+  stopSignal?: string,
 ): Promise<{ stdout: string; stderr: string; code: number }> {
   expect(existsSync(fileURLToPath(new URL("../src/main.ts", import.meta.url)))).toBe(true);
   const captured = { stdout: "", stderr: "", code: -1 };
@@ -27,6 +32,9 @@ async function runEntry(
     stderr: { writeSync: record("stderr") },
     exit: (code: number) => {
       captured.code = code;
+    },
+    addSignalListener: (signal: string, listener: () => void) => {
+      if (signal === stopSignal) listener();
     },
     Command: class {
       constructor() {
@@ -68,4 +76,27 @@ test("the Deno entry passes its cwd into doctor", async () => {
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
+});
+
+test.each([
+  ["SIGINT", 130],
+  ["SIGTERM", 143],
+  ["SIGHUP", 129],
+])(
+  "after %s the Deno entry exits with the signal's code although the command itself returns 0",
+  async (signal, code) => {
+    vi.useFakeTimers();
+    expect(await runEntry(["--version"], undefined, signal)).toEqual({
+      stdout: "superman 0.0.0\n",
+      stderr: `superman: stopped by ${signal}\n`,
+      code,
+    });
+  },
+);
+
+test("after a signal the line that names it comes after the command's own error output", async () => {
+  vi.useFakeTimers();
+  const result = await runEntry(["no-such-command"], undefined, "SIGINT");
+  expect(result.stderr).toMatch(/^usage: superman .*\nsuperman: stopped by SIGINT\n$/u);
+  expect(result.code).toBe(130);
 });

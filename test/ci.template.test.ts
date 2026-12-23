@@ -788,7 +788,7 @@ test("ciTemplate renders coverage floors/target, uncached three-platform nightly
   expect(rendered).not.toContain("--uncached");
   expect(rendered).not.toContain("--broad-mutation");
   expect(rendered).not.toContain("superman tool verify");
-  expect(rendered).toContain("      - run: superman gate nightly --receipt .superman-ci/nightly.json");
+  expect(rendered).toContain("      - run: exec superman gate nightly --receipt .superman-ci/nightly.json");
   expect(rendered).toContain("  broad-mutation:");
   expect(rendered).toContain("    name: broad-mutation (linux-x64)");
   expect(rendered).toContain("    if: github.event_name == 'schedule' && github.event.schedule == '15 4 * * 0'");
@@ -801,7 +801,7 @@ test("ciTemplate renders coverage floors/target, uncached three-platform nightly
   expect(broadJob).toContain('      group: "r3dlex-org/default"');
   expect(broadJob).toContain('      labels: ["self-hosted","Linux","X64","r3dlex-org"]');
   expect(broadJob).toContain(
-    "      - run: superman gate nightly --broad-audit --receipt .superman-ci/broad-mutation.json",
+    "      - run: exec superman gate nightly --broad-audit --receipt .superman-ci/broad-mutation.json",
   );
   expect(broadJob).toContain('          SUPERMAN_CANONICAL_PLATFORM: "linux-x64"');
   expect(broadJob).toContain('          SUPERMAN_NATIVE_BOUNDARY_CHECKS: "true"');
@@ -817,7 +817,7 @@ test("ciTemplate renders coverage floors/target, uncached three-platform nightly
   expect(boundaryJob).toContain('            platform: "linux-arm64"');
   expect(boundaryJob).not.toContain('            platform: "linux-x64"');
   expect(boundaryJob).toContain(
-    "      - run: superman gate nightly --receipt .superman-ci/broad-mutation-boundary.json",
+    "      - run: exec superman gate nightly --receipt .superman-ci/broad-mutation-boundary.json",
   );
   expect(boundaryJob).toContain('          SUPERMAN_CANONICAL_PLATFORM: "linux-x64"');
   expect(boundaryJob).toContain(`          SUPERMAN_CANONICAL_RUN_ID: ${"$"}{{ github.run_id }}`);
@@ -870,7 +870,9 @@ test("every superman gate command emitted by ciTemplate parses cleanly in src/cl
   };
   for (const candidate of [profile(), fullProfile()]) {
     const rendered = ciTemplate(candidate as unknown as CiProfile);
-    const gateCommands = [...rendered.matchAll(/^\s*- run:\s*(superman gate [^\r\n]+)$/gmu)].map((m) => m[1] as string);
+    const gateCommands = [...rendered.matchAll(/^\s*- run:\s*exec (superman gate [^\r\n]+)$/gmu)].map(
+      (m) => m[1] as string,
+    );
     expect(gateCommands.length).toBeGreaterThanOrEqual(2);
     for (const cmd of gateCommands) {
       const argv = cmd.trim().split(/\s+/u).slice(1);
@@ -900,5 +902,22 @@ test("requiredChecks derives the three native checks from the reviewed profile",
     { workflow: ".github/workflows/superman.yml", job: "gates (macos-15)", app: "github-actions" },
     { workflow: ".github/workflows/superman.yml", job: "gates (ubuntu-24.04)", app: "github-actions" },
     { workflow: ".github/workflows/superman.yml", job: "gates (ubuntu-24.04-arm)", app: "github-actions" },
+  ]);
+});
+
+test("every generated step that starts superman hands its shell over with exec, so that a cancelled job's signal reaches it", () => {
+  const engine = { language: "elixir", tool: "muex", scope: ["lib/**/*.ex"], options: [], leg: "linux-x64" };
+  const rendered = ciTemplate({ ...fullProfile(), mutationEngines: [engine] } as unknown as CiProfile);
+  const starts = rendered
+    .split("\n")
+    .filter((line) => /\bsuperman (?:doctor|gate)\b/u.test(line))
+    .map((line) => line.trim());
+  expect([...new Set(starts)].sort()).toEqual([
+    "- run: exec superman doctor",
+    "- run: exec superman gate ci --gate G6 --mutation-lane slow --mutation-engine muex --receipt .superman-ci/g6-slow-muex.json",
+    "- run: exec superman gate ci --receipt .superman-ci/gates.json",
+    "- run: exec superman gate nightly --broad-audit --receipt .superman-ci/broad-mutation.json",
+    "- run: exec superman gate nightly --receipt .superman-ci/broad-mutation-boundary.json",
+    "- run: exec superman gate nightly --receipt .superman-ci/nightly.json",
   ]);
 });
