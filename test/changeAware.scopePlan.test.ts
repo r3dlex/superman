@@ -5,7 +5,6 @@ import { planGateScopes } from "../src/gates/gateScopes.ts";
 import { affectedConfig, memoryDiff } from "./support/changeModel.ts";
 
 const FULL_TESTS = ["pnpm", "exec", "vitest", "run"];
-/** The configured typecheck, which the plan runs in full: project a's own command, so a narrowed run is a subset of it. */
 const FULL_TYPECHECK = ["pnpm", "exec", "tsrs", "--noEmit", "-p", "packages/a/tsconfig.json"];
 const CRITICAL = ["node", "--test", "test/crit.mjs"];
 
@@ -60,8 +59,8 @@ function plan(model: AffectedReceiptBlock) {
   });
 }
 
-describe("per-gate scope plan (ticket 13)", () => {
-  test("AC 9: a safety ledger that is not on forces uncached full tests and keeps every critical case", async () => {
+describe("per-gate scope plan", () => {
+  test("a safety ledger that is not on forces uncached full tests and keeps every critical case", async () => {
     const trusted = plan(await modelFor("packages/a/x.ts"));
     expect(trusted.G2.tests).toMatchObject({ mode: "affected", cache: "eligible", targets: ["glob:a-tests"] });
 
@@ -103,7 +102,7 @@ describe("per-gate scope plan (ticket 13)", () => {
     });
   });
 
-  test("AC 4: every gate gets its own complete governing scope; the selected test list narrows G2's tests and nothing else", async () => {
+  test("every gate gets its own complete governing scope; the selected test list narrows G2's tests and nothing else", async () => {
     const scopes = plan(await modelFor("packages/a/x.ts"));
 
     expect(scopes).toEqual({
@@ -175,7 +174,7 @@ describe("per-gate scope plan (ticket 13)", () => {
     });
   });
 
-  test("AC 8: G2's typecheck scope names the verified projects it runs, or the configured typecheck when no target declares one", async () => {
+  test("G2's typecheck scope names the verified projects it runs, or the configured typecheck when no target declares one", async () => {
     const verified = plan(await modelFor("packages/a/x.ts", undefined, [PROJECT_A]));
     expect(verified.G2.typecheck).toEqual({
       mode: "affected",
@@ -194,7 +193,7 @@ describe("per-gate scope plan (ticket 13)", () => {
     });
   });
 
-  test("AC 10: G12's scope lists every changed or deleted knowledge input a wiki link can reach, even one affected.ignore matches, and never reuses a pass", async () => {
+  test("G12's scope lists every changed or deleted knowledge input a wiki link can reach, even one affected.ignore matches, and never reuses a pass", async () => {
     const config = affectedConfig({ ignore: ["docs/**", "wiki/**", ".superman/vault/**"] });
     const modified = [
       "docs/notes.md",
@@ -226,7 +225,7 @@ describe("per-gate scope plan (ticket 13)", () => {
     });
   });
 
-  test("AC 7: under a force-full trigger every planned scope is full, and G6 has no plan entry because its lane records its own", async () => {
+  test("under a force-full trigger every planned scope is full, and G6 has no plan entry because its lane records its own", async () => {
     const forced = plan(await modelFor("pnpm-lock.yaml"));
     const full = { mode: "full" };
 

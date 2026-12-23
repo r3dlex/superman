@@ -136,7 +136,7 @@ describe("tsParser lexical and syntactic edge cases", () => {
     ]);
   });
 
-  test("detects non-literal dynamic import/require, dynamic templates, require.resolve(expr), and unterminated lexical errors", () => {
+  test("parseTsSource flags non-literal dynamic import, require, dynamic templates, require.resolve, and unterminated strings or comments", () => {
     const dyn = parseTsSource(
       [
         "import(modName);",
@@ -179,21 +179,23 @@ describe("tsParser lexical and syntactic edge cases", () => {
     expect(parseTsSource("const t = `escape\\").issues).toEqual([
       { kind: "syntax-error", detail: "unterminated template literal" },
     ]);
-    // Unterminated regex falls back cleanly without hanging
+  });
+
+  test("parseTsSource falls back cleanly on an unterminated regex literal and reports no issue", () => {
     expect(parseTsSource("const x = /unterminated\nconst y = 1;").issues).toEqual([]);
-    // Export without `from` after `*` or `{`
+  });
+
+  test("parseTsSource ignores export * or export { statements without a from clause", () => {
     expect(parseTsSource("export * ; export { a };").specifiers).toEqual([]);
   });
 
-  test("kills exact lexical and parser boundary mutants in tsParser", () => {
-    // Regex at very start of file (!prev -> true) + regex with flags followed by import + arrow => regex
+  test("parseTsSource reads a slash at BOF or after => as a regex literal with its flags, and a slash after a string or an identifier as division", () => {
     expect(parseTsSource('/import "fake"/gi; const fn = () => /import "fake2"/; import "./after-re.ts";')).toEqual({
       specifiers: [{ specifier: "./after-re.ts", kind: "import" }],
       issues: [],
       hasModuleSyntax: true,
       hasAmbientAugmentation: false,
     });
-    // Non-id ("return") and non-kw identifier (foo) precede division (/), NOT regex literal
     expect(parseTsSource('const a = "return" / import("./div1.ts"); const b = foo / import("./div2.ts");')).toEqual({
       specifiers: [
         { specifier: "./div1.ts", kind: "import" },
@@ -203,7 +205,9 @@ describe("tsParser lexical and syntactic edge cases", () => {
       hasModuleSyntax: false,
       hasAmbientAugmentation: false,
     });
-    // Exact identifier/digit boundaries: A, Z, a, z, _, $, 0, 9, decimal, and non-punct char @
+  });
+
+  test("parseTsSource tokenizes ASCII identifier, digit, decimal, and @ boundaries accurately", () => {
     const bounds = parseTsSource(
       'import(A0); import(Z9); import(a_1); import(z$); import(0.5); import(9); @dec import "./dec.ts";',
     );
@@ -216,7 +220,9 @@ describe("tsParser lexical and syntactic edge cases", () => {
       "import(0)",
       "import(0)",
     ]);
-    // Unterminated strings: \r, EOF, trailing escape; decoded escape in string & static template
+  });
+
+  test("parseTsSource detects unterminated strings and decodes escapes in strings and static templates", () => {
     expect(parseTsSource('const s = "cr\r').issues).toEqual([
       { kind: "syntax-error", detail: "unterminated string literal" },
     ]);
@@ -227,13 +233,17 @@ describe("tsParser lexical and syntactic edge cases", () => {
       { specifier: './esc"q.ts', kind: "import" },
       { specifier: "./esc`t.ts", kind: "import" },
     ]);
-    // Template edge cases: lone $ without {, nested {} inside ${}, import({ a: 1 }) inside ${}, and outer {} block
+  });
+
+  test("parseTsSource handles lone $, nested braces, and dynamic imports inside template interpolations", () => {
     const tplEdge = parseTsSource(
       'const t = `$plain ${ { k: 1 } } ${import({ a: 1 })} ${x} tail`; { import("./in-blk.ts"); }',
     );
     expect(tplEdge.specifiers).toEqual([{ specifier: "./in-blk.ts", kind: "import" }]);
     expect(tplEdge.issues).toEqual([{ kind: "dynamic-import", detail: "import({ a : 0 })" }]);
-    // Regex edge cases: \r unterminated, EOF unterminated, escaped \/ inside regex, [/] char class, flags + semicolon
+  });
+
+  test("parseTsSource ends unterminated regexes at CR or EOF, skips escaped slashes, character classes, and comments, and reports division inside import()", () => {
     expect(parseTsSource('const r1 = /cr\rimport "./after-cr.ts";').specifiers).toEqual([
       { specifier: "./after-cr.ts", kind: "import" },
     ]);
@@ -241,27 +251,29 @@ describe("tsParser lexical and syntactic edge cases", () => {
     expect(parseTsSource('const r3 = /\\/[a/b]import "no"/gm; import "./after-esc-re.ts";').specifiers).toEqual([
       { specifier: "./after-esc-re.ts", kind: "import" },
     ]);
-    // Division token '/' inside dynamic import snippet AND block comment `/*/` edge case AND EOF line comment
     expect(parseTsSource('import(a / b); /*/ import "./no.ts"; */ import "./ok.ts"; // import "./eof.ts"')).toEqual({
       specifiers: [{ specifier: "./ok.ts", kind: "import" }],
       issues: [{ kind: "dynamic-import", detail: "import(a / b)" }],
       hasModuleSyntax: true,
       hasAmbientAugmentation: false,
     });
-    // Triple-slash edge cases: leading spaces, single quotes, non-triple-slash, plain /// comment
+  });
+
+  test("parseTsSource handles triple-slash directive spacing, quotes, non-directives, and dynamic snippet truncation", () => {
     const refs = parseTsSource(
       ["  /// <reference   path='./a.d.ts' />", '// <reference path="./not-triple.d.ts" />', "/// just a comment"].join(
         "\n",
       ),
     );
     expect(refs.specifiers).toEqual([{ specifier: "./a.d.ts", kind: "type" }]);
-    // Dynamic snippet > 8 tokens truncation + require with 2nd arg comma (not allowed unlike import)
     const longDyn = parseTsSource('import(a + b + c + d + e + f); require("./x.cjs", opts);');
     expect(longDyn.issues).toEqual([
       { kind: "dynamic-import", detail: "import(a + b + c + d +)" },
       { kind: "dynamic-require", detail: 'require("./x.cjs" , opts)' },
     ]);
-    // Import/export/require edge cases: import type = require, braced `from`, malformed `= require`, trailing EOF keywords
+  });
+
+  test("parseTsSource parses import type = require, braced from, malformed require, require.other, and trailing EOF keywords", () => {
     expect(parseTsSource('import type = require("./teq.cjs");').specifiers).toEqual([
       { specifier: "./teq.cjs", kind: "require" },
     ]);
@@ -286,7 +298,6 @@ describe("tsParser lexical and syntactic edge cases", () => {
     expect(parseTsSource('import "./only-import.ts";').hasModuleSyntax).toBe(true);
     expect(parseTsSource("export const onlyExport = 1;").hasModuleSyntax).toBe(true);
     expect(parseTsSource('import("./only-dyn.ts");').hasModuleSyntax).toBe(false);
-    // require.other, aliased require.resolve without (, and trailing EOF keywords
     expect(parseTsSource('require.cache; require.other("./x.cjs");')).toEqual({
       specifiers: [],
       issues: [],
@@ -311,7 +322,9 @@ describe("tsParser lexical and syntactic edge cases", () => {
     ]) {
       expect(parseTsSource(eofSnippet).specifiers).toEqual([]);
     }
-    // Space vs tab/newline separator, string-literal "import"(...), import.meta, export non-brace, import; followed by fake from
+  });
+
+  test("parseTsSource handles tab separators, string-literal import, import.meta, multi-expression templates, escaped quotes, and regex flags inside import()", () => {
     expect(parseTsSource('import\t"./tab.ts";import "./sp.ts";').specifiers).toEqual([
       { specifier: "./tab.ts", kind: "import" },
       { specifier: "./sp.ts", kind: "import" },
@@ -344,8 +357,6 @@ describe("tsParser lexical and syntactic edge cases", () => {
       { specifier: "single", kind: "import" },
       { specifier: "./after-div.ts", kind: "import" },
     ]);
-    // Kill remaining 9 tsParser survivors: multi-expr template snippet, EOF triple-slash ref, regex followed by division,
-    // escaped single-quote, escaped whitespace in template, escaped ] in regex class, regex flag inside import(), export non-brace before `from`
     expect(parseTsSource("import(`${a}/${b}`);").issues).toEqual([
       { kind: "dynamic-import", detail: "import(`...` a `...` b)" },
     ]);
@@ -368,87 +379,93 @@ describe("tsParser lexical and syntactic edge cases", () => {
 });
 
 describe("tsResolve module, tsconfig, package exports/imports, workspace, and Deno resolution", () => {
-  test("covers dirOf, joinRepo, package exports forms, #imports, workspaces object, tsconfig paths/baseUrl/extends, and Deno aliases", async () => {
+  const resolutionCoreFiles: Record<string, string> = {
+    "package.json": JSON.stringify({
+      name: "root-pkg",
+      workspaces: { packages: ["libs/*", "!libs/ignored"] },
+      imports: {
+        "#exact": "./src/exact.ts",
+        "#priv/*": { import: "./src/priv/*.ts", require: "./src/priv/*.cjs" },
+      },
+      devDependencies: { vitest: "5.0.5" },
+    }),
+    "pnpm-workspace.yaml": [
+      "# comment",
+      "packages:",
+      '  - "apps/*"',
+      "  - '!apps/skip'",
+      "otherSection:",
+      "  - ignored",
+    ].join("\n"),
+    "tsconfig.base.json": JSON.stringify({
+      compilerOptions: {
+        baseUrl: "src",
+        paths: {
+          "@exact": ["exact.ts"],
+          "@/*": ["*"],
+          "@/special/*": ["special/*"],
+        },
+      },
+    }),
+    "tsconfig.json": JSON.stringify({
+      extends: ["./tsconfig.base"],
+      compilerOptions: { strict: true },
+    }),
+    "deno.jsonc": [
+      "// local-only deno config",
+      "{",
+      '  "nodeModulesDir": "none",',
+      '  "imports": { "@local": "./src/exact.ts", "@dir/": "./src/priv/" }',
+      "}",
+    ].join("\n"),
+    "libs/str-exp/package.json": JSON.stringify({ name: "@w/str", exports: "./index.ts" }),
+    "libs/str-exp/index.ts": "export const s = 1;\n",
+    "libs/arr-exp/package.json": JSON.stringify({
+      name: "@w/arr",
+      exports: { ".": ["./missing.ts", "./ok.ts"], "./*": "./src/*.ts", "./blocked": null },
+    }),
+    "libs/arr-exp/ok.ts": "export const ok = 1;\n",
+    "libs/arr-exp/src/sub.ts": "export const sub = 1;\n",
+    "libs/cond-root/package.json": JSON.stringify({
+      name: "@w/cond",
+      exports: { types: "./types.d.ts", import: "./esm.ts", require: "./cjs.cjs" },
+    }),
+    "libs/cond-root/types.d.ts": "export type C = number;\n",
+    "libs/cond-root/esm.ts": "export const e = 1;\n",
+    "libs/cond-root/cjs.cjs": "module.exports = 1;\n",
+    "libs/no-exp/package.json": JSON.stringify({ name: "@w/noexp", module: "./m.mts", main: "./c.cjs" }),
+    "libs/no-exp/m.mts": "export const m = 1;\n",
+    "libs/no-exp/c.cjs": "module.exports = 1;\n",
+    "libs/no-exp/extra.ts": "export const x = 1;\n",
+    "apps/web/package.json": JSON.stringify({ name: "@w/web" }),
+    "apps/web/index.ts": "export const w = 1;\n",
+    "src/exact.ts": "export const ex = 1;\n",
+    "src/basefile.ts": "export const bf = 1;\n",
+    "src/special/item.ts": "export const sp = 1;\n",
+    "src/priv/a.ts": "export const pa = 1;\n",
+    "src/priv/a.cjs": "module.exports = 1;\n",
+    "src/dir/index.tsx": "export const idx = 1;\n",
+    "src/jsxmod.tsx": "export const j = 1;\n",
+    "src/mtsmod.mts": "export const m = 1;\n",
+    "src/ctsmod.cts": "export const c = 1;\n",
+    "src/entry.ts": "export const entry = 1;\n",
+  };
+
+  function buildResolutionCoreEnv() {
+    return buildResolutionEnv(Object.keys(resolutionCoreFiles).sort(), async (p: string) => resolutionCoreFiles[p]);
+  }
+
+  test("dirOf and joinRepo normalize repository-relative paths and joinRepo refuses escaping or absolute ones", () => {
     expect(dirOf("a.ts")).toBe("");
     expect(dirOf("src/a.ts")).toBe("src");
     expect(joinRepo("src", "../outside/../../escape")).toBeUndefined();
     expect(joinRepo("", "..")).toBeUndefined();
     expect(joinRepo("", "/abs")).toBeUndefined();
     expect(joinRepo("src", "./x.ts")).toBe("src/x.ts");
+  });
 
-    const files: Record<string, string> = {
-      "package.json": JSON.stringify({
-        name: "root-pkg",
-        workspaces: { packages: ["libs/*", "!libs/ignored"] },
-        imports: {
-          "#exact": "./src/exact.ts",
-          "#priv/*": { import: "./src/priv/*.ts", require: "./src/priv/*.cjs" },
-        },
-        devDependencies: { vitest: "5.0.5" },
-      }),
-      "pnpm-workspace.yaml": [
-        "# comment",
-        "packages:",
-        '  - "apps/*"',
-        "  - '!apps/skip'",
-        "otherSection:",
-        "  - ignored",
-      ].join("\n"),
-      "tsconfig.base.json": JSON.stringify({
-        compilerOptions: {
-          baseUrl: "src",
-          paths: {
-            "@exact": ["exact.ts"],
-            "@/*": ["*"],
-            "@/special/*": ["special/*"],
-          },
-        },
-      }),
-      "tsconfig.json": JSON.stringify({
-        extends: ["./tsconfig.base"],
-        compilerOptions: { strict: true },
-      }),
-      "deno.jsonc": [
-        "// local-only deno config",
-        "{",
-        '  "nodeModulesDir": "none",',
-        '  "imports": { "@local": "./src/exact.ts", "@dir/": "./src/priv/" }',
-        "}",
-      ].join("\n"),
-      "libs/str-exp/package.json": JSON.stringify({ name: "@w/str", exports: "./index.ts" }),
-      "libs/str-exp/index.ts": "export const s = 1;\n",
-      "libs/arr-exp/package.json": JSON.stringify({
-        name: "@w/arr",
-        exports: { ".": ["./missing.ts", "./ok.ts"], "./*": "./src/*.ts", "./blocked": null },
-      }),
-      "libs/arr-exp/ok.ts": "export const ok = 1;\n",
-      "libs/arr-exp/src/sub.ts": "export const sub = 1;\n",
-      "libs/cond-root/package.json": JSON.stringify({
-        name: "@w/cond",
-        exports: { types: "./types.d.ts", import: "./esm.ts", require: "./cjs.cjs" },
-      }),
-      "libs/cond-root/types.d.ts": "export type C = number;\n",
-      "libs/cond-root/esm.ts": "export const e = 1;\n",
-      "libs/cond-root/cjs.cjs": "module.exports = 1;\n",
-      "libs/no-exp/package.json": JSON.stringify({ name: "@w/noexp", module: "./m.mts", main: "./c.cjs" }),
-      "libs/no-exp/m.mts": "export const m = 1;\n",
-      "libs/no-exp/c.cjs": "module.exports = 1;\n",
-      "libs/no-exp/extra.ts": "export const x = 1;\n",
-      "apps/web/package.json": JSON.stringify({ name: "@w/web" }),
-      "apps/web/index.ts": "export const w = 1;\n",
-      "src/exact.ts": "export const ex = 1;\n",
-      "src/basefile.ts": "export const bf = 1;\n",
-      "src/special/item.ts": "export const sp = 1;\n",
-      "src/priv/a.ts": "export const pa = 1;\n",
-      "src/priv/a.cjs": "module.exports = 1;\n",
-      "src/dir/index.tsx": "export const idx = 1;\n",
-      "src/jsxmod.tsx": "export const j = 1;\n",
-      "src/mtsmod.mts": "export const m = 1;\n",
-      "src/ctsmod.cts": "export const c = 1;\n",
-      "src/entry.ts": "export const entry = 1;\n",
-    };
-
-    const env = await buildResolutionEnv(Object.keys(files).sort(), async (p: string) => files[p]);
+  test("resolveTsSpecifier in an environment without config issues treats Node built-ins and declared dependencies as external and https: and npm: specifiers as unsupported", async () => {
+    const env = await buildResolutionCoreEnv();
     expect(env.configIssues).toEqual([]);
     expect(env.denoIssues).toEqual([]);
 
@@ -457,8 +474,10 @@ describe("tsResolve module, tsconfig, package exports/imports, workspace, and De
     expect(resolveTsSpecifier("src/entry.ts", "vitest", "import", env)).toEqual({ status: "external" });
     expect(resolveTsSpecifier("src/entry.ts", "https://example.com/x.ts", "import", env).status).toBe("unsupported");
     expect(resolveTsSpecifier("src/entry.ts", "npm:chalk", "import", env).status).toBe("unsupported");
+  });
 
-    // Relative, extension rewrites, extensionless, and directory index
+  test("resolveTsSpecifier resolves relative, extension-rewritten, extensionless, and directory index imports", async () => {
+    const env = await buildResolutionCoreEnv();
     expect(resolveTsSpecifier("src/entry.ts", "./jsxmod.jsx", "import", env)).toEqual({
       status: "resolved",
       paths: ["src/jsxmod.tsx"],
@@ -476,8 +495,10 @@ describe("tsResolve module, tsconfig, package exports/imports, workspace, and De
       paths: ["src/dir/index.tsx"],
     });
     expect(resolveTsSpecifier("src/entry.ts", "./missing", "import", env).status).toBe("unresolved");
+  });
 
-    // Package #imports
+  test("resolveTsSpecifier resolves package.json #imports subpath patterns", async () => {
+    const env = await buildResolutionCoreEnv();
     expect(resolveTsSpecifier("src/entry.ts", "#exact", "import", env)).toEqual({
       status: "resolved",
       paths: ["src/exact.ts"],
@@ -491,8 +512,10 @@ describe("tsResolve module, tsconfig, package exports/imports, workspace, and De
       paths: ["src/priv/a.cjs"],
     });
     expect(resolveTsSpecifier("src/entry.ts", "#unknown", "import", env).status).toBe("unresolved");
+  });
 
-    // Deno local aliases
+  test("resolveTsSpecifier resolves local Deno import map aliases", async () => {
+    const env = await buildResolutionCoreEnv();
     expect(resolveTsSpecifier("src/entry.ts", "@local", "import", env)).toEqual({
       status: "resolved",
       paths: ["src/exact.ts"],
@@ -501,8 +524,10 @@ describe("tsResolve module, tsconfig, package exports/imports, workspace, and De
       status: "resolved",
       paths: ["src/priv/a.ts"],
     });
+  });
 
-    // tsconfig paths + longest prefix + baseUrl
+  test("resolveTsSpecifier resolves tsconfig paths with longest-prefix preference and baseUrl", async () => {
+    const env = await buildResolutionCoreEnv();
     expect(resolveTsSpecifier("src/entry.ts", "@exact", "import", env)).toEqual({
       status: "resolved",
       paths: ["src/exact.ts"],
@@ -515,8 +540,10 @@ describe("tsResolve module, tsconfig, package exports/imports, workspace, and De
       status: "resolved",
       paths: ["src/basefile.ts"],
     });
+  });
 
-    // Workspace exports forms
+  test("resolveTsSpecifier resolves workspace package.json exports across string, conditional, and subpath forms", async () => {
+    const env = await buildResolutionCoreEnv();
     expect(resolveTsSpecifier("src/entry.ts", "@w/str", "import", env)).toEqual({
       status: "resolved",
       paths: ["libs/str-exp/index.ts"],
@@ -590,8 +617,165 @@ describe("tsResolve module, tsconfig, package exports/imports, workspace, and De
     expect(env.denoIssues.some((m: string) => m.includes("non-string deno import map"))).toBe(true);
   });
 
-  test("kills exact tsResolve boundary, regex, workspace, tsconfig extends/baseUrl, exports wildcard, and Deno edge mutants", async () => {
-    // isTsJsFile & isDeclFile boundary checks (anchors, .d.ts vs .d.xts, .ts.bak)
+  const boundaryResolveFiles: Record<string, string> = {
+    "package.json": JSON.stringify({
+      name: "self-pkg",
+      workspaces: ["pkgs/*", "   ", 123, "!pkgs/skip"],
+      exports: {
+        ".": "./src/root.ts",
+        "./*": "./src/*.ts",
+        "./pref/*": "./src/pref/*.ts",
+        "./*.js": "./src/suf/*.ts",
+        "./empty/*": {},
+        "./nonstar": "./src/ns.ts",
+      },
+    }),
+    "pnpm-workspace.yaml": [
+      "before: true",
+      "  - ignored-before",
+      "packages:",
+      "  - 'ws/*' # inline comment",
+      "  - 'ws/trail/'",
+      "  - '!ws/neg'",
+      "  - ",
+      "after:",
+      "  - 'ignored-after/*'",
+    ].join("\n"),
+    "node_modules/fake/package.json": "{bad-nm-pkg",
+    "node_modules/fake/tsconfig.json": "{bad",
+    "node_modules/fake/deno.json": "{bad",
+    ".scratch/deno.json": "{bad",
+    ".scratch/tsconfig.json": "{bad",
+    "package.json.bak": "{bad",
+    "tsconfig.json.bak": "{bad",
+    "deno.json.bak": "{bad",
+    "ws/a/package.json": JSON.stringify({ name: "ws-a", typings: "./typ.d.ts" }),
+    "ws/a/typ.d.ts": "export type A = 1;\n",
+    "ws/neg/package.json": JSON.stringify({ name: "ws-neg" }),
+    "ws/neg/index.ts": "export const n = 1;\n",
+    "ignored-after/x/package.json": JSON.stringify({ name: "ws-after" }),
+    "ignored-after/x/index.ts": "export const i = 1;\n",
+    "pkgs/ok/package.json": JSON.stringify({ name: "pkg-ok" }),
+    "pkgs/ok/index.ts": "export const p = 1;\n",
+    "pkgs/skip/package.json": JSON.stringify({ name: "pkg-skip" }),
+    "pkgs/skip/index.ts": "export const s = 1;\n",
+    "pkgs/noname/package.json": JSON.stringify({ private: true }),
+    "standalone/selfonly/package.json": JSON.stringify({ name: "self-only", main: "./entry.ts" }),
+    "standalone/selfonly/entry.ts": "export const so = 1;\n",
+    "standalone/selfonly/use.ts": "export const u = 1;\n",
+    "tsconfig.common.json": JSON.stringify({
+      compilerOptions: {
+        strict: true,
+        paths: { "bad-non-arr": "x", "empty-arr": [123], "@c/*": ["*"] },
+      },
+    }),
+    "tsconfig.left.json": JSON.stringify({ extends: "./tsconfig.common.json" }),
+    "tsconfig.right.json": JSON.stringify({ extends: ["./tsconfig.common.json", 42] }),
+    "tsconfig.json": JSON.stringify({
+      extends: ["./tsconfig.left.json", "./tsconfig.right.json"],
+      compilerOptions: { baseUrl: "src" },
+    }),
+    "sub/jsconfig.json": JSON.stringify({ compilerOptions: { paths: { "@js/*": ["*"] } } }),
+    "sub/j.js": "export const j = 1;\n",
+    "sub/use.js": "export const u = 1;\n",
+    "import-map-v2.json": JSON.stringify({ imports: { "@m/": "./src/", "@up": "../outside.ts" } }),
+    "deno.json": JSON.stringify({
+      scopes: { "./": {} },
+      importMap: "./import-map-v2.json",
+      imports: { "@relup": "../nope.ts", "@bare": "bare-target" },
+    }),
+    "src/root.ts": "export const r = 1;\n",
+    "src/x.ts": "export const x = 1;\n",
+    "src/pref/x.ts": "export const px = 1;\n",
+    "src/suf/foo.ts": "export const sf = 1;\n",
+    "src/ns.ts": "export const ns = 1;\n",
+    "src/index.ts": "export const idx = 1;\n",
+    "src/index.json": "{}",
+    "src/sub/u.ts": "export const u = 1;\n",
+    "src/e.ts": "export const e = 1;\n",
+  };
+
+  function buildBoundaryResolveEnv() {
+    const read = async (p: string) => (p === "pkgs/unreadable/tsconfig.json" ? undefined : boundaryResolveFiles[p]);
+    const allFileList = [
+      ...Object.keys(boundaryResolveFiles),
+      "pkgs/unreadable/tsconfig.json",
+      "pkgs/unreadable/package.json",
+      "pkgs/unreadable/deno.json",
+    ].sort();
+    return buildResolutionEnv(allFileList, read);
+  }
+
+  const deepResolveFiles: Record<string, string> = {
+    "package.json": JSON.stringify({
+      name: "root-self",
+      workspaces: ["  ws-inc/*  ", "   "],
+      exports: {
+        "./pref/deep/*": "./src/deep/*.ts",
+        "./pref/*": "./src/pref/*.ts",
+        "./*.js": "./src/suf/*.ts",
+        "./*": "./src/*.ts",
+        "./mid/*": { default: ["./src/missing.ts", "./src/mid/*.ts"] },
+      },
+    }),
+    "pnpm-workspace.yaml": [
+      "  packages:",
+      "    - 'ignored-indented/*'",
+      "packages:",
+      '  - "ws-dq/*" # comment',
+      "  - ws-plain/*",
+      "  - '   '",
+      "  not-dash",
+    ].join("\n"),
+    "badpkg/package.json": "{not-json",
+    "badpkg/deno.json": "{not-json",
+    "okdeno/deno.json": JSON.stringify({
+      nodeModulesDir: "none",
+      importMap: "../../escape.json",
+      imports: { "@exact": "./x.ts", "@pref/": "./p/" },
+    }),
+    "okdeno/x.ts": "export const x = 1;",
+    "okdeno/p/a.ts": "export const a = 1;",
+    "baddeno/deno.json": JSON.stringify({ nodeModulesDir: "auto" }),
+    "ws-inc/p1/package.json": JSON.stringify({ name: "p-inc", exports: 123 }),
+    "ws-inc/p1/index.ts": "export const i = 1;",
+    "ws-dq/p2/package.json": JSON.stringify({ name: "p-dq", main: "./missing.ts", types: "./t.d.ts" }),
+    "ws-dq/p2/t.d.ts": "export type T = 1;",
+    "ws-plain/p3/package.json": JSON.stringify({ name: "p-plain", exports: { import: "./m.ts", ".": "./dot.ts" } }),
+    "ws-plain/p3/m.ts": "export const m = 1;",
+    "ws-plain/p3/dot.ts": "export const d = 1;",
+    "nested/tsconfig.base.json": JSON.stringify({
+      compilerOptions: {
+        baseUrl: "lib",
+        paths: {
+          "@s/*.js": ["s/*.ts"],
+          "@s/*": ["fallback/*.ts"],
+          "@e": ["exact.ts"],
+          "@m/*": ["missing/*.ts", "alt/*.ts"],
+        },
+      },
+    }),
+    "nested/tsconfig.json": JSON.stringify({ extends: "./tsconfig.base" }),
+    "nested/lib/s/foo.ts": "export const sf = 1;",
+    "nested/lib/exact.ts": "export const ex = 1;",
+    "nested/lib/alt/z.ts": "export const z = 1;",
+    "nested/lib/plain.ts": "export const pl = 1;",
+    "nested/deep/use.ts": "export const u = 1;",
+    "nested/deep/index.ts": "export const idx = 1;",
+    "jsononly/index.json": "{}",
+    "src/deep/k.ts": "export const k = 1;",
+    "src/pref/k.ts": "export const pk = 1;",
+    "src/suf/k.ts": "export const sk = 1;",
+    "src/k.ts": "export const rk = 1;",
+    "src/mid/k.ts": "export const mk = 1;",
+    "rootuse.ts": "export const r = 1;",
+  };
+
+  function buildDeepResolveEnv() {
+    return buildResolutionEnv(Object.keys(deepResolveFiles).sort(), async (p: string) => deepResolveFiles[p]);
+  }
+
+  test("isTsJsFile and isDeclFile match exact TS/JS and declaration extensions without partial matches", () => {
     expect(isTsJsFile("a.ts")).toBe(true);
     expect(isTsJsFile("a.mts")).toBe(true);
     expect(isTsJsFile("a.cts")).toBe(true);
@@ -602,98 +786,15 @@ describe("tsResolve module, tsconfig, package exports/imports, workspace, and De
     expect(isDeclFile("a.d.cts")).toBe(true);
     expect(isDeclFile("a.d.ts.bak")).toBe(false);
     expect(isDeclFile("a.d.xts")).toBe(false);
+  });
+
+  test("joinRepo returns undefined for a path that names the repository root", () => {
     expect(joinRepo("", ".")).toBeUndefined();
     expect(joinRepo("a", "..")).toBeUndefined();
+  });
 
-    // Workspace pnpm-workspace.yaml + root package.json + diamond tsconfig extends + child baseUrl override + exports wildcard with suffix
-    const files: Record<string, string> = {
-      "package.json": JSON.stringify({
-        name: "self-pkg",
-        workspaces: ["pkgs/*", "   ", 123, "!pkgs/skip"],
-        exports: {
-          ".": "./src/root.ts",
-          "./*": "./src/*.ts",
-          "./pref/*": "./src/pref/*.ts",
-          "./*.js": "./src/suf/*.ts",
-          "./empty/*": {},
-          "./nonstar": "./src/ns.ts",
-        },
-      }),
-      "pnpm-workspace.yaml": [
-        "before: true",
-        "  - ignored-before",
-        "packages:",
-        "  - 'ws/*' # inline comment",
-        "  - 'ws/trail/'",
-        "  - '!ws/neg'",
-        "  - ",
-        "after:",
-        "  - 'ignored-after/*'",
-      ].join("\n"),
-      "node_modules/fake/package.json": "{bad-nm-pkg",
-      "node_modules/fake/tsconfig.json": "{bad",
-      "node_modules/fake/deno.json": "{bad",
-      ".scratch/deno.json": "{bad",
-      ".scratch/tsconfig.json": "{bad",
-      "package.json.bak": "{bad",
-      "tsconfig.json.bak": "{bad",
-      "deno.json.bak": "{bad",
-      "ws/a/package.json": JSON.stringify({ name: "ws-a", typings: "./typ.d.ts" }),
-      "ws/a/typ.d.ts": "export type A = 1;\n",
-      "ws/neg/package.json": JSON.stringify({ name: "ws-neg" }),
-      "ws/neg/index.ts": "export const n = 1;\n",
-      "ignored-after/x/package.json": JSON.stringify({ name: "ws-after" }),
-      "ignored-after/x/index.ts": "export const i = 1;\n",
-      "pkgs/ok/package.json": JSON.stringify({ name: "pkg-ok" }),
-      "pkgs/ok/index.ts": "export const p = 1;\n",
-      "pkgs/skip/package.json": JSON.stringify({ name: "pkg-skip" }),
-      "pkgs/skip/index.ts": "export const s = 1;\n",
-      "pkgs/noname/package.json": JSON.stringify({ private: true }),
-      "standalone/selfonly/package.json": JSON.stringify({ name: "self-only", main: "./entry.ts" }),
-      "standalone/selfonly/entry.ts": "export const so = 1;\n",
-      "standalone/selfonly/use.ts": "export const u = 1;\n",
-      "tsconfig.common.json": JSON.stringify({
-        compilerOptions: {
-          strict: true,
-          paths: { "bad-non-arr": "x", "empty-arr": [123], "@c/*": ["*"] },
-        },
-      }),
-      "tsconfig.left.json": JSON.stringify({ extends: "./tsconfig.common.json" }),
-      "tsconfig.right.json": JSON.stringify({ extends: ["./tsconfig.common.json", 42] }),
-      "tsconfig.json": JSON.stringify({
-        extends: ["./tsconfig.left.json", "./tsconfig.right.json"],
-        compilerOptions: { baseUrl: "src" },
-      }),
-      "sub/jsconfig.json": JSON.stringify({ compilerOptions: { paths: { "@js/*": ["*"] } } }),
-      "sub/j.js": "export const j = 1;\n",
-      "sub/use.js": "export const u = 1;\n",
-      "import-map-v2.json": JSON.stringify({ imports: { "@m/": "./src/", "@up": "../outside.ts" } }),
-      "deno.json": JSON.stringify({
-        scopes: { "./": {} },
-        importMap: "./import-map-v2.json",
-        imports: { "@relup": "../nope.ts", "@bare": "bare-target" },
-      }),
-      "src/root.ts": "export const r = 1;\n",
-      "src/x.ts": "export const x = 1;\n",
-      "src/pref/x.ts": "export const px = 1;\n",
-      "src/suf/foo.ts": "export const sf = 1;\n",
-      "src/ns.ts": "export const ns = 1;\n",
-      "src/index.ts": "export const idx = 1;\n",
-      "src/index.json": "{}",
-      "src/sub/u.ts": "export const u = 1;\n",
-      "src/e.ts": "export const e = 1;\n",
-    };
-
-    const read = async (p: string) => (p === "pkgs/unreadable/tsconfig.json" ? undefined : files[p]);
-    const allFileList = [
-      ...Object.keys(files),
-      "pkgs/unreadable/tsconfig.json",
-      "pkgs/unreadable/package.json",
-      "pkgs/unreadable/deno.json",
-    ].sort();
-    const env = await buildResolutionEnv(allFileList, read);
-
-    // Unreadable tsconfig/package.json/deno.json recorded, node_modules/.scratch/*.bak ignored, diamond extends succeeded without false cycle
+  test("buildResolutionEnv records unreadable manifests, ignores node_modules/.scratch, handles diamond extends, and shifts pathsBaseDir on child baseUrl override", async () => {
+    const env = await buildBoundaryResolveEnv();
     expect(env.configIssues).toContain("unreadable tsconfig: pkgs/unreadable/tsconfig.json");
     expect(env.configIssues).toContain("unreadable package.json: pkgs/unreadable/package.json");
     expect(env.denoConfigs).toEqual(["deno.json", "import-map-v2.json", "pkgs/unreadable/deno.json"]);
@@ -705,20 +806,20 @@ describe("tsResolve module, tsconfig, package exports/imports, workspace, and De
     );
     expect(env.tsconfigs.get("tsconfig.json")?.compilerOptions.strict).toBe(true);
 
-    // Child baseUrl override shifts inherited pathsBaseDir from root to "src"
     expect(resolveTsSpecifier("src/e.ts", "@c/x", "import", env)).toEqual({ status: "resolved", paths: ["src/x.ts"] });
-    // jsconfig fallback in sub/
+  });
+
+  test("resolveTsSpecifier handles jsconfig fallback, standalone self-reference, workspace inclusions/exclusions, and exports wildcard longest-prefix/suffix ordering", async () => {
+    const env = await buildBoundaryResolveEnv();
     expect(resolveTsSpecifier("sub/use.js", "@js/j", "import", env)).toEqual({
       status: "resolved",
       paths: ["sub/j.js"],
     });
-    // Self-reference from inside standalone/selfonly (not a workspace pkg!) vs outside
     expect(resolveTsSpecifier("standalone/selfonly/use.ts", "self-only", "import", env)).toEqual({
       status: "resolved",
       paths: ["standalone/selfonly/entry.ts"],
     });
     expect(resolveTsSpecifier("src/e.ts", "self-only", "import", env).status).toBe("unresolved");
-    // Workspace inclusions & exclusions (!ws/neg, !pkgs/skip, after:, before:)
     expect(resolveTsSpecifier("src/e.ts", "ws-a", "import", env)).toEqual({
       status: "resolved",
       paths: ["ws/a/typ.d.ts"],
@@ -730,7 +831,6 @@ describe("tsResolve module, tsconfig, package exports/imports, workspace, and De
     expect(resolveTsSpecifier("src/e.ts", "ws-neg", "import", env).status).toBe("unresolved");
     expect(resolveTsSpecifier("src/e.ts", "pkg-skip", "import", env).status).toBe("unresolved");
     expect(resolveTsSpecifier("src/e.ts", "ws-after", "import", env).status).toBe("unresolved");
-    // Exports wildcard longest-prefix (`./pref/*` beats `./*`), suffix (`./*.js`), empty condition object
     expect(resolveTsSpecifier("src/e.ts", "self-pkg/pref/x", "import", env)).toEqual({
       status: "resolved",
       paths: ["src/pref/x.ts"],
@@ -743,7 +843,10 @@ describe("tsResolve module, tsconfig, package exports/imports, workspace, and De
       status: "unresolved",
       reason: 'unresolved workspace package specifier "self-pkg/empty/z" in src/e.ts',
     });
-    // Relative "." and ".." specifiers, http: protocol, embedded "npm:" non-prefix, Deno prefix miss fallback
+  });
+
+  test("resolveTsSpecifier handles relative dot/dotdot, http:, embedded npm:, external bare extends, and missing #import package.json", async () => {
+    const env = await buildBoundaryResolveEnv();
     expect(resolveTsSpecifier("src/e.ts", ".", "import", env)).toEqual({ status: "resolved", paths: ["src/index.ts"] });
     expect(resolveTsSpecifier("src/sub/u.ts", "..", "import", env)).toEqual({
       status: "resolved",
@@ -756,17 +859,15 @@ describe("tsResolve module, tsconfig, package exports/imports, workspace, and De
       paths: ["src/x.ts"],
     });
     expect(resolveTsSpecifier("src/e.ts", "@m/missing.ts", "import", env).status).toBe("unresolved");
-    // External bare extends + missing package.json for #import
     const bareExtEnv = await buildResolutionEnv(["tsconfig.json", "a.ts"], async (p: string) =>
       p === "tsconfig.json" ? JSON.stringify({ extends: "@tsconfig/node/tsconfig.json" }) : "export const a = 1;",
     );
     expect(bareExtEnv.configIssues[0]).toContain("unresolvable tsconfig extends");
     expect(resolveTsSpecifier("a.ts", "#missing", "import", bareExtEnv).status).toBe("unresolved");
     expect(resolveTsSpecifier("a.ts", "plain", "import", bareExtEnv).status).toBe("unresolved");
+  });
 
-    // Comprehensive tsResolve killer checks: isTsManifest variants, malformed deno.json, index.json rejection,
-    // parentDirs 2-level inheritance, wildcard ordering (longer before shorter), paths with suffix, "." without baseUrl,
-    // pnpm-workspace.yaml quotes & indented header, package.json malformed JSON, deno nodeModulesDir: "none" vs "auto"
+  test("isTsManifest matches package, tsconfig, jsconfig, Deno, import-map, and pnpm-workspace files and no look-alike names", () => {
     expect(isTsManifest("sub/package.json")).toBe(true);
     expect(isTsManifest("tsconfig.json")).toBe(true);
     expect(isTsManifest("tsconfig.build.json")).toBe(true);
@@ -780,72 +881,10 @@ describe("tsResolve module, tsconfig, package exports/imports, workspace, and De
     expect(isTsManifest("importXmap.json")).toBe(false);
     expect(isTsManifest("pnpm-workspace.yaml")).toBe(true);
     expect(isTsManifest("README.md")).toBe(false);
+  });
 
-    const deepFiles: Record<string, string> = {
-      "package.json": JSON.stringify({
-        name: "root-self",
-        workspaces: ["  ws-inc/*  ", "   "],
-        exports: {
-          "./pref/deep/*": "./src/deep/*.ts",
-          "./pref/*": "./src/pref/*.ts",
-          "./*.js": "./src/suf/*.ts",
-          "./*": "./src/*.ts",
-          "./mid/*": { default: ["./src/missing.ts", "./src/mid/*.ts"] },
-        },
-      }),
-      "pnpm-workspace.yaml": [
-        "  packages:",
-        "    - 'ignored-indented/*'",
-        "packages:",
-        '  - "ws-dq/*" # comment',
-        "  - ws-plain/*",
-        "  - '   '",
-        "  not-dash",
-      ].join("\n"),
-      "badpkg/package.json": "{not-json",
-      "badpkg/deno.json": "{not-json",
-      "okdeno/deno.json": JSON.stringify({
-        nodeModulesDir: "none",
-        importMap: "../../escape.json",
-        imports: { "@exact": "./x.ts", "@pref/": "./p/" },
-      }),
-      "okdeno/x.ts": "export const x = 1;",
-      "okdeno/p/a.ts": "export const a = 1;",
-      "baddeno/deno.json": JSON.stringify({ nodeModulesDir: "auto" }),
-      "ws-inc/p1/package.json": JSON.stringify({ name: "p-inc", exports: 123 }),
-      "ws-inc/p1/index.ts": "export const i = 1;",
-      "ws-dq/p2/package.json": JSON.stringify({ name: "p-dq", main: "./missing.ts", types: "./t.d.ts" }),
-      "ws-dq/p2/t.d.ts": "export type T = 1;",
-      "ws-plain/p3/package.json": JSON.stringify({ name: "p-plain", exports: { import: "./m.ts", ".": "./dot.ts" } }),
-      "ws-plain/p3/m.ts": "export const m = 1;",
-      "ws-plain/p3/dot.ts": "export const d = 1;",
-      "nested/tsconfig.base.json": JSON.stringify({
-        compilerOptions: {
-          baseUrl: "lib",
-          paths: {
-            "@s/*.js": ["s/*.ts"],
-            "@s/*": ["fallback/*.ts"],
-            "@e": ["exact.ts"],
-            "@m/*": ["missing/*.ts", "alt/*.ts"],
-          },
-        },
-      }),
-      "nested/tsconfig.json": JSON.stringify({ extends: "./tsconfig.base" }),
-      "nested/lib/s/foo.ts": "export const sf = 1;",
-      "nested/lib/exact.ts": "export const ex = 1;",
-      "nested/lib/alt/z.ts": "export const z = 1;",
-      "nested/lib/plain.ts": "export const pl = 1;",
-      "nested/deep/use.ts": "export const u = 1;",
-      "nested/deep/index.ts": "export const idx = 1;",
-      "jsononly/index.json": "{}",
-      "src/deep/k.ts": "export const k = 1;",
-      "src/pref/k.ts": "export const pk = 1;",
-      "src/suf/k.ts": "export const sk = 1;",
-      "src/k.ts": "export const rk = 1;",
-      "src/mid/k.ts": "export const mk = 1;",
-      "rootuse.ts": "export const r = 1;",
-    };
-    const deepEnv = await buildResolutionEnv(Object.keys(deepFiles).sort(), async (p: string) => deepFiles[p]);
+  test("buildResolutionEnv records malformed manifests, nodeModulesDir auto, and an escaping importMap, and resolveTsSpecifier resolves extends without .json, the longest wildcard export, and types behind a missing main, but no package with numeric exports", async () => {
+    const deepEnv = await buildDeepResolveEnv();
     expect(deepEnv.configIssues).toContain("malformed package.json: badpkg/package.json");
     expect(deepEnv.denoIssues).toContain("malformed deno configuration JSONC: badpkg/deno.json");
     expect(
@@ -857,14 +896,12 @@ describe("tsResolve module, tsconfig, package exports/imports, workspace, and De
     expect(deepEnv.denoIssues.some((m: string) => m.includes("missing deno importMap") && m.includes("escape"))).toBe(
       true,
     );
-    // Relative escape, "." without baseUrl interference, jsononly/index.json must NOT resolve as directory index
     expect(resolveTsSpecifier("rootuse.ts", "../escape", "import", deepEnv).status).toBe("unresolved");
     expect(resolveTsSpecifier("nested/deep/use.ts", ".", "import", deepEnv)).toEqual({
       status: "resolved",
       paths: ["nested/deep/index.ts"],
     });
     expect(resolveTsSpecifier("rootuse.ts", "./jsononly", "import", deepEnv).status).toBe("unresolved");
-    // 2-level nested file inherits nested/tsconfig.json -> nested/tsconfig.base.json (without .json ext!)
     expect(resolveTsSpecifier("nested/deep/use.ts", "@s/foo.js", "import", deepEnv)).toEqual({
       status: "resolved",
       paths: ["nested/lib/s/foo.ts"],
@@ -881,7 +918,6 @@ describe("tsResolve module, tsconfig, package exports/imports, workspace, and De
       status: "resolved",
       paths: ["nested/lib/plain.ts"],
     });
-    // Wildcard ordering: longer prefix (`./pref/deep/*`) beats later shorter (`./pref/*`, `./*`), longer suffix (`./*.js`) beats later (`./*`), fallback array works
     expect(resolveTsSpecifier("rootuse.ts", "root-self/pref/deep/k", "import", deepEnv)).toEqual({
       status: "resolved",
       paths: ["src/deep/k.ts"],
@@ -894,7 +930,6 @@ describe("tsResolve module, tsconfig, package exports/imports, workspace, and De
       status: "resolved",
       paths: ["src/mid/k.ts"],
     });
-    // Non-object exports returns unresolved; main fallback -> types; mixed exports keys treats as subpath map
     expect(resolveTsSpecifier("rootuse.ts", "p-inc", "import", deepEnv).status).toBe("unresolved");
     expect(resolveTsSpecifier("rootuse.ts", "p-dq", "import", deepEnv)).toEqual({
       status: "resolved",
@@ -905,23 +940,17 @@ describe("tsResolve module, tsconfig, package exports/imports, workspace, and De
       paths: ["ws-plain/p3/dot.ts"],
     });
     expect(resolveTsSpecifier("rootuse.ts", "ignored-indented", "import", deepEnv).status).toBe("unresolved");
-    // Deno prefix alias hit vs non-prefix exact alias miss
     expect(resolveTsSpecifier("rootuse.ts", "@pref/a.ts", "import", deepEnv)).toEqual({
       status: "resolved",
       paths: ["okdeno/p/a.ts"],
     });
     expect(resolveTsSpecifier("rootuse.ts", "@exact/sub", "import", deepEnv).status).toBe("unresolved");
-    // Scoped bare specifier without slash ("@scope")
     expect(resolveTsSpecifier("rootuse.ts", "@onlyscope", "import", deepEnv).status).toBe("unresolved");
+  });
 
-    // Final pinpoint tsResolve killers:
-    // 1. stripWrappingQuotes boundaries (1-char quote, mismatched quotes), space after !, blank/comment inside packages:, xpackages:, before packages:
-    // 2. resolveExtendsPath bare name matching local file, ../../escape, missing without .json
-    // 3. extractPathsMap mixed non-string + empty array + child empty paths preserving parent
-    // 4. mergeTsconfigEntry malformed parent, 2nd empty parent preserving 1st baseUrl/paths, child without baseUrl preserving parent pathsBaseDir
-    // 5. loadDenoConfig unreadable deno.json, clean {} deno.json (no nodeModulesDir), valid importMap no error, ../ local target
-    // 6. buildResolutionEnv node_modules/.scratch exclusion assertions, unreadable package.json/pnpm-workspace.yaml, absent pnpm-workspace.yaml no read, noname pkg, root pkg from other pkg dir
-    // 7. splitBareSpecifier @onlyscope declared dep, matchWildcardKey overlap/exact-empty/star=0/non-wildcard-key/prefix-vs-suffix, no-baseUrl rootplain, Deno non-slash prefix & 2-prefix fallback
+  test("resolveTsSpecifier handles quote stripping, bare/escaping extends, mixed/empty paths arrays, wildcard overlaps, empty deno configs, and absent vs unreadable pnpm-workspace.yaml", async () => {
+    const env = await buildBoundaryResolveEnv();
+    const deepEnv = await buildDeepResolveEnv();
     expect(env.configIssues.some((m: string) => m.includes("node_modules") || m.includes(".scratch"))).toBe(false);
     expect(env.configIssues.some((m: string) => m.includes("unreadable/package.json"))).toBe(true);
     expect(env.denoIssues.some((m: string) => m.includes("unreadable/deno.json"))).toBe(true);
@@ -1044,7 +1073,6 @@ describe("tsResolve module, tsconfig, package exports/imports, workspace, and De
       status: "resolved",
       paths: ["sub/hit/a.ts"],
     });
-    // Bare extends "tsconfig.local.json" (no leading "."), "../../escape.json", "./missing" all fail cleanly
     expect(
       pinEnv.configIssues.some((m: string) => m.includes('unresolvable tsconfig extends "tsconfig.local.json"')),
     ).toBe(true);
@@ -1052,8 +1080,6 @@ describe("tsResolve module, tsconfig, package exports/imports, workspace, and De
       pinEnv.configIssues.some((m: string) => m.includes('unresolvable tsconfig extends "../../escape.json"')),
     ).toBe(true);
     expect(pinEnv.configIssues.some((m: string) => m.includes('unresolvable tsconfig extends "./missing"'))).toBe(true);
-    // Child without baseUrl inherits parent pathsBaseDir ("pdir"); mixed targets filter out 123; empty targets don't shadow "*";
-    // wildcard overlap ("abc"), empty wildcard ("presuf"), non-wildcard "x", star=0 "*.alt", prefix beats suffix ("./longer/a.longsuf")
     expect(resolveTsSpecifier("pdir/use/a.ts", "@p/v", "import", pinEnv)).toEqual({
       status: "resolved",
       paths: ["pdir/v.ts"],
@@ -1080,13 +1106,10 @@ describe("tsResolve module, tsconfig, package exports/imports, workspace, and De
       status: "resolved",
       paths: ["pdir/lg/a.longsuf.ts"],
     });
-    // Multi-parent preserves 1st parent baseUrl + paths when 2nd parent has neither and child has only empty paths
     const childEmpty = pinEnv.tsconfigs.get("pdir/tsconfig.child-empty-paths.json");
     expect(childEmpty?.baseUrlDir).toBe("pdir/b1");
     expect(childEmpty?.paths?.["@b1/*"]).toEqual(["*"]);
-    // No baseUrl does NOT resolve rootplain.ts
     expect(resolveTsSpecifier("nobase/a.ts", "rootplain", "import", pinEnv).status).toBe("unresolved");
-    // Unreadable pnpm-workspace.yaml fails closed; absent pnpm-workspace.yaml never invokes read()
     const unreadableWsEnv = await buildResolutionEnv(["pnpm-workspace.yaml"], async () => undefined);
     expect(unreadableWsEnv.configIssues).toEqual(["unreadable pnpm-workspace.yaml"]);
     const noWsEnv = await buildResolutionEnv(["a.ts"], async (p: string) => {
@@ -1098,27 +1121,22 @@ describe("tsResolve module, tsconfig, package exports/imports, workspace, and De
 });
 
 describe("tsProjects independent verification edge cases", () => {
-  test("rejects cycles, missing refs, malformed refs, <2 projects, noEmit, typeRoots, rootDirs, path escapes, overlaps, ambient .d.ts, and bad configured commands", async () => {
-    const cfg = makeConfig();
-    const runEval = async (
-      files: Record<string, string>,
-      touches: { path: string; tag: "changed" | "deleted" | "renamed-from" | "renamed-to" }[] = [
-        { path: "packages/a/a.ts", tag: "changed" },
-      ],
-      customCfg = cfg,
-    ) => {
-      const env = await buildResolutionEnv(Object.keys(files).sort(), async (p: string) => files[p]);
-      return evaluateTsCompilerProjects({
-        env,
-        allFiles: Object.keys(files).sort(),
-        forwardEdges: new Map(),
-        touches,
-        config: customCfg,
-      });
-    };
+  const defaultProjCfg = makeConfig();
+  async function evalProj(
+    files: Record<string, string>,
+    touches: { path: string; tag: "changed" | "deleted" | "renamed-from" | "renamed-to" }[] = [
+      { path: "packages/a/a.ts", tag: "changed" },
+    ],
+    forwardEdges: Map<string, Set<string>> = new Map(),
+    config: SupermanConfig = defaultProjCfg,
+  ) {
+    const all = Object.keys(files).sort();
+    const env = await buildResolutionEnv(all, async (p: string) => files[p]);
+    return evaluateTsCompilerProjects({ env, allFiles: all, forwardEdges, touches, config });
+  }
 
-    // Cyclic references
-    const cyc = await runEval({
+  test("evaluateTsCompilerProjects rejects cyclic references, missing referenced tsconfigs, malformed references, and fewer than two concrete projects", async () => {
+    const cyc = await evalProj({
       "tsconfig.json": JSON.stringify({ files: [], references: [{ path: "./a" }, { path: "./b" }] }),
       "a/tsconfig.json": JSON.stringify({ compilerOptions: { composite: true }, references: [{ path: "../b" }] }),
       "b/tsconfig.json": JSON.stringify({ compilerOptions: { composite: true }, references: [{ path: "../a" }] }),
@@ -1126,59 +1144,57 @@ describe("tsProjects independent verification edge cases", () => {
     expect(cyc.status).toBe("unavailable");
     expect(cyc.reason).toContain("cyclic");
 
-    // Missing referenced tsconfig
-    const miss = await runEval({
+    const miss = await evalProj({
       "tsconfig.json": JSON.stringify({ files: [], references: [{ path: "./a" }, { path: "./missing" }] }),
       "a/tsconfig.json": JSON.stringify({ compilerOptions: { composite: true } }),
     });
     expect(miss.status).toBe("unavailable");
     expect(miss.reason).toContain("missing tsconfig");
 
-    // Malformed references entry
-    const malRef = await runEval({
+    const malRef = await evalProj({
       "tsconfig.json": JSON.stringify({ files: [], references: [{}] }),
     });
     expect(malRef.status).toBe("unavailable");
     expect(malRef.reason).toContain("malformed references");
 
-    // Fewer than two concrete projects
-    const oneProj = await runEval({
+    const oneProj = await evalProj({
       "tsconfig.json": JSON.stringify({ files: [], references: [{ path: "./a" }] }),
       "a/tsconfig.json": JSON.stringify({ compilerOptions: { composite: true } }),
     });
     expect(oneProj.status).toBe("unavailable");
     expect(oneProj.reason).toContain("fewer than two");
+  });
 
-    // Incompatible noEmit, typeRoots, rootDirs, path escape, overlapping ownership
-    const noEmit = await runEval({
+  test("evaluateTsCompilerProjects rejects noEmit, typeRoots, rootDirs, path escapes, overlapping project ownership, and outside ambient .d.ts files", async () => {
+    const noEmit = await evalProj({
       "tsconfig.json": JSON.stringify({ files: [], references: [{ path: "./a" }, { path: "./b" }] }),
       "a/tsconfig.json": JSON.stringify({ compilerOptions: { composite: true, noEmit: true } }),
       "b/tsconfig.json": JSON.stringify({ compilerOptions: { composite: true } }),
     });
     expect(noEmit.reason).toContain("noEmit");
 
-    const typeRoots = await runEval({
+    const typeRoots = await evalProj({
       "tsconfig.json": JSON.stringify({ files: [], references: [{ path: "./a" }, { path: "./b" }] }),
       "a/tsconfig.json": JSON.stringify({ compilerOptions: { composite: true, typeRoots: ["./types"] } }),
       "b/tsconfig.json": JSON.stringify({ compilerOptions: { composite: true } }),
     });
     expect(typeRoots.reason).toContain("typeRoots");
 
-    const rootDirs = await runEval({
+    const rootDirs = await evalProj({
       "tsconfig.json": JSON.stringify({ files: [], references: [{ path: "./a" }, { path: "./b" }] }),
       "a/tsconfig.json": JSON.stringify({ compilerOptions: { composite: true, rootDirs: ["./a", "./b"] } }),
       "b/tsconfig.json": JSON.stringify({ compilerOptions: { composite: true } }),
     });
     expect(rootDirs.reason).toContain("rootDirs");
 
-    const pathEscape = await runEval({
+    const pathEscape = await evalProj({
       "tsconfig.json": JSON.stringify({ files: [], references: [{ path: "./a" }, { path: "./b" }] }),
       "a/tsconfig.json": JSON.stringify({ compilerOptions: { composite: true }, include: ["../shared/**/*.ts"] }),
       "b/tsconfig.json": JSON.stringify({ compilerOptions: { composite: true } }),
     });
     expect(pathEscape.reason).toContain("out-of-project");
 
-    const overlap = await runEval({
+    const overlap = await evalProj({
       "tsconfig.json": JSON.stringify({
         files: [],
         references: [{ path: "./a/tsconfig.one.json" }, { path: "./a/tsconfig.two.json" }],
@@ -1189,8 +1205,7 @@ describe("tsProjects independent verification edge cases", () => {
     });
     expect(overlap.reason).toContain("overlapping");
 
-    // Ambient .d.ts outside verified projects
-    const ambient = await runEval(
+    const ambient = await evalProj(
       {
         "tsconfig.json": JSON.stringify({ files: [], references: [{ path: "./a" }, { path: "./b" }] }),
         "a/tsconfig.json": JSON.stringify({ compilerOptions: { composite: true }, include: ["*.ts"] }),
@@ -1203,8 +1218,9 @@ describe("tsProjects independent verification edge cases", () => {
     );
     expect(ambient.status).toBe("unavailable");
     expect(ambient.reason).toContain("ambient declaration");
+  });
 
-    // Configured affected.typecheck.projects alignment (valid vs invalid)
+  test("evaluateTsCompilerProjects validates alignment between discovered tsconfigs and configured affected.typecheck.projects", async () => {
     const configuredGood = makeConfig({
       affected: {
         typecheck: {
@@ -1226,7 +1242,7 @@ describe("tsProjects independent verification edge cases", () => {
         },
       },
     });
-    const ok = await runEval(
+    const ok = await evalProj(
       {
         "tsconfig.json": JSON.stringify({ files: [], references: [{ path: "./a" }, { path: "./b" }] }),
         "a/tsconfig.json": JSON.stringify({ compilerOptions: { composite: true }, exclude: ["ignored.ts"] }),
@@ -1236,6 +1252,7 @@ describe("tsProjects independent verification edge cases", () => {
         "b/y.ts": "export const y = 1;\n",
       },
       [{ path: "a/x.ts", tag: "deleted" }],
+      new Map(),
       configuredGood,
     );
     expect(ok.status).toBe("verified");
@@ -1251,33 +1268,54 @@ describe("tsProjects independent verification edge cases", () => {
         },
       },
     });
-    const badCfg = await runEval(
+    const badCfg = await evalProj(
       {
         "tsconfig.json": JSON.stringify({ files: [], references: [{ path: "./a" }, { path: "./b" }] }),
         "a/tsconfig.json": JSON.stringify({ compilerOptions: { composite: true } }),
         "b/tsconfig.json": JSON.stringify({ compilerOptions: { composite: true } }),
       },
       [{ path: "a/x.ts", tag: "changed" }],
+      new Map(),
       configuredBad,
     );
     expect(badCfg.status).toBe("unavailable");
     expect(badCfg.reason).toContain("tsrs");
   });
 
-  test("kills exact tsProjects verification, transitive refs, diamond cycles, sorting, and Deno/config guard mutants", async () => {
-    const baseCfg = makeConfig();
-    const evalProj = async (
-      files: Record<string, string>,
-      touches: { path: string; tag: "changed" | "deleted" | "renamed-from" | "renamed-to" }[],
-      forwardEdges: Map<string, Set<string>> = new Map(),
-      config: SupermanConfig = baseCfg,
-    ) => {
-      const all = Object.keys(files).sort();
-      const env = await buildResolutionEnv(all, async (p: string) => files[p]);
-      return evaluateTsCompilerProjects({ env, allFiles: all, forwardEdges, touches, config });
-    };
+  const diamondProjFiles: Record<string, string> = {
+    "tsconfig.json": JSON.stringify({
+      files: [],
+      references: [{ path: "./z/tsconfig.build.json" }, { path: "./b" }, { path: "./c" }, { path: "./a" }],
+    }),
+    "z/tsconfig.build.json": JSON.stringify({
+      compilerOptions: { composite: true },
+      include: ["./*.ts"],
+    }),
+    "z/z1.ts": "export const z1 = 1;\n",
+    "z/a0.ts": "export const a0 = 1;\n",
+    "z/README.md": "# ignored non-ts\n",
+    "tsconfig.shared.json": JSON.stringify({ compilerOptions: { composite: true } }),
+    "b/tsconfig.json": JSON.stringify({
+      extends: "../tsconfig.shared.json",
+      references: [{ path: "../z/tsconfig.build.json" }],
+    }),
+    "b/b.ts": "export const b = 1;\n",
+    "b/README.md": "# ignored non-ts inside default-include project\n",
+    "c/tsconfig.json": JSON.stringify({
+      extends: "../tsconfig.shared.json",
+      references: [{ path: "../z/tsconfig.build.json" }],
+    }),
+    "c/c.ts": "export const c = 1;\n",
+    "a/tsconfig.json": JSON.stringify({
+      compilerOptions: { composite: true },
+      references: [{ path: "../b" }, { path: "../c" }],
+    }),
+    "a/a.ts": "export const a = 1;\n",
+    "outside/meta.json": '{"v":1}\n',
+    "outside/note.txt": "plain\n",
+  };
 
-    // Valid deno.json (0 denoIssues, 1 denoConfig) still blocks verified narrowing; denoIssues with 0 denoConfigs also blocks
+  test("evaluateTsCompilerProjects blocks verified narrowing when a Deno config without issues or a Deno issue without a config is present", async () => {
     const withDeno = await evalProj(
       {
         "deno.json": JSON.stringify({ nodeModulesDir: "none" }),
@@ -1297,11 +1335,13 @@ describe("tsProjects independent verification edge cases", () => {
       allFiles: ["a.ts"],
       forwardEdges: new Map(),
       touches: [],
-      config: baseCfg,
+      config: defaultProjCfg,
     });
     expect(synthDenoRes.status).toBe("unavailable");
     expect(synthDenoRes.reason).toContain("deno");
+  });
 
+  test("evaluateTsCompilerProjects names an invalid TypeScript configuration when tsconfig.json is malformed", async () => {
     const badJsonEnv = await buildResolutionEnv(["tsconfig.json"], async () => "{bad");
     expect(
       evaluateTsCompilerProjects({
@@ -1309,46 +1349,15 @@ describe("tsProjects independent verification edge cases", () => {
         allFiles: ["tsconfig.json"],
         forwardEdges: new Map(),
         touches: [],
-        config: baseCfg,
+        config: defaultProjCfg,
       }).reason,
     ).toContain("invalid TypeScript configuration");
+  });
 
-    // 3-node transitive chain + diamond (a <- b, a <- c, b <- d, c <- d) + non-default tsconfig.build.json + ./include + non-TS file + sorting
-    const diamondFiles: Record<string, string> = {
-      "tsconfig.json": JSON.stringify({
-        files: [],
-        references: [{ path: "./z/tsconfig.build.json" }, { path: "./b" }, { path: "./c" }, { path: "./a" }],
-      }),
-      "z/tsconfig.build.json": JSON.stringify({
-        compilerOptions: { composite: true },
-        include: ["./*.ts"],
-      }),
-      "z/z1.ts": "export const z1 = 1;\n",
-      "z/a0.ts": "export const a0 = 1;\n",
-      "z/README.md": "# ignored non-ts\n",
-      "tsconfig.shared.json": JSON.stringify({ compilerOptions: { composite: true } }),
-      "b/tsconfig.json": JSON.stringify({
-        extends: "../tsconfig.shared.json",
-        references: [{ path: "../z/tsconfig.build.json" }],
-      }),
-      "b/b.ts": "export const b = 1;\n",
-      "b/README.md": "# ignored non-ts inside default-include project\n",
-      "c/tsconfig.json": JSON.stringify({
-        extends: "../tsconfig.shared.json",
-        references: [{ path: "../z/tsconfig.build.json" }],
-      }),
-      "c/c.ts": "export const c = 1;\n",
-      "a/tsconfig.json": JSON.stringify({
-        compilerOptions: { composite: true },
-        references: [{ path: "../b" }, { path: "../c" }],
-      }),
-      "a/a.ts": "export const a = 1;\n",
-      "outside/meta.json": '{"v":1}\n',
-      "outside/note.txt": "plain\n",
-    };
+  test("evaluateTsCompilerProjects traverses transitive diamond references, handles non-default tsconfig names, and selects directly edited tsconfigs", async () => {
     const fwd = new Map<string, Set<string>>([["a/a.ts", new Set(["z/a0.ts", "a/a.ts", "outside/meta.json"])]]);
     const diamondRes = await evalProj(
-      diamondFiles,
+      diamondProjFiles,
       [
         { path: "z/z1.ts", tag: "changed" },
         { path: "z/a0.ts", tag: "changed" },
@@ -1371,8 +1380,7 @@ describe("tsProjects independent verification edge cases", () => {
       "z/a0.ts → z/tsconfig.build.json (compiler-project)",
       "z/z1.ts → z/tsconfig.build.json (compiler-project)",
     ]);
-    // Also verify touching a project's tsconfig directly selects it and excludes non-TS files
-    const cfgTouch = await evalProj(diamondFiles, [{ path: "b/tsconfig.json", tag: "changed" }], fwd);
+    const cfgTouch = await evalProj(diamondProjFiles, [{ path: "b/tsconfig.json", tag: "changed" }], fwd);
     expect(cfgTouch.status).toBe("verified");
     expect(cfgTouch.targets.map((t: { id: string }) => t.id)).toEqual(["ts:project:a", "ts:project:b"]);
     expect(cfgTouch.targets.find((t: { id: string }) => t.id === "ts:project:b")?.files).toEqual([
@@ -1380,17 +1388,17 @@ describe("tsProjects independent verification edge cases", () => {
       "b/tsconfig.json",
       "tsconfig.shared.json",
     ]);
+  });
 
-    // Unreferenced cross-project import fails closed with explicit cross-project reason
+  test("evaluateTsCompilerProjects fails closed on unreferenced cross-project imports and leaf branches feeding into a cycle", async () => {
     const badCross = await evalProj(
-      diamondFiles,
+      diamondProjFiles,
       [{ path: "b/b.ts", tag: "changed" }],
       new Map([["b/b.ts", new Set(["c/c.ts"])]]),
     );
     expect(badCross.status).toBe("unavailable");
     expect(badCross.reason).toContain("cross-project import b/b.ts");
 
-    // Cycle with a leaf branch feeding into the cycle (a -> ok, a -> b, b -> a): kills `if (next === 0)` -> `if (true)`
     const cyc3 = await evalProj(
       {
         "tsconfig.json": JSON.stringify({
@@ -1408,16 +1416,18 @@ describe("tsProjects independent verification edge cases", () => {
     );
     expect(cyc3.status).toBe("unavailable");
     expect(cyc3.reason).toContain("cyclic");
+  });
 
-    // Single-root-project & empty references[] reason check + missing composite + --fast + nested missing ref + non-array refs on child
+  test("evaluateTsCompilerProjects returns not-applicable for a single root project with empty references, because no compiler project graph exists to verify and the provider owns no typecheck scope", async () => {
     const emptyRefsRes = await evalProj(
       { "tsconfig.json": JSON.stringify({ compilerOptions: { composite: true }, references: [] }) },
       [{ path: "a.ts", tag: "changed" }],
     );
-    // No compiler project graph exists to verify, so the provider owns no typecheck scope for the change.
     expect(emptyRefsRes.status).toBe("not-applicable");
     expect(emptyRefsRes.reason).toContain("single-root-project");
+  });
 
+  test("evaluateTsCompilerProjects returns unavailable for a project without composite, a nested reference to a missing tsconfig, and non-array child references", async () => {
     const noCompositeRes = await evalProj(
       {
         "tsconfig.json": JSON.stringify({ files: [], references: [{ path: "./a" }, { path: "./b" }] }),
@@ -1450,8 +1460,9 @@ describe("tsProjects independent verification edge cases", () => {
     );
     expect(childNonArrayRefs.status).toBe("unavailable");
     expect(childNonArrayRefs.reason).toContain("malformed references");
+  });
 
-    // Argv edge rejections: empty [], pre-pinned -p, pre-pinned --project, missing tsrs; plus matching configured project by root != id & undefined config.affected
+  test("evaluateTsCompilerProjects rejects malformed gates.typecheck argvs, escaping or invalid includes/references, and handles explicit files-only projects with internal ambient .d.ts", async () => {
     const twoProj = {
       "tsconfig.json": JSON.stringify({ files: [], references: [{ path: "./a" }, { path: "./b" }] }),
       "a/tsconfig.json": JSON.stringify({ compilerOptions: { composite: true } }),
@@ -1526,7 +1537,6 @@ describe("tsProjects independent verification edge cases", () => {
       "b/tsconfig.json",
     ]);
 
-    // Reference path escapes, non-array references, null entry, /abs include, ".." include, "sub/../x" include, and explicit files only
     for (const badFiles of [
       { "tsconfig.json": JSON.stringify({ files: [], references: [{ path: "../../escape" }] }) },
       { "tsconfig.json": JSON.stringify({ files: [], references: [{ path: "./missing.json" }] }) },
@@ -1552,7 +1562,6 @@ describe("tsProjects independent verification edge cases", () => {
         "unavailable",
       );
     }
-    // Project with explicit `files` only (no include) + ambient .d.ts INSIDE project + "." unresolvable file entry
     const filesOnlyRes = await evalProj(
       {
         "tsconfig.json": JSON.stringify({ files: [], references: [{ path: "./a" }, { path: "./tsconfig.root.json" }] }),
@@ -1582,17 +1591,17 @@ describe("tsProjects independent verification edge cases", () => {
 });
 
 describe("ts provider, model forceFullReasons, and gitDiff OID blob reader edge cases", () => {
-  test("covers detect(), docs-only no-op, cyclic imports, ambient .d.ts fail-closed, links, unborn base, and rule fallback argv", async () => {
+  test("ts affected provider detect returns true only when manifests exist in auto mode or TS files exist in explicit mode", async () => {
     const provider = createTsProvider();
-
-    // detect(): auto without manifests -> false; explicit ts with source -> true; empty -> false
     const autoCfg = makeConfig({ affected: { providers: "auto" } });
     expect(await provider.detect(makeMemRepo({ "src/a.ts": "export const a = 1;" }, autoCfg))).toBe(false);
     expect(await provider.detect(makeMemRepo({ "src/a.ts": "export const a = 1;" }, makeConfig()))).toBe(true);
     expect(await provider.detect(makeMemRepo({ "README.md": "# hi" }, makeConfig()))).toBe(false);
     expect(await provider.detect(makeMemRepo({ "node_modules/x/package.json": "{}" }, autoCfg))).toBe(false);
+  });
 
-    // Docs-only change returns empty targets & exact confidence WITHOUT parsing unrelated broken TS files
+  test("ts affected provider returns no targets with exact confidence on docs-only changes without parsing broken TS files", async () => {
+    const provider = createTsProvider();
     const docsOut = await provider.affected({
       changed: [{ path: "docs/guide.md", status: "M" }],
       base: "BASE",
@@ -1604,8 +1613,10 @@ describe("ts provider, model forceFullReasons, and gitDiff OID blob reader edge 
     });
     expect(docsOut.targets).toEqual([]);
     expect(docsOut.confidence).toBe("exact");
+  });
 
-    // Cyclic imports WITH tail (`ab.test.ts -> c -> b`, `b <-> a`, `b -> e -> f -> g`) kills BFS visited/seen & budget mutants with 0 Timeouts!
+  test("ts affected provider terminates cleanly on cyclic imports with tail graphs and forces full on ambient .d.ts files", async () => {
+    const provider = createTsProvider();
     const cycFiles: Record<string, string> = {
       "package.json": "{}",
       "src/a.ts": 'import { b } from "./b.ts"; import "node:path"; export const a = () => b;',
@@ -1674,7 +1685,6 @@ describe("ts provider, model forceFullReasons, and gitDiff OID blob reader edge 
     expect(cycOut.targets[1]?.nonImportInputs).toEqual(["assets/tpl.md"]);
     expect(cycOut.targets[1]?.reasons.some((r: string) => r.includes("(link: assets/**/*.md, deleted)"))).toBe(true);
 
-    // Ambient .d.ts without module syntax forces full required-test selection
     const ambFiles: Record<string, string> = {
       "package.json": "{}",
       "src/global.d.ts": "declare const FOO: string;\n",
@@ -1691,8 +1701,9 @@ describe("ts provider, model forceFullReasons, and gitDiff OID blob reader edge 
     expect(ambOut.conservativeCoverage).toBe(false);
     expect(ambOut.forceFullReasons?.[0]).toContain("ambient declaration");
     expect(ambOut.targets.map((t: { id: string }) => t.id)).toEqual(["ts:test/a.test.ts", "ts:test/b.test.ts"]);
+  });
 
-    // Model forceFullReasons whitespace filtering falls back to heuristic trigger when all entries blank
+  test("evaluateChangeModel falls back to heuristic reason when forceFullReasons are blank and falls back to full typecheck when any verified target lacks a command", async () => {
     const blankReasonProvider: AffectedProvider = {
       id: "blank",
       async detect() {
@@ -1731,7 +1742,6 @@ describe("ts provider, model forceFullReasons, and gitDiff OID blob reader edge 
     });
     expect(blankModel.forceFull?.reason).toContain("heuristic confidence without proved conservative coverage");
 
-    // Verified provider emitting one typecheck target AND one commandless target must fall back to full typecheck
     const mixedCmdlessProvider: AffectedProvider = {
       id: "mixed-tc",
       async detect() {
@@ -1760,14 +1770,53 @@ describe("ts provider, model forceFullReasons, and gitDiff OID blob reader edge 
     expect(mixedModel.typecheckFallback?.reason).toContain("no executable test or verified typecheck command");
   });
 
-  test("kills exact ts.ts provider mutants: exclusions, process/asset/link rules, base+candidate deletions, dynamic/syntax issues, ambient vs modular .d.ts, and verified projects", async () => {
-    const provider = createTsProvider();
+  const tsExclCfg = makeConfig({
+    pathsTests: ["test/**/*.test.ts"],
+    affected: { providers: ["ts"], ignore: ["docs/**"] },
+  });
+  const tsRuleCfg = makeConfig({
+    pathsTests: ["test/**/*.test.ts"],
+    affected: {
+      providers: ["ts"],
+      globs: [
+        {
+          match: "test/skills.test.ts",
+          target: "ts:test/skills.test.ts",
+          runtimeAssets: ["skills/**/*.md"],
+          test: ["pnpm", "exec", "vitest", "run", "test/skills.test.ts"],
+        },
+        {
+          match: "test/boot.test.ts",
+          target: "ts:test/boot.test.ts",
+          kind: "bootstrap-process",
+          sourceDependencies: ["src/boot/**"],
+          nonImportInputs: ["schema/*.json"],
+          test: ["pnpm", "exec", "vitest", "run", "test/boot.test.ts"],
+        },
+        {
+          match: "test/no-match.test.ts",
+          target: "empty-rule",
+          kind: "cli-process",
+        },
+      ],
+      links: [{ from: "assets/**", to: ["ts:test/skills.test.ts"] }],
+    },
+  });
+  const tsRuleFiles: Record<string, string> = {
+    "package.json": "{}",
+    "skills/z.md": "z",
+    "skills/a.md": "a",
+    "schema/z.json": "{}",
+    "schema/a.json": "{}",
+    "assets/note.txt": "n",
+    "src/boot/run.ts": "export const r = 1;",
+    "test/skills.test.ts": "export const s = 1;",
+    "test/boot.test.ts": "export const b = 1;",
+    "test/other.test.ts": "export const o = 1;",
+  };
 
-    // Exclusions: node_modules, .git, .archgate, .superman, docs ignored; tests & testSupport never excluded
-    const exclCfg = makeConfig({
-      pathsTests: ["test/**/*.test.ts"],
-      affected: { providers: ["ts"], ignore: ["docs/**"] },
-    });
+  test("ts affected provider excludes node_modules, .git, .archgate, .superman, and docs while keeping tests and testSupport", async () => {
+    const provider = createTsProvider();
     const exclFiles: Record<string, string> = {
       "package.json": "{}",
       "node_modules/pkg/evil.ts": "import(evil);",
@@ -1784,7 +1833,7 @@ describe("ts provider, model forceFullReasons, and gitDiff OID blob reader edge 
       changed: [{ path: "src/a.ts", status: "M" }],
       base: "BASE",
       head: "HEAD",
-      repo: makeMemRepo(exclFiles, exclCfg),
+      repo: makeMemRepo(exclFiles, tsExclCfg),
     });
     expect(exclOut.confidence).toBe("exact");
     expect(exclOut.claimed).toEqual(["src/a.ts"]);
@@ -1792,12 +1841,11 @@ describe("ts provider, model forceFullReasons, and gitDiff OID blob reader edge 
     expect(exclOut.targets[0]?.files).toEqual(["src/a.ts", "test/a.test.ts", "test/support/h.ts"]);
     expect(exclOut.targets[0]?.reasons).toEqual(["src/a.ts → test/support/h.ts → test/a.test.ts"]);
 
-    // Empty changed list & non-excluded source under explicit detect
     expect(
-      (await provider.affected({ changed: [], base: "BASE", head: "HEAD", repo: makeMemRepo(exclFiles, exclCfg) }))
+      (await provider.affected({ changed: [], base: "BASE", head: "HEAD", repo: makeMemRepo(exclFiles, tsExclCfg) }))
         .targets,
     ).toEqual([]);
-    expect(await provider.detect(makeMemRepo({ "docs/a.ts": "export const a = 1;" }, exclCfg))).toBe(false);
+    expect(await provider.detect(makeMemRepo({ "docs/a.ts": "export const a = 1;" }, tsExclCfg))).toBe(false);
     expect(await provider.detect(makeMemRepo({ "package.json": "{}" }, { ...makeConfig(), affected: undefined }))).toBe(
       true,
     );
@@ -1806,48 +1854,10 @@ describe("ts provider, model forceFullReasons, and gitDiff OID blob reader edge 
         makeMemRepo({ "src/a.ts": "export const a = 1;" }, { ...makeConfig(), affected: undefined }),
       ),
     ).toBe(false);
+  });
 
-    // Declared rules: runtimeAssets, nonImportInputs, bootstrap-process with sourceDependencies, direct process test edit, ts: link prefix, sorting
-    const ruleCfg = makeConfig({
-      pathsTests: ["test/**/*.test.ts"],
-      affected: {
-        providers: ["ts"],
-        globs: [
-          {
-            match: "test/skills.test.ts",
-            target: "ts:test/skills.test.ts",
-            runtimeAssets: ["skills/**/*.md"],
-            test: ["pnpm", "exec", "vitest", "run", "test/skills.test.ts"],
-          },
-          {
-            match: "test/boot.test.ts",
-            target: "ts:test/boot.test.ts",
-            kind: "bootstrap-process",
-            sourceDependencies: ["src/boot/**"],
-            nonImportInputs: ["schema/*.json"],
-            test: ["pnpm", "exec", "vitest", "run", "test/boot.test.ts"],
-          },
-          {
-            match: "test/no-match.test.ts",
-            target: "empty-rule",
-            kind: "cli-process",
-          },
-        ],
-        links: [{ from: "assets/**", to: ["ts:test/skills.test.ts"] }],
-      },
-    });
-    const ruleFiles: Record<string, string> = {
-      "package.json": "{}",
-      "skills/z.md": "z",
-      "skills/a.md": "a",
-      "schema/z.json": "{}",
-      "schema/a.json": "{}",
-      "assets/note.txt": "n",
-      "src/boot/run.ts": "export const r = 1;",
-      "test/skills.test.ts": "export const s = 1;",
-      "test/boot.test.ts": "export const b = 1;",
-      "test/other.test.ts": "export const o = 1;",
-    };
+  test("ts affected provider handles runtimeAssets, nonImportInputs, bootstrap-process rules, direct process edits, and ts: links", async () => {
+    const provider = createTsProvider();
     const ruleOut = await provider.affected({
       changed: [
         { path: "skills/z.md", status: "D" },
@@ -1858,7 +1868,7 @@ describe("ts provider, model forceFullReasons, and gitDiff OID blob reader edge 
       ],
       base: "BASE",
       head: "HEAD",
-      repo: makeMemRepo(ruleFiles, ruleCfg),
+      repo: makeMemRepo(tsRuleFiles, tsRuleCfg),
     });
     expect(ruleOut.confidence).toBe("exact");
     expect(ruleOut.claimed).toEqual([
@@ -1881,8 +1891,10 @@ describe("ts provider, model forceFullReasons, and gitDiff OID blob reader edge 
       "test/boot.test.ts",
       "test/boot.test.ts → ts:test/boot.test.ts (bootstrap-process)",
     ]);
+  });
 
-    // Base+candidate deletion: deleting a.ts where b.ts still imports a.ts stays exact (NOT unresolved), selects only b.test.ts with (deleted)
+  test("ts affected provider keeps deleted source imports exact via base graph and claims deleted test files without emitting dead test commands", async () => {
+    const provider = createTsProvider();
     const delBase: Record<string, string> = {
       "package.json": "{}",
       "src/a.ts": "export const a = 1;",
@@ -1900,23 +1912,24 @@ describe("ts provider, model forceFullReasons, and gitDiff OID blob reader edge 
       changed: [{ path: "src/a.ts", status: "D" }],
       base: "BASE",
       head: "HEAD",
-      repo: makeMemRepo(delCand, exclCfg, delBase),
+      repo: makeMemRepo(delCand, tsExclCfg, delBase),
     });
     expect(delOut.confidence).toBe("exact");
     expect(delOut.targets.map((t: { id: string }) => t.id)).toEqual(["ts:test/b.test.ts"]);
     expect(delOut.targets[0]?.reasons).toEqual(["src/a.ts → src/b.ts → test/b.test.ts (deleted)"]);
 
-    // Deleted test file itself is claimed (reachedAny=true) without emitting a nonexistent test command
     const delTestOut = await provider.affected({
       changed: [{ path: "test/c.test.ts", status: "D" }],
       base: "BASE",
       head: "HEAD",
-      repo: makeMemRepo({ "package.json": "{}" }, exclCfg, delBase),
+      repo: makeMemRepo({ "package.json": "{}" }, tsExclCfg, delBase),
     });
     expect(delTestOut.claimed).toEqual(["test/c.test.ts"]);
     expect(delTestOut.targets).toEqual([]);
+  });
 
-    // Dynamic import, dynamic require, syntax error, unresolved import, and unsupported specifier each force all required tests + declared process rules
+  test("ts affected provider fails closed on dynamic import, dynamic require, syntax error, unresolved import, and unsupported specifiers", async () => {
+    const provider = createTsProvider();
     const issueCases: [string, string, string][] = [
       ["src/dyn.ts", "export const f = (n: string) => import(n);", "non-literal dynamic import"],
       ["src/req.ts", "export const f = (n: string) => require(n);", "non-literal dynamic require"],
@@ -1937,7 +1950,7 @@ describe("ts provider, model forceFullReasons, and gitDiff OID blob reader edge 
             "test/a.test.ts": "export const a = 1;",
             "test/boot.test.ts": "export const b = 1;",
           },
-          ruleCfg,
+          tsRuleCfg,
         ),
       });
       expect(out.confidence).toBe("heuristic");
@@ -1951,8 +1964,10 @@ describe("ts provider, model forceFullReasons, and gitDiff OID blob reader edge 
       ]);
       expect(out.targets[1]?.reasons.some((r: string) => r.includes(expectedMsg))).toBe(true);
     }
+  });
 
-    // Modular .d.ts (has `export`) imported by a test is exact, NOT ambient fail-closed; deleted ambient .d.ts falls back to baseGraph
+  test("ts affected provider keeps an imported modular .d.ts exact and fails closed on a deleted ambient .d.ts", async () => {
+    const provider = createTsProvider();
     const modDeclOut = await provider.affected({
       changed: [{ path: "src/types.d.ts", status: "M" }],
       base: "BASE",
@@ -1964,7 +1979,7 @@ describe("ts provider, model forceFullReasons, and gitDiff OID blob reader edge 
           "test/a.test.ts": 'import type { Id } from "../src/types.d.ts"; const x: Id = "1"; void x;',
           "test/b.test.ts": "export const b = 1;",
         },
-        exclCfg,
+        tsExclCfg,
       ),
     });
     expect(modDeclOut.confidence).toBe("exact");
@@ -1974,7 +1989,7 @@ describe("ts provider, model forceFullReasons, and gitDiff OID blob reader edge 
       changed: [{ path: "src/amb.d.ts", status: "D" }],
       base: "BASE",
       head: "HEAD",
-      repo: makeMemRepo({ "package.json": "{}", "test/a.test.ts": "export const a = 1;" }, exclCfg, {
+      repo: makeMemRepo({ "package.json": "{}", "test/a.test.ts": "export const a = 1;" }, tsExclCfg, {
         "package.json": "{}",
         "src/amb.d.ts": "declare const A: number;\n",
         "test/a.test.ts": "export const a = 1;",
@@ -1982,8 +1997,10 @@ describe("ts provider, model forceFullReasons, and gitDiff OID blob reader edge 
     });
     expect(delAmbOut.confidence).toBe("heuristic");
     expect(delAmbOut.forceFullReasons?.[0]).toContain("ambient declaration");
+  });
 
-    // Empty gates.test skips test command emission safely; verified compiler project merges tcResult.claimed
+  test("ts affected provider claims and targets verified compiler projects when gates.test is empty", async () => {
+    const provider = createTsProvider();
     const emptyTestGateOut = await provider.affected({
       changed: [{ path: "packages/a/a.ts", status: "M" }],
       base: "BASE",
@@ -2012,9 +2029,10 @@ describe("ts provider, model forceFullReasons, and gitDiff OID blob reader edge 
       "ts:project:packages/a",
       "ts:project:packages/b",
     ]);
+  });
 
-    // Additional ts.ts killer checks:
-    // 1. config.affected = undefined (docs-only, narrow, fail-closed, default ignore, testSupport inside ignored dir)
+  test("ts affected provider without config.affected ignores docs except tests and testSupport there, narrows to importing tests, and fails closed on a dynamic import", async () => {
+    const provider = createTsProvider();
     const baseNoAff = makeConfig({ pathsTests: ["test/**/*.test.ts"] });
     const noAffCfg: SupermanConfig = {
       ...baseNoAff,
@@ -2057,8 +2075,10 @@ describe("ts provider, model forceFullReasons, and gitDiff OID blob reader edge 
       repo: makeMemRepo({ ...noAffFiles, "src/a.ts": "import(dyn);" }, noAffCfg),
     });
     expect(noAffFail.confidence).toBe("heuristic");
+  });
 
-    // 2. sharedParsed cache reuse on identical text + re-parse on changed file + unreadable TS file fails closed + rename `status: "R"`
+  test("ts affected provider reads an unchanged importer at HEAD, selects tests through a renamed file's old path and an edited import, and fails closed on an unreadable source file", async () => {
+    const provider = createTsProvider();
     const readHeadLog: string[] = [];
     const baseRev: Record<string, string> = {
       "package.json": "{}",
@@ -2078,7 +2098,7 @@ describe("ts provider, model forceFullReasons, and gitDiff OID blob reader edge 
       "test/old.test.ts": 'import { u } from "../src/u.ts"; void u;',
       "test/new.test.ts": 'import { e } from "../src/edit.ts"; void e;',
     };
-    const cacheRepo = makeMemRepo(headRev, exclCfg, baseRev);
+    const cacheRepo = makeMemRepo(headRev, tsExclCfg, baseRev);
     const cacheOrigRead = cacheRepo.readBlob;
     cacheRepo.readBlob = async (rev: string, p: string) => {
       if (rev === "HEAD") readHeadLog.push(p);
@@ -2097,8 +2117,7 @@ describe("ts provider, model forceFullReasons, and gitDiff OID blob reader edge 
     expect(cacheOut.confidence).toBe("exact");
     expect(readHeadLog).toContain("src/u.ts");
     expect(cacheOut.targets.map((t: { id: string }) => t.id)).toEqual(["ts:test/new.test.ts", "ts:test/old.test.ts"]);
-    // Unreadable source blob in candidate fails closed
-    const ghostRepo = makeMemRepo(headRev, exclCfg, baseRev);
+    const ghostRepo = makeMemRepo(headRev, tsExclCfg, baseRev);
     const ghostOrigRead = ghostRepo.readBlob;
     ghostRepo.candidateFiles = [...ghostRepo.candidateFiles, "src/ghost.ts"];
     ghostRepo.readBlob = async (rev: string, p: string) => (p === "src/ghost.ts" ? undefined : ghostOrigRead(rev, p));
@@ -2112,8 +2131,10 @@ describe("ts provider, model forceFullReasons, and gitDiff OID blob reader edge 
     expect(ghostOut.forceFullReasons?.some((r: string) => r.includes("unreadable source file: src/ghost.ts"))).toBe(
       true,
     );
+  });
 
-    // 3. Empty gates.test omits test commands cleanly; non-src/ & test/ files do not trigger default cli-process; non-TS files not claimed in fail-closed
+  test("ts affected provider emits no target for an empty gates.test or for changes outside src/, and on a failure sorts the issues and claims only TS files that are not ignored", async () => {
+    const provider = createTsProvider();
     const emptyGateCfg = makeConfig({
       gates: { test: [] },
       pathsTests: ["test/**/*.test.ts"],
@@ -2165,7 +2186,6 @@ describe("ts provider, model forceFullReasons, and gitDiff OID blob reader edge 
     });
     expect(nonSrcOut.targets).toEqual([]);
     expect(nonSrcOut.claimed).toEqual([]);
-    // Unordered multiple issues + non-TS file + excluded TS file in fail-closed run -> sorted issues & only non-excluded TS claimed
     const multiIssueOut = await provider.affected({
       changed: [
         { path: "src/z.ts", status: "M" },
@@ -2204,7 +2224,10 @@ describe("ts provider, model forceFullReasons, and gitDiff OID blob reader edge 
       multiIssueOut.targets[0]?.reasons.some((r: string) => r.includes("non-literal dynamic import in src/a.ts")),
     ).toBe(true);
     expect(multiIssueOut.targets[1]?.reasons.length).toBe(2);
-    // detect() with mixed files (manifest + non-manifest; excluded + non-excluded) kills .some -> .every
+  });
+
+  test("ts affected provider detect distinguishes mixed manifest/excluded sets, ignores unreferenced modular .d.ts, and responds to direct link/glob asset edits", async () => {
+    const provider = createTsProvider();
     expect(
       await provider.detect(
         makeMemRepo({ "README.md": "hi", "package.json": "{}" }, makeConfig({ affected: { providers: "auto" } })),
@@ -2213,33 +2236,31 @@ describe("ts provider, model forceFullReasons, and gitDiff OID blob reader edge 
     expect(
       await provider.detect(makeMemRepo({ "README.md": "hi", "src/a.ts": "export const a = 1;" }, makeConfig())),
     ).toBe(true);
-    // Unreferenced .d.ts with module syntax (has `export`) is NOT ambient fail-closed
     const unrefModDecl = await provider.affected({
       changed: [{ path: "src/m.d.ts", status: "M" }],
       base: "BASE",
       head: "HEAD",
-      repo: makeMemRepo({ "package.json": "{}", "src/m.d.ts": "export type M = 1;", "test/a.test.ts": "" }, exclCfg),
+      repo: makeMemRepo({ "package.json": "{}", "src/m.d.ts": "export type M = 1;", "test/a.test.ts": "" }, tsExclCfg),
     });
     expect(unrefModDecl.confidence).toBe("exact");
-    // Direct change to link-only / glob-only asset (no TS file changed) still triggers relevant changes
     const linkOnlyOut = await provider.affected({
       changed: [{ path: "assets/note.txt", status: "M" }],
       base: "BASE",
       head: "HEAD",
-      repo: makeMemRepo(ruleFiles, ruleCfg),
+      repo: makeMemRepo(tsRuleFiles, tsRuleCfg),
     });
     expect(linkOnlyOut.targets.map((t: { id: string }) => t.id)).toEqual(["ts:test/skills.test.ts"]);
     const globOnlyOut = await provider.affected({
       changed: [{ path: "skills/a.md", status: "M" }],
       base: "BASE",
       head: "HEAD",
-      repo: makeMemRepo(ruleFiles, ruleCfg),
+      repo: makeMemRepo(tsRuleFiles, tsRuleCfg),
     });
     expect(globOnlyOut.targets.map((t: { id: string }) => t.id)).toEqual(["ts:test/skills.test.ts"]);
+  });
 
-    // Final pinpoint ts.ts killers:
-    // 1. Custom rule.test argv differs from gates.test + matched; unsorted candidateFiles kills .sort on matched/runtimeAssets/nonImportInputs;
-    //    ensureDraft merges new init.files; draft.files contains touch.path for both glob and link rules
+  test("ts affected provider sorts reversed base/candidate files, runs custom rule.test argv, excludes src/ tests from cli-process, handles broken aliases, minimal cycles, unborn/referenced ambient .d.ts, and non-relevant changes", async () => {
+    const provider = createTsProvider();
     const customRuleCfg = makeConfig({
       pathsTests: ["src/**/*.test.ts", "test/**/*.test.ts"],
       affected: {
@@ -2287,7 +2308,6 @@ describe("ts provider, model forceFullReasons, and gitDiff OID blob reader edge 
       "test/link-only.test.ts": "export const lo = 1;",
     };
     const customRepo = makeMemRepo(customFiles, customRuleCfg);
-    // Deliberately reverse BOTH baseFiles and candidateFiles so sorting is genuinely observable!
     customRepo.baseFiles = [...customRepo.baseFiles].reverse();
     customRepo.candidateFiles = [...customRepo.candidateFiles].reverse();
     const customOut = await provider.affected({
@@ -2324,7 +2344,6 @@ describe("ts provider, model forceFullReasons, and gitDiff OID blob reader edge 
     expect(unsortedTarget?.files).toContain("src/x.ts");
     const linkOnlyTarget = customOut.targets.find((t: { id: string }) => t.id === "ts:test/link-only.test.ts");
     expect(linkOnlyTarget?.files).toContain("assets/only.txt");
-    // Direct change to skills/a.md invokes custom rule.test argv directly
     const customAssetOut = await provider.affected({
       changed: [{ path: "skills/a.md", status: "M" }],
       base: "BASE",
@@ -2339,7 +2358,6 @@ describe("ts provider, model forceFullReasons, and gitDiff OID blob reader edge 
       "--custom-flag",
       "test/custom-a.test.ts",
     ]);
-    // Tests and testSupport located inside src/ do NOT trigger default cli-process source match
     const srcTestOut = await provider.affected({
       changed: [
         { path: "src/in-src.test.ts", status: "M" },
@@ -2351,7 +2369,6 @@ describe("ts provider, model forceFullReasons, and gitDiff OID blob reader edge 
     });
     expect(srcTestOut.targets.map((t: { id: string }) => t.id)).toEqual(["ts:src/in-src.test.ts"]);
 
-    // 2. Broken tsconfig alias (priorTarget exists AND is in touches as "changed", NOT "deleted") + brand-new file with unresolved import
     const brokenAliasBase: Record<string, string> = {
       "package.json": "{}",
       "tsconfig.json": JSON.stringify({ compilerOptions: { paths: { "@old/*": ["src/*"] } } }),
@@ -2373,7 +2390,7 @@ describe("ts provider, model forceFullReasons, and gitDiff OID blob reader edge 
       ],
       base: "BASE",
       head: "HEAD",
-      repo: makeMemRepo(brokenAliasHead, exclCfg, brokenAliasBase),
+      repo: makeMemRepo(brokenAliasHead, tsExclCfg, brokenAliasBase),
     });
     expect(brokenAliasOut.confidence).toBe("heuristic");
     expect(brokenAliasOut.forceFullReasons?.some((r: string) => r.includes("@old/a"))).toBe(true);
@@ -2382,11 +2399,10 @@ describe("ts provider, model forceFullReasons, and gitDiff OID blob reader edge 
       changed: [{ path: "src/newfile.ts", status: "A" }],
       base: "BASE",
       head: "HEAD",
-      repo: makeMemRepo({ ...brokenAliasBase, "src/newfile.ts": 'import "./nope.ts";' }, exclCfg, brokenAliasBase),
+      repo: makeMemRepo({ ...brokenAliasBase, "src/newfile.ts": 'import "./nope.ts";' }, tsExclCfg, brokenAliasBase),
     });
     expect(newUnresOut.confidence).toBe("heuristic");
 
-    // 3. Minimal cyclic+tail graphs (exact node count, no padding!) kill forward & reverse BFS seen/visited/budget mutants
     const minCycForward: Record<string, string> = {
       "package.json": "{}",
       "src/a.ts": 'import { b } from "./b.ts"; export const a = () => b;',
@@ -2401,7 +2417,7 @@ describe("ts provider, model forceFullReasons, and gitDiff OID blob reader edge 
       changed: [{ path: "src/a.ts", status: "M" }],
       base: "BASE",
       head: "HEAD",
-      repo: makeMemRepo(minCycForward, exclCfg),
+      repo: makeMemRepo(minCycForward, tsExclCfg),
     });
     expect(minCycFwdOut.targets[0]?.files).toContain("src/g.ts");
 
@@ -2419,11 +2435,10 @@ describe("ts provider, model forceFullReasons, and gitDiff OID blob reader edge 
       changed: [{ path: "src/start.ts", status: "M" }],
       base: "BASE",
       head: "HEAD",
-      repo: makeMemRepo(minCycReverse, exclCfg),
+      repo: makeMemRepo(minCycReverse, tsExclCfg),
     });
     expect(minCycRevOut.targets.map((t: { id: string }) => t.id)).toEqual(["ts:test/e.test.ts"]);
 
-    // 4. Fail-closed with empty gates.test + distinct bootstrap-process target + unsorted target/issue sorting
     const emptyFailOut = await provider.affected({
       changed: [{ path: "src/dyn.ts", status: "M" }],
       base: "BASE",
@@ -2488,12 +2503,11 @@ describe("ts provider, model forceFullReasons, and gitDiff OID blob reader edge 
       "z:cli-proc",
     ]);
 
-    // 5. Ambient .d.ts edge cases: UNBORN deleted .d.ts, candidate-only modular .d.ts, referenced non-modular .d.ts
     const unbornDelDecl = await provider.affected({
       changed: [{ path: "src/gone.d.ts", status: "D" }],
       base: "UNBORN",
       head: "HEAD",
-      repo: makeMemRepo({ "package.json": "{}", "test/a.test.ts": "" }, exclCfg, {}),
+      repo: makeMemRepo({ "package.json": "{}", "test/a.test.ts": "" }, tsExclCfg, {}),
     });
     expect(unbornDelDecl.confidence).toBe("heuristic");
 
@@ -2503,7 +2517,7 @@ describe("ts provider, model forceFullReasons, and gitDiff OID blob reader edge 
       head: "HEAD",
       repo: makeMemRepo(
         { "package.json": "{}", "src/newmod.d.ts": "export type N = 1;", "test/a.test.ts": "" },
-        exclCfg,
+        tsExclCfg,
         { "package.json": "{}", "test/a.test.ts": "" },
       ),
     });
@@ -2519,16 +2533,14 @@ describe("ts provider, model forceFullReasons, and gitDiff OID blob reader edge 
           "src/ref.d.ts": "declare const REF: number;\n",
           "test/a.test.ts": '/// <reference path="../src/ref.d.ts" />\nvoid 0;\n',
         },
-        exclCfg,
+        tsExclCfg,
       ),
     });
-    // Ambient non-module .d.ts ALWAYS fails closed even if referenced via /// <reference> (Finding 10)
     expect(refNonModDecl.confidence).toBe("heuristic");
     expect(refNonModDecl.forceFullReasons?.some((r: string) => r.includes("ambient declaration src/ref.d.ts"))).toBe(
       true,
     );
 
-    // 6. hasRelevantChanges: non-ignored non-TS file + unmatching glob rule still returns exact [] without parsing src/broken.ts
     const nonIgnoredTxtOut = await provider.affected({
       changed: [{ path: "notes/readme.txt", status: "M" }],
       base: "BASE",
@@ -2547,7 +2559,7 @@ describe("ts provider, model forceFullReasons, and gitDiff OID blob reader edge 
     expect(nonIgnoredTxtOut.targets).toEqual([]);
   });
 
-  test("gitDiff blob reader uses OID-verified worktree fast path, caches identical OIDs, falls back on mismatch, and reads STAGED blobs", async () => {
+  function createOidGitRepo() {
     const cwd = mkdtempSync(join(tmpdir(), "superman-gitdiff-oid-"));
     dirs.push(cwd);
     gitIn(cwd, "init", "-b", "main");
@@ -2562,8 +2574,11 @@ describe("ts provider, model forceFullReasons, and gitDiff OID blob reader edge 
     gitIn(cwd, "add", "src/a.ts");
     gitIn(cwd, "commit", "-m", "head");
     const headSha = gitIn(cwd, "rev-parse", "HEAD");
+    return { cwd, baseSha, headSha };
+  }
 
-    // Mutate working tree so src/a.ts mismatches headSha OID, while src/b.ts matches both base & head OID
+  test("collectBranchDiff serves OID-matched worktree files without git show and reuses cached OID promises across subsequent disk mutations", async () => {
+    const { cwd, baseSha, headSha } = createOidGitRepo();
     writeFileSync(join(cwd, "src/a.ts"), "export const a = 999;\n", "utf8");
     const recorded: string[] = [];
     const branchRes = await collectBranchDiff({
@@ -2576,24 +2591,38 @@ describe("ts provider, model forceFullReasons, and gitDiff OID blob reader edge 
     expect(branchRes.ok).toBe(true);
     if (!branchRes.ok) return;
 
-    // Unchanged src/b.ts served from verified worktree with ZERO git show calls and cached across base & head
     expect(await branchRes.diff.readBlob(headSha, "src/b.ts")).toBe("export const b = 1;\n");
-    // Mutating src/b.ts on disk AFTER caching still hits cached OID promise with ZERO git show calls
     writeFileSync(join(cwd, "src/b.ts"), "export const b = 999;\n", "utf8");
     expect(await branchRes.diff.readBlob(baseSha, "src/b.ts")).toBe("export const b = 1;\n");
     expect(recorded.filter((c: string) => c.startsWith("git show "))).toHaveLength(0);
-    // Restore src/b.ts for subsequent staged test and exercise unmapped revision fallback ("HEAD")
     writeFileSync(join(cwd, "src/b.ts"), "export const b = 1;\n", "utf8");
     expect(await branchRes.diff.readBlob("HEAD", "src/b.ts")).toBe("export const b = 1;\n");
     expect(recorded.filter((c: string) => c.startsWith("git show "))).toHaveLength(1);
+  });
 
-    // Dirty src/a.ts mismatches worktree OID -> falls back to git show for exact snapshot bytes (and caches OID)
+  test("collectBranchDiff falls back to git show on dirty worktree OID mismatch, once per revision", async () => {
+    const { cwd, baseSha, headSha } = createOidGitRepo();
+    writeFileSync(join(cwd, "src/a.ts"), "export const a = 999;\n", "utf8");
+    const recorded: string[] = [];
+    const branchRes = await collectBranchDiff({
+      root: cwd,
+      baseSha,
+      headSha,
+      baseBranch: "main",
+      target: { host: nodeHost(recorded), env: cleanAffectedEnv() },
+    });
+    expect(branchRes.ok).toBe(true);
+    if (!branchRes.ok) return;
+
     expect(await branchRes.diff.readBlob(headSha, "src/a.ts")).toBe("export const a = 2;\n");
     expect(await branchRes.diff.readBlob(headSha, "src/a.ts")).toBe("export const a = 2;\n");
     expect(await branchRes.diff.readBlob(baseSha, "src/a.ts")).toBe("export const a = 1;\n");
-    expect(recorded.filter((c: string) => c.startsWith("git show "))).toHaveLength(3);
+    expect(recorded.filter((c: string) => c.startsWith("git show "))).toHaveLength(2);
+  });
 
-    // Distinct evaluatedSha !== headSha populates revObjects for evaluatedSha so readContent hits disk with 0 git show calls
+  test("collectBranchDiff serves an unchanged file of an evaluatedSha distinct from headSha without git show", async () => {
+    const { cwd, baseSha, headSha } = createOidGitRepo();
+    writeFileSync(join(cwd, "src/a.ts"), "export const a = 999;\n", "utf8");
     const evalRec: string[] = [];
     const evalRes = await collectBranchDiff({
       root: cwd,
@@ -2608,8 +2637,10 @@ describe("ts provider, model forceFullReasons, and gitDiff OID blob reader edge 
       expect(await evalRes.diff.readContent("src/b.ts")).toBe("export const b = 1;\n");
       expect(evalRec.filter((c: string) => c.startsWith("git show "))).toHaveLength(0);
     }
+  });
 
-    // Staged diff reads STAGED blob even when working tree is further modified, and serves unchanged base blob via OID cache
+  test("collectStagedDiff reads STAGED blobs even after further working-tree edits and verifies 64-character SHA-256 OIDs", async () => {
+    const { cwd } = createOidGitRepo();
     writeFileSync(join(cwd, "src/a.ts"), "export const a = 3;\n", "utf8");
     gitIn(cwd, "add", "src/a.ts");
     writeFileSync(join(cwd, "src/a.ts"), "export const a = 4;\n", "utf8");
@@ -2622,7 +2653,6 @@ describe("ts provider, model forceFullReasons, and gitDiff OID blob reader edge 
     expect(await stagedRes.diff.readBlob("STAGED", "src/a.ts")).toBe("export const a = 3;\n");
     expect(await stagedRes.diff.readBlob(stagedRes.diff.base, "src/a.ts")).toBe("export const a = 2;\n");
 
-    // SHA-256 64-char OID verification path
     const sha256Dir = mkdtempSync(join(tmpdir(), "superman-sha256-oid-"));
     dirs.push(sha256Dir);
     const body = "export const sha256 = true;\n";
@@ -2650,8 +2680,7 @@ describe("ts provider, model forceFullReasons, and gitDiff OID blob reader edge 
     }
   });
 
-  test("bootstrap-process rule with omitted sourceDependencies defaults to src/, .superman/ci/, and .superman/hooks/", async () => {
-    const provider = createTsProvider();
+  function createBootstrapDefaultFixture() {
     const cfg = makeConfig({
       pathsTests: ["test/**/*.test.ts", "src/**/*.test.ts", ".superman/deno-bootstrap/tests/**/*.test.ts"],
       affected: {
@@ -2687,15 +2716,18 @@ describe("ts provider, model forceFullReasons, and gitDiff OID blob reader edge 
       "test/boot-default.test.ts": "export const boot = 1;\n",
       "test/cli-default.test.ts": "export const cli = 1;\n",
     };
-    const repo = makeMemRepo(files, cfg);
-
     const expectedBootFiles = [
       ".superman/ci/bootstrap.json",
       ".superman/hooks/pre-commit.sh",
       "src/app.ts",
       "test/boot-default.test.ts",
     ];
+    return { repo: makeMemRepo(files, cfg), expectedBootFiles };
+  }
 
+  test("ts affected provider populates default three-prefix files when editing a bootstrap-process test directly", async () => {
+    const provider = createTsProvider();
+    const { repo, expectedBootFiles } = createBootstrapDefaultFixture();
     const directOut = await provider.affected({
       changed: [{ path: "test/boot-default.test.ts", status: "M" }],
       base: "BASE",
@@ -2706,7 +2738,11 @@ describe("ts provider, model forceFullReasons, and gitDiff OID blob reader edge 
     expect(directOut.targets.find((t: { id: string }) => t.id === "glob:boot-default")?.files).toEqual(
       expectedBootFiles,
     );
+  });
 
+  test("ts affected provider selects bootstrap-process targets when a file under src/, .superman/ci/, or .superman/hooks/ changes", async () => {
+    const provider = createTsProvider();
+    const { repo, expectedBootFiles } = createBootstrapDefaultFixture();
     for (const defaultPath of ["src/app.ts", ".superman/ci/bootstrap.json", ".superman/hooks/pre-commit.sh"]) {
       const out = await provider.affected({
         changed: [{ path: defaultPath, status: "M" }],
@@ -2720,7 +2756,19 @@ describe("ts provider, model forceFullReasons, and gitDiff OID blob reader edge 
       expect(bootTarget?.reasons, defaultPath).toEqual([
         `${defaultPath} → glob:boot-default (bootstrap-process: source change)`,
       ]);
-      // cli-process default only maps src/, never .superman/* prefixes
+    }
+  });
+
+  test("ts affected provider scopes default cli-process rules to src/ only and excludes .superman/deno-bootstrap/, tests, testSupport, vault, and scripts from bootstrap-process defaults", async () => {
+    const provider = createTsProvider();
+    const { repo } = createBootstrapDefaultFixture();
+    for (const defaultPath of ["src/app.ts", ".superman/ci/bootstrap.json", ".superman/hooks/pre-commit.sh"]) {
+      const out = await provider.affected({
+        changed: [{ path: defaultPath, status: "M" }],
+        base: "BASE",
+        head: "HEAD",
+        repo,
+      });
       const cliTarget = out.targets.find((t: { id: string }) => t.id === "glob:cli-default");
       if (defaultPath.startsWith("src/")) {
         expect(cliTarget?.files, defaultPath).toEqual(["src/app.ts", "test/cli-default.test.ts"]);

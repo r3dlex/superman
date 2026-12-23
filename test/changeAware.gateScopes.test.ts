@@ -54,13 +54,11 @@ function fakeArchgate(report: Record<string, unknown>): string {
 
 const CUSTOM_TYPECHECK = ["pnpm", "exec", "tsrs", "--noEmit", "-p", "tsconfig.json"];
 
-/** A full typecheck configured as a list of commands, one per package. */
-const LIST_TYPECHECK = [
+const PER_PACKAGE_TYPECHECK_LIST = [
   ["pnpm", "exec", "tsrs", "--noEmit", "-p", "packages/a/tsconfig.json"],
   ["pnpm", "exec", "tsrs", "--noEmit", "-p", "packages/b/tsconfig.json"],
 ];
 
-/** Two independent packages, each owned by its own glob test target. */
 function twoTargetRepo(
   extra: Record<string, string> = {},
   tools: Record<string, string> = {},
@@ -99,8 +97,7 @@ const G5_SCOPE = {
   files: ["src/**/*.ts"],
 };
 
-/** A jscpd report in which `first` and `second` share one six-line clone: 25% of 24 lines. */
-function cloneReport(first: string, second: string): Record<string, unknown> {
+function sixLineCloneReport(first: string, second: string): Record<string, unknown> {
   const side = (file: string) => ({
     name: `@ROOT@/${file}`,
     start: 1,
@@ -137,7 +134,6 @@ function cloneReport(first: string, second: string): Record<string, unknown> {
   };
 }
 
-/** Only `src/changed.ts` has a test target; every other corpus file is outside the affected selection. */
 function changedFileConfig() {
   return affectedConfig({
     globs: [{ match: "src/changed.ts", target: "changed-tests", test: vitestRun("src/changed.ts") }],
@@ -145,21 +141,15 @@ function changedFileConfig() {
   });
 }
 
-/**
- * The `qualityInputsHash` G5 computes over these repositories' quality policy inputs (`.gitignore`,
- * `superman.config.json`, `.jscpd.json`; no bootstrap policy), recorded once from the gate. A change to
- * those inputs fails G5 with `qualityInputsHash mismatch (expected …, actual …)`: record the actual one.
- */
-const APPROVED_INPUTS_HASH = "5952a8b7dc745860b17cb713570d98fe5fbb41a1675356cda2c1744f13bec45e";
+const RECORDED_QUALITY_INPUTS_HASH = "5952a8b7dc745860b17cb713570d98fe5fbb41a1675356cda2c1744f13bec45e";
 
-/**
- * The generated config's `$schema` is the absolute URL of the checkout's own schema, and the hash reads the
- * config's bytes; a fixed reference keeps the approved hash the same in every checkout.
- */
 const CHECKOUT_FREE_SCHEMA = "file:///superman/schema/config.v1.json";
 
-/** A gate repository whose base approves `jscpdPct` in `superman.ratchet.json`. */
-function approvedRepo(jscpdPct: number, files: Record<string, string>, report: Record<string, unknown>): GateRepo {
+function repoWithApprovedDuplicationBaseline(
+  jscpdPct: number,
+  files: Record<string, string>,
+  report: Record<string, unknown>,
+): GateRepo {
   const config = changedFileConfig();
   (config as unknown as { $schema: string }).$schema = CHECKOUT_FREE_SCHEMA;
   const repo = createGateRepo(
@@ -169,7 +159,7 @@ function approvedRepo(jscpdPct: number, files: Record<string, string>, report: R
   );
   repos.push(repo);
   gitIn(repo.cwd, "checkout", "-q", "main");
-  const ratchet = { jscpdPct, mutationScore: 0, qualityInputsHash: APPROVED_INPUTS_HASH };
+  const ratchet = { jscpdPct, mutationScore: 0, qualityInputsHash: RECORDED_QUALITY_INPUTS_HASH };
   writeFileSync(join(repo.cwd, "superman.ratchet.json"), `${JSON.stringify(ratchet)}\n`);
   gitIn(repo.cwd, "add", "superman.ratchet.json");
   gitIn(repo.cwd, "commit", "-q", "-m", "approve the duplication baseline");
@@ -178,8 +168,8 @@ function approvedRepo(jscpdPct: number, files: Record<string, string>, report: R
   return { ...repo, baseSha };
 }
 
-describe("change-aware gate scopes (ticket 13)", () => {
-  test("AC 1: with two independent targets only the changed target's tests run, G2 as a whole is never reused, and the receipt lists the skipped target nowhere", async () => {
+describe("change-aware gate scopes", () => {
+  test("with two independent targets only the changed target's tests run, G2 as a whole is never reused, and the receipt lists the skipped target nowhere", async () => {
     const repo = twoTargetRepo();
     commitChange(repo.cwd, { "packages/a/x.ts": "export const x = 2;\n" });
 
@@ -203,7 +193,7 @@ describe("change-aware gate scopes (ticket 13)", () => {
     expect(JSON.stringify(run.receipt)).not.toContain("packages/b");
   });
 
-  test("AC 2: a changed file whose ownership evidence was removed forces the full suite and records why, never a narrowed pass", async () => {
+  test("a changed file whose ownership evidence was removed forces the full suite and records why, never a narrowed pass", async () => {
     const repo = twoTargetRepo();
     commitChange(repo.cwd, { "packages/c/z.ts": "export const z = 1;\n" });
 
@@ -223,7 +213,7 @@ describe("change-aware gate scopes (ticket 13)", () => {
     });
   });
 
-  test("AC 2: removing the dependency edge from a shared file to the tests that read it, or linking it to an undeclared target, forces the full suite", async () => {
+  test("removing the dependency edge from a shared file to the tests that read it, or linking it to an undeclared target, forces the full suite", async () => {
     const shared = { "packages/shared/s.ts": "export const s = 1;\n" };
     const change = { "packages/shared/s.ts": "export const s = 2;\n" };
     const vitestRuns = (run: { recorded: string[] }) =>
@@ -263,7 +253,7 @@ describe("change-aware gate scopes (ticket 13)", () => {
     });
   });
 
-  test("AC 9: critical cases run fresh beside an empty ordinary selection; with neither, the configured suite runs and the record says so", async () => {
+  test("critical cases run fresh beside an empty ordinary selection; with neither, the configured suite runs and the record says so", async () => {
     const critical = twoTargetRepo({
       ".superman/ci/bootstrap.json": CRITICAL_BOOTSTRAP,
       "test/crit-b.mjs": 'import { test } from "node:test";\ntest("critical b", () => {});\n',
@@ -308,7 +298,7 @@ describe("change-aware gate scopes (ticket 13)", () => {
     });
   });
 
-  test("AC 9: every critical case the bootstrap policy declares runs fresh beside an empty ordinary selection", async () => {
+  test("every critical case the bootstrap policy declares runs fresh beside an empty ordinary selection", async () => {
     const declared = readFileSync(new URL("../.superman/ci/bootstrap.json", import.meta.url), "utf8");
     const cases = (JSON.parse(declared) as { quality: { mutation: { critical: { id: string; case: string }[] } } })
       .quality.mutation.critical;
@@ -345,7 +335,7 @@ describe("change-aware gate scopes (ticket 13)", () => {
     expect(criticalRuns).toHaveLength(cases.length);
   });
 
-  test("AC 4/5: G1 keeps the full Archgate check under --affected, and a report that evaluated zero rules blocks instead of passing", async () => {
+  test("G1 keeps the full Archgate check under --affected, and a report that evaluated zero rules blocks instead of passing", async () => {
     const tools = {
       "archgate-full": fakeArchgate({ pass: true, total: 20, totalViolations: 0 }),
       "archgate-empty": fakeArchgate({ pass: true, total: 0, totalViolations: 0 }),
@@ -380,7 +370,7 @@ describe("change-aware gate scopes (ticket 13)", () => {
     ]);
   });
 
-  test("AC 4: a gate the plan never narrows receives its full scope under --affected; G3 runs knip over the whole repository", async () => {
+  test("a gate the plan never narrows receives its full scope under --affected; G3 runs knip over the whole repository", async () => {
     const repo = twoTargetRepo({ "knip.json": '{"entry":["packages/a/x.ts"]}\n' });
     commitChange(repo.cwd, { "packages/a/x.ts": "export const x = 2;\n" });
 
@@ -393,7 +383,7 @@ describe("change-aware gate scopes (ticket 13)", () => {
     expect(scopeOf(run, "G3")).toEqual({ mode: "full", cache: "eligible", reason: "knip checks the whole repository" });
   });
 
-  test("AC 7: a force-full trigger under --affected runs G2 with the same full argv as a run without --affected, and records why", async () => {
+  test("a force-full trigger under --affected runs G2 with the same full argv as a run without --affected, and records why", async () => {
     const repo = twoTargetRepo({ "pnpm-lock.yaml": "lockfileVersion: 9\n" });
     commitChange(repo.cwd, { "packages/a/x.ts": "export const x = 2;\n", "pnpm-lock.yaml": "lockfileVersion: 10\n" });
     const g2Argvs = (run: { recorded: string[] }) =>
@@ -418,8 +408,8 @@ describe("change-aware gate scopes (ticket 13)", () => {
     });
   });
 
-  test("AC 7: a full typecheck configured as a list of commands runs every command, with or without --affected, and records them all", async () => {
-    const repo = twoTargetRepo({ "pnpm-lock.yaml": "lockfileVersion: 9\n" }, {}, {}, LIST_TYPECHECK);
+  test("a full typecheck configured as a list of commands runs every command, with or without --affected, and records them all", async () => {
+    const repo = twoTargetRepo({ "pnpm-lock.yaml": "lockfileVersion: 9\n" }, {}, {}, PER_PACKAGE_TYPECHECK_LIST);
     commitChange(repo.cwd, { "packages/a/x.ts": "export const x = 2;\n", "pnpm-lock.yaml": "lockfileVersion: 10\n" });
     const typecheckArgvs = (run: { recorded: string[] }) =>
       run.recorded.filter((argv) => argv.startsWith("pnpm exec tsrs")).sort();
@@ -433,18 +423,18 @@ describe("change-aware gate scopes (ticket 13)", () => {
       "pnpm exec tsrs --noEmit -p packages/b/tsconfig.json",
     ]);
     expect(typecheckArgvs(plain)).toEqual(typecheckArgvs(forced));
-    expect(scopeOf(forced, "G2")).toMatchObject({ typecheck: { mode: "full", argvs: LIST_TYPECHECK } });
+    expect(scopeOf(forced, "G2")).toMatchObject({ typecheck: { mode: "full", argvs: PER_PACKAGE_TYPECHECK_LIST } });
   });
 
-  test("AC 8: a typecheck fallback records, prints and runs the whole configured list of typecheck commands", async () => {
-    const repo = twoTargetRepo({}, {}, {}, LIST_TYPECHECK);
+  test("a typecheck fallback records, prints and runs the whole configured list of typecheck commands", async () => {
+    const repo = twoTargetRepo({}, {}, {}, PER_PACKAGE_TYPECHECK_LIST);
     commitChange(repo.cwd, { "packages/a/x.ts": "export const x = 2;\n" });
 
     const run = await runGate(repo, ["pre-pr", "--affected", "--gate", "G2"]);
 
     expect(run.code, run.stderr).toBe(0);
-    expect(run.receipt.affected).toMatchObject({ typecheckFallback: { command: LIST_TYPECHECK } });
-    expect(scopeOf(run, "G2")).toMatchObject({ typecheck: { mode: "full", argvs: LIST_TYPECHECK } });
+    expect(run.receipt.affected).toMatchObject({ typecheckFallback: { command: PER_PACKAGE_TYPECHECK_LIST } });
+    expect(scopeOf(run, "G2")).toMatchObject({ typecheck: { mode: "full", argvs: PER_PACKAGE_TYPECHECK_LIST } });
     expect(run.recorded.filter((argv) => argv.startsWith("pnpm exec tsrs")).sort()).toEqual([
       "pnpm exec tsrs --noEmit -p packages/a/tsconfig.json",
       "pnpm exec tsrs --noEmit -p packages/b/tsconfig.json",
@@ -460,11 +450,11 @@ describe("change-aware gate scopes (ticket 13)", () => {
     );
   });
 
-  test("AC 6: under --affected, G5 measures the whole approved corpus, including a changed-file clone of an unchanged file no selected test covers", async () => {
+  test("under --affected, G5 measures the whole approved corpus, including a changed-file clone of an unchanged file no selected test covers", async () => {
     const repo = createGateRepo(
       changedFileConfig(),
       { ".jscpd.json": JSCPD_CONFIG, "src/unchanged.ts": CLONE_BODY },
-      { "jscpd-report.json": `${JSON.stringify(cloneReport("src/changed.ts", "src/unchanged.ts"))}\n` },
+      { "jscpd-report.json": `${JSON.stringify(sixLineCloneReport("src/changed.ts", "src/unchanged.ts"))}\n` },
     );
     repos.push(repo);
     commitChange(repo.cwd, { "src/changed.ts": CLONE_BODY });
@@ -486,17 +476,17 @@ describe("change-aware gate scopes (ticket 13)", () => {
     ]);
   });
 
-  test("AC 6: under --affected, that clone fails G5 against the approved total, and so does a total-percentage regression that adds no clone", async () => {
-    const cloned = approvedRepo(
+  test("under --affected, that clone fails G5 against the approved total, and so does a total-percentage regression that adds no clone", async () => {
+    const cloned = repoWithApprovedDuplicationBaseline(
       0,
       { "src/unchanged.ts": CLONE_BODY },
-      cloneReport("src/changed.ts", "src/unchanged.ts"),
+      sixLineCloneReport("src/changed.ts", "src/unchanged.ts"),
     );
     commitChange(cloned.cwd, { "src/changed.ts": CLONE_BODY });
-    const regressed = approvedRepo(
+    const regressed = repoWithApprovedDuplicationBaseline(
       20,
       { "src/a.ts": CLONE_BODY, "src/b.ts": CLONE_BODY, "src/changed.ts": "export const clean = 1;\n" },
-      cloneReport("src/a.ts", "src/b.ts"),
+      sixLineCloneReport("src/a.ts", "src/b.ts"),
     );
     commitChange(regressed.cwd, {}, ["src/changed.ts"]);
 
@@ -520,7 +510,7 @@ describe("change-aware gate scopes (ticket 13)", () => {
     }
   });
 
-  test("AC 6: under --affected, a scan that reports part of the corpus without its below-floor evidence blocks G5", async () => {
+  test("under --affected, a scan that reports part of the corpus without its below-floor evidence blocks G5", async () => {
     const total = {
       clones: 0,
       duplicatedLines: 0,
@@ -560,7 +550,7 @@ describe("change-aware gate scopes (ticket 13)", () => {
     ]);
   });
 
-  test("AC 11: a narrowed G2 still type-checks every product source under Deno and records the full Deno and coverage scopes", async () => {
+  test("a narrowed G2 still type-checks every product source under Deno and records the full Deno and coverage scopes", async () => {
     const config = affectedConfig({
       globs: [
         { match: "src/a.ts", target: "a-tests", test: vitestRun("test/a.test.ts") },

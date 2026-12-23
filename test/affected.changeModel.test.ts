@@ -109,35 +109,38 @@ async function runAffectedJson(cwd: string, baseSha: string): Promise<AffectedRe
   return JSON.parse(res.stdout) as AffectedReceiptBlock;
 }
 
-describe("affected change model — glob baseline, force-full, unclaimed/ignore, shallow & failing providers (AC 1–4)", () => {
-  test("AC 1/2/3/4 real-git integration: glob baseline, human summary, flags, protected, unclaimed, runtime Markdown, failing providers, and shallow clone", async () => {
-    const { cwd, baseSha } = createFixtureRepo(
-      {
-        ignore: ["docs/**", "skills/**", "notes/**/*.md"],
-        globs: [
-          {
-            match: "apps/widget/**",
-            target: "widget",
-            test: ["pnpm", "exec", "vitest", "run", "apps/widget"],
-          },
-          {
-            match: "test/skills.test.ts",
-            target: "skills-consumer",
-            runtimeAssets: ["skills/**/*.md"],
-            test: ["pnpm", "exec", "vitest", "run", "test/skills.test.ts"],
-          },
-        ],
-      },
-      {
-        "apps/widget/index.ts": "export const value = 1;\n",
-        "apps/widget/index.test.ts": "export const ok = true;\n",
-        ".archgate/adrs/SUP-001.md": "v1\n",
-        "skills/ship/SKILL.md": "# ship v1\n",
-        "test/skills.test.ts": "export const t = 1;\n",
-      },
-    );
+function createWidgetFixtureRepo(): { cwd: string; baseSha: string } {
+  return createFixtureRepo(
+    {
+      ignore: ["docs/**", "skills/**", "notes/**/*.md"],
+      globs: [
+        {
+          match: "apps/widget/**",
+          target: "widget",
+          test: ["pnpm", "exec", "vitest", "run", "apps/widget"],
+        },
+        {
+          match: "test/skills.test.ts",
+          target: "skills-consumer",
+          runtimeAssets: ["skills/**/*.md"],
+          test: ["pnpm", "exec", "vitest", "run", "test/skills.test.ts"],
+        },
+      ],
+    },
+    {
+      "apps/widget/index.ts": "export const value = 1;\n",
+      "apps/widget/index.test.ts": "export const ok = true;\n",
+      ".archgate/adrs/SUP-001.md": "v1\n",
+      "skills/ship/SKILL.md": "# ship v1\n",
+      "test/skills.test.ts": "export const t = 1;\n",
+    },
+  );
+}
 
-    // AC 1: glob-mapped file change -> mode affected + human summary + flag validation
+describe("affected change model: glob baseline, force-full triggers, doc ignores, and provider failure fallbacks", () => {
+  test("superman affected selects glob-mapped targets, renders human summary, and validates CLI flags on a real git repository", async () => {
+    const { cwd, baseSha } = createWidgetFixtureRepo();
+
     writeRepoFile(cwd, "apps/widget/index.ts", "export const value = 2;\n");
     gitIn(cwd, "add", "apps/widget/index.ts");
     gitIn(cwd, "commit", "-m", "update widget");
@@ -185,8 +188,11 @@ describe("affected change model — glob baseline, force-full, unclaimed/ignore,
     });
     expect(missingBase.code).toBe(2);
     expect(missingBase.stderr).toContain("cannot resolve base");
+  });
 
-    // AC 4: provider that exits non-zero (affected & detect) yields mode full with provider-error and never crashes
+  test("evaluateChangeModel falls back to full mode with provider-error when a provider fails during affected or detect", async () => {
+    const { cwd } = createWidgetFixtureRepo();
+    const env = cleanAffectedEnv();
     const loaded = loadConfig(cwd);
     expect(loaded.config).toBeDefined();
     if (!loaded.config) return;
@@ -255,8 +261,10 @@ describe("affected change model — glob baseline, force-full, unclaimed/ignore,
     expect(detectErrModel.mode).toBe("full");
     expect(detectErrModel.forceFull?.group).toBe("provider-error");
     expect(detectErrModel.forceFull?.provider).toBe("broken-detect");
+  });
 
-    // AC 4 real-git shallow clone (orphan branch with no merge-base against main)
+  test("superman affected falls back to full mode when an orphan branch has no merge-base against main", async () => {
+    const { cwd, baseSha } = createWidgetFixtureRepo();
     gitIn(cwd, "checkout", "--orphan", "shallow-head");
     writeRepoFile(cwd, "apps/widget/index.ts", "export const value = 3;\n");
     gitIn(cwd, "add", "-A");
@@ -280,7 +288,7 @@ describe("affected change model — glob baseline, force-full, unclaimed/ignore,
     ["configured affected.global path", "shared/env-schema.json", "provider-global"],
     ["configured affected.forceFull path", "scripts/custom-trigger.txt", "configured-force-full"],
   ])(
-    "AC 2: changing %s (%s) yields mode full with forceFull group %s naming the file",
+    "changing %s (%s) yields mode full with forceFull group %s naming the file",
     async (_label: string, file: string, expectedGroup: string) => {
       const config = makeAffectedConfig({
         global: ["shared/env-schema.json"],
@@ -305,7 +313,7 @@ describe("affected change model — glob baseline, force-full, unclaimed/ignore,
     },
   );
 
-  test("AC 3: protected/global/unclaimed-skill win over doc ignores, plain docs ignore cleanly, and blanket **/*.md is not emitted", async () => {
+  test("evaluateChangeModel lets protected, global, and unclaimed skill files override doc ignores while ignoring plain docs", async () => {
     expect(DEFAULT_AFFECTED_IGNORE).not.toContain("**/*.md");
     const repoConfig = JSON.parse(readFileSync(join(process.cwd(), "superman.config.json"), "utf8")) as {
       affected?: { ignore?: string[] };
@@ -401,8 +409,9 @@ describe("affected change model — glob baseline, force-full, unclaimed/ignore,
     expect(plainDocModel.mode).toBe("affected");
     expect(plainDocModel.targets).toEqual([]);
     expect(plainDocModel.forceFull).toBeNull();
+  });
 
-    // B3 Part 1: Case-alias runtime assets and packaged skills MUST NOT bypass precedence under doc ignores
+  test("evaluateChangeModel prevents case-alias runtime assets and packaged skills from bypassing precedence under doc ignores", async () => {
     const caseAliasRuntimeModel = await evaluateChangeModel({
       root: "/repo",
       config: makeAffectedConfig({
@@ -433,8 +442,9 @@ describe("affected change model — glob baseline, force-full, unclaimed/ignore,
     expect(caseAliasSkillModel.mode).toBe("full");
     expect(caseAliasSkillModel.forceFull?.group).toBe("unclaimed");
     expect(caseAliasSkillModel.forceFull?.file).toBe("Skills/ship/SKILL.md");
+  });
 
-    // B3 Part 2: Programmatic blanket Markdown ignores are never honored (defense-in-depth)
+  test("evaluateChangeModel refuses programmatic blanket Markdown ignores even when passed directly", async () => {
     const blanketProgModel = await evaluateChangeModel({
       root: "/repo",
       config: makeAffectedConfig({
@@ -446,8 +456,9 @@ describe("affected change model — glob baseline, force-full, unclaimed/ignore,
     expect(blanketProgModel.mode).toBe("full");
     expect(blanketProgModel.forceFull?.group).toBe("unclaimed");
     expect(blanketProgModel.forceFull?.file).toBe("README.md");
+  });
 
-    // B3 Part 2: Config loading / CLI rejects blanket Markdown ignores with exit 2
+  test("superman config validation and CLI reject blanket Markdown ignores with exit 2", async () => {
     for (const badIgnore of ["**/*.md", "*.md", "/**.md", "/**/*.md", "./**/*.md", ".//**//*.md", "**/*.MD"]) {
       const { cwd: badCwd, baseSha: badBase } = createFixtureRepo(
         {

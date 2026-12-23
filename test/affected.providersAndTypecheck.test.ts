@@ -39,8 +39,8 @@ function createFixtureRepo(
   return { cwd, baseSha };
 }
 
-describe("deletions and renames merge base and candidate ownership (AC 5)", () => {
-  test("a deleted file and a renamed file appear with status D/R and select targets owning the old paths, including via --staged", async () => {
+describe("deletions and renames merge base and candidate ownership", () => {
+  function createFiveTargetRepoWithCommittedDeleteAndRename(): { cwd: string; baseSha: string } {
     const { cwd, baseSha } = createFixtureRepo(
       {
         providers: ["glob"],
@@ -65,7 +65,11 @@ describe("deletions and renames merge base and candidate ownership (AC 5)", () =
     renameSync(join(cwd, "apps/beta/moveMe.ts"), join(cwd, "apps/gamma/moved.ts"));
     gitIn(cwd, "add", "-A");
     gitIn(cwd, "commit", "-m", "delete alpha file and rename beta file to gamma");
+    return { cwd, baseSha };
+  }
 
+  test("superman affected reports deleted and renamed files with D/R status and selects only the targets owning their old and new paths", async () => {
+    const { cwd, baseSha } = createFiveTargetRepoWithCommittedDeleteAndRename();
     const env = cleanAffectedEnv();
     const res = await run(["affected", "--base", baseSha, "--json"], { cwd, host: nodeHost(), env });
     expect(res.code, res.stderr).toBe(0);
@@ -86,13 +90,16 @@ describe("deletions and renames merge base and candidate ownership (AC 5)", () =
     expect(
       model.targets[2]?.reasons.some((r: string) => r.includes("apps/gamma/moved.ts") && r.includes("renamed-to")),
     ).toBe(true);
+  });
 
-    // Staged rename on the same repo reports identically via --staged
+  test("superman affected --staged reports only the staged rename, not the changes already committed on the branch, and selects only the targets owning its old and new paths", async () => {
+    const { cwd } = createFiveTargetRepoWithCommittedDeleteAndRename();
+
     mkdirSync(join(cwd, "apps/next"), { recursive: true });
     renameSync(join(cwd, "apps/old/file.ts"), join(cwd, "apps/next/file.ts"));
     gitIn(cwd, "add", "-A");
 
-    const stagedRes = await run(["affected", "--staged", "--json"], { cwd, host: nodeHost(), env });
+    const stagedRes = await run(["affected", "--staged", "--json"], { cwd, host: nodeHost(), env: cleanAffectedEnv() });
     expect(stagedRes.code, stagedRes.stderr).toBe(0);
     const stagedModel = JSON.parse(stagedRes.stdout) as AffectedReceiptBlock;
     expect(stagedModel.head).toBe("STAGED");
@@ -101,7 +108,7 @@ describe("deletions and renames merge base and candidate ownership (AC 5)", () =
   });
 });
 
-describe("multi-provider merging and byte stability (AC 6)", () => {
+describe("multi-provider merging and byte stability", () => {
   test("two providers claiming the same file both contribute targets; merged output is sorted and byte-stable", async () => {
     const config = affectedConfig({
       providers: ["glob"],
@@ -184,7 +191,7 @@ describe("multi-provider merging and byte stability (AC 6)", () => {
   });
 });
 
-describe("verified compiler-project typechecks, fallback, and distinct test/typecheck identities (AC 9)", () => {
+describe("verified compiler-project typechecks, fallback, and distinct test/typecheck identities", () => {
   test("a target exposes both test and typecheck argv with distinct result/cache identities; a verified project another project references runs the full typecheck", async () => {
     const config = affectedConfig({
       providers: "auto",
