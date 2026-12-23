@@ -1,8 +1,8 @@
 import { lstatSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { asObject } from "./core/json.ts";
 import { type ExecHost, type ExecResult, exec } from "./exec.ts";
-import { asObject } from "./json.ts";
 
 export class ToolFailure extends Error {
   constructor(message: string) {

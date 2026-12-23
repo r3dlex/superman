@@ -6,8 +6,6 @@ import type { RequiredCheck } from "./ci.ts";
 import { commentGateConfig } from "./comments.ts";
 import { appAgent } from "./identity.ts";
 
-export { protectedList };
-
 export type RepoKind = "ts" | "polyglot";
 
 export type ConfigOptions = {
