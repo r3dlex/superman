@@ -1,5 +1,5 @@
-import { lstatSync } from "node:fs";
-import { join, posix } from "node:path";
+import { posix } from "node:path";
+import { findSymlinkSegment } from "./core/fsSafe.ts";
 import { loadJsonFile } from "./load.ts";
 import { readSchema, type SchemaError, validateSchema } from "./schema.ts";
 
@@ -73,27 +73,6 @@ function invariantErrors(policy: VaultPolicy): SchemaError[] {
     });
   }
   return errors;
-}
-
-export function findSymlinkSegment(
-  root: string,
-  relativePath: string,
-  lstat: (path: string) => { isSymbolicLink(): boolean } = lstatSync,
-): string | undefined {
-  let current = "";
-  for (const part of relativePath.split("/")) {
-    current = current ? `${current}/${part}` : part;
-    let stat: { isSymbolicLink(): boolean };
-    try {
-      stat = lstat(join(root, current));
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      if (code === "ENOENT" || code === "ENOTDIR") return undefined;
-      throw error;
-    }
-    if (stat.isSymbolicLink()) return current;
-  }
-  return undefined;
 }
 
 export function validateVaultPolicy(value: unknown): SchemaError[] {
