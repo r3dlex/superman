@@ -871,6 +871,7 @@ describe("superman gate slow-merge D26 sharded PR g6-slow aggregation", () => {
         decision: "gate1#1",
       },
       floor: { from: 50, to: 80, decision: "gate1#1" },
+      ratchetRefresh: { recorded: 80, approved: 50, measured: 80, gap: 0, Killed: 16, totalMutants: 20 },
     });
     expect(quality.counts).toEqual(results[0].rawCounts);
     const shardMerge = quality.shardMerge as Record<string, unknown>;
@@ -1762,7 +1763,7 @@ describe("superman gate slow-merge partition, ratchet, counts, critical, tighten
     expectSchemaValid(tooManyReceipt);
   });
 
-  test("enforces inspectQualityRatchet refusals, exact proposed equality, and tightening floor", async () => {
+  test("enforces inspectQualityRatchet refusals, proposed refresh floor, and tightening floor", async () => {
     const ticketProposed = setupSlowFixture({ k: 2, scenario: "proposed", branch: "ticket/slow-104" });
     writeSlowShards(ticketProposed);
     expectSlowRefusal(await runSlowMergeCli(ticketProposed), ticketProposed, {
@@ -1794,6 +1795,7 @@ describe("superman gate slow-merge partition, ratchet, counts, critical, tighten
       ratchetOk: false,
       baseline: { mutationScore: 81 },
       score: 80,
+      ratchetRefresh: { recorded: 81, approved: 50, measured: 80, gap: -1, Killed: 16, totalMutants: 20 },
     });
 
     const belowFloor = setupSlowFixture({ k: 2, scenario: "tightening", candidateRatchetScore: 90 });
@@ -1809,6 +1811,121 @@ describe("superman gate slow-merge partition, ratchet, counts, critical, tighten
     expectSlowRefusal(await runSlowMergeCli(lowered), lowered, {
       pattern: /lowers approved floor/i,
       kind: "policy-refusal",
+    });
+  });
+
+  test("applies the D27 baseline refresh floor and lowering/first-baseline gap limits in slow-merge", async () => {
+    const above = setupSlowFixture({ k: 2, scenario: "proposed", candidateRatchetScore: 80 });
+    writeSlowShards(above, (index, receipt) => {
+      if (index === 1) {
+        setSlowShardCounts(receipt, { ...slowShardCounts(), Killed: 9, Survived: 0, NoCoverage: 1 });
+      }
+      return receipt;
+    });
+    const aboveResult = await runSlowMergeCli(above);
+    expect(aboveResult.code, aboveResult.stderr).toBe(0);
+    const aboveReceipt = readSlowMerged(above);
+    expectSchemaValid(aboveReceipt);
+    expect(aboveReceipt.quality).toMatchObject({
+      lane: "slow",
+      mode: "proposed",
+      ratchetOk: true,
+      score: 85,
+      baseline: { mutationScore: 80 },
+      floor: { from: 50, to: 80, decision: "gate1#1" },
+      ratchetRefresh: { recorded: 80, approved: 50, measured: 85, gap: 5, Killed: 17, totalMutants: 20 },
+    });
+    const aboveShardMerge = (aboveReceipt.quality as Record<string, unknown>).shardMerge as Record<string, unknown>;
+    expect(aboveShardMerge).not.toHaveProperty("ratchetRefresh");
+    expect(aboveShardMerge.mutationScore).toBe(85);
+
+    const loweringOverApproved = setupSlowFixture({
+      k: 2,
+      scenario: "proposed",
+      baseRatchetScore: 79.98,
+      candidateRatchetScore: 79.95,
+    });
+    writeSlowShards(loweringOverApproved);
+    const loweringOverApprovedReceipt = expectSlowRefusal(
+      await runSlowMergeCli(loweringOverApproved),
+      loweringOverApproved,
+      {
+        pattern: /forged baseline metric/i,
+        kind: "policy-refusal",
+      },
+    );
+    expect(loweringOverApprovedReceipt.quality).toMatchObject({
+      ratchetOk: false,
+      score: 80,
+      baseline: { mutationScore: 79.95 },
+      floor: { from: 79.98, to: 79.95, decision: "gate1#1" },
+      ratchetRefresh: { recorded: 79.95, approved: 79.98, measured: 80, gap: 0.05, Killed: 16, totalMutants: 20 },
+    });
+
+    const lowered = setupSlowFixture({
+      k: 2,
+      scenario: "proposed",
+      baseRatchetScore: 90,
+      candidateRatchetScore: 79.95,
+    });
+    writeSlowShards(lowered);
+    const loweredResult = await runSlowMergeCli(lowered);
+    expect(loweredResult.code, loweredResult.stderr).toBe(0);
+    const loweredReceipt = readSlowMerged(lowered);
+    expectSchemaValid(loweredReceipt);
+    expect(loweredReceipt.quality).toMatchObject({
+      lane: "slow",
+      mode: "proposed",
+      ratchetOk: true,
+      score: 80,
+      baseline: { mutationScore: 79.95 },
+      floor: { from: 90, to: 79.95, decision: "gate1#1" },
+      ratchetRefresh: { recorded: 79.95, approved: 90, measured: 80, gap: 0.05, Killed: 16, totalMutants: 20 },
+    });
+
+    const loweredTooFar = setupSlowFixture({
+      k: 2,
+      scenario: "proposed",
+      baseRatchetScore: 90,
+      candidateRatchetScore: 79.8,
+    });
+    writeSlowShards(loweredTooFar);
+    const loweredTooFarReceipt = expectSlowRefusal(await runSlowMergeCli(loweredTooFar), loweredTooFar, {
+      pattern: /0\.10 points/i,
+      kind: "policy-refusal",
+    });
+    expect(loweredTooFarReceipt.quality).toMatchObject({
+      ratchetOk: false,
+      score: 80,
+      ratchetRefresh: { recorded: 79.8, approved: 90, measured: 80, gap: 0.2, Killed: 16, totalMutants: 20 },
+    });
+
+    const initialized = setupSlowFixture({ k: 2, scenario: "init", candidateRatchetScore: 79.95 });
+    writeSlowShards(initialized);
+    const initializedResult = await runSlowMergeCli(initialized);
+    expect(initializedResult.code, initializedResult.stderr).toBe(0);
+    const initializedReceipt = readSlowMerged(initialized);
+    expectSchemaValid(initializedReceipt);
+    expect(initializedReceipt.quality).toMatchObject({
+      lane: "slow",
+      mode: "proposed",
+      ratchetOk: true,
+      score: 80,
+      baseline: { mutationScore: 79.95 },
+      ratchetRefresh: { recorded: 79.95, approved: null, measured: 80, gap: 0.05, Killed: 16, totalMutants: 20 },
+    });
+    expect((initializedReceipt.quality as Record<string, unknown>).floor).toBeUndefined();
+
+    const initializedTooFar = setupSlowFixture({ k: 2, scenario: "init", candidateRatchetScore: 79.8 });
+    writeSlowShards(initializedTooFar);
+    const initializedTooFarReceipt = expectSlowRefusal(await runSlowMergeCli(initializedTooFar), initializedTooFar, {
+      pattern: /0\.10 points/i,
+      kind: "policy-refusal",
+    });
+    expect(initializedTooFarReceipt.quality).toMatchObject({
+      ratchetOk: false,
+      score: 80,
+      ratchetRefresh: { recorded: 79.8, approved: null, measured: 80, gap: 0.2, Killed: 16, totalMutants: 20 },
     });
   });
 

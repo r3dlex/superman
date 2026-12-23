@@ -29,7 +29,7 @@ import {
 } from "./mutationShard.ts";
 import { classifyBranch } from "./pathPolicy.ts";
 import { lookupEngineQualityProfile, type QualityProfileRecord, readQualityRecord } from "./qualityRecord.ts";
-import { inspectStrykerSlowLane } from "./stageMutation.ts";
+import { evaluateBaselineRefresh, inspectStrykerSlowLane } from "./stageMutation.ts";
 import {
   buildExecutionIdentity,
   buildRuntimeIdentity,
@@ -2693,8 +2693,16 @@ function buildSlowQuality(params: {
   };
   if (mode === "proposed") {
     const proposed = ratchet.proposed as Record<string, unknown>;
-    const ratchetOk = score === proposed.mutationScore;
     const base = ratchet.baseRatchet;
+    const judgment = evaluateBaselineRefresh({
+      measured: score,
+      recorded: proposed.mutationScore as number,
+      approved: base ? (base.mutationScore as number) : undefined,
+      decision: nonEmptyText(proposed.decision),
+      killed: counts.Killed,
+      totalMutants: counts.totalMutants,
+    });
+    const ratchetOk = judgment.ok;
     const floor = base
       ? {
           from: base.mutationScore,
@@ -2707,15 +2715,16 @@ function buildSlowQuality(params: {
       ratchetOk,
       baseline: { ...proposed },
       ...(floor ? { floor } : {}),
+      ...judgment.quality,
     };
-    if (!ratchetOk) {
+    if (!judgment.ok) {
       return {
         quality,
         ratchetOk,
-        failure: slowPolicyFailure(
-          `forged proposed baseline metric: recorded mutationScore ${String(proposed.mutationScore)} does not match measured ${score}`,
-          { identities: identity, quality },
-        ),
+        failure: slowPolicyFailure(judgment.reason, {
+          identities: identity,
+          quality,
+        }),
       };
     }
     return { quality, ratchetOk };
