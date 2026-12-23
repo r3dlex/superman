@@ -3549,7 +3549,7 @@ test("ticket 59: preserves quality on whole-scope critical survivor, empty scope
   expect(emptyTight.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
   expect(emptyTight.quality).toMatchObject({ lane: "normal", dryRunMs: 0 });
 
-  const forged = await executeStageG6(
+  const aboveRecorded = await executeStageG6(
     makeCtx(dir, makeHost(dir).host, {
       branch: "spec/demo-59",
       policyInputs: [],
@@ -3562,8 +3562,11 @@ test("ticket 59: preserves quality on whole-scope critical survivor, empty scope
       ),
     }),
   );
-  expect(forged.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
-  expect(forged.quality).toMatchObject({ lane: "normal", dryRunMutants: 1 });
+  expect(aboveRecorded.result.status, aboveRecorded.result.reason).toBe("pass");
+  expect(aboveRecorded.quality).toMatchObject({
+    lane: "normal",
+    ratchetRefresh: { recorded: 99, approved: 80, measured: 100, gap: 1, Killed: 1, totalMutants: 1 },
+  });
 });
 
 test("ticket 59: preserves quality on below-ratchet-floor failures and passes exact equality boundaries", async () => {
@@ -3612,6 +3615,462 @@ test("ticket 59: preserves quality on below-ratchet-floor failures and passes ex
     }),
   );
   expect(exactRisk.result.status, exactRisk.result.reason).toBe("pass");
+});
+
+function killedMutants(total: number, killed: number): Record<string, unknown>[] {
+  return Array.from({ length: total }, (_, index) =>
+    makeMutant(index + 1, { status: index < killed ? "Killed" : "Survived" }),
+  );
+}
+
+function makeRefreshCtx(
+  dir: string,
+  host: StageMutationContext["host"],
+  opts: { baseScore?: number; recorded: number; decision?: string; extra?: Partial<StageMutationContext> },
+): StageMutationContext {
+  const hash = computeTestRatchetHash();
+  const base =
+    opts.baseScore === undefined
+      ? undefined
+      : JSON.stringify({ jscpdPct: 0, mutationScore: opts.baseScore, qualityInputsHash: "1".repeat(64) });
+  const candidate = JSON.stringify({
+    jscpdPct: 0,
+    mutationScore: opts.recorded,
+    qualityInputsHash: hash,
+    ...(opts.decision === undefined ? {} : { decision: opts.decision }),
+  });
+  return makeCtx(dir, host, {
+    branch: "spec/refresh-floor",
+    policyInputs: [],
+    baseFiles: opts.baseScore === undefined ? ["src/a.ts"] : ["src/a.ts", "superman.ratchet.json"],
+    candidateFiles: ["src/a.ts", "superman.ratchet.json"],
+    changedFiles: ["superman.ratchet.json"],
+    mutationPolicy: { scope: ["src/**/*.ts", "!**/*.test.ts"], budget: 20_000, critical: [] },
+    readGitBlob: async (sha, path) =>
+      path === "superman.ratchet.json" ? (sha === BASE_SHA ? base : candidate) : undefined,
+    ...(opts.extra ?? {}),
+  });
+}
+
+function refreshHost(dir: string, total: number, killed: number): ReturnType<typeof makeHost>["host"] {
+  return makeHost(dir, {
+    dryRun: { stdout: `Instrumented 1 source file(s) with ${total} mutant(s)\n` },
+    onRun: () => ({ mutantsByFile: { "src/a.ts": killedMutants(total, killed) } }),
+  }).host;
+}
+
+function timeoutReplayCrashHost(dir: string): ReturnType<typeof makeHost>["host"] {
+  let runs = 0;
+  return makeHost(dir, {
+    dryRun: { stdout: "Instrumented 1 source file(s) with 1 mutant(s)\n" },
+    onRun: () => {
+      runs += 1;
+      return runs === 1
+        ? { mutantsByFile: { "src/a.ts": [makeMutant(1, { status: "Timeout", statusReason: "Timed out" })] } }
+        : { status: 1, stderr: "replay crashed" };
+    },
+  }).host;
+}
+
+type BaselineRefreshSummaryForTest = {
+  recorded: number;
+  approved: number | null;
+  measured: number;
+  gap: number;
+  Killed: number;
+  totalMutants: number;
+};
+
+type BaselineRefreshJudgmentForTest = {
+  ok: boolean;
+  reason?: string;
+  quality: { ratchetRefresh: BaselineRefreshSummaryForTest };
+};
+
+type EvaluateBaselineRefreshForTest = (input: {
+  measured: number;
+  recorded: number;
+  approved?: number;
+  decision?: string;
+  killed: number;
+  totalMutants: number;
+}) => BaselineRefreshJudgmentForTest;
+
+async function loadEvaluateBaselineRefresh(): Promise<EvaluateBaselineRefreshForTest> {
+  const mod = await loadStageMutationModule();
+  expect(typeof mod.evaluateBaselineRefresh).toBe("function");
+  return mod.evaluateBaselineRefresh as EvaluateBaselineRefreshForTest;
+}
+
+test("ticket 108: evaluateBaselineRefresh enforces the D27 floor and millionths gap boundary", async () => {
+  const evaluate = await loadEvaluateBaselineRefresh();
+  const equal = evaluate({
+    measured: 100,
+    recorded: 100,
+    approved: 80,
+    decision: "gate1#1",
+    killed: 1,
+    totalMutants: 1,
+  });
+  expect(equal.ok).toBe(true);
+  expect(equal.quality.ratchetRefresh).toEqual({
+    recorded: 100,
+    approved: 80,
+    measured: 100,
+    gap: 0,
+    Killed: 1,
+    totalMutants: 1,
+  });
+
+  const above = evaluate({
+    measured: 100,
+    recorded: 99,
+    approved: 80,
+    decision: "gate1#1",
+    killed: 1,
+    totalMutants: 1,
+  });
+  expect(above.ok).toBe(true);
+  expect(above.quality.ratchetRefresh).toMatchObject({ recorded: 99, approved: 80, measured: 100, gap: 1 });
+
+  const below = evaluate({
+    measured: 99.03,
+    recorded: 99.04,
+    approved: 80,
+    decision: "gate1#1",
+    killed: 9903,
+    totalMutants: 10000,
+  });
+  expect(below.ok).toBe(false);
+  expect(below.reason).toContain("forged baseline metric");
+  expect(below.quality.ratchetRefresh).toEqual({
+    recorded: 99.04,
+    approved: 80,
+    measured: 99.03,
+    gap: -0.01,
+    Killed: 9903,
+    totalMutants: 10000,
+  });
+
+  const raisedAboveApproved = evaluate({
+    measured: 81,
+    recorded: 80.5,
+    approved: 80,
+    decision: "gate1#1",
+    killed: 81,
+    totalMutants: 100,
+  });
+  expect(raisedAboveApproved.ok).toBe(true);
+  expect(raisedAboveApproved.quality.ratchetRefresh.gap).toBe(0.5);
+
+  const recordedEqualsApproved = evaluate({
+    measured: 81,
+    recorded: 80,
+    approved: 80,
+    decision: "gate1#1",
+    killed: 81,
+    totalMutants: 100,
+  });
+  expect(recordedEqualsApproved.ok).toBe(true);
+  expect(recordedEqualsApproved.quality.ratchetRefresh).toMatchObject({
+    recorded: 80,
+    approved: 80,
+    measured: 81,
+    gap: 1,
+  });
+
+  const measuredEqualsApproved = evaluate({
+    measured: 80,
+    recorded: 79.5,
+    approved: 80,
+    decision: "gate1#1",
+    killed: 80,
+    totalMutants: 100,
+  });
+  expect(measuredEqualsApproved.ok).toBe(false);
+  expect(measuredEqualsApproved.reason).toContain("forged baseline metric");
+
+  const loweringOverApproved = evaluate({
+    measured: 99.107,
+    recorded: 99.007,
+    approved: 99.033,
+    decision: "gate1#1",
+    killed: 99107,
+    totalMutants: 100000,
+  });
+  expect(loweringOverApproved.ok).toBe(false);
+  expect(loweringOverApproved.reason).toContain("forged baseline metric");
+  expect(loweringOverApproved.quality.ratchetRefresh).toEqual({
+    recorded: 99.007,
+    approved: 99.033,
+    measured: 99.107,
+    gap: 0.1,
+    Killed: 99107,
+    totalMutants: 100000,
+  });
+
+  const lowering = evaluate({
+    measured: 50,
+    recorded: 49.95,
+    approved: 60,
+    decision: "gate1#1",
+    killed: 1,
+    totalMutants: 2,
+  });
+  expect(lowering.ok).toBe(true);
+  expect(lowering.quality.ratchetRefresh).toEqual({
+    recorded: 49.95,
+    approved: 60,
+    measured: 50,
+    gap: 0.05,
+    Killed: 1,
+    totalMutants: 2,
+  });
+
+  const loweringNoDecision = evaluate({
+    measured: 50,
+    recorded: 49.95,
+    approved: 60,
+    killed: 1,
+    totalMutants: 2,
+  });
+  expect(loweringNoDecision.ok).toBe(false);
+  expect(loweringNoDecision.reason).toContain("decision");
+  expect(loweringNoDecision.quality.ratchetRefresh).toEqual({
+    recorded: 49.95,
+    approved: 60,
+    measured: 50,
+    gap: 0.05,
+    Killed: 1,
+    totalMutants: 2,
+  });
+
+  const loweringGap = evaluate({
+    measured: 50,
+    recorded: 49.8,
+    approved: 60,
+    decision: "gate1#1",
+    killed: 1,
+    totalMutants: 2,
+  });
+  expect(loweringGap.ok).toBe(false);
+  expect(loweringGap.reason).toContain("0.10 points");
+
+  const firstBaseline = evaluate({ measured: 50, recorded: 49.95, killed: 1, totalMutants: 2 });
+  expect(firstBaseline.ok).toBe(true);
+  expect(firstBaseline.quality.ratchetRefresh).toMatchObject({
+    recorded: 49.95,
+    approved: null,
+    measured: 50,
+    gap: 0.05,
+  });
+
+  const firstBaselineGap = evaluate({ measured: 50, recorded: 49.8, killed: 1, totalMutants: 2 });
+  expect(firstBaselineGap.ok).toBe(false);
+  expect(firstBaselineGap.reason).toContain("0.10 points");
+
+  const floatingWithin = evaluate({
+    measured: 99.2,
+    recorded: 99.1,
+    approved: 99.3,
+    decision: "gate1#1",
+    killed: 9920,
+    totalMutants: 10000,
+  });
+  expect(floatingWithin.ok).toBe(true);
+  expect(floatingWithin.quality.ratchetRefresh.gap).toBe(0.1);
+
+  const floatingAbove = evaluate({
+    measured: 99.2,
+    recorded: 99.099998,
+    approved: 99.3,
+    decision: "gate1#1",
+    killed: 9920,
+    totalMutants: 10000,
+  });
+  expect(floatingAbove.ok).toBe(false);
+  expect(floatingAbove.reason).toContain("0.10 points");
+  expect(floatingAbove.quality.ratchetRefresh.gap).toBe(0.100002);
+
+  const zeroApproved = evaluate({
+    measured: 0,
+    recorded: 0,
+    approved: 0,
+    decision: "gate1#1",
+    killed: 0,
+    totalMutants: 1,
+  });
+  expect(zeroApproved.ok).toBe(true);
+  expect(zeroApproved.quality.ratchetRefresh.approved).toBe(0);
+
+  const firstFloatingWithin = evaluate({ measured: 99.2, recorded: 99.1, killed: 9920, totalMutants: 10000 });
+  expect(firstFloatingWithin.ok).toBe(true);
+  const firstFloatingAbove = evaluate({ measured: 99.2, recorded: 99.099998, killed: 9920, totalMutants: 10000 });
+  expect(firstFloatingAbove.ok).toBe(false);
+
+  const normalizedNegZero = evaluate({
+    measured: 50,
+    recorded: 50.0000001,
+    approved: 50,
+    decision: "gate1#1",
+    killed: 1,
+    totalMutants: 2,
+  });
+  expect(normalizedNegZero.ok).toBe(false);
+  expect(Object.is(normalizedNegZero.quality.ratchetRefresh.gap, 0)).toBe(true);
+});
+
+test("ticket 108: executeStageG6 refresh floor passes above/equal recorded and refuses below recorded with receipt fields", async () => {
+  const dir = setupRepo();
+  const aboveHost = makeHost(dir, {
+    dryRun: { stdout: "Instrumented 1 source file(s) with 1 mutant(s)\n" },
+    onRun: () => ({ mutantsByFile: { "src/a.ts": killedMutants(1, 1) } }),
+  });
+  const above = await executeStageG6(
+    makeRefreshCtx(dir, aboveHost.host, { baseScore: 80, recorded: 99, decision: "gate1#1" }),
+  );
+  expect(above.result.status, above.result.reason).toBe("pass");
+  expect(aboveHost.calls.filter((c) => c.args.includes("stryker") && !c.args.includes("--dryRunOnly"))).toHaveLength(1);
+  expect(above.quality).toMatchObject({
+    score: 100,
+    ratchetRefresh: { recorded: 99, approved: 80, measured: 100, gap: 1, Killed: 1, totalMutants: 1 },
+  });
+
+  const equal = await executeStageG6(
+    makeRefreshCtx(dir, refreshHost(dir, 1, 1), { baseScore: 80, recorded: 100, decision: "gate1#1" }),
+  );
+  expect(equal.result.status, equal.result.reason).toBe("pass");
+  expect(equal.quality).toMatchObject({
+    ratchetRefresh: { recorded: 100, approved: 80, measured: 100, gap: 0, Killed: 1, totalMutants: 1 },
+  });
+
+  const below = await executeStageG6(
+    makeRefreshCtx(dir, refreshHost(dir, 10000, 9903), { baseScore: 80, recorded: 99.04, decision: "gate1#1" }),
+  );
+  expect(below.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+  expect(below.result.reason).toContain("forged baseline metric");
+  expect(below.quality).toMatchObject({
+    ratchetRefresh: { recorded: 99.04, approved: 80, measured: 99.03, gap: -0.01, Killed: 9903, totalMutants: 10000 },
+  });
+});
+
+test("ticket 108: executeStageG6 enforces lowering and first-baseline gap limits with receipt fields", async () => {
+  const dir = setupRepo();
+  const raisedAnyGap = await executeStageG6(
+    makeRefreshCtx(dir, refreshHost(dir, 100, 81), { baseScore: 80, recorded: 80.5, decision: "gate1#1" }),
+  );
+  expect(raisedAnyGap.result.status, raisedAnyGap.result.reason).toBe("pass");
+  expect(raisedAnyGap.quality).toMatchObject({
+    ratchetRefresh: { recorded: 80.5, approved: 80, measured: 81, gap: 0.5, Killed: 81, totalMutants: 100 },
+  });
+
+  const loweringOverApproved = await executeStageG6(
+    makeRefreshCtx(dir, refreshHost(dir, 2000, 1601), { baseScore: 80, recorded: 79.95, decision: "gate1#1" }),
+  );
+  expect(loweringOverApproved.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+  expect(loweringOverApproved.result.reason).toContain("forged baseline metric");
+  expect(loweringOverApproved.quality).toMatchObject({
+    ratchetRefresh: { recorded: 79.95, approved: 80, measured: 80.05, gap: 0.1, Killed: 1601, totalMutants: 2000 },
+  });
+
+  const lowered = await executeStageG6(
+    makeRefreshCtx(dir, refreshHost(dir, 2, 1), { baseScore: 60, recorded: 49.95, decision: "gate1#1" }),
+  );
+  expect(lowered.result.status, lowered.result.reason).toBe("pass");
+  expect(lowered.quality).toMatchObject({
+    ratchetRefresh: { recorded: 49.95, approved: 60, measured: 50, gap: 0.05, Killed: 1, totalMutants: 2 },
+  });
+
+  const loweredTooFar = await executeStageG6(
+    makeRefreshCtx(dir, refreshHost(dir, 2, 1), { baseScore: 60, recorded: 49.8, decision: "gate1#1" }),
+  );
+  expect(loweredTooFar.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+  expect(loweredTooFar.result.reason).toContain("0.10 points");
+  expect(loweredTooFar.quality).toMatchObject({
+    ratchetRefresh: { recorded: 49.8, approved: 60, measured: 50, gap: 0.2, Killed: 1, totalMutants: 2 },
+  });
+
+  const initialized = await executeStageG6(makeRefreshCtx(dir, refreshHost(dir, 2, 1), { recorded: 49.95 }));
+  expect(initialized.result.status, initialized.result.reason).toBe("pass");
+  expect(initialized.quality).toMatchObject({
+    ratchetRefresh: { recorded: 49.95, approved: null, measured: 50, gap: 0.05, Killed: 1, totalMutants: 2 },
+  });
+  expect(initialized.quality).not.toHaveProperty("floor");
+
+  const initializedTooFar = await executeStageG6(makeRefreshCtx(dir, refreshHost(dir, 2, 1), { recorded: 49.8 }));
+  expect(initializedTooFar.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+  expect(initializedTooFar.result.reason).toContain("0.10 points");
+  expect(initializedTooFar.quality).toMatchObject({
+    ratchetRefresh: { recorded: 49.8, approved: null, measured: 50, gap: 0.2, Killed: 1, totalMutants: 2 },
+  });
+});
+
+test("ticket 108: single-leg refresh timeout replay failure keeps parsed refresh summary and fails", async () => {
+  const dir = setupRepo();
+  const failed = await executeStageG6(
+    makeRefreshCtx(dir, timeoutReplayCrashHost(dir), { baseScore: 80, recorded: 80, decision: "gate1#1" }),
+  );
+  expect(failed.result).toMatchObject({
+    gate: "G6",
+    status: "fail",
+    kind: "failed-command",
+    reason: "G6: Stryker run failed: replay crashed",
+  });
+  expect(failed.quality).toMatchObject({
+    ratchetRefresh: { recorded: 80, approved: 80, measured: 0, gap: -80, Killed: 0, totalMutants: 1 },
+  });
+
+  const initFailed = await executeStageG6(makeRefreshCtx(dir, timeoutReplayCrashHost(dir), { recorded: 80 }));
+  expect(initFailed.result).toMatchObject({
+    gate: "G6",
+    status: "fail",
+    kind: "failed-command",
+    reason: "G6: Stryker run failed: replay crashed",
+  });
+  expect(initFailed.quality).toMatchObject({
+    ratchetRefresh: { recorded: 80, approved: null, measured: 0, gap: -80, Killed: 0, totalMutants: 1 },
+  });
+});
+
+test("ticket 108: tightening timeout replay and refresh primary failure omit refresh summary", async () => {
+  const dir = setupRepo();
+  const hash = computeTestRatchetHash({ pullRequestSelection: "changed-hunks" });
+  const tighteningFailed = await executeStageG6(
+    makeCtx(dir, timeoutReplayCrashHost(dir), {
+      branch: "ticket/demo-01",
+      policyInputs: [],
+      baseFiles: ["src/a.ts", "superman.ratchet.json"],
+      candidateFiles: ["src/a.ts", "superman.ratchet.json"],
+      changedFiles: ["superman.ratchet.json"],
+      mutationPolicy: {
+        scope: ["src/**/*.ts", "!**/*.test.ts"],
+        pullRequestSelection: "changed-hunks",
+        budget: 100,
+        critical: [],
+      },
+      readGitBlob: ratchetBlobReader(
+        { jscpdPct: 0, mutationScore: 50, qualityInputsHash: hash },
+        { jscpdPct: 0, mutationScore: 90, qualityInputsHash: hash },
+      ),
+    }),
+  );
+  expect(tighteningFailed.result).toMatchObject({
+    gate: "G6",
+    status: "fail",
+    kind: "failed-command",
+    reason: "G6: Stryker run failed: replay crashed",
+  });
+  expect(tighteningFailed.quality).not.toHaveProperty("ratchetRefresh");
+
+  const primaryFailureHost = makeHost(dir, {
+    onRun: () => ({ status: 1, stderr: "primary crashed" }),
+  });
+  const primaryFailed = await executeStageG6(
+    makeRefreshCtx(dir, primaryFailureHost.host, { baseScore: 80, recorded: 99, decision: "gate1#1" }),
+  );
+  expect(primaryFailed.result).toMatchObject({ gate: "G6", status: "fail", kind: "failed-command" });
+  expect(primaryFailed.result.reason).toContain("primary crashed");
+  expect(primaryFailed.quality).not.toHaveProperty("ratchetRefresh");
 });
 
 function makeReplayFixture() {
