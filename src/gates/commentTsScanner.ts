@@ -1,4 +1,4 @@
-import type { ScannedComment } from "./commentScanner.ts";
+import type { ScannedComment } from "../core/syntax/jsonc.ts";
 
 export type TsJsScanOptions = {
   jsx: boolean;

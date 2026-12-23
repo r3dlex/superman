@@ -18,9 +18,10 @@ import {
 } from "../src/affected/monorepoShared.ts";
 import { createMoonProvider } from "../src/affected/moonProvider.ts";
 import { createNxProvider } from "../src/affected/nxProvider.ts";
-import { createTurboProvider, stripJsoncComments } from "../src/affected/turboProvider.ts";
+import { createTurboProvider } from "../src/affected/turboProvider.ts";
 import type { AffectedProvider, AffectedProviderInput, ChangedFile, RepoContext } from "../src/affected/types.ts";
 import type { SupermanConfig } from "../src/config.ts";
+import { stripJsoncComments } from "../src/core/syntax/jsonc.ts";
 import type { ExecHost } from "../src/exec.ts";
 import { readSchema, validateSchema } from "../src/schema.ts";
 import { configTemplate } from "../src/templates/config.ts";
