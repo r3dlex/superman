@@ -1,6 +1,6 @@
 import { posix } from "node:path";
 import { asObject, text } from "../core/json.ts";
-import { parseJsonc } from "../gates/effectiveConfig.ts";
+import { parseJsoncObject } from "../core/syntax/jsonc.ts";
 import { matchesAny } from "../glob.ts";
 import { compareText, normalizeRepoPath } from "./forceFull.ts";
 import type { ImportKind } from "./tsParser.ts";
@@ -462,7 +462,7 @@ async function loadAllTsconfigs(params: {
       issues.push(`unreadable tsconfig: ${cfgPath}`);
       continue;
     }
-    const raw = parseJsonc(content);
+    const raw = parseJsoncObject(content);
     if (!raw) {
       issues.push(`malformed tsconfig JSONC: ${cfgPath}`);
       continue;
@@ -533,7 +533,7 @@ async function loadAllDenoConfigs(params: {
       denoIssues.push(`unreadable deno configuration: ${path}`);
       continue;
     }
-    const parsed = parseJsonc(content);
+    const parsed = parseJsoncObject(content);
     if (!parsed) {
       denoIssues.push(`malformed deno configuration JSONC: ${path}`);
       continue;
