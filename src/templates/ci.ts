@@ -1053,6 +1053,9 @@ function cacheWriterJob(profile: CiProfile, actions: { downloadArtifact?: string
   if (!text(downloadSha) || !SHA.test(downloadSha)) {
     throw new Error("cacheWriter requires a reviewed 40-character downloadArtifact SHA");
   }
+  const runScope = `${ghaExpr("github.run_id")}-${ghaExpr("github.run_attempt")}`;
+  const artifactsDir = `.superman-ci/artifacts-${runScope}`;
+  const writerReceipt = `.superman-ci/cache-writer-${runScope}.json`;
   return [
     "  cache-writer:",
     "    name: cache-writer",
@@ -1078,14 +1081,10 @@ function cacheWriterJob(profile: CiProfile, actions: { downloadArtifact?: string
     "    steps:",
     `      - uses: actions/download-artifact@${downloadSha}`,
     "        with:",
-    "          pattern: superman-writer-payload-*",
-    "          path: .superman-ci/artifacts",
-    "      - run: superman cache publish --policy .superman-writer/policy.json --artifacts .superman-ci/artifacts --receipt .superman-ci/cache-writer.json",
-    ...uploadReceiptSteps(
-      actions.uploadArtifact,
-      receiptArtifactName("cache-writer"),
-      ".superman-ci/cache-writer.json",
-    ),
+    `          pattern: ${writerPayloadArtifactName("*")}`,
+    `          path: ${artifactsDir}`,
+    `      - run: superman cache publish --policy .superman-writer/policy.json --artifacts ${artifactsDir} --receipt ${writerReceipt}`,
+    ...uploadReceiptSteps(actions.uploadArtifact, receiptArtifactName("cache-writer"), writerReceipt),
   ];
 }
 

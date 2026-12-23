@@ -366,13 +366,14 @@ function verifyStageAndRuntimeEnv(
   eventName: "push" | "schedule",
   observed: WriterRuntimeObservation,
 ): string | undefined {
-  if (observed.engine === "deno") {
-    if (observed.form !== policy.expectedRuntimeForm) {
-      return `observed deno runtimeForm mismatch: expected ${policy.expectedRuntimeForm}, got ${observed.form}`;
-    }
-    if (observed.version !== policy.expectedDenoVersion) {
-      return `observed deno version mismatch: expected ${policy.expectedDenoVersion}, got ${observed.version}`;
-    }
+  if (observed.engine !== "deno") {
+    return "cache publish requires Deno runtime (no operational Node fallback)";
+  }
+  if (observed.form !== policy.expectedRuntimeForm) {
+    return `observed deno runtimeForm mismatch: expected ${policy.expectedRuntimeForm}, got ${observed.form}`;
+  }
+  if (observed.version !== policy.expectedDenoVersion) {
+    return `observed deno version mismatch: expected ${policy.expectedDenoVersion}, got ${observed.version}`;
   }
   if (nonEmptyText(env.SUPERMAN_RUNTIME_FORM) !== policy.expectedRuntimeForm) {
     return `writer runtimeForm mismatch: expected ${policy.expectedRuntimeForm}`;

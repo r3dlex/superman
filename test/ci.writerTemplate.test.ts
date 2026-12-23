@@ -43,6 +43,34 @@ afterEach(() => {
 
 const expr = (body: string): string => `${"$"}{{ ${body} }}`;
 
+const compiledDenoProbe = () => ({ engine: "deno" as const, version: DENO_VERSION, form: "compiled" as const });
+const sourceDenoProbe = () => ({ engine: "deno" as const, version: DENO_VERSION, form: "source" as const });
+
+function runWriter(
+  args: readonly string[],
+  options: {
+    cwd: string;
+    env?: Record<string, string | undefined>;
+    fetchFn?: (url: string, init?: RequestInit) => Promise<Response>;
+    now?: () => Date;
+    runtimeProbe?: () => { engine: "deno" | "node"; version: string; form: "source" | "compiled" | "unknown" };
+  },
+) {
+  const defaultProbe = options.env?.SUPERMAN_RUNTIME_FORM === "source" ? sourceDenoProbe : compiledDenoProbe;
+  return runCachePublishCommand(args, { ...options, runtimeProbe: options.runtimeProbe ?? defaultProbe });
+}
+
+async function withStubbedDeno<T>(standalone: boolean, work: () => Promise<T>): Promise<T> {
+  const previous = Reflect.get(globalThis, "Deno");
+  Reflect.set(globalThis, "Deno", { version: { deno: DENO_VERSION }, build: { standalone } });
+  try {
+    return await work();
+  } finally {
+    if (previous === undefined) Reflect.deleteProperty(globalThis, "Deno");
+    else Reflect.set(globalThis, "Deno", previous);
+  }
+}
+
 const LOCK_TOOLS: Record<string, string> = {
   ...(JSON.parse(lockTemplate()) as { tools: Record<string, string> }).tools,
   deno: DENO_VERSION,
@@ -454,17 +482,22 @@ test("ciTemplate schedules distinct data-only cache-writer and wiki-lint jobs wi
   ]) {
     expect(cacheWriter).toContain(`${secretName}: ${expr(`secrets.${secretName}`)}`);
   }
+  const runScope = `${expr("github.run_id")}-${expr("github.run_attempt")}`;
+  const expectedArtifacts = `.superman-ci/artifacts-${runScope}`;
+  const expectedReceipt = `.superman-ci/cache-writer-${runScope}.json`;
   expect(cacheWriter).toContain(
-    "superman cache publish --policy .superman-writer/policy.json --artifacts .superman-ci/artifacts --receipt .superman-ci/cache-writer.json",
+    `superman cache publish --policy .superman-writer/policy.json --artifacts ${expectedArtifacts} --receipt ${expectedReceipt}`,
   );
+  expect(cacheWriter).toContain(`path: ${expectedArtifacts}`);
+  expect(cacheWriter).toContain(`path: ${expectedReceipt}`);
   expect(cacheWriter).not.toContain("actions/checkout");
   expect(cacheWriter).not.toContain("superman doctor");
   expect(cacheWriter).not.toContain("pull_request");
 
-  expect(cacheWriter).toContain("pattern: superman-writer-payload-*");
-  const payloadPrefix = `name: superman-writer-payload-${expr("github.run_id")}-${expr("github.run_attempt")}-${expr("github.sha")}`;
-  expect(rendered).toContain(`${payloadPrefix}-${expr("matrix.platform")}`);
-  expect(rendered).toContain(`${payloadPrefix}-nightly-${expr("matrix.platform")}`);
+  const payloadScope = `superman-writer-payload-${runScope}-${expr("github.sha")}`;
+  expect(cacheWriter).toContain(`pattern: ${payloadScope}-*`);
+  expect(rendered).toContain(`name: ${payloadScope}-${expr("matrix.platform")}`);
+  expect(rendered).toContain(`name: ${payloadScope}-nightly-${expr("matrix.platform")}`);
   expect(rendered).toContain(".superman-ci/writer-payload.json");
   expect(wikiLint).toContain('environment: "superman-wiki-lint"');
   expect(wikiLint).toContain("SUPERMAN_WIKI_LINT_DENO_VERSION");
@@ -767,7 +800,7 @@ function makeWriterFixture(
 
 test("superman cache publish binds trusted policy outside artifacts, reads v4 subdirs, and writes signed ledger bytes", async () => {
   const { dir, actualDigest, writerEnv } = makeWriterFixture({ nestedSubdir: true });
-  const ok = await runCachePublishCommand(
+  const ok = await runWriter(
     [
       "--policy",
       ".superman-writer/policy.json",
@@ -966,7 +999,7 @@ test("superman cache publish publishes remote cache entries on passing main push
     "--receipt",
     receipt,
   ];
-  const published = await runCachePublishCommand(baseArgs(".superman-ci/push-writer.json"), {
+  const published = await runWriter(baseArgs(".superman-ci/push-writer.json"), {
     cwd: dir,
     env: pushEnv,
     fetchFn: okFetch,
@@ -980,7 +1013,7 @@ test("superman cache publish publishes remote cache entries on passing main push
     safetyLedgerPublished: false,
   });
 
-  const transportFail = await runCachePublishCommand(baseArgs(".superman-ci/push-500.json"), {
+  const transportFail = await runWriter(baseArgs(".superman-ci/push-500.json"), {
     cwd: dir,
     env: pushEnv,
     fetchFn: async () => new Response("err", { status: 500 }),
@@ -988,7 +1021,7 @@ test("superman cache publish publishes remote cache entries on passing main push
   });
   expect(transportFail.code).toBe(2);
 
-  const schedRefused = await runCachePublishCommand(baseArgs(".superman-ci/sched-refused.json"), {
+  const schedRefused = await runWriter(baseArgs(".superman-ci/sched-refused.json"), {
     cwd: dir,
     env: { ...pushEnv, GITHUB_EVENT_NAME: "schedule", SUPERMAN_PRODUCER_NIGHTLY_RESULT: "success" },
     fetchFn: okFetch,
@@ -1021,7 +1054,7 @@ test("superman cache publish fails closed on policy inside artifacts and missing
     join(artifactsDir, "evil-policy.json"),
     readFileSync(join(dir, ".superman-writer/policy.json"), "utf8"),
   );
-  const inside = await runCachePublishCommand(
+  const inside = await runWriter(
     [
       "--policy",
       ".superman-ci/artifacts/evil-policy.json",
@@ -1044,11 +1077,13 @@ test("superman cache publish fails closed on policy inside artifacts and missing
     ".superman-ci/out.json",
   ];
   for (const [label, envPatch, expected] of ENV_FAILURE_CASES) {
-    const res = await runCli(["cache", "publish", ...baseArgs], {
-      cwd: dir,
-      env: { ...writerEnv, ...envPatch },
-      now: () => AUDIT_NOW().getTime(),
-    });
+    const res = await withStubbedDeno(true, () =>
+      runCli(["cache", "publish", ...baseArgs], {
+        cwd: dir,
+        env: { ...writerEnv, ...envPatch },
+        now: () => AUDIT_NOW().getTime(),
+      }),
+    );
     expect(res.code, label).toBe(1);
     expect(res.stderr, label).toContain(expected);
   }
@@ -1072,16 +1107,14 @@ test("superman cache publish refuses failed nightly state on, missing producerRe
       safetyLedgerPayload: { ...safetyPayload, state: "on", providerQuarantines: [] },
     }),
   );
-  const failedNightlyOn = await runCachePublishCommand(baseArgs, { cwd: dir, env: writerEnv, now: AUDIT_NOW });
+  const failedNightlyOn = await runWriter(baseArgs, { cwd: dir, env: writerEnv, now: AUDIT_NOW });
   expect(failedNightlyOn.code).toBe(1);
   expect(failedNightlyOn.stderr).toContain("failed nightly cannot publish safety ledger state on");
 
   writeFileSync(join(payloadDir, "writer-payload.json"), JSON.stringify({ safetyLedgerPayload: safetyPayload }));
-  expect((await runCachePublishCommand(baseArgs, { cwd: dir, env: writerEnv, now: AUDIT_NOW })).stderr).toContain(
-    "producerReceipt",
-  );
+  expect((await runWriter(baseArgs, { cwd: dir, env: writerEnv, now: AUDIT_NOW })).stderr).toContain("producerReceipt");
   writeFileSync(join(payloadDir, "writer-payload.json"), JSON.stringify({ cacheEntries: [] }));
-  expect((await runCachePublishCommand(baseArgs, { cwd: dir, env: writerEnv, now: AUDIT_NOW })).stderr).toContain(
+  expect((await runWriter(baseArgs, { cwd: dir, env: writerEnv, now: AUDIT_NOW })).stderr).toContain(
     "no safetyLedgerPayload or cacheEntries",
   );
 
@@ -1094,13 +1127,13 @@ test("superman cache publish refuses failed nightly state on, missing producerRe
     }),
   );
   writeFileSync(payloadFile, '{"audit":"tampered"}\n');
-  const tamperedRes = await runCachePublishCommand(baseArgs, { cwd: dir, env: writerEnv, now: AUDIT_NOW });
+  const tamperedRes = await runWriter(baseArgs, { cwd: dir, env: writerEnv, now: AUDIT_NOW });
   expect(tamperedRes.code).toBe(1);
   expect(tamperedRes.stderr).toContain("mismatches expected producing audit run");
 
   symlinkSync(payloadFile, join(artifactsDir, "link.json"));
   writeFileSync(join(payloadDir, "writer-payload.json"), JSON.stringify({ artifactFile: "link.json" }));
-  const linkRes = await runCachePublishCommand(baseArgs, { cwd: dir, env: writerEnv, now: AUDIT_NOW });
+  const linkRes = await runWriter(baseArgs, { cwd: dir, env: writerEnv, now: AUDIT_NOW });
   expect(linkRes.code).toBe(2);
   expect(linkRes.stderr).toContain("symlink");
 });
@@ -1144,12 +1177,13 @@ test("ciProfileErrors catches whitespace-padded route collisions, wikiLint label
 test("superman cache publish validates flag syntax and policy file integrity", async () => {
   const { dir, writerEnv } = makeWriterFixture();
   const runPol = (policyPath: string) =>
-    runCachePublishCommand(
-      ["--policy", policyPath, "--artifacts", ".superman-ci/artifacts", "--receipt", ".superman-ci/out.json"],
-      { cwd: dir, env: writerEnv, now: AUDIT_NOW },
-    );
+    runWriter(["--policy", policyPath, "--artifacts", ".superman-ci/artifacts", "--receipt", ".superman-ci/out.json"], {
+      cwd: dir,
+      env: writerEnv,
+      now: AUDIT_NOW,
+    });
 
-  const dupFlag = await runCachePublishCommand(["--policy", "a", "--policy", "b", "--receipt", "c"], {
+  const dupFlag = await runWriter(["--policy", "a", "--policy", "b", "--receipt", "c"], {
     cwd: dir,
     env: writerEnv,
   });
@@ -1161,7 +1195,7 @@ test("superman cache publish validates flag syntax and policy file integrity", a
     ["--policy", "a", "--artifacts", "../esc", "--receipt", "c"],
     ["--policy", "a", "--artifacts", "b", "--receipt", "c", "--extra", "d"],
   ]) {
-    const res = await runCachePublishCommand(badSyntax, { cwd: dir });
+    const res = await runWriter(badSyntax, { cwd: dir });
     expect(res.code).toBe(2);
     expect(res.stderr).toContain("usage: superman cache publish");
   }
@@ -1179,10 +1213,11 @@ test("superman cache publish validates flag syntax and policy file integrity", a
 test("superman cache publish enforces required policy trust-anchor fields and payload layout", async () => {
   const { dir, artifactsDir, payloadDir, writerEnv } = makeWriterFixture();
   const runPub = (policyPath: string) =>
-    runCachePublishCommand(
-      ["--policy", policyPath, "--artifacts", ".superman-ci/artifacts", "--receipt", ".superman-ci/out.json"],
-      { cwd: dir, env: writerEnv, now: AUDIT_NOW },
-    );
+    runWriter(["--policy", policyPath, "--artifacts", ".superman-ci/artifacts", "--receipt", ".superman-ci/out.json"], {
+      cwd: dir,
+      env: writerEnv,
+      now: AUDIT_NOW,
+    });
   const validPolicy = JSON.parse(readFileSync(join(dir, ".superman-writer/policy.json"), "utf8")) as Record<
     string,
     unknown
@@ -1259,7 +1294,7 @@ test("superman cache publish supports remote ledger upload, source runtimeForm, 
   ];
   const okFetch = async () => new Response("", { status: 200 });
 
-  const remoteRes = await runCachePublishCommand(args(".superman-ci/out.json"), {
+  const remoteRes = await runWriter(args(".superman-ci/out.json"), {
     cwd: dir,
     env: okNightlyEnv,
     fetchFn: okFetch,
@@ -1267,7 +1302,7 @@ test("superman cache publish supports remote ledger upload, source runtimeForm, 
   });
   expect(remoteRes.code, remoteRes.stderr).toBe(0);
 
-  const noCredsRes = await runCachePublishCommand(args(".superman-ci/out.json"), {
+  const noCredsRes = await runWriter(args(".superman-ci/out.json"), {
     cwd: dir,
     env: { ...okNightlyEnv, SUPERMAN_REMOTE_CACHE_WRITE_ACCESS_KEY_ID: undefined },
     fetchFn: okFetch,
@@ -1277,11 +1312,13 @@ test("superman cache publish supports remote ledger upload, source runtimeForm, 
 
   policyObj.publishSafetyLedgerRemote = false;
   writeFileSync(join(dir, ".superman-writer/policy.json"), JSON.stringify(policyObj));
-  const cliOk = await runCli(["cache", "publish", ...args(".superman-ci/out.json")], {
-    cwd: dir,
-    env: okNightlyEnv,
-    now: () => AUDIT_NOW().getTime(),
-  });
+  const cliOk = await withStubbedDeno(false, () =>
+    runCli(["cache", "publish", ...args(".superman-ci/out.json")], {
+      cwd: dir,
+      env: okNightlyEnv,
+      now: () => AUDIT_NOW().getTime(),
+    }),
+  );
   expect(cliOk.code, cliOk.stderr).toBe(0);
 });
 
@@ -1290,7 +1327,7 @@ test("superman cache publish fails closed when receipt or signed-ledger output p
   policyObj.publishSafetyLedgerRemote = false;
   writeFileSync(join(dir, ".superman-writer/policy.json"), JSON.stringify(policyObj));
   const runAt = (receipt: string) =>
-    runCachePublishCommand(
+    runWriter(
       ["--policy", ".superman-writer/policy.json", "--artifacts", ".superman-ci/artifacts", "--receipt", receipt],
       { cwd: dir, env: okNightlyEnv, now: AUDIT_NOW },
     );
@@ -1307,7 +1344,7 @@ test("superman cache publish rejects bad SHA anchors, records unknown env fallba
   const { dir, pushEnv } = makePushWriterWorkspace();
   const payloadPath = join(dir, ".superman-ci/artifacts/gates-linux-x64/writer-payload.json");
   const runPub = (env = pushEnv) =>
-    runCachePublishCommand(
+    runWriter(
       [
         "--policy",
         ".superman-writer/policy.json",
@@ -1357,7 +1394,7 @@ test("superman cache publish validates cacheEntries sub-objects, rejects untrust
   const payloadPath = join(dir, ".superman-ci/artifacts/gates-linux-x64/writer-payload.json");
   let fetchCalls = 0;
   const runPub = (env = pushEnv) =>
-    runCachePublishCommand(
+    runWriter(
       [
         "--policy",
         ".superman-writer/policy.json",
@@ -1408,7 +1445,7 @@ test("superman cache publish enforces trusted policy safetyLedgerEnvelope and re
   const policyPath = join(dir, ".superman-writer/policy.json");
   let fetchCalls = 0;
   const runPub = () =>
-    runCachePublishCommand(
+    runWriter(
       [
         "--policy",
         ".superman-writer/policy.json",
@@ -1461,7 +1498,7 @@ test("superman cache publish rejects ambiguous or invalid ledger envelopes", asy
   const policyPath = join(dir, ".superman-writer/policy.json");
   let fetchCalls = 0;
   const runPub = () =>
-    runCachePublishCommand(
+    runWriter(
       [
         "--policy",
         ".superman-writer/policy.json",
@@ -1502,7 +1539,7 @@ test("superman cache publish rejects mixed cacheEntries alongside non-on or unpu
   const payloadPath = join(dir, ".superman-ci/artifacts/gates-linux-x64/writer-payload.json");
   let fetchCalls = 0;
   const runPub = () =>
-    runCachePublishCommand(
+    runWriter(
       [
         "--policy",
         ".superman-writer/policy.json",
@@ -1552,7 +1589,7 @@ test("superman cache publish validates optional policy trust-anchor field types 
   const { dir, pushEnv, basePolicy } = makePushWriterWorkspace();
   const policyPath = join(dir, ".superman-writer/policy.json");
   const runPub = () =>
-    runCachePublishCommand(
+    runWriter(
       [
         "--policy",
         ".superman-writer/policy.json",
@@ -1587,7 +1624,7 @@ test("superman cache publish enforces trusted lockoutsPath, globalLockoutReason,
   const policyPath = join(dir, ".superman-writer/policy.json");
   let fetchCalls = 0;
   const runPub = () =>
-    runCachePublishCommand(
+    runWriter(
       [
         "--policy",
         ".superman-writer/policy.json",
@@ -1648,25 +1685,22 @@ test("superman cache publish rejects dot and trailing-slash args and pre-validat
     ["--policy", ".superman-writer/policy.json", "--artifacts", ".superman-ci/artifacts", "--receipt", "."],
     ["--policy", ".superman-writer/policy.json", "--artifacts", ".superman-ci/artifacts", "--receipt", "out/"],
   ]) {
-    const res = await runCachePublishCommand(badArgs, { cwd: dir, env: pushEnv, now: AUDIT_NOW });
+    const res = await runWriter(badArgs, { cwd: dir, env: pushEnv, now: AUDIT_NOW });
     expect(res.code).toBe(2);
     expect(res.stderr).toContain("usage: superman cache publish");
   }
 
   let putCalls = 0;
   const runAt = (artifacts: string, receipt: string) =>
-    runCachePublishCommand(
-      ["--policy", ".superman-writer/policy.json", "--artifacts", artifacts, "--receipt", receipt],
-      {
-        cwd: dir,
-        env: pushEnv,
-        fetchFn: async () => {
-          putCalls += 1;
-          return new Response("", { status: 200 });
-        },
-        now: AUDIT_NOW,
+    runWriter(["--policy", ".superman-writer/policy.json", "--artifacts", artifacts, "--receipt", receipt], {
+      cwd: dir,
+      env: pushEnv,
+      fetchFn: async () => {
+        putCalls += 1;
+        return new Response("", { status: 200 });
       },
-    );
+      now: AUDIT_NOW,
+    });
   mkdirSync(join(dir, ".superman-ci/dir-receipt.json"), { recursive: true });
   expect((await runAt(".superman-ci/artifacts", ".superman-ci/dir-receipt.json")).code).toBe(2);
   expect(putCalls).toBe(0);
@@ -1679,7 +1713,7 @@ test("superman cache publish only pre-validates signed-ledger output when publis
   const { dir, okNightlyEnv } = setupSourceNightlyFixture();
   let puts = 0;
   mkdirSync(join(dir, ".superman-ci/remote-ok.json.signed-ledger.json"), { recursive: true });
-  const remoteRes = await runCachePublishCommand(
+  const remoteRes = await runWriter(
     [
       "--policy",
       ".superman-writer/policy.json",
@@ -1710,20 +1744,20 @@ test("superman cache publish checks exact 1MB policy boundary, remote 500 errors
     `${basePolicyText}${" ".repeat(1_048_576 - Buffer.byteLength(basePolicyText, "utf8"))}`,
   );
   const args = (p: string, a: string, r: string) => ["--policy", p, "--artifacts", a, "--receipt", r];
-  const exactRes = await runCachePublishCommand(
+  const exactRes = await runWriter(
     args(".superman-writer/exact-1mb.json", ".superman-ci/artifacts", ".superman-ci/exact.json"),
     { cwd: dir, env: okNightlyEnv, fetchFn: async () => new Response("", { status: 200 }), now: AUDIT_NOW },
   );
   expect(exactRes.code, exactRes.stderr).toBe(0);
   expect(JSON.parse(readFileSync(join(dir, ".superman-ci/exact.json"), "utf8")).signedLedgerPath).toBeUndefined();
 
-  const err500 = await runCachePublishCommand(
+  const err500 = await runWriter(
     args(".superman-writer/policy.json", ".superman-ci/artifacts", ".superman-ci/err500.json"),
     { cwd: dir, env: okNightlyEnv, fetchFn: async () => new Response("boom", { status: 500 }), now: AUDIT_NOW },
   );
   expect(err500.code).toBe(2);
 
-  const missingDir = await runCachePublishCommand(
+  const missingDir = await runWriter(
     args(".superman-writer/policy.json", ".superman-ci/missing-dir", ".superman-ci/o.json"),
     { cwd: dir, env: okNightlyEnv, now: AUDIT_NOW },
   );
@@ -1735,14 +1769,14 @@ test("superman cache publish rejects symlinked artifacts/output dirs and skips s
   const args = (p: string, a: string, r: string) => ["--policy", p, "--artifacts", a, "--receipt", r];
 
   symlinkSync(join(dir, ".superman-ci/artifacts"), join(dir, ".superman-ci/sym-artifacts"));
-  const symArtifacts = await runCachePublishCommand(
+  const symArtifacts = await runWriter(
     args(".superman-writer/policy.json", ".superman-ci/sym-artifacts", ".superman-ci/o.json"),
     { cwd: dir, env: okNightlyEnv, now: AUDIT_NOW },
   );
   expect(symArtifacts.stderr).toContain("symlink");
 
   symlinkSync(join(dir, ".superman-writer"), join(dir, ".superman-ci/sym-out"));
-  const symOut = await runCachePublishCommand(
+  const symOut = await runWriter(
     args(".superman-writer/policy.json", ".superman-ci/artifacts", ".superman-ci/sym-out/r.json"),
     { cwd: dir, env: okNightlyEnv, fetchFn: async () => new Response("", { status: 200 }), now: AUDIT_NOW },
   );
@@ -1751,7 +1785,7 @@ test("superman cache publish rejects symlinked artifacts/output dirs and skips s
   const subFx = makeWriterFixture({ nestedSubdir: true });
   writeFileSync(join(subFx.artifactsDir, "stray.txt"), "note");
   symlinkSync(subFx.payloadDir, join(subFx.artifactsDir, "symlink-sub"));
-  const subOk = await runCachePublishCommand(
+  const subOk = await runWriter(
     args(".superman-writer/policy.json", ".superman-ci/artifacts", ".superman-ci/sub.json"),
     { cwd: subFx.dir, env: subFx.writerEnv, now: AUDIT_NOW },
   );
@@ -1771,7 +1805,7 @@ test("superman cache publish validates nested policy and cacheEntries object sha
     ".superman-ci/shape.json",
   ];
   const runPub = () =>
-    runCachePublishCommand(args, {
+    runWriter(args, {
       cwd: dir,
       env: pushEnv,
       fetchFn: async () => new Response("", { status: 200 }),
@@ -1820,7 +1854,7 @@ test("superman cache publish handles multi-platform subdir payloads and records 
     ".superman-ci/multi.json",
   ];
   const putUrls: string[] = [];
-  const multiRes = await runCachePublishCommand(args, {
+  const multiRes = await runWriter(args, {
     cwd: dir,
     env: pushEnv,
     fetchFn: async (url: string) => {
@@ -1852,7 +1886,7 @@ test("superman cache publish rejects mismatched runtime, missing policyHash, and
     "--receipt",
     ".superman-ci/multi.json",
   ];
-  const mismatchRes = await runCachePublishCommand(args, {
+  const mismatchRes = await runWriter(args, {
     cwd: dir,
     env: { ...pushEnv, SUPERMAN_RUNTIME_FORM: undefined },
     now: AUDIT_NOW,
@@ -1873,12 +1907,12 @@ test("superman cache publish rejects mismatched runtime, missing policyHash, and
   const policyPath = join(dir, ".superman-writer/policy.json");
   const { policyHash: _dropped, ...noHashPolicy } = basePolicy;
   writeFileSync(policyPath, JSON.stringify(noHashPolicy));
-  expect((await runCachePublishCommand(args, { cwd: dir, env: pushEnv, now: AUDIT_NOW })).stderr).toContain(
+  expect((await runWriter(args, { cwd: dir, env: pushEnv, now: AUDIT_NOW })).stderr).toContain(
     "policyHash must be a valid sha256 digest",
   );
 
   writeFileSync(policyPath, JSON.stringify({ ...basePolicy, activeProviders: ["ts"] }));
-  expect((await runCachePublishCommand(args, { cwd: dir, env: pushEnv, now: AUDIT_NOW })).stderr).toContain(
+  expect((await runWriter(args, { cwd: dir, env: pushEnv, now: AUDIT_NOW })).stderr).toContain(
     "provider ts is not active",
   );
 });
@@ -1979,7 +2013,7 @@ test("superman cache publish probes ambient Deno runtime form and rejects observ
     else Reflect.set(globalThis, "Deno", previous);
   }
 
-  const versionMismatch = await runCachePublishCommand(args, {
+  const versionMismatch = await runWriter(args, {
     cwd: dir,
     env: pushEnv,
     now: AUDIT_NOW,
@@ -2009,7 +2043,7 @@ test("superman cache publish validates optional ledger binding fields, mixed app
   const { dir, pushEnv, basePolicy } = makePushWriterWorkspace();
   const policyPath = join(dir, ".superman-writer/policy.json");
   const runPub = () =>
-    runCachePublishCommand(writerArgs(".superman-ci/opt.json"), {
+    runWriter(writerArgs(".superman-ci/opt.json"), {
       cwd: dir,
       env: pushEnv,
       fetchFn: async (_url: string) => new Response("", { status: 200 }),
@@ -2047,7 +2081,7 @@ test("superman cache publish validates optional ledger binding fields, mixed app
   expect(missingLedger.code).toBe(1);
   expect(missingLedger.stderr).toContain("missing file");
 
-  const samePath = await runCachePublishCommand(
+  const samePath = await runWriter(
     writerArgs(".superman-ci/eq.json", ".superman-ci/artifacts", ".superman-ci/artifacts"),
     { cwd: dir, env: pushEnv, now: AUDIT_NOW },
   );
@@ -2059,7 +2093,7 @@ test("superman cache publish handles ENOTDIR, ENAMETOOLONG, non-dir artifacts, a
   const { dir, pushEnv, basePolicy } = makePushWriterWorkspace();
   const policyPath = join(dir, ".superman-writer/policy.json");
   const runWith = (policy: string, artifacts: string, receipt: string) =>
-    runCachePublishCommand(writerArgs(receipt, policy, artifacts), {
+    runWriter(writerArgs(receipt, policy, artifacts), {
       cwd: dir,
       env: pushEnv,
       fetchFn: async (_url: string) => new Response("", { status: 200 }),
@@ -2094,7 +2128,7 @@ test("superman cache publish handles ENOTDIR, ENAMETOOLONG, non-dir artifacts, a
 test("superman cache publish handles unreadable policy and read-only receipt files", async () => {
   const { dir, pushEnv, basePolicy } = makePushWriterWorkspace();
   const runWith = (policy: string, receipt: string) =>
-    runCachePublishCommand(writerArgs(receipt, policy), {
+    runWriter(writerArgs(receipt, policy), {
       cwd: dir,
       env: pushEnv,
       fetchFn: async (_url: string) => new Response("", { status: 200 }),
@@ -2132,7 +2166,7 @@ test("superman cache publish handles read-only signed-ledger output without repo
   writeFileSync(roLedger, "{}");
   chmodSync(roLedger, 0o444);
   try {
-    const res = await runCachePublishCommand(writerArgs(".superman-ci/ro-led.json"), {
+    const res = await runWriter(writerArgs(".superman-ci/ro-led.json"), {
       cwd: dir,
       env: okNightlyEnv,
       now: AUDIT_NOW,
@@ -2171,7 +2205,7 @@ test("superman cache publish skips dir-named payload files, sorts subdir digests
     join(subHi, "writer-payload.json"),
     JSON.stringify({ artifactFile: "g3-knip.json", cacheEntries: [entryHi] }),
   );
-  const sortedRes = await runCachePublishCommand(writerArgs(".superman-ci/sorted.json"), {
+  const sortedRes = await runWriter(writerArgs(".superman-ci/sorted.json"), {
     cwd: pushFx.dir,
     env: pushFx.pushEnv,
     fetchFn: async (_url: string) => new Response("", { status: 200 }),
@@ -2190,7 +2224,7 @@ test("superman cache publish skips dir-named payload files, sorts subdir digests
 
   mkdirSync(join(artifactsRoot, " bad "), { recursive: true });
   writeFileSync(join(artifactsRoot, " bad ", "writer-payload.json"), "{}");
-  const unsafeSub = await runCachePublishCommand(writerArgs(".superman-ci/unsafe.json"), {
+  const unsafeSub = await runWriter(writerArgs(".superman-ci/unsafe.json"), {
     cwd: pushFx.dir,
     env: pushFx.pushEnv,
     now: AUDIT_NOW,
@@ -2242,7 +2276,7 @@ test("superman cache publish publishes cacheEntries with inline push on-ledger a
     );
 
   writeInline("on");
-  const onRes = await runCachePublishCommand(writerArgs(".superman-ci/inline.json"), {
+  const onRes = await runWriter(writerArgs(".superman-ci/inline.json"), {
     cwd: dir,
     env: { ...pushEnv, SUPERMAN_PRODUCER_NIGHTLY_RESULT: "failure" },
     fetchFn: async (_url: string) => new Response("", { status: 200 }),
@@ -2254,7 +2288,7 @@ test("superman cache publish publishes cacheEntries with inline push on-ledger a
   expect(onRec.artifactDigests).toBeUndefined();
 
   writeInline("quarantined");
-  const quarRes = await runCachePublishCommand(writerArgs(".superman-ci/inline.json"), {
+  const quarRes = await runWriter(writerArgs(".superman-ci/inline.json"), {
     cwd: dir,
     env: pushEnv,
     fetchFn: async (_url: string) => new Response("", { status: 200 }),
@@ -2272,7 +2306,7 @@ test("superman cache publish handles null cacheEntries items with default clock 
   const { dir, pushEnv } = makePushWriterWorkspace();
   const payloadPath = join(dir, ".superman-ci/artifacts/gates-linux-x64/writer-payload.json");
   writeFileSync(payloadPath, JSON.stringify({ cacheEntries: [null] }));
-  const nullItemRes = await runCachePublishCommand(writerArgs(".superman-ci/null-item.json"), {
+  const nullItemRes = await runWriter(writerArgs(".superman-ci/null-item.json"), {
     cwd: dir,
     env: pushEnv,
     fetchFn: async (_url: string) => new Response("", { status: 200 }),
@@ -2285,7 +2319,7 @@ test("superman cache publish handles null cacheEntries items with default clock 
     unknown
   >;
   writeFileSync(join(sched.payloadDir, "writer-payload.json"), JSON.stringify({ ...schedPayload, cacheEntries: [] }));
-  const schedOk = await runCachePublishCommand(writerArgs(".superman-ci/s.json"), {
+  const schedOk = await runWriter(writerArgs(".superman-ci/s.json"), {
     cwd: sched.dir,
     env: sched.writerEnv,
     now: AUDIT_NOW,
@@ -2299,7 +2333,7 @@ test("superman cache publish handles mixed multi-payload cacheEntries and local 
   const leg2 = join(dir, ".superman-ci/artifacts/gates-macos-arm64");
   const entry = makePushCacheEntryPayload(commitSha).cacheEntries[0];
   const runPub = (r: string) =>
-    runCachePublishCommand(writerArgs(r), {
+    runWriter(writerArgs(r), {
       cwd: dir,
       env: pushEnv,
       fetchFn: async (_url: string) => new Response("", { status: 200 }),
@@ -2338,4 +2372,37 @@ test("superman cache publish handles mixed multi-payload cacheEntries and local 
   const preBlocked = await runPub(".superman-ci/e5.json");
   expect(preBlocked.code).toBe(2);
   expect(preBlocked.receipt).toBeUndefined();
+});
+
+test("superman cache publish fails closed on Node runtime without Deno fallback", async () => {
+  const { dir, pushEnv } = makePushWriterWorkspace();
+  let fetchCalls = 0;
+  const res = await runCachePublishCommand(
+    [
+      "--policy",
+      ".superman-writer/policy.json",
+      "--artifacts",
+      ".superman-ci/artifacts",
+      "--receipt",
+      ".superman-ci/node-refused.json",
+    ],
+    {
+      cwd: dir,
+      env: pushEnv,
+      fetchFn: async (_url: string) => {
+        fetchCalls += 1;
+        return new Response("", { status: 200 });
+      },
+      now: AUDIT_NOW,
+    },
+  );
+  expect(res.code).toBe(1);
+  expect(res.stderr).toContain("cache publish requires Deno runtime (no operational Node fallback)");
+  expect(fetchCalls).toBe(0);
+  const receipt = JSON.parse(readFileSync(res.receipt as string, "utf8")) as {
+    verdict: string;
+    writerRuntime: { engine: string; form: string };
+  };
+  expect(receipt.verdict).toBe("fail");
+  expect(receipt.writerRuntime).toMatchObject({ engine: "node", form: "unknown" });
 });
