@@ -781,11 +781,30 @@ function finalizeMeasurement(
   };
 }
 
+function addsLinesInsideSpans(
+  source: string,
+  spans: readonly ResolvedSpan[],
+  addedRanges: readonly ChangedLineRange[],
+): boolean {
+  const lineAt = (offset: number) => source.slice(0, offset).split("\n").length;
+  return spans.some((span) =>
+    addedRanges.some((added) => added.start <= lineAt(span.end - 1) && added.end >= lineAt(span.start)),
+  );
+}
+
 function validateOmittedReportFile(
   file: string,
-  campaign?: CampaignSpan[],
+  options: ValidateReportOptions,
 ): { ok: false; kind: ResultKind; reason: string } | undefined {
-  if (!campaign?.some((span) => span.file === file)) return undefined;
+  const campaign = options.campaign?.filter((span) => span.file === file) ?? [];
+  if (campaign.length === 0) return undefined;
+  const addedRanges = options.selection?.[file];
+  if (addedRanges) {
+    const source = options.originals.get(file) ?? "";
+    const anchored = resolveFileSpans(file, source, campaign);
+    if (!anchored.ok) return anchored;
+    if (!addsLinesInsideSpans(source, anchored.spans, addedRanges)) return undefined;
+  }
   return {
     ok: false,
     kind: "policy-refusal",
@@ -814,7 +833,7 @@ function validateReportFiles(
   for (const file of options.expectedFiles) {
     const rawEntry = filesObj[file];
     if (rawEntry === undefined && options.allowOmittedZeroMutantFiles) {
-      const critErr = validateOmittedReportFile(file, options.campaign);
+      const critErr = validateOmittedReportFile(file, options);
       if (critErr) return critErr;
       continue;
     }
