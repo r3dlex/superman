@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterAll, afterEach, beforeAll, expect, test } from "vitest";
+import { afterAll, afterEach, expect, test } from "vitest";
 import { assemblePlatformBundle, assembleSourceBundle, embeddedSchemaDigests } from "../src/release/assemble.ts";
 import type { CompiledBinaryRecord } from "../src/release/compile.ts";
 import {
@@ -21,6 +21,7 @@ import {
   type PlatformArtifactInput,
   validateReleaseProvenance,
 } from "../src/release/provenance.ts";
+import { prepareOnce } from "./support/prepareOnce.ts";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const COMMIT_SHA = "a".repeat(40);
@@ -49,7 +50,7 @@ function getSharedFixture(): SharedProvenanceFixture {
   return sharedFixture;
 }
 
-beforeAll(() => {
+prepareOnce(() => {
   const policy = loadReleasePolicy(REPO_ROOT);
   const sourceArchive = assembleSourceBundle({
     policy,
