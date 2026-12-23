@@ -1,6 +1,6 @@
 import type { AffectedTargetKind, SupermanConfig } from "../config.ts";
+import { asObject, nonEmptyText, parseJsonObject } from "../core/json.ts";
 import type { ExecHost } from "../exec.ts";
-import { asObject, nonEmptyText } from "../json.ts";
 import { RELEASE_VERSION } from "../version.ts";
 import {
   buildForceFullRecord,
@@ -87,17 +87,9 @@ type ProviderRunResult = {
   triggers: ForceFullTrigger[];
 };
 
-function parseBootstrapJson(raw: string): Record<string, unknown> | null {
-  try {
-    return asObject(JSON.parse(raw)) ?? null;
-  } catch {
-    return null;
-  }
-}
-
 function parseCriticalCasesFromBootstrap(raw: string): Omit<CriticalAcceptanceCase, "reason">[] {
-  const rootObj = parseBootstrapJson(raw);
-  if (rootObj === null) return [];
+  const rootObj = parseJsonObject(raw);
+  if (!rootObj) return [];
   const quality = asObject(rootObj.quality);
   if (!quality) return [];
   const mutation = asObject(quality.mutation);

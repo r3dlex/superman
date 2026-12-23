@@ -1,4 +1,4 @@
-import { nonEmptyText } from "../json.ts";
+import { nonEmptyText } from "../core/json.ts";
 import { loadSigningPrivateKeyFromEnv, parseEd25519PublicKey } from "./remoteSigning.ts";
 import {
   isPublicRemoteReadEnabled,

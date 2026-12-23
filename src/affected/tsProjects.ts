@@ -1,6 +1,6 @@
 import { posix } from "node:path";
 import { type SupermanConfig, typecheckArgvs } from "../config.ts";
-import { asObject, text } from "../json.ts";
+import { asObject, text } from "../core/json.ts";
 import { compareText, normalizeRepoPath, type PathTouch } from "./forceFull.ts";
 import {
   dirOf,
