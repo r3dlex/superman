@@ -35,8 +35,8 @@ import { type Call, nodeHost, type Row, responderHost } from "./support/execHost
 
 const dirs: string[] = [];
 const FIXED_NOW = () => new Date("2026-12-08T12:00:00.000Z");
-/** G2's typecheck as the stage resolves it from the default config. */
-const DEFAULT_TYPECHECK = { typecheckCommands: [["pnpm", "exec", "tsrs", "--noEmit"]] } as const;
+const DEFAULT_STAGE_G2_TYPECHECK = { typecheckCommands: [["pnpm", "exec", "tsrs", "--noEmit"]] } as const;
+const CLEARED_SUPERMAN_WORKFLOW_ENV = { SUPERMAN_WORKFLOW: undefined, SUPERMAN_JOB: undefined } as const;
 
 afterAll(() => {
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
@@ -116,8 +116,68 @@ function writeKilledStrykerReport(cwd: string, selectors: string[], source: stri
   );
 }
 
-describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
-  test("buildExecutionIdentity normalizes runId, workflow/job overrides, optional env fields, and platform", () => {
+function writeChangedLineStrykerReport(
+  cwd: string,
+  selectors: string[],
+  srcA: string,
+  addedLineMutant: "Killed" | "Survived",
+): void {
+  const wholeFile = selectors.includes("src/a.ts");
+  const filesMap: Record<string, unknown> = {
+    "src/a.ts": {
+      language: "typescript",
+      source: srcA,
+      mutants: [
+        ...(wholeFile
+          ? [
+              {
+                id: "m-untouched",
+                mutatorName: "ArithmeticOperator",
+                replacement: "a - b",
+                location: { start: { line: 2, column: 13 }, end: { line: 2, column: 18 } },
+                status: "Killed",
+                killedBy: ["t1"],
+                testsCompleted: 1,
+              },
+            ]
+          : []),
+        {
+          id: "m-added",
+          mutatorName: "ArithmeticOperator",
+          replacement: "x / 2",
+          location: { start: { line: 3, column: 10 }, end: { line: 3, column: 15 } },
+          status: addedLineMutant,
+          ...(addedLineMutant === "Killed" ? { killedBy: ["t1"] } : {}),
+          testsCompleted: 1,
+        },
+      ],
+    },
+  };
+  writeFile(
+    cwd,
+    ".superman-ci/mutation.json",
+    JSON.stringify({
+      schemaVersion: "1.0",
+      framework: { name: "StrykerJS", version: "10.1.1", dependencies: { typescript: "7.1.0-beta" } },
+      projectRoot: realpathSync(cwd),
+      thresholds: { high: 80, low: 60, break: null },
+      config: {
+        inPlace: true,
+        force: true,
+        incremental: false,
+        dryRunOnly: false,
+        testRunner: "vitest",
+        mutate: selectors,
+        mutator: { excludedMutations: ["StringLiteral"] },
+      },
+      testFiles: { "test/a.test.ts": { tests: [{ id: "t1", name: "works" }] } },
+      files: filesMap,
+    }),
+  );
+}
+
+describe("CI, nightly, and g6-slow stage parity", () => {
+  test("buildExecutionIdentity normalizes runId, workflow and job overrides, and optional runner metadata", () => {
     const buildExecId = (stageQualityMod as Record<string, unknown>).buildExecutionIdentity as
       | typeof stageQualityMod.buildExecutionIdentity
       | undefined;
@@ -151,7 +211,11 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     expect(idWsFallback.runId).toBe(9001);
     expect(idWsFallback.workflow).toBe("gh-wf");
     expect(idWsFallback.job).toBe("gh-job");
-    // Anchored regex boundaries: leading zero "09" and trailing space "9 " must NOT coerce to positive integer!
+  });
+
+  test("buildExecutionIdentity keeps non-canonical runId strings as given, falls back to local, and names the darwin platform macos", () => {
+    const buildExecId = stageQualityMod.buildExecutionIdentity;
+    const sha40 = "a".repeat(40);
     expect(buildExecId("ci", sha40, "linux-x64", {}).runId).toBe("local");
     expect(buildExecId("ci", sha40, "linux-x64", { GITHUB_RUN_ID: "09" }).runId).toBe("09");
     expect(buildExecId("ci", sha40, "linux-x64", { GITHUB_RUN_ID: "9 " }).runId).toBe("9 ");
@@ -174,7 +238,7 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     }
   });
 
-  test("G1 accepts real Archgate 0.61.0 JSON schema (failed/errors/ruleErrors) with NDJSON prefix and fails on violations", async () => {
+  test("runG1Archgate accepts Archgate JSON output with an NDJSON prefix and fails on nonzero failed and errors counts", async () => {
     const root = makeDir();
     const ndjsonAndReport = [
       '{"type":"message","message":"Detected an AI agent environment, printing as NDJSON."}',
@@ -293,7 +357,7 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       gateDeclarations: [],
       sourceFiles: ["src/a.ts"],
       testFiles: ["test/a.test.ts"],
-      ...DEFAULT_TYPECHECK,
+      ...DEFAULT_STAGE_G2_TYPECHECK,
       testArgv: ["pnpm", "exec", "vitest", "run", "--config", "vitest.config.ts"],
     });
     expect(g2.status, g2.reason).toBe("pass");
@@ -311,7 +375,7 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     }
   });
 
-  test("G2 discovers and validates unified superman.coverage/1 receipts under .superman-ci/coverage-deno-*", async () => {
+  function createUnifiedCoverageFixture() {
     const root = makeDir();
     git(root, "init", "-b", "main");
     writeFile(root, "src/a.ts", "export const a = 1;\n");
@@ -413,25 +477,27 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       ".superman-ci/coverage-deno-xyz123/deno/coverage-final.json",
       JSON.stringify({ [join(canonicalRoot, ".superman/deno-bootstrap/mod.ts")]: {} }),
     );
-    writeFile(
-      root,
-      ".superman-ci/coverage-deno-xyz123/coverage-receipt.json",
-      JSON.stringify({
-        schema: "superman.coverage/1",
-        evaluatedSha: sha,
-        requestedMode: "incremental",
-        execution: "full",
-        cachedFiles: 0,
-        inventories: {
-          deno: { files: 1, total: totals },
-          product: { files: 1, total: totals },
-          node: { files: 1, total: totals },
-        },
-        total: totals,
-        verdict: "pass",
-      }),
-    );
-    expect(existsSync(join(covDir, "coverage-receipt.json"))).toBe(true);
+    const writeCoverageReceipt = (evaluatedSha: string) => {
+      writeFile(
+        root,
+        ".superman-ci/coverage-deno-xyz123/coverage-receipt.json",
+        JSON.stringify({
+          schema: "superman.coverage/1",
+          evaluatedSha,
+          requestedMode: "incremental",
+          execution: "full",
+          cachedFiles: 0,
+          inventories: {
+            deno: { files: 1, total: totals },
+            product: { files: 1, total: totals },
+            node: { files: 1, total: totals },
+          },
+          total: totals,
+          verdict: "pass",
+        }),
+      );
+    };
+    writeCoverageReceipt(sha);
 
     const rows: Row[] = [
       [
@@ -462,6 +528,12 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       ],
     ];
     const { host } = responderHost(rows, root);
+    return { root, sha, covDir, host, writeCoverageReceipt };
+  }
+
+  test("evaluateFullStageQuality discovers and accepts valid unified superman.coverage/1 receipts under .superman-ci/coverage-deno-*", async () => {
+    const { root, sha, covDir, host } = createUnifiedCoverageFixture();
+    expect(existsSync(join(covDir, "coverage-receipt.json"))).toBe(true);
     const pass = await evaluateFullStageQuality({
       root,
       stage: "ci",
@@ -477,26 +549,11 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     expect(pass.code, pass.stderr).toBe(0);
     expect(pass.results[0]).toMatchObject({ gate: "G2", status: "pass" });
     expect(pass.coverage).toMatchObject({ schema: "superman.coverage/1", actualMode: "uncached-full" });
+  });
 
-    // Wrong evaluatedSha fails closed!
-    writeFile(
-      root,
-      ".superman-ci/coverage-deno-xyz123/coverage-receipt.json",
-      JSON.stringify({
-        schema: "superman.coverage/1",
-        evaluatedSha: "0".repeat(40),
-        requestedMode: "incremental",
-        execution: "full",
-        cachedFiles: 0,
-        inventories: {
-          deno: { files: 1, total: totals },
-          product: { files: 1, total: totals },
-          node: { files: 1, total: totals },
-        },
-        total: totals,
-        verdict: "pass",
-      }),
-    );
+  test("evaluateFullStageQuality fails closed when a unified coverage receipt names a mismatched evaluatedSha", async () => {
+    const { root, sha, host, writeCoverageReceipt } = createUnifiedCoverageFixture();
+    writeCoverageReceipt("0".repeat(40));
     const badSha = await evaluateFullStageQuality({
       root,
       stage: "ci",
@@ -513,7 +570,7 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     expect(badSha.stderr).toContain("evaluatedSha");
   });
 
-  test("scoped CI receipt (g6-slow n/a) writes schema-valid stage=ci feedback=scoped verdict=partial-feedback and passes merge-ready", async () => {
+  test("writeReceipt accepts a partial-feedback verdict on a scoped CI receipt whose only result is a G6 n/a because the slow lane is not required", () => {
     const base = "1".repeat(40);
     const head = "2".repeat(40);
     const merge = "3".repeat(40);
@@ -544,8 +601,12 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     expect(written?.stage).toBe("ci");
     expect(written?.feedback).toBe("scoped");
     expect(written?.verdict).toBe("partial-feedback");
+  });
 
-    // Partial-feedback without feedback: "scoped" or with a failure is still refused
+  test("createReceipt refuses a partial-feedback verdict when feedback is full", () => {
+    const base = "1".repeat(40);
+    const head = "2".repeat(40);
+    const merge = "3".repeat(40);
     expect(() =>
       createReceipt({
         kind: "gate.ci",
@@ -561,8 +622,32 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
         durationMs: 10,
       } as ReceiptInput),
     ).toThrow();
+  });
 
-    // End-to-end: merge-ready accepts bootstrap + g6-slow (partial-feedback, n/a) receipts under full Ticket 38 admission
+  test("runMergeReady accepts bootstrap and scoped g6-slow partial-feedback receipts together", async () => {
+    const base = "1".repeat(40);
+    const head = "2".repeat(40);
+    const merge = "3".repeat(40);
+    const dir = makeDir();
+    const receiptPath = join(dir, "g6-slow.json");
+    writeReceipt(receiptPath, {
+      kind: "gate.ci",
+      stage: "ci",
+      scope: ["G6"],
+      satisfiesFullBar: false,
+      feedback: "scoped",
+      repo: "r3dlex/demo",
+      baseSha: base,
+      headSha: head,
+      testedMergeSha: merge,
+      evaluatedSha: merge,
+      branch: "ticket/demo-01",
+      prKind: "ticket",
+      results: [{ gate: "G6", status: "n/a", reason: "slow lane not required (12 <= 40)" }],
+      verdict: "partial-feedback",
+      startedAt: "2026-12-08T12:00:00.000Z",
+      durationMs: 100,
+    } as ReceiptInput);
     const config = JSON.parse(
       configTemplate({
         repoKind: "ts",
@@ -936,7 +1021,7 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     expect(mr.code, mr.stderr).toBe(0);
   });
 
-  test("G6 changed-hunks PR selection does not broaden on non-src edits, runs candidate-only overlap blocking, honors concurrency, allows omitted 0-mutant files, and supports deferred broad-audit nightly", async () => {
+  function createChangedHunksG6Fixture(addedLineMutant: "Killed" | "Survived" = "Killed") {
     const dir = makeDir();
     const srcA = "export function add(a: number, b: number): number {\n  const x = a + b;\n  return x * 2;\n}\n";
     writeFile(dir, "src/a.ts", srcA);
@@ -947,64 +1032,6 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       JSON.stringify({ testRunner: "vitest", incremental: false, mutator: { excludedMutations: ["StringLiteral"] } }),
     );
     const calls: Call[] = [];
-    // Stryker instruments only the nodes wholly inside the changed-line selection, so the
-    // report holds the added line's mutant and never the unchanged line's mutant.
-    const writeReport = (cwd: string, selectors: string[], survivedLine: number) => {
-      const wholeFile = selectors.includes("src/a.ts");
-      const filesMap: Record<string, unknown> = {
-        "src/a.ts": {
-          language: "typescript",
-          source: srcA,
-          mutants: [
-            ...(wholeFile
-              ? [
-                  {
-                    id: "m-untouched",
-                    mutatorName: "ArithmeticOperator",
-                    replacement: "a - b",
-                    location: { start: { line: 2, column: 13 }, end: { line: 2, column: 18 } },
-                    status: "Killed",
-                    killedBy: ["t1"],
-                    testsCompleted: 1,
-                  },
-                ]
-              : []),
-            {
-              id: "m-added",
-              mutatorName: "ArithmeticOperator",
-              replacement: "x / 2",
-              location: { start: { line: 3, column: 10 }, end: { line: 3, column: 15 } },
-              status: survivedLine === 3 ? "Survived" : "Killed",
-              ...(survivedLine === 3 ? {} : { killedBy: ["t1"] }),
-              testsCompleted: 1,
-            },
-          ],
-        },
-      };
-      writeFile(
-        cwd,
-        ".superman-ci/mutation.json",
-        JSON.stringify({
-          schemaVersion: "1.0",
-          framework: { name: "StrykerJS", version: "10.1.1", dependencies: { typescript: "7.1.0-beta" } },
-          projectRoot: realpathSync(cwd),
-          thresholds: { high: 80, low: 60, break: null },
-          config: {
-            inPlace: true,
-            force: true,
-            incremental: false,
-            dryRunOnly: false,
-            testRunner: "vitest",
-            mutate: selectors,
-            mutator: { excludedMutations: ["StringLiteral"] },
-          },
-          testFiles: { "test/a.test.ts": { tests: [{ id: "t1", name: "works" }] } },
-          files: filesMap,
-        }),
-      );
-    };
-
-    let survivedLine = 2; // line 2 is NOT added (only line 3 is added!)
     const { host } = responderHost(
       [
         [
@@ -1020,7 +1047,7 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
           (c) => {
             calls.push(c);
             const sels = c.args[c.args.indexOf("--mutate") + 1].split(",");
-            writeReport(c.cwd ?? dir, sels, survivedLine);
+            writeChangedLineStrykerReport(c.cwd ?? dir, sels, srcA, addedLineMutant);
             return { stdout: "" };
           },
         ],
@@ -1062,12 +1089,18 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
           ? "@@ -3,1 +3,1 @@\n-  return x;\n+  return x * 2;\n"
           : "@@ -1,0 +1,1 @@\n+export type OnlyType = { id: string };\n",
     };
+    return { dir, srcA, calls, baseCtx };
+  }
 
-    // 1. Non-src PR (ci.yml + test/a.test.ts): NO broadening, returns declared n/a, 0 Stryker spawns!
+  test("executeStageG6 returns declared n/a with zero Stryker spawns on non-src changed-hunks PRs", async () => {
+    const { calls, baseCtx } = createChangedHunksG6Fixture();
     const nonSrc = await executeStageG6(baseCtx);
     expect(nonSrc.result).toMatchObject({ gate: "G6", status: "n/a", reason: "no changed product mutation scope" });
     expect(calls).toHaveLength(0);
+  });
 
+  test("executeStageG6 changed-hunks PR lane measures only the changed lines without a base snapshot, forwards concurrency, and passes when their mutant is killed", async () => {
+    const { calls, baseCtx } = createChangedHunksG6Fixture();
     let baseSnapCalled = false;
     const nonBlocking = await executeStageG6({
       ...baseCtx,
@@ -1102,13 +1135,16 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       selectedMutants: 1,
       unselectedMutants: 1,
     });
+  });
 
-    survivedLine = 3;
+  test("executeStageG6 changed-hunks PR lane blocks as mutation-survivor when a mutant on an added line survives", async () => {
+    const { baseCtx } = createChangedHunksG6Fixture("Survived");
     const blocking = await executeStageG6({ ...baseCtx, changedFiles: ["src/a.ts"] });
     expect(blocking.result).toMatchObject({ gate: "G6", status: "fail", kind: "mutation-survivor" });
+  });
 
-    // 4. Nightly with broadAudit.status === "deferred" runs full corpus without broad-audit-state.json!
-    survivedLine = 0; // all killed
+  test("executeStageG6 passes a nightly run without broad-audit-state.json and records the deferral when broadAudit status is deferred", async () => {
+    const { baseCtx } = createChangedHunksG6Fixture();
     const nightlyDeferred = await executeStageG6({
       ...baseCtx,
       stage: "nightly",
@@ -1123,8 +1159,11 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     } as StageMutationContext);
     expect(nightlyDeferred.result.status, nightlyDeferred.result.reason).toBe("pass");
     expect(nightlyDeferred.broadAudit).toMatchObject({ status: "deferred", until: "spec/superman-v0-broad-audit" });
+  });
 
-    // 5. validateStrykerReport allows omitted 0-mutant files only when allowOmittedZeroMutantFiles: true
+  test("validateStrykerReport accepts a report that omits a zero-mutant file when allowOmittedZeroMutantFiles is enabled", () => {
+    const { dir, srcA } = createChangedHunksG6Fixture();
+    writeChangedLineStrykerReport(dir, ["src/a.ts"], srcA, "Killed");
     const validated = validateStrykerReport({
       report: JSON.parse(readFileSync(join(dir, ".superman-ci/mutation.json"), "utf8")),
       projectRoot: realpathSync(dir),
@@ -1141,8 +1180,7 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     expect(validated.ok).toBe(true);
   });
 
-  test("G4 allows pre-existing reopened disposition assumptions on unrelated spec PRs, resolves CI BASE_SHA, and records rich executionIdentity/runtimeIdentity", async () => {
-    // 1. validatePolicyInventories allowReopenedDispositions flag
+  test("validatePolicyInventories rejects stale disposition assumptions by default and allows them only when allowReopenedDispositions is enabled", () => {
     const srcText = "export const v = 2;\n";
     const files = new Map<string, Buffer>([
       ["tsconfig.json", Buffer.from("{}\n")],
@@ -1282,9 +1320,7 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
         ),
       ],
     ]);
-    // Strict default rejects stale assumption
     expect(validatePolicyInventories({ root: "/v", readFile: (p) => files.get(p) }).ok).toBe(false);
-    // Unrelated spec PR mode allows reopened assumptions while still checking existence/schema
     expect(
       validatePolicyInventories({
         root: "/v",
@@ -1292,8 +1328,9 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
         allowReopenedDispositions: true,
       } as Parameters<typeof validatePolicyInventories>[0]),
     ).toEqual({ ok: true, errors: [] });
+  });
 
-    // 2. CI BASE_SHA fallback when origin/main has moved ahead of PR base!
+  test("runStageGate resolves CI BASE_SHA when origin/main has advanced past the PR base and records executionIdentity from GITHUB_WORKFLOW and GITHUB_JOB", async () => {
     const repo = makeDir();
     git(repo, "init", "-b", "main");
     const cfg = configTemplate({
@@ -1315,13 +1352,11 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     git(repo, "add", ".");
     git(repo, "commit", "-m", "spec update");
     const headSha = git(repo, "rev-parse", "HEAD");
-    // Advance origin/main beyond prBaseSha!
     git(repo, "checkout", "main");
     writeFile(repo, "README.md", "advanced main\n");
     git(repo, "add", ".");
     git(repo, "commit", "-m", "main moved");
     git(repo, "update-ref", "refs/remotes/origin/main", git(repo, "rev-parse", "HEAD"));
-    // Build tested merge commit M = [prBaseSha, headSha]
     git(repo, "checkout", "--detach", prBaseSha);
     git(repo, "merge", "--no-ff", "--no-edit", headSha);
     const mergeSha = git(repo, "rev-parse", "HEAD");
@@ -1347,10 +1382,7 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       now: FIXED_NOW,
       env: {
         ...process.env,
-        // Clear ambient SUPERMAN_WORKFLOW/SUPERMAN_JOB so this fixture deterministically
-        // exercises GITHUB_WORKFLOW/GITHUB_JOB fallback even under coverage.ts or CI shells.
-        SUPERMAN_WORKFLOW: undefined,
-        SUPERMAN_JOB: undefined,
+        ...CLEARED_SUPERMAN_WORKFLOW_ENV,
         GITHUB_ACTIONS: "true",
         GITHUB_EVENT_NAME: "pull_request",
         GITHUB_EVENT_PATH: eventPath,
@@ -1385,7 +1417,31 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     });
   });
 
-  test("G6 decouples fast-lane critical/dryRun time under DRY_RUN_COUNT_MS (660s), caps slow-lane dryRun at Math.min(660s, remaining), records slowLane.dryRunMs, and honors 75m slow-refresh / 60m broad caps", async () => {
+  async function withCapturedTimeouts<T>(fn: (delays: number[]) => Promise<T>): Promise<T> {
+    const origSetTimeout = globalThis.setTimeout;
+    const delays: number[] = [];
+    const spy = vi.spyOn(globalThis, "setTimeout").mockImplementation(((
+      callback: Parameters<typeof setTimeout>[0],
+      ms?: number,
+      ...rest: unknown[]
+    ) => {
+      if (typeof ms === "number") delays.push(ms);
+      return origSetTimeout(callback, ms, ...rest);
+    }) as typeof globalThis.setTimeout);
+    try {
+      return await fn(delays);
+    } finally {
+      spy.mockRestore();
+    }
+  }
+
+  function createDecoupledTimeoutG6Fixture(initial?: {
+    dryCount?: number;
+    critStepMs?: number;
+    startupStepMs?: number;
+    dryStepMs?: number;
+    runStepMs?: number;
+  }) {
     const dir = makeDir();
     const srcA = "export function inc(x: number): number {\n  return x + 1;\n}\n";
     writeFile(dir, "src/a.ts", srcA);
@@ -1396,12 +1452,14 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       JSON.stringify({ testRunner: "vitest", incremental: false, mutator: { excludedMutations: ["StringLiteral"] } }),
     );
     let clockMs = Date.parse("2026-12-08T12:00:00.000Z");
-    let dryCalls = 0;
-    let dryCount = 85;
-    let critStepMs = 360_000; // 6 min > 5 min normal cap!
-    let startupStepMs = 0;
-    let dryStepMs = 180_000; // 3 min (total pre-routing = 9 min!)
-    let runStepMs = 10_000;
+    const state = {
+      dryCalls: 0,
+      dryCount: initial?.dryCount ?? 85,
+      critStepMs: initial?.critStepMs ?? 360_000,
+      startupStepMs: initial?.startupStepMs ?? 0,
+      dryStepMs: initial?.dryStepMs ?? 180_000,
+      runStepMs: initial?.runStepMs ?? 10_000,
+    };
 
     const writeReport = (cwd: string, selectors: string[]) => {
       writeFile(
@@ -1448,7 +1506,7 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
         [
           ({ args }) => args.includes("vitest"),
           ({ args }) => {
-            clockMs += critStepMs;
+            clockMs += state.critStepMs;
             const outIdx = args.indexOf("--outputFile");
             if (outIdx >= 0) {
               const outFile = args[outIdx + 1];
@@ -1480,15 +1538,15 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
         [
           ({ args }) => args.includes("stryker") && args.includes("--dryRunOnly"),
           () => {
-            dryCalls += 1;
-            clockMs += dryStepMs;
-            return { stdout: `Instrumented 1 source file(s) with ${dryCount} mutant(s)\n` };
+            state.dryCalls += 1;
+            clockMs += state.dryStepMs;
+            return { stdout: `Instrumented 1 source file(s) with ${state.dryCount} mutant(s)\n` };
           },
         ],
         [
           ({ args }) => args.includes("stryker") && !args.includes("--dryRunOnly"),
           (call) => {
-            clockMs += runStepMs;
+            clockMs += state.runStepMs;
             const sels = call.args[call.args.indexOf("--mutate") + 1].split(",");
             writeReport(call.cwd ?? dir, sels);
             return { stdout: "" };
@@ -1527,25 +1585,18 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       now: () => new Date(clockMs),
       readGitBlob: async () => undefined,
       readUnifiedDiff: async () => {
-        clockMs += startupStepMs;
+        clockMs += state.startupStepMs;
         return "@@ -2,1 +2,1 @@\n-  return x;\n+  return x + 1;\n";
       },
       ...overrides,
     });
 
-    // 1. Decision 62/66 caps match quality.ts: fast-lane --dryRunOnly runs under decoupled 660s timeout
-    // and fast lane with 6m critical + 3m dryRun still routes over-budget cleanly instead of timing out!
-    const origSetTimeout = globalThis.setTimeout;
-    const delays: number[] = [];
-    const spy = vi.spyOn(globalThis, "setTimeout").mockImplementation(((
-      fn: Parameters<typeof setTimeout>[0],
-      ms?: number,
-      ...rest: unknown[]
-    ) => {
-      if (typeof ms === "number") delays.push(ms);
-      return origSetTimeout(fn, ms, ...rest);
-    }) as typeof globalThis.setTimeout);
-    try {
+    return { state, makeCtx };
+  }
+
+  test("executeStageG6 runs fast-lane dry-run under the decoupled 660s timeout and routes over-budget selections cleanly after long critical and dry-run steps", async () => {
+    const { state, makeCtx } = createDecoupledTimeoutG6Fixture();
+    await withCapturedTimeouts(async (delays) => {
       const deferred = await executeStageG6(makeCtx());
       expect(deferred.result).toMatchObject({ gate: "G6", status: "deferred", kind: "slow-lane-required" });
       expect(deferred.quality?.slowLane).toEqual({
@@ -1554,22 +1605,24 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
         budget: 40,
         dryRunMs: 360_000,
       });
-      expect(dryCalls).toBe(2);
+      expect(state.dryCalls).toBe(2);
       expect(delays).toContain(660_000);
+    });
+  });
 
-      // 2. Fast lane in-budget after 6m critical + 3m dryRun: measurement starts with fresh normal cap (300s) and passes!
-      delays.length = 0;
-      dryCount = 1;
+  test("executeStageG6 grants an in-budget fast-lane measurement a fresh 300s cap after decoupled critical and dry-run steps", async () => {
+    const { makeCtx } = createDecoupledTimeoutG6Fixture({ dryCount: 1 });
+    await withCapturedTimeouts(async (delays) => {
       const fastPass = await executeStageG6(makeCtx());
       expect(fastPass.result.status, fastPass.result.reason).toBe("pass");
       expect(delays).toContain(660_000);
       expect(delays).toContain(300_000);
+    });
+  });
 
-      // 3a. Slow lane Decision 67: --dryRunOnly timeout is capped at Math.min(660_000, remaining) and records slowLane.dryRunMs on n/a!
-      delays.length = 0;
-      critStepMs = 1_000;
-      dryStepMs = 2_500;
-      dryCount = 12;
+  test("executeStageG6 caps slow-lane dry-run at 660s when remaining exceeds 660s and records slowLane.dryRunMs on n/a", async () => {
+    const { makeCtx } = createDecoupledTimeoutG6Fixture({ critStepMs: 1_000, dryStepMs: 2_500, dryCount: 12 });
+    await withCapturedTimeouts(async (delays) => {
       const slowInBudget = await executeStageG6(
         makeCtx({
           mutationLane: "slow",
@@ -1603,13 +1656,17 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       });
       expect(delays).toContain(660_000);
       expect(delays).not.toContain(3_599_000);
+    });
+  });
 
-      // 3b. Slow lane with remaining < 660_000 caps --dryRunOnly at remaining, and refusal leaves quality undefined!
-      delays.length = 0;
-      critStepMs = 0;
-      startupStepMs = 3_400_000; // remaining = 200_000 < 660_000
-      dryStepMs = 1_000;
-      dryCount = 85;
+  test("executeStageG6 caps slow-lane dry-run at remaining time when below 660s and omits quality on refusal", async () => {
+    const { makeCtx } = createDecoupledTimeoutG6Fixture({
+      critStepMs: 0,
+      startupStepMs: 3_400_000,
+      dryStepMs: 1_000,
+      dryCount: 85,
+    });
+    await withCapturedTimeouts(async (delays) => {
       const slowBadPrior = await executeStageG6(
         makeCtx({
           mutationLane: "slow",
@@ -1620,45 +1677,52 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       expect(slowBadPrior.quality).toBeUndefined();
       expect(delays).toContain(200_000);
       expect(delays).not.toContain(660_000);
-
-      // 3c. Slow lane: startup + dryRun ARE deducted from slow cap (if startup eats 61m > 60m slow cap, dryRun fails before spawn!)
-      startupStepMs = 3_660_000;
-      const beforeSlowCalls = dryCalls;
-      const slowExhausted = await executeStageG6(makeCtx({ mutationLane: "slow" }));
-      expect(slowExhausted.result.status).toBe("fail");
-      expect(slowExhausted.result.reason).toContain("deadline");
-      expect(dryCalls).toBe(beforeSlowCalls);
-
-      // 4. Broad/nightly whole-scope cap = 60 min (3_600_000 ms, D19): an 80-minute broad run fails on the deadline, a 50-minute one passes
-      startupStepMs = 0;
-      critStepMs = 1_000;
-      dryStepMs = 1_000;
-      dryCount = 1;
-      runStepMs = 3_000_000;
-      const broadOk = await executeStageG6(
-        makeCtx({
-          stage: "nightly",
-          branch: "main",
-          broadAuditPolicy: { status: "deferred", until: "spec/superman-v0-broad-audit", reason: "deferred" },
-        }),
-      );
-      expect(broadOk.result.status, broadOk.result.reason).toBe("pass");
-      runStepMs = 4_800_000;
-      const broadFail = await executeStageG6(
-        makeCtx({
-          stage: "nightly",
-          branch: "main",
-          broadAuditPolicy: { status: "deferred", until: "spec/superman-v0-broad-audit", reason: "deferred" },
-        }),
-      );
-      expect(broadFail.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
-      expect(broadFail.result.reason).toContain("exceeded aggregate mutation deadline");
-    } finally {
-      spy.mockRestore();
-    }
+    });
   });
 
-  test("Decision 67: G9 replay runnerEnv forwards trimmed non-empty ARCHGATE_BIN and SUPERMAN_DENO_BIN and omits blank values", async () => {
+  test("executeStageG6 deducts slow-lane startup from the 60m slow cap and fails before spawning dry-run once exhausted", async () => {
+    const { state, makeCtx } = createDecoupledTimeoutG6Fixture({
+      critStepMs: 0,
+      startupStepMs: 3_660_000,
+      dryStepMs: 1_000,
+      dryCount: 85,
+    });
+    const beforeSlowCalls = state.dryCalls;
+    const slowExhausted = await executeStageG6(makeCtx({ mutationLane: "slow" }));
+    expect(slowExhausted.result.status).toBe("fail");
+    expect(slowExhausted.result.reason).toContain("deadline");
+    expect(state.dryCalls).toBe(beforeSlowCalls);
+  });
+
+  test("executeStageG6 enforces the 60m broad-lane cap, failing an 80m run and passing a 50m run", async () => {
+    const { state, makeCtx } = createDecoupledTimeoutG6Fixture({
+      startupStepMs: 0,
+      critStepMs: 1_000,
+      dryStepMs: 1_000,
+      dryCount: 1,
+      runStepMs: 3_000_000,
+    });
+    const broadOk = await executeStageG6(
+      makeCtx({
+        stage: "nightly",
+        branch: "main",
+        broadAuditPolicy: { status: "deferred", until: "spec/superman-v0-broad-audit", reason: "deferred" },
+      }),
+    );
+    expect(broadOk.result.status, broadOk.result.reason).toBe("pass");
+    state.runStepMs = 4_800_000;
+    const broadFail = await executeStageG6(
+      makeCtx({
+        stage: "nightly",
+        branch: "main",
+        broadAuditPolicy: { status: "deferred", until: "spec/superman-v0-broad-audit", reason: "deferred" },
+      }),
+    );
+    expect(broadFail.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
+    expect(broadFail.result.reason).toContain("exceeded aggregate mutation deadline");
+  });
+
+  test("runRefactorReplay runnerEnv forwards trimmed non-empty ARCHGATE_BIN and SUPERMAN_DENO_BIN and omits blank values", async () => {
     const repo = makeDir("superman-replay-env-");
     const cfg = JSON.parse(
       configTemplate({
@@ -1731,7 +1795,13 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     expect(Object.hasOwn(seenEnvs[1] ?? {}, "SUPERMAN_DENO_BIN")).toBe(false);
   });
 
-  test("G6 runs whole-scope proposed baseline refreshes (with 75m slow cap) and ratchetTightening even with zero src/ edits", async () => {
+  function createWholeScopeRefreshFixture(initial?: {
+    dryCount?: number;
+    killed?: boolean;
+    runStepMs?: number;
+    baseRatchet?: string;
+    candRatchet?: string;
+  }) {
     const dir = makeDir();
     const srcA = "export function add(a: number, b: number): number {\n  return a + b;\n}\nexport const tail = 1;\n";
     writeFile(dir, "src/a.ts", srcA);
@@ -1741,10 +1811,50 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       JSON.stringify({ testRunner: "vitest", incremental: false, mutator: { excludedMutations: ["StringLiteral"] } }),
     );
     let clockMs = Date.parse("2026-12-08T12:00:00.000Z");
-    let dryCount = 200;
-    let killed = true;
-    let runStepMs = 4_000_000; // 66.7 min (>60m standard slow cap, <75m slow-refresh cap!)
     const mutatedCalls: string[][] = [];
+
+    const strykerCfgText = JSON.stringify({
+      testRunner: "vitest",
+      incremental: false,
+      mutator: { excludedMutations: ["StringLiteral"] },
+    });
+    const strykerBytes = Buffer.from(strykerCfgText, "utf8");
+    const strykerOid = createHash("sha1").update(`blob ${strykerBytes.length}\0`).update(strykerBytes).digest("hex");
+    const actualHash = createHash("sha256")
+      .update(
+        JSON.stringify({
+          schema: "superman.bootstrap-quality/3",
+          tools: { stryker: "10.1.1", typescript: "7.1.0-beta" },
+          policies: [["stryker.config.json", `100644 blob ${strykerOid}\tstryker.config.json\0`]],
+          scopes: {
+            duplication: ["src/**/*.ts"],
+            mutation: ["src/**/*.ts", "!**/*.test.ts"],
+            pullRequest: ["src/**/*.ts", "!**/*.test.ts"],
+            pullRequestSelection: "changed-hunks",
+          },
+          execution: { duplication: "jscpd explicit full corpus", mutation: "stryker inPlace force explicit files" },
+          critical: [],
+          checker: "superman-cli",
+          snapshotRunner: "superman-cli",
+        }),
+      )
+      .digest("hex");
+
+    const state = {
+      dryCount: initial?.dryCount ?? 200,
+      killed: initial?.killed ?? true,
+      runStepMs: initial?.runStepMs ?? 4_000_000,
+      baseRatchet:
+        initial?.baseRatchet ?? JSON.stringify({ jscpdPct: 0, mutationScore: 80, qualityInputsHash: "1".repeat(64) }),
+      candRatchet:
+        initial?.candRatchet ??
+        JSON.stringify({
+          jscpdPct: 0,
+          mutationScore: 100,
+          qualityInputsHash: actualHash,
+          decision: "gate1-preparation.md#66",
+        }),
+    };
 
     const writeReport = (cwd: string, selectors: string[]) => {
       writeFile(
@@ -1775,8 +1885,8 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
                   mutatorName: "ArithmeticOperator",
                   replacement: "a - b",
                   location: { start: { line: 2, column: 10 }, end: { line: 2, column: 15 } },
-                  status: killed ? "Killed" : "Survived",
-                  ...(killed ? { killedBy: ["t1"] } : {}),
+                  status: state.killed ? "Killed" : "Survived",
+                  ...(state.killed ? { killedBy: ["t1"] } : {}),
                   testsCompleted: 1,
                 },
                 {
@@ -1784,8 +1894,8 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
                   mutatorName: "BlockStatement",
                   replacement: "{}",
                   location: { start: { line: 1, column: 50 }, end: { line: 3, column: 2 } },
-                  status: killed ? "Killed" : "Survived",
-                  ...(killed ? { killedBy: ["t1"] } : {}),
+                  status: state.killed ? "Killed" : "Survived",
+                  ...(state.killed ? { killedBy: ["t1"] } : {}),
                   testsCompleted: 1,
                 },
               ],
@@ -1799,12 +1909,12 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       [
         [
           ({ args }) => args.includes("stryker") && args.includes("--dryRunOnly"),
-          () => ({ stdout: `Instrumented 1 source file(s) with ${dryCount} mutant(s)\n` }),
+          () => ({ stdout: `Instrumented 1 source file(s) with ${state.dryCount} mutant(s)\n` }),
         ],
         [
           ({ args }) => args.includes("stryker") && !args.includes("--dryRunOnly"),
           (c) => {
-            clockMs += runStepMs;
+            clockMs += state.runStepMs;
             const sels = c.args[c.args.indexOf("--mutate") + 1].split(",");
             mutatedCalls.push(sels);
             writeReport(c.cwd ?? dir, sels);
@@ -1815,43 +1925,8 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       dir,
     );
 
-    const strykerCfgText = JSON.stringify({
-      testRunner: "vitest",
-      incremental: false,
-      mutator: { excludedMutations: ["StringLiteral"] },
-    });
-    const strykerBytes = Buffer.from(strykerCfgText, "utf8");
-    const strykerOid = createHash("sha1").update(`blob ${strykerBytes.length}\0`).update(strykerBytes).digest("hex");
-    const actualHash = createHash("sha256")
-      .update(
-        JSON.stringify({
-          schema: "superman.bootstrap-quality/3",
-          tools: { stryker: "10.1.1", typescript: "7.1.0-beta" },
-          policies: [["stryker.config.json", `100644 blob ${strykerOid}\tstryker.config.json\0`]],
-          scopes: {
-            duplication: ["src/**/*.ts"],
-            mutation: ["src/**/*.ts", "!**/*.test.ts"],
-            pullRequest: ["src/**/*.ts", "!**/*.test.ts"],
-            pullRequestSelection: "changed-hunks",
-          },
-          execution: { duplication: "jscpd explicit full corpus", mutation: "stryker inPlace force explicit files" },
-          critical: [],
-          checker: "superman-cli",
-          snapshotRunner: "superman-cli",
-        }),
-      )
-      .digest("hex");
-
     const baseSha = "a".repeat(40);
     const candSha = "c".repeat(40);
-    let baseRatchet = JSON.stringify({ jscpdPct: 0, mutationScore: 80, qualityInputsHash: "1".repeat(64) });
-    let candRatchet = JSON.stringify({
-      jscpdPct: 0,
-      mutationScore: 100,
-      qualityInputsHash: actualHash,
-      decision: "gate1-preparation.md#66",
-    });
-
     const makeCtx = (overrides: Partial<StageMutationContext> = {}): StageMutationContext => ({
       root: dir,
       scanRoot: dir,
@@ -1882,20 +1957,24 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       env: {},
       now: () => new Date(clockMs),
       readGitBlob: async (sha, path) => {
-        if (path === "superman.ratchet.json") return sha === baseSha ? baseRatchet : candRatchet;
+        if (path === "superman.ratchet.json") return sha === baseSha ? state.baseRatchet : state.candRatchet;
         if (path === "stryker.config.json") return strykerCfgText;
         return undefined;
       },
       readUnifiedDiff: async () => "",
       ...overrides,
     });
+    return { state, mutatedCalls, actualHash, makeCtx };
+  }
 
-    // 1. Pure spec baseline refresh (0 src/ edits) over budget routes to g6-slow (deferred), NOT n/a!
+  test("executeStageG6 routes an over-budget spec baseline refresh with zero src edits to g6-slow instead of n/a", async () => {
+    const { makeCtx } = createWholeScopeRefreshFixture();
     const routed = await executeStageG6(makeCtx());
     expect(routed.result).toMatchObject({ gate: "G6", status: "deferred", kind: "slow-lane-required" });
+  });
 
-    // 2. Slow lane runs whole-scope refresh under 75m cap (66.7m passes!), checks exact score & instrumented count & startup phase!
-    dryCount = 2;
+  test("executeStageG6 completes a whole-scope spec baseline refresh on the slow lane under the slow-refresh cap", async () => {
+    const { mutatedCalls, makeCtx } = createWholeScopeRefreshFixture({ dryCount: 2 });
     const slowRefresh = await executeStageG6(
       makeCtx({ mutationLane: "slow", mutationPolicy: { ...makeCtx().mutationPolicy, budget: 1 } }),
     );
@@ -1904,10 +1983,11 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     expect(slowRefresh.quality).toMatchObject({
       floor: { from: 80, to: 100, decision: "gate1-preparation.md#66" },
     });
+  });
 
-    // 3. Forged proposed.mutationScore (99 !== measured 100) fails policy-refusal!
-    runStepMs = 1_000;
-    candRatchet = JSON.stringify({
+  test("executeStageG6 passes a proposed baseline refresh whose recorded score lies below the measured score and above the approved one", async () => {
+    const { state, actualHash, makeCtx } = createWholeScopeRefreshFixture({ dryCount: 2, runStepMs: 1_000 });
+    state.candRatchet = JSON.stringify({
       jscpdPct: 0,
       mutationScore: 99,
       qualityInputsHash: actualHash,
@@ -1918,21 +1998,18 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     expect(aboveRecorded.quality).toMatchObject({
       ratchetRefresh: { recorded: 99, approved: 80, measured: 100, gap: 1, Killed: 2, totalMutants: 2 },
     });
+  });
 
-    // 4. Non-spec branch attempting baseline refresh is refused!
-    candRatchet = JSON.stringify({
-      jscpdPct: 0,
-      mutationScore: 100,
-      qualityInputsHash: actualHash,
-      decision: "gate1-preparation.md#66",
-    });
+  test("executeStageG6 refuses a baseline refresh on a non-spec branch", async () => {
+    const { makeCtx } = createWholeScopeRefreshFixture({ dryCount: 2, runStepMs: 1_000 });
     const nonSpecRefresh = await executeStageG6(makeCtx({ branch: "ticket/demo-01" }));
     expect(nonSpecRefresh.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+  });
 
-    // 5. Pure ratchet tightening (same matching hash, raised mutationScore 80 -> 90, 0 src/ edits) measures whole scope under 25m/75m refresh cap!
-    baseRatchet = JSON.stringify({ jscpdPct: 0, mutationScore: 80, qualityInputsHash: actualHash });
-    candRatchet = JSON.stringify({ jscpdPct: 0, mutationScore: 90, qualityInputsHash: actualHash });
-    runStepMs = 4_000_000; // 66.7m passes under 75m slow-refresh cap for tightening too!
+  test("executeStageG6 passes a 66.7m whole-scope ratchet tightening with zero src edits on the slow lane, beyond the standard 60m cap", async () => {
+    const { state, actualHash, makeCtx } = createWholeScopeRefreshFixture({ dryCount: 2, runStepMs: 4_000_000 });
+    state.baseRatchet = JSON.stringify({ jscpdPct: 0, mutationScore: 80, qualityInputsHash: actualHash });
+    state.candRatchet = JSON.stringify({ jscpdPct: 0, mutationScore: 90, qualityInputsHash: actualHash });
     const tightSlowOk = await executeStageG6(
       makeCtx({
         branch: "ticket/demo-01",
@@ -1943,17 +2020,28 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     );
     expect(tightSlowOk.result.status, tightSlowOk.result.reason).toBe("pass");
     expect(tightSlowOk.quality).toMatchObject({ ratchetTightening: { mutationScore: 100 } });
+  });
 
-    runStepMs = 1_000;
+  test("executeStageG6 measures whole-scope ratchet tightening with zero src edits on the normal lane under a 25m deadline", async () => {
+    const { state, actualHash, makeCtx } = createWholeScopeRefreshFixture({ dryCount: 2, runStepMs: 1_000 });
+    state.baseRatchet = JSON.stringify({ jscpdPct: 0, mutationScore: 80, qualityInputsHash: actualHash });
+    state.candRatchet = JSON.stringify({ jscpdPct: 0, mutationScore: 90, qualityInputsHash: actualHash });
     const tightOk = await executeStageG6(
       makeCtx({ branch: "ticket/demo-01", changedFiles: ["superman.ratchet.json"] }),
     );
     expect(tightOk.result.status, tightOk.result.reason).toBe("pass");
     expect(tightOk.quality).toMatchObject({ ratchetTightening: { mutationScore: 100 } });
     expect(tightOk.quality?.mutationBudget).toMatchObject({ targetMs: 120_000, deadlineMs: 1_500_000 });
+  });
 
-    // 6. Ratchet tightening where measured (0) < proposed (90) fails policy-refusal!
-    killed = false;
+  test("executeStageG6 fails closed as policy-refusal when whole-scope ratchet tightening measures below the proposed score", async () => {
+    const { state, actualHash, makeCtx } = createWholeScopeRefreshFixture({
+      dryCount: 2,
+      killed: false,
+      runStepMs: 1_000,
+    });
+    state.baseRatchet = JSON.stringify({ jscpdPct: 0, mutationScore: 80, qualityInputsHash: actualHash });
+    state.candRatchet = JSON.stringify({ jscpdPct: 0, mutationScore: 90, qualityInputsHash: actualHash });
     const tightFail = await executeStageG6(
       makeCtx({ branch: "ticket/demo-01", changedFiles: ["superman.ratchet.json"] }),
     );
@@ -1961,7 +2049,7 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     expect(tightFail.result.reason).toContain("below proposed");
   });
 
-  test("G6 assertInstrumentedCount verifies measured.totalMutants + measured.excluded === dryRunMutants", async () => {
+  function createInstrumentedCountG6Ctx(dryCount: number): StageMutationContext {
     const dir = makeDir();
     const srcA = 'export function tag(x: number): string {\n  return x > 0 ? "ok" : "no";\n}\n';
     writeFile(dir, "src/a.ts", srcA);
@@ -1970,8 +2058,6 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       "stryker.config.json",
       JSON.stringify({ testRunner: "vitest", incremental: false, mutator: { excludedMutations: ["StringLiteral"] } }),
     );
-    let dryCount = 2; // 1 Killed + 1 Excluded = 2
-
     const { host } = responderHost(
       [
         [
@@ -2034,7 +2120,7 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       dir,
     );
 
-    const ctx: StageMutationContext = {
+    return {
       root: dir,
       scanRoot: dir,
       stage: "ci",
@@ -2064,19 +2150,20 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       readGitBlob: async () => undefined,
       readUnifiedDiff: async () => '@@ -2,1 +2,1 @@\n-  return "no";\n+  return x > 0 ? "ok" : "no";\n',
     };
+  }
 
-    // 1. 1 measured + 1 excluded === 2 dryRun -> PASS!
-    const ok = await executeStageG6(ctx);
+  test("executeStageG6 passes when measured mutants plus excluded mutants equal the dry-run count", async () => {
+    const ok = await executeStageG6(createInstrumentedCountG6Ctx(2));
     expect(ok.result.status, ok.result.reason).toBe("pass");
+  });
 
-    // 2. Mismatch (2 instrumented !== 5 dryRun) -> FAIL incomplete-report!
-    dryCount = 5;
-    const mismatch = await executeStageG6(ctx);
+  test("executeStageG6 fails as incomplete-report when measured plus excluded mutants differ from the dry-run count", async () => {
+    const mismatch = await executeStageG6(createInstrumentedCountG6Ctx(5));
     expect(mismatch.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
     expect(mismatch.result.reason).toContain("instrumented 2 mutant(s), not the 5");
   });
 
-  test("B1: canonical qualityInputsHash matches main superman.ratchet.json byte-for-byte and refuses drift, malformed, deleted, symlink, or unmodeled inputs in G5 & G6", async () => {
+  function createLiveRepoRatchetHarness() {
     const repoRoot = process.env.SUPERMAN_REPO_ROOT?.trim() || process.cwd();
     const boot = JSON.parse(readFileSync(join(repoRoot, ".superman/ci/bootstrap.json"), "utf8")) as {
       tools: Record<string, string>;
@@ -2220,8 +2307,6 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
         readUnifiedDiff: async () => "",
       });
     };
-
-    // 1. Live repository parity check: main's real superman.ratchet.json qualityInputsHash validates byte-for-byte!
     const readCandidateRatchet = (): string => {
       try {
         return execFileSync("git", ["show", `${repoSha}:superman.ratchet.json`], {
@@ -2246,16 +2331,102 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
         return true;
       }
     };
-    const liveBaseSha = resolveLiveBaseSha();
-    const liveRatchetChanged = ratchetDiffersFromBase(liveBaseSha);
-    const parityBaseSha = liveRatchetChanged ? repoSha : liveBaseSha;
-    const liveOk = await runLiveRepoG6(undefined, undefined, parityBaseSha);
+    const resolveParityBaseSha = (): string => {
+      const liveBaseSha = resolveLiveBaseSha();
+      return ratchetDiffersFromBase(liveBaseSha) ? repoSha : liveBaseSha;
+    };
+    return {
+      repoRoot,
+      repoSha,
+      resolveLiveBaseSha,
+      resolveParityBaseSha,
+      runLiveRepoG6,
+      readCandidateRatchet,
+      ratchetDiffersFromBase,
+    };
+  }
+
+  function createSyntheticRatchetG6Harness() {
+    const dir = makeDir();
+    writeFile(dir, "src/a.ts", "export const a = 1;\n");
+    const strykerText = JSON.stringify({
+      testRunner: "vitest",
+      incremental: false,
+      mutator: { excludedMutations: [] },
+    });
+    writeFile(dir, "stryker.config.json", strykerText);
+    const strykerBytes = Buffer.from(strykerText, "utf8");
+    const strykerOid = createHash("sha1").update(`blob ${strykerBytes.length}\0`).update(strykerBytes).digest("hex");
+    const baseHash = createHash("sha256")
+      .update(
+        JSON.stringify({
+          schema: "superman.bootstrap-quality/3",
+          tools: { stryker: "10.1.1" },
+          policies: [["stryker.config.json", `100644 blob ${strykerOid}\tstryker.config.json\0`]],
+          scopes: {
+            duplication: ["src/**/*.ts"],
+            mutation: ["src/**/*.ts"],
+            pullRequest: ["src/**/*.ts"],
+            pullRequestSelection: "changed-hunks",
+          },
+          execution: { duplication: "jscpd explicit full corpus", mutation: "stryker inPlace force explicit files" },
+          critical: [],
+          checker: "superman-cli",
+          snapshotRunner: "superman-cli",
+        }),
+      )
+      .digest("hex");
+    const validBase = JSON.stringify({ jscpdPct: 0, mutationScore: 80, qualityInputsHash: baseHash });
+    const { host } = responderHost([], dir);
+    const runG6 = (
+      baseBlob: string | undefined,
+      candBlob: string | undefined,
+      overrides: Partial<StageMutationContext> = {},
+    ) =>
+      executeStageG6({
+        root: dir,
+        scanRoot: dir,
+        stage: "ci",
+        leg: "linux-x64",
+        branch: "spec/demo-refresh",
+        baseSha: "a".repeat(40),
+        headSha: "b".repeat(40),
+        testedMergeSha: "c".repeat(40),
+        evaluatedSha: "c".repeat(40),
+        baseFiles: ["src/a.ts", "stryker.config.json", "superman.ratchet.json"],
+        candidateFiles: ["src/a.ts", "stryker.config.json", "superman.ratchet.json"],
+        changedFiles: ["superman.ratchet.json"],
+        policyInputs: ["stryker.config.json"],
+        tools: { stryker: "10.1.1" },
+        mutationPolicy: { scope: ["src/**/*.ts"], pullRequestSelection: "changed-hunks", budget: 40, critical: [] },
+        gateDeclarations: [],
+        host,
+        env: {},
+        now: FIXED_NOW,
+        readGitBlob: async (sha, p) => {
+          if (p === "superman.ratchet.json") return sha === "a".repeat(40) ? baseBlob : candBlob;
+          if (p === "stryker.config.json") return strykerText;
+          return undefined;
+        },
+        readUnifiedDiff: async () => "",
+        ...overrides,
+      });
+    return { dir, strykerText, baseHash, validBase, runG6 };
+  }
+
+  test("executeStageG6 matches the live repository superman.ratchet.json qualityInputsHash byte-for-byte", async () => {
+    const { resolveParityBaseSha, runLiveRepoG6 } = createLiveRepoRatchetHarness();
+    const liveOk = await runLiveRepoG6(undefined, undefined, resolveParityBaseSha());
     expect(liveOk.result, JSON.stringify(liveOk.result)).toMatchObject({
       gate: "G6",
       status: "n/a",
       reason: "no changed product mutation scope",
     });
+  });
 
+  test("executeStageG6 refuses a live ratchet refresh on a ticket branch and takes it to whole-scope measurement on a spec branch", async () => {
+    const { resolveLiveBaseSha, runLiveRepoG6, readCandidateRatchet } = createLiveRepoRatchetHarness();
+    const liveBaseSha = resolveLiveBaseSha();
     const mutateBaseRatchet = (baseSha: string) => {
       let mutated = false;
       return (path: string, sha: string) => {
@@ -2290,8 +2461,12 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     );
     expect(liveSpecKindRefresh.result.reason ?? "").not.toContain("qualityInputsHash mismatch");
     expect(liveSpecKindRefresh.result.reason ?? "").not.toContain("does not match measured");
+  });
 
-    // Editing a single measurement input without Gate-1 refresh fails closed with qualityInputsHash mismatch!
+  test("executeStageG6 refuses a live change to .jscpd.json or the mutation budget without a ratchet refresh", async () => {
+    const { repoRoot, resolveParityBaseSha, runLiveRepoG6 } = createLiveRepoRatchetHarness();
+    const parityBaseSha = resolveParityBaseSha();
+
     const liveDrift = await runLiveRepoG6(
       (p) => (p === ".jscpd.json" ? '{"minTokens":50,"minLines":5,"extra":1}\n' : undefined),
       undefined,
@@ -2300,6 +2475,25 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     expect(liveDrift.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
     expect(liveDrift.result.reason).toContain("qualityInputsHash mismatch");
 
+    let budgetReads = 0;
+    const liveSiblingKey = await runLiveRepoG6(
+      (p) => {
+        if (p !== ".superman/ci/bootstrap.json") return undefined;
+        budgetReads += 1;
+        return budgetReads === 1
+          ? readFileSync(join(repoRoot, p), "utf8").replace(/("budget"\s*:\s*)\d+/u, "$141")
+          : undefined;
+      },
+      undefined,
+      parityBaseSha,
+    );
+    expect(liveSiblingKey.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+    expect(liveSiblingKey.result.reason).toContain("qualityInputsHash mismatch");
+  });
+
+  test("executeStageG6 keeps the live qualityInputsHash valid when only concurrency or timeoutFactor changes", async () => {
+    const { repoRoot, resolveParityBaseSha, runLiveRepoG6 } = createLiveRepoRatchetHarness();
+    const parityBaseSha = resolveParityBaseSha();
     let bootstrapReads = 0;
     const liveConcurrency = await runLiveRepoG6(
       (p) => {
@@ -2335,22 +2529,10 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       status: "n/a",
       reason: "no changed product mutation scope",
     });
+  });
 
-    let budgetReads = 0;
-    const liveSiblingKey = await runLiveRepoG6(
-      (p) => {
-        if (p !== ".superman/ci/bootstrap.json") return undefined;
-        budgetReads += 1;
-        return budgetReads === 1
-          ? readFileSync(join(repoRoot, p), "utf8").replace(/("budget"\s*:\s*)\d+/u, "$141")
-          : undefined;
-      },
-      undefined,
-      parityBaseSha,
-    );
-    expect(liveSiblingKey.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
-    expect(liveSiblingKey.result.reason).toContain("qualityInputsHash mismatch");
-
+  test("executeStageG6 reads the live base ratchet at BASE_SHA when set, at the derived merge base when unset, and stryker.config.json only at the evaluated commit", async () => {
+    const { repoRoot, repoSha, runLiveRepoG6, ratchetDiffersFromBase } = createLiveRepoRatchetHarness();
     const baseForEnv = execFileSync("git", ["rev-parse", "HEAD~1"], {
       cwd: repoRoot,
       encoding: "utf8",
@@ -2413,80 +2595,17 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       if (savedBaseSha === undefined) delete process.env.BASE_SHA;
       else process.env.BASE_SHA = savedBaseSha;
     }
+  });
 
-    // 2. Malformed candidate, bad decision, out-of-range score, extra key, deletion, hash drift, symlink, and unmodeled includes all fail closed!
-    const dir = makeDir();
-    writeFile(dir, "src/a.ts", "export const a = 1;\n");
-    const strykerText = JSON.stringify({
-      testRunner: "vitest",
-      incremental: false,
-      mutator: { excludedMutations: [] },
-    });
-    writeFile(dir, "stryker.config.json", strykerText);
-    const strykerBytes = Buffer.from(strykerText, "utf8");
-    const strykerOid = createHash("sha1").update(`blob ${strykerBytes.length}\0`).update(strykerBytes).digest("hex");
-    const baseHash = createHash("sha256")
-      .update(
-        JSON.stringify({
-          schema: "superman.bootstrap-quality/3",
-          tools: { stryker: "10.1.1" },
-          policies: [["stryker.config.json", `100644 blob ${strykerOid}\tstryker.config.json\0`]],
-          scopes: {
-            duplication: ["src/**/*.ts"],
-            mutation: ["src/**/*.ts"],
-            pullRequest: ["src/**/*.ts"],
-            pullRequestSelection: "changed-hunks",
-          },
-          execution: { duplication: "jscpd explicit full corpus", mutation: "stryker inPlace force explicit files" },
-          critical: [],
-          checker: "superman-cli",
-          snapshotRunner: "superman-cli",
-        }),
-      )
-      .digest("hex");
-    const validBase = JSON.stringify({ jscpdPct: 0, mutationScore: 80, qualityInputsHash: baseHash });
-
-    const { host } = responderHost([], dir);
-    const runG6 = (
-      baseBlob: string | undefined,
-      candBlob: string | undefined,
-      overrides: Partial<StageMutationContext> = {},
-    ) =>
-      executeStageG6({
-        root: dir,
-        scanRoot: dir,
-        stage: "ci",
-        leg: "linux-x64",
-        branch: "spec/demo-refresh",
-        baseSha: "a".repeat(40),
-        headSha: "b".repeat(40),
-        testedMergeSha: "c".repeat(40),
-        evaluatedSha: "c".repeat(40),
-        baseFiles: ["src/a.ts", "stryker.config.json", "superman.ratchet.json"],
-        candidateFiles: ["src/a.ts", "stryker.config.json", "superman.ratchet.json"],
-        changedFiles: ["superman.ratchet.json"],
-        policyInputs: ["stryker.config.json"],
-        tools: { stryker: "10.1.1" },
-        mutationPolicy: { scope: ["src/**/*.ts"], pullRequestSelection: "changed-hunks", budget: 40, critical: [] },
-        gateDeclarations: [],
-        host,
-        env: {},
-        now: FIXED_NOW,
-        readGitBlob: async (sha, p) => {
-          if (p === "superman.ratchet.json") return sha === "a".repeat(40) ? baseBlob : candBlob;
-          if (p === "stryker.config.json") return strykerText;
-          return undefined;
-        },
-        readUnifiedDiff: async () => "",
-        ...overrides,
-      });
-
-    // Malformed candidate JSON
+  test("executeStageG6 refuses malformed candidate ratchet JSON", async () => {
+    const { validBase, runG6 } = createSyntheticRatchetG6Harness();
     const badJson = await runG6(validBase, "{not-json");
     expect(badJson.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
     expect(badJson.result.reason).toContain("malformed candidate superman.ratchet.json");
+  });
 
-    // Non-object root, unexpected key, out-of-range jscpdPct/mutationScore, bad hash, bad decision
+  test("executeStageG6 refuses non-object, extra-key, out-of-range, bad-hash, and bad-decision ratchet blobs", async () => {
+    const { baseHash, validBase, runG6 } = createSyntheticRatchetG6Harness();
     for (const [label, blob] of [
       ["array", "[]"],
       ["extra key", JSON.stringify({ jscpdPct: 0, mutationScore: 80, qualityInputsHash: baseHash, bogus: 1 })],
@@ -2502,37 +2621,47 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       expect(r.result.status, label).toBe("fail");
       expect(r.result.kind, label).toBe("policy-refusal");
     }
+  });
 
-    // Deleted superman.ratchet.json when base exists
+  test("executeStageG6 refuses deletion of superman.ratchet.json when a base ratchet exists", async () => {
+    const { validBase, runG6 } = createSyntheticRatchetG6Harness();
     const deleted = await runG6(validBase, undefined);
     expect(deleted.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
     expect(deleted.result.reason).toContain("cannot be deleted");
+  });
 
-    // Measurement-input drift without refresh (base hash != actual hash)
+  test("executeStageG6 refuses base-hash drift without a refresh", async () => {
+    const { runG6 } = createSyntheticRatchetG6Harness();
     const drifted = await runG6(
       JSON.stringify({ jscpdPct: 0, mutationScore: 80, qualityInputsHash: "9".repeat(64) }),
       JSON.stringify({ jscpdPct: 0, mutationScore: 80, qualityInputsHash: "9".repeat(64) }),
     );
     expect(drifted.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
     expect(drifted.result.reason).toContain("qualityInputsHash mismatch");
+  });
 
-    // Proposed refresh with forged hash != actual hash
+  test("executeStageG6 refuses a proposed refresh with a forged qualityInputsHash", async () => {
+    const { runG6 } = createSyntheticRatchetG6Harness();
     const badProposedHash = await runG6(
       JSON.stringify({ jscpdPct: 0, mutationScore: 80, qualityInputsHash: "9".repeat(64) }),
       JSON.stringify({ jscpdPct: 0, mutationScore: 80, qualityInputsHash: "8".repeat(64), decision: "gate1#68" }),
     );
     expect(badProposedHash.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
     expect(badProposedHash.result.reason).toContain("qualityInputsHash");
+  });
 
-    // Refresh missing decision citation
+  test("executeStageG6 refuses a proposed refresh without a decision citation", async () => {
+    const { baseHash, runG6 } = createSyntheticRatchetG6Harness();
     const noDecision = await runG6(
       JSON.stringify({ jscpdPct: 0, mutationScore: 80, qualityInputsHash: "9".repeat(64) }),
       JSON.stringify({ jscpdPct: 0, mutationScore: 80, qualityInputsHash: baseHash }),
     );
     expect(noDecision.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
     expect(noDecision.result.reason).toContain("cite the decision");
+  });
 
-    // Symlinked policy input & unlisted local extends / dynamic JS import / static unlisted JS import
+  test("executeStageG6 refuses a symlinked policy input, an unlisted tsconfig extends, and a config module that reads a file or imports an unlisted module", async () => {
+    const { dir, strykerText, validBase, runG6 } = createSyntheticRatchetG6Harness();
     writeFile(dir, "extra.json", "{}");
     symlinkSync(join(dir, "extra.json"), join(dir, "link.json"));
     const symRes = await runG6(validBase, validBase, {
@@ -2580,7 +2709,13 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     expect(staticUnlistedJs.result.reason).toContain("unmodeled quality policy input");
   });
 
-  test("B2: changed-hunks tightening pre-counts combined scope, enforces namedFault before Killed/disposition, checks whole-scope criticals, passes concurrency & restores originals in dryRun", async () => {
+  function createCombinedTighteningFixture(initial?: {
+    dryScopeCount?: number;
+    dryFullCount?: number;
+    tamperOnDryRun?: boolean;
+    killByTest?: string;
+    mutantStatus?: "Killed" | "Survived";
+  }) {
     const dir = makeDir();
     const srcA = "export function add(a: number, b: number): number {\n  return a + b;\n}\nexport const tail = 1;\n";
     const srcB = "export function sub(a: number, b: number): number {\n  return a - b;\n}\n";
@@ -2641,12 +2776,16 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       )
       .digest("hex");
 
-    let dryScopeCount = 1;
-    let dryFullCount = 1;
-    const dryWholeCount = 20;
-    let tamperOnDryRun = false;
-    let killByTest = "t-intended";
-    let mutantStatus: "Killed" | "Survived" = "Killed";
+    const state = {
+      dryScopeCount: initial?.dryScopeCount ?? 1,
+      dryFullCount: initial?.dryFullCount ?? 1,
+      dryWholeCount: 20,
+      tamperOnDryRun: initial?.tamperOnDryRun ?? false,
+      killByTest: initial?.killByTest ?? "t-intended",
+      mutantStatus: (initial?.mutantStatus ?? "Killed") as "Killed" | "Survived",
+      baseRatchet: JSON.stringify({ jscpdPct: 0, mutationScore: 80, qualityInputsHash: actualHash }),
+      candRatchet: JSON.stringify({ jscpdPct: 0, mutationScore: 90, qualityInputsHash: actualHash }),
+    };
     const dryArgsSeen: string[][] = [];
 
     const { host } = responderHost(
@@ -2655,10 +2794,14 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
           ({ args }) => args.includes("stryker") && args.includes("--dryRunOnly"),
           (c) => {
             dryArgsSeen.push([...c.args]);
-            if (tamperOnDryRun) writeFile(c.cwd ?? dir, "src/a.ts", "// left mutated\n");
+            if (state.tamperOnDryRun) writeFile(c.cwd ?? dir, "src/a.ts", "// left mutated\n");
             const mutate = c.args[c.args.indexOf("--mutate") + 1];
             const ranged = mutate.includes(":");
-            const cnt = ranged ? dryScopeCount : mutate === "src/a.ts,src/b.ts" ? dryFullCount : dryWholeCount;
+            const cnt = ranged
+              ? state.dryScopeCount
+              : mutate === "src/a.ts,src/b.ts"
+                ? state.dryFullCount
+                : state.dryWholeCount;
             return { stdout: `Instrumented ${mutate.split(",").length} source file(s) with ${cnt} mutant(s)\n` };
           },
         ],
@@ -2677,9 +2820,9 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
                     mutatorName: f === "src/a.ts" ? "ArithmeticOperator" : "BlockStatement",
                     replacement: f === "src/a.ts" ? "a - b" : "{}",
                     location: { start: { line: 2, column: 10 }, end: { line: 2, column: 15 } },
-                    status: f === "src/a.ts" ? mutantStatus : "Killed",
-                    ...(f === "src/a.ts" && mutantStatus === "Killed"
-                      ? { killedBy: [killByTest], testsCompleted: 1 }
+                    status: f === "src/a.ts" ? state.mutantStatus : "Killed",
+                    ...(f === "src/a.ts" && state.mutantStatus === "Killed"
+                      ? { killedBy: [state.killByTest], testsCompleted: 1 }
                       : f !== "src/a.ts"
                         ? { killedBy: ["t-b"], testsCompleted: 1 }
                         : { testsCompleted: 1 }),
@@ -2725,9 +2868,6 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
 
     const baseSha = "a".repeat(40);
     const candSha = "c".repeat(40);
-    let baseRatchet = JSON.stringify({ jscpdPct: 0, mutationScore: 80, qualityInputsHash: actualHash });
-    let candRatchet = JSON.stringify({ jscpdPct: 0, mutationScore: 90, qualityInputsHash: actualHash });
-
     const makeCtx = (overrides: Partial<StageMutationContext> = {}): StageMutationContext => ({
       root: dir,
       scanRoot: dir,
@@ -2756,63 +2896,76 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       env: {},
       now: FIXED_NOW,
       readGitBlob: async (sha, p) => {
-        if (p === "superman.ratchet.json") return sha === baseSha ? baseRatchet : candRatchet;
+        if (p === "superman.ratchet.json") return sha === baseSha ? state.baseRatchet : state.candRatchet;
         if (p === "stryker.config.json") return strykerCfg;
         return undefined;
       },
       readUnifiedDiff: async () => "@@ -2,1 +2,1 @@\n-  return a;\n+  return a + b;\n",
       ...overrides,
     });
+    return { state, actualHash, dryArgsSeen, makeCtx };
+  }
 
-    // 1. Combined count (scope 10 + full 35 = 45 > budget 40) routes to g6-slow BEFORE measurement!
-    dryScopeCount = 10;
-    dryFullCount = 35;
+  test("executeStageG6 routes changed-hunks tightening to g6-slow when combined changed-line and full counts exceed budget and forwards concurrency to dry-run", async () => {
+    const { dryArgsSeen, makeCtx } = createCombinedTighteningFixture({ dryScopeCount: 10, dryFullCount: 35 });
     const routedCombined = await executeStageG6(makeCtx());
     expect(routedCombined.result).toMatchObject({ gate: "G6", status: "deferred", kind: "slow-lane-required" });
-    // Concurrency flag was forwarded to --dryRunOnly!
     expect(dryArgsSeen[0]).toContain("--concurrency");
     expect(dryArgsSeen[0]).toContain("3");
+  });
 
-    // 2. Dry-run leaving source file mutated fails closed via checkOriginalsRestored!
-    tamperOnDryRun = true;
+  test("executeStageG6 fails closed when a dry-run leaves a source file mutated", async () => {
+    const { makeCtx } = createCombinedTighteningFixture({
+      dryScopeCount: 10,
+      dryFullCount: 35,
+      tamperOnDryRun: true,
+    });
     const tampered = await executeStageG6(makeCtx());
     expect(tampered.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
     expect(tampered.result.reason).toContain("did not restore src/a.ts");
-    tamperOnDryRun = false;
-    writeFile(dir, "src/a.ts", srcA);
+  });
 
-    // 3. namedFault killed by WRONG test (intendedKill === false) STILL blocks as critical-survivor even though status === "Killed"!
-    dryScopeCount = 1;
-    dryFullCount = 2;
-    killByTest = "t-wrong";
+  test("executeStageG6 blocks as critical-survivor when a named fault is killed by an unintended test", async () => {
+    const { makeCtx } = createCombinedTighteningFixture({
+      dryScopeCount: 1,
+      dryFullCount: 2,
+      killByTest: "t-wrong",
+    });
     const wrongKill = await executeStageG6(makeCtx());
     expect(wrongKill.result).toMatchObject({ gate: "G6", status: "fail", kind: "critical-survivor" });
+  });
 
-    // 4. Whole-scope tightening with full dryCount mismatch fails assertInstrumentedCount!
-    killByTest = "t-intended";
-    dryFullCount = 9; // actual full mutants = 2 != 9
+  test("executeStageG6 fails instrumented-count verification when whole-scope tightening dry-run and measured counts disagree", async () => {
+    const { makeCtx } = createCombinedTighteningFixture({
+      dryScopeCount: 1,
+      dryFullCount: 9,
+      killByTest: "t-intended",
+    });
     const fullCountMismatch = await executeStageG6(makeCtx());
     expect(fullCountMismatch.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
     expect(fullCountMismatch.result.reason).toContain("instrumented 2 mutant(s), not the 9");
+  });
 
-    // 5. Whole-scope proposed refresh rejects unresolved critical survivor / namedFault failure!
-    baseRatchet = JSON.stringify({ jscpdPct: 0, mutationScore: 80, qualityInputsHash: "9".repeat(64) });
-    candRatchet = JSON.stringify({
+  test("executeStageG6 blocks a whole-scope proposed refresh as critical-survivor when a named fault survives", async () => {
+    const { state, actualHash, makeCtx } = createCombinedTighteningFixture({
+      dryScopeCount: 1,
+      dryFullCount: 2,
+      mutantStatus: "Survived",
+    });
+    state.baseRatchet = JSON.stringify({ jscpdPct: 0, mutationScore: 80, qualityInputsHash: "9".repeat(64) });
+    state.candRatchet = JSON.stringify({
       jscpdPct: 0,
       mutationScore: 50,
       qualityInputsHash: actualHash,
       decision: "gate1-preparation.md#68",
     });
-    dryFullCount = 2;
-    mutantStatus = "Survived";
     const wholeCritFail = await executeStageG6(
       makeCtx({ branch: "spec/demo-refresh", changedFiles: ["superman.ratchet.json"] }),
     );
     expect(wholeCritFail.result).toMatchObject({ gate: "G6", status: "fail", kind: "critical-survivor" });
   });
 
-  test("B3 & B4: scoped CI policy gates (G4 n/a, G9 unimplemented) fail closed AND G2 unified coverage rejects symlinked inventory directories", async () => {
-    // B3: Scoped CI G4 n/a (e.g. main-to-main zero diff) and G9 unimplemented must return code=1 & verdict=fail!
+  function createScopedPolicyRepo() {
     const dir = makeDir();
     const runGit = (...args: string[]) => git(dir, ...args);
     runGit("init", "-b", "main");
@@ -2847,73 +3000,10 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     runGit("commit", "-m", "feat");
     const headSha = runGit("rev-parse", "HEAD");
     runGit("checkout", "main");
+    return { dir, runGit, baseSha, headSha };
+  }
 
-    // G4 on push-to-main yields G4: n/a (code 1) -> CI scoped MUST fail (not partial-feedback/code 0)!
-    const g4NaCi = await runStageGate({
-      cwd: dir,
-      stage: "ci",
-      gate: "G4",
-      base: baseSha,
-      host: nodeHost(),
-      env: {
-        PATH: process.env.PATH,
-        GITHUB_EVENT_NAME: "push",
-        GITHUB_SHA: baseSha,
-        BASE_SHA: baseSha,
-        HEAD_REF: "main",
-      },
-      now: FIXED_NOW,
-    });
-    expect(g4NaCi.code, g4NaCi.stderr).toBe(1);
-    expect(g4NaCi.receipt).toBeDefined();
-    const g4NaReceipt = JSON.parse(readFileSync(g4NaCi.receipt ?? "", "utf8")) as {
-      verdict: string;
-      results: { gate: string; status: string; kind?: string }[];
-    };
-    expect(g4NaReceipt.verdict).toBe("fail");
-    expect(g4NaReceipt.results[0]).toMatchObject({ gate: "G4", status: "n/a" });
-
-    // G9 on a real pull_request merge commit with unsupported runner returns status="fail", kind="unimplemented", code=1, verdict="fail"!
-    runGit("merge", "--no-ff", "--no-edit", "ticket/demo-01");
-    const mergeSha = runGit("rev-parse", "HEAD");
-    const eventPath = join(makeDir("superman-pr-evt-"), "event.json");
-    writeFileSync(
-      eventPath,
-      JSON.stringify({
-        pull_request: {
-          base: { sha: baseSha },
-          head: { sha: headSha, ref: "ticket/demo-01" },
-          merge_commit_sha: mergeSha,
-        },
-      }),
-    );
-    const g9UnimplCi = await runStageGate({
-      cwd: dir,
-      stage: "ci",
-      gate: "G9",
-      base: baseSha,
-      host: nodeHost(),
-      env: {
-        PATH: process.env.PATH,
-        GITHUB_EVENT_NAME: "pull_request",
-        GITHUB_EVENT_PATH: eventPath,
-        GITHUB_SHA: mergeSha,
-        GITHUB_HEAD_REF: "ticket/demo-01",
-        BASE_SHA: baseSha,
-      },
-      now: FIXED_NOW,
-    });
-    expect(g9UnimplCi.code, g9UnimplCi.stderr).toBe(1);
-    expect(g9UnimplCi.receipt).toBeDefined();
-    const g9Receipt = JSON.parse(readFileSync(g9UnimplCi.receipt ?? "", "utf8")) as {
-      verdict: string;
-      results: { gate: string; status: string; kind?: string }[];
-    };
-    expect(g9Receipt.verdict).toBe("fail");
-    const g9Res = g9Receipt.results.find((r) => r.gate === "G9");
-    expect(g9Res).toMatchObject({ gate: "G9", status: "fail", kind: "unimplemented" });
-
-    // B4: G2 unified coverage rejects symlinked intermediate inventory directory & outside coverage-final.json!
+  function createSymlinkCoverageFixture() {
     const covRepo = makeDir();
     const covGit = (...args: string[]) => git(covRepo, ...args);
     covGit("init", "-b", "main");
@@ -2977,7 +3067,6 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     writeFile(outsideDir, "coverage-final.json", JSON.stringify({ [join(realpathSync(covRepo), "src/a.ts")]: {} }));
     const receiptDir = join(covRepo, ".superman-ci/coverage-deno-linux-x64");
     mkdirSync(receiptDir, { recursive: true });
-    symlinkSync(outsideDir, join(receiptDir, "product"));
     const fullTotals = {
       lines: { total: 10, covered: 10, skipped: 0, pct: 100 },
       statements: { total: 10, covered: 10, skipped: 0, pct: 100 },
@@ -3053,7 +3142,81 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       ],
       covRepo,
     );
+    return { covRepo, covSha, outsideDir, receiptDir, covHost };
+  }
 
+  test("runStageGate scoped CI G4 on push-to-main fails closed instead of emitting partial-feedback", async () => {
+    const { dir, baseSha } = createScopedPolicyRepo();
+    const g4NaCi = await runStageGate({
+      cwd: dir,
+      stage: "ci",
+      gate: "G4",
+      base: baseSha,
+      host: nodeHost(),
+      env: {
+        PATH: process.env.PATH,
+        GITHUB_EVENT_NAME: "push",
+        GITHUB_SHA: baseSha,
+        BASE_SHA: baseSha,
+        HEAD_REF: "main",
+      },
+      now: FIXED_NOW,
+    });
+    expect(g4NaCi.code, g4NaCi.stderr).toBe(1);
+    expect(g4NaCi.receipt).toBeDefined();
+    const g4NaReceipt = JSON.parse(readFileSync(g4NaCi.receipt ?? "", "utf8")) as {
+      verdict: string;
+      results: { gate: string; status: string; kind?: string }[];
+    };
+    expect(g4NaReceipt.verdict).toBe("fail");
+    expect(g4NaReceipt.results[0]).toMatchObject({ gate: "G4", status: "n/a" });
+  });
+
+  test("runStageGate scoped CI G9 with an unsupported test runner records a fail verdict of kind unimplemented", async () => {
+    const { dir, runGit, baseSha, headSha } = createScopedPolicyRepo();
+    runGit("merge", "--no-ff", "--no-edit", "ticket/demo-01");
+    const mergeSha = runGit("rev-parse", "HEAD");
+    const eventPath = join(makeDir("superman-pr-evt-"), "event.json");
+    writeFileSync(
+      eventPath,
+      JSON.stringify({
+        pull_request: {
+          base: { sha: baseSha },
+          head: { sha: headSha, ref: "ticket/demo-01" },
+          merge_commit_sha: mergeSha,
+        },
+      }),
+    );
+    const g9UnimplCi = await runStageGate({
+      cwd: dir,
+      stage: "ci",
+      gate: "G9",
+      base: baseSha,
+      host: nodeHost(),
+      env: {
+        PATH: process.env.PATH,
+        GITHUB_EVENT_NAME: "pull_request",
+        GITHUB_EVENT_PATH: eventPath,
+        GITHUB_SHA: mergeSha,
+        GITHUB_HEAD_REF: "ticket/demo-01",
+        BASE_SHA: baseSha,
+      },
+      now: FIXED_NOW,
+    });
+    expect(g9UnimplCi.code, g9UnimplCi.stderr).toBe(1);
+    expect(g9UnimplCi.receipt).toBeDefined();
+    const g9Receipt = JSON.parse(readFileSync(g9UnimplCi.receipt ?? "", "utf8")) as {
+      verdict: string;
+      results: { gate: string; status: string; kind?: string }[];
+    };
+    expect(g9Receipt.verdict).toBe("fail");
+    const g9Res = g9Receipt.results.find((r) => r.gate === "G9");
+    expect(g9Res).toMatchObject({ gate: "G9", status: "fail", kind: "unimplemented" });
+  });
+
+  test("evaluateFullStageQuality G2 unified coverage rejects a symlinked inventory directory", async () => {
+    const { covRepo, covSha, outsideDir, receiptDir, covHost } = createSymlinkCoverageFixture();
+    symlinkSync(outsideDir, join(receiptDir, "product"));
     const symCovRes = await evaluateFullStageQuality({
       root: covRepo,
       stage: "ci",
@@ -3069,9 +3232,10 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     expect(symCovRes.code).toBe(1);
     expect(symCovRes.results[0]).toMatchObject({ gate: "G2", status: "fail", kind: "incomplete-report" });
     expect(symCovRes.results[0].reason).toContain("not a regular directory");
+  });
 
-    // Also reject a regular directory whose coverage-final.json is a symlink pointing outside receiptDir!
-    rmSync(join(receiptDir, "product"), { force: true });
+  test("evaluateFullStageQuality G2 unified coverage rejects a coverage-final.json symlink pointing outside receiptDir", async () => {
+    const { covRepo, covSha, outsideDir, receiptDir, covHost } = createSymlinkCoverageFixture();
     mkdirSync(join(receiptDir, "product"), { recursive: true });
     symlinkSync(join(outsideDir, "coverage-final.json"), join(receiptDir, "product", "coverage-final.json"));
     const symFileRes = await evaluateFullStageQuality({
@@ -3091,7 +3255,18 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     expect(symFileRes.results[0].reason).toContain("missing or unsafe product/coverage-final.json");
   });
 
-  test("B5: hostRuntimeVersions and receipt verdict boundary matrix (assertVerdictAllowed / resolveVerdict)", () => {
+  const BASE_RECEIPT_BOUNDARY_INPUT = {
+    kind: "gate.ci" as const,
+    stage: "ci" as const,
+    baseSha: "a".repeat(40),
+    headSha: "b".repeat(40),
+    testedMergeSha: "c".repeat(40),
+    evaluatedSha: "c".repeat(40),
+    startedAt: "2026-12-08T12:00:00.000Z",
+    durationMs: 10,
+  };
+
+  test("hostRuntimeVersions returns the Deno, V8, and TypeScript versions under Deno and an empty object without Deno or without string fields", () => {
     const getVersions = (execMod as Record<string, unknown>).hostRuntimeVersions as
       | (() => { deno?: string; v8?: string; typescript?: string })
       | undefined;
@@ -3110,72 +3285,66 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       if (prevDeno === undefined) delete g.Deno;
       else g.Deno = prevDeno;
     }
+  });
 
-    const baseReceipt = {
-      kind: "gate.ci" as const,
-      stage: "ci" as const,
-      baseSha: "a".repeat(40),
-      headSha: "b".repeat(40),
-      testedMergeSha: "c".repeat(40),
-      evaluatedSha: "c".repeat(40),
-      startedAt: "2026-12-08T12:00:00.000Z",
-      durationMs: 10,
-    };
-    // Auto-derived partial-feedback on scoped non-failing non-deferred results
+  test("createReceipt auto-derives partial-feedback for scoped non-failing non-deferred results", () => {
     const scopedOk = createReceipt({
-      ...baseReceipt,
+      ...BASE_RECEIPT_BOUNDARY_INPUT,
       feedback: "scoped",
       results: [{ gate: "G6", status: "n/a", reason: "in budget" }],
     });
     expect(scopedOk.verdict).toBe("partial-feedback");
+  });
 
-    // Auto-derived deferred when deferred result present with no failure
+  test("createReceipt auto-derives deferred when a deferred result has no failure", () => {
     const deferredOk = createReceipt({
-      ...baseReceipt,
+      ...BASE_RECEIPT_BOUNDARY_INPUT,
       results: [{ gate: "G6", status: "deferred", reason: "slow lane" }],
     });
     expect(deferredOk.verdict).toBe("deferred");
+  });
 
-    // Auto-derived fail when inputIntegrity fails even if gate results pass
+  test("createReceipt auto-derives fail when inputIntegrity fails even if gate results pass", () => {
     const integrityFail = createReceipt({
-      ...baseReceipt,
+      ...BASE_RECEIPT_BOUNDARY_INPUT,
       results: [{ gate: "G1", status: "pass" }],
       inputIntegrity: { status: "fail", scope: "gate-inputs", reason: "dirty src/a.ts" },
     });
     expect(integrityFail.verdict).toBe("fail");
+  });
 
-    // Invalid verdict rejections
+  test("createReceipt rejects a pass, deferred, or partial-feedback verdict that its results or feedback contradict", () => {
     expect(() =>
       createReceipt({
-        ...baseReceipt,
+        ...BASE_RECEIPT_BOUNDARY_INPUT,
         verdict: "pass",
         results: [{ gate: "G1", status: "fail", reason: "boom" }],
       }),
     ).toThrow("cannot contain a failing result");
     expect(() =>
       createReceipt({
-        ...baseReceipt,
+        ...BASE_RECEIPT_BOUNDARY_INPUT,
         verdict: "pass",
         results: [{ gate: "G6", status: "deferred", reason: "slow" }],
       }),
     ).toThrow("cannot contain a deferred result");
     expect(() =>
       createReceipt({
-        ...baseReceipt,
+        ...BASE_RECEIPT_BOUNDARY_INPUT,
         verdict: "pass",
         results: [{ gate: "G6", status: "n/a", reason: "none" }],
       }),
     ).toThrow("no passing result cannot pass");
     expect(() =>
       createReceipt({
-        ...baseReceipt,
+        ...BASE_RECEIPT_BOUNDARY_INPUT,
         verdict: "deferred",
         results: [{ gate: "G1", status: "pass" }],
       }),
     ).toThrow("requires a deferred result");
     expect(() =>
       createReceipt({
-        ...baseReceipt,
+        ...BASE_RECEIPT_BOUNDARY_INPUT,
         verdict: "deferred",
         results: [
           { gate: "G1", status: "fail", reason: "boom" },
@@ -3185,7 +3354,7 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     ).toThrow("requires a deferred result and no failure");
     expect(() =>
       createReceipt({
-        ...baseReceipt,
+        ...BASE_RECEIPT_BOUNDARY_INPUT,
         verdict: "partial-feedback",
         feedback: "full",
         results: [{ gate: "G1", status: "pass" }],
@@ -3193,7 +3362,7 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     ).toThrow("requires scoped feedback");
     expect(() =>
       createReceipt({
-        ...baseReceipt,
+        ...BASE_RECEIPT_BOUNDARY_INPUT,
         verdict: "partial-feedback",
         feedback: "scoped",
         results: [],
@@ -3201,7 +3370,7 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     ).toThrow("requires scoped feedback");
     expect(() =>
       createReceipt({
-        ...baseReceipt,
+        ...BASE_RECEIPT_BOUNDARY_INPUT,
         verdict: "partial-feedback",
         feedback: "scoped",
         results: [{ gate: "G1", status: "fail", reason: "boom" }],
@@ -3209,7 +3378,7 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     ).toThrow("requires scoped feedback");
     expect(() =>
       createReceipt({
-        ...baseReceipt,
+        ...BASE_RECEIPT_BOUNDARY_INPUT,
         verdict: "partial-feedback",
         feedback: "scoped",
         results: [{ gate: "G6", status: "deferred", reason: "slow" }],
@@ -3217,8 +3386,7 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     ).toThrow("requires scoped feedback");
   });
 
-  test("B6: directGates JSON fallback/custom outputFile, stageQuality broadAudit/coverage error matrix, and buildRuntimeIdentity branches", async () => {
-    // 1. directGates parseJsonObject multi-line NDJSON scan (hits cursor = start) & failing trailing fragment
+  test("runG1Archgate parses multi-line NDJSON fallback output and rejects trailing invalid JSON fragments", async () => {
     const dir = makeDir("superman-b6-");
     const multiLineNdjson = [
       '{"type":"message","message":"agent"}',
@@ -3267,8 +3435,10 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       gateDeclarations: [],
     });
     expect(g1Broken).toMatchObject({ gate: "G1", status: "fail", kind: "incomplete-report" });
+  });
 
-    // 2. directGates withVitestJsonReporter preserves caller-supplied --outputFile without adding a second one
+  test("runG2TypecheckAndTests preserves caller-supplied --outputFile without duplicating the flag", async () => {
+    const dir = makeDir("superman-b6-");
     writeFile(dir, "src/a.ts", "export const a = 1;\n");
     writeFile(dir, "test/a.test.ts", "export const ok = true;\n");
     const seenVitestArgs: string[][] = [];
@@ -3316,13 +3486,15 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       sourceFiles: ["src/a.ts"],
       testFiles: ["test/a.test.ts"],
       testArgv: ["pnpm", "exec", "vitest", "run", "--outputFile=/tmp/custom.json"],
-      ...DEFAULT_TYPECHECK,
+      ...DEFAULT_STAGE_G2_TYPECHECK,
     });
     expect(g2CustomOut).toMatchObject({ gate: "G2", status: "pass" });
     expect(seenVitestArgs[0]).toContain("--reporter=json");
     expect(seenVitestArgs[0].filter((a) => a.startsWith("--outputFile"))).toEqual(["--outputFile=/tmp/custom.json"]);
+  });
 
-    // 3. stageQuality buildRuntimeIdentity with mocked Deno (regular file sha256, dir/missing catch, standalone true/false, omitted fields)
+  test("buildRuntimeIdentity hashes a regular Deno executable, omits the hash for a directory or missing path, and records the standalone flag as compiled or source form", () => {
+    const dir = makeDir("superman-b6-");
     const buildRuntime = (stageQualityMod as Record<string, unknown>).buildRuntimeIdentity as
       | (() => Record<string, unknown>)
       | undefined;
@@ -3394,13 +3566,56 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       if (prevDeno === undefined) delete g.Deno;
       else g.Deno = prevDeno;
     }
+  });
 
-    // 4. stageQuality parseBroadAuditPolicy & parsePullRequestSelection & unified coverage receipt failure/mode matrix
-    const repo = makeDir("superman-b6-cov-");
+  const FULL_COVERAGE_TOTALS = {
+    lines: { total: 10, covered: 10, skipped: 0, pct: 100 },
+    statements: { total: 10, covered: 10, skipped: 0, pct: 100 },
+    branches: { total: 4, covered: 4, skipped: 0, pct: 100 },
+    functions: { total: 2, covered: 2, skipped: 0, pct: 100 },
+  };
+  const HALF_COVERAGE_TOTALS = {
+    lines: { total: 10, covered: 5, skipped: 0, pct: 50 },
+    statements: { total: 10, covered: 5, skipped: 0, pct: 50 },
+    branches: { total: 4, covered: 2, skipped: 0, pct: 50 },
+    functions: { total: 2, covered: 1, skipped: 0, pct: 50 },
+  };
+  const PASSING_COVERAGE_RECEIPT = {
+    schema: "superman.coverage/1",
+    evaluatedSha: "a".repeat(40),
+    execution: "incremental",
+    cachedFiles: 0,
+    verdict: "pass",
+    inventories: {
+      product: { files: 1, total: FULL_COVERAGE_TOTALS },
+      node: { files: 1, total: FULL_COVERAGE_TOTALS },
+      deno: { files: 1, total: FULL_COVERAGE_TOTALS },
+    },
+  };
+  const DEFERRED_AUDIT_RISK_AFFECTED_BOOTSTRAP = {
+    version: 1,
+    broadAudit: { status: "deferred", until: "spec/broad", reason: "deferred" },
+    quality: {
+      mutation: {
+        scope: ["src/**/*.ts"],
+        pullRequestScope: ["src/**/*.ts"],
+        pullRequestSelection: "risk-affected",
+        concurrency: 0,
+        critical: [],
+      },
+    },
+  };
+  const OLDER_RECEIPT_MTIME = 1_700_000_000;
+  const NEWER_RECEIPT_MTIME = 1_700_000_500;
+
+  function createCoverageReceiptFixture(bootstrap: Record<string, unknown> = DEFERRED_AUDIT_RISK_AFFECTED_BOOTSTRAP) {
+    const repo = makeDir("superman-coverage-receipt-");
     writeFile(repo, "src/a.ts", "export const a = 1;\n");
     writeFile(repo, "test/a.test.ts", "export const ok = true;\n");
     writeFile(repo, ".superman/ci/helper.ts", "export const h = 1;\n");
     writeFile(repo, ".superman/deno-bootstrap/mod.ts", "export const m = 1;\n");
+    writeFile(repo, ".superman/ci/bootstrap.json", JSON.stringify(bootstrap));
+    writeFile(repo, ".superman-ci/not-a-coverage-dir.txt", "ignore\n");
     writeFile(
       repo,
       ".superman/ci/coverage.json",
@@ -3436,7 +3651,6 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
         },
       }),
     );
-    const sha = "a".repeat(40);
     const tracked = [
       ".superman/ci/bootstrap.json",
       ".superman/ci/coverage.json",
@@ -3446,100 +3660,49 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       "src/a.ts",
       "test/a.test.ts",
     ];
-    const makeStageHost = (bootstrapObj: Record<string, unknown>) =>
-      responderHost(
+    const { host } = responderHost(
+      [
+        [({ program, args }) => program === "git" && args[0] === "status", { stdout: "" }],
+        [({ program, args }) => program === "git" && args[0] === "ls-tree", { stdout: `${tracked.join("\0")}\0` }],
         [
-          [({ program, args }) => program === "git" && args[0] === "status", { stdout: "" }],
-          [({ program, args }) => program === "git" && args[0] === "ls-tree", { stdout: `${tracked.join("\0")}\0` }],
-          [
-            ({ program, args }) => program === "git" && args[0] === "show",
-            ({ args }) => {
-              const p = args[1].split(":")[1];
-              if (p === ".superman/ci/bootstrap.json") return { stdout: JSON.stringify(bootstrapObj) };
-              return { stdout: readFileSync(join(repo, p), "utf8") };
-            },
-          ],
-          [({ args }) => args.includes("tsrs"), { stdout: "" }],
-          [
-            ({ program, args }) => (program === "deno" || program.endsWith("/deno")) && args[0] === "--version",
-            { stdout: "deno 2.9.8\n" },
-          ],
-          [
-            ({ program, args }) => (program === "deno" || program.endsWith("/deno")) && args[0] === "check",
-            { stdout: "" },
-          ],
-          [
-            ({ args }) => args.includes("vitest"),
-            ({ args }) => {
-              const idx = args.indexOf("--outputFile");
-              const payload = JSON.stringify({
-                success: true,
-                numTotalTests: 1,
-                numPassedTests: 1,
-                numFailedTests: 0,
-                numPendingTests: 0,
-                numTodoTests: 0,
-              });
-              if (idx >= 0) writeFileSync(args[idx + 1], payload);
-              return { stdout: payload };
-            },
-          ],
+          ({ program, args }) => program === "git" && args[0] === "show",
+          ({ args }) => ({ stdout: readFileSync(join(repo, args[1].split(":")[1]), "utf8") }),
         ],
-        repo,
-      ).host;
-
-    for (const [label, badBroad, expected] of [
-      ["non-object broadAudit", "deferred", "broadAudit must be an object"],
-      ["bad broadAudit.status", { status: "active" }, "unsupported broadAudit.status"],
-      ["missing broadAudit.until", { status: "deferred", until: "", reason: "why" }, "requires until and reason"],
-      ["missing broadAudit.reason", { status: "deferred", until: "spec/x", reason: "" }, "requires until and reason"],
-    ] as const) {
-      writeFile(repo, ".superman/ci/bootstrap.json", JSON.stringify({ version: 1, broadAudit: badBroad }));
-      const r = await evaluateFullStageQuality({
-        root: repo,
-        stage: "ci",
-        baseSha: sha,
-        evaluatedSha: sha,
-        branch: "main",
-        leg: "linux-x64",
-        gate: "G2",
-        host: makeStageHost({ version: 1, broadAudit: badBroad }),
-        env: {},
-        now: FIXED_NOW,
-      });
-      expect(r.code, label).toBe(1);
-      expect(r.stderr, label).toContain(expected);
-    }
-
-    // Valid broadAudit + pullRequestSelection: "risk-affected" + concurrency: 0 (ignored) + unified coverage discovery & errors
-    const validBoot = {
-      version: 1,
-      broadAudit: { status: "deferred", until: "spec/broad", reason: "deferred" },
-      quality: {
-        mutation: {
-          scope: ["src/**/*.ts"],
-          pullRequestScope: ["src/**/*.ts"],
-          pullRequestSelection: "risk-affected",
-          concurrency: 0,
-          critical: [],
-        },
-      },
-    };
-    writeFile(repo, ".superman/ci/bootstrap.json", JSON.stringify(validBoot));
-    writeFile(repo, ".superman-ci/not-a-coverage-dir.txt", "ignore\n");
-    const fullTotals = {
-      lines: { total: 10, covered: 10, skipped: 0, pct: 100 },
-      statements: { total: 10, covered: 10, skipped: 0, pct: 100 },
-      branches: { total: 4, covered: 4, skipped: 0, pct: 100 },
-      functions: { total: 2, covered: 2, skipped: 0, pct: 100 },
-    };
-    const writeUnified = (
+        [({ args }) => args.includes("tsrs"), { stdout: "" }],
+        [
+          ({ program, args }) => (program === "deno" || program.endsWith("/deno")) && args[0] === "--version",
+          { stdout: "deno 2.9.8\n" },
+        ],
+        [
+          ({ program, args }) => (program === "deno" || program.endsWith("/deno")) && args[0] === "check",
+          { stdout: "" },
+        ],
+        [
+          ({ args }) => args.includes("vitest"),
+          ({ args }) => {
+            const idx = args.indexOf("--outputFile");
+            const payload = JSON.stringify({
+              success: true,
+              numTotalTests: 1,
+              numPassedTests: 1,
+              numFailedTests: 0,
+              numPendingTests: 0,
+              numTodoTests: 0,
+            });
+            if (idx >= 0) writeFileSync(args[idx + 1], payload);
+            return { stdout: payload };
+          },
+        ],
+      ],
+      repo,
+    );
+    const writeCoverageReceipt = (
       dirName: string,
-      receiptObj: Record<string, unknown>,
-      productFinalText = JSON.stringify({ "src/a.ts": {} }),
-      mtimeSec?: number,
+      receipt: Record<string, unknown>,
+      mtimeSec: number,
+      productCoverage = JSON.stringify({ "src/a.ts": {} }),
     ) => {
-      writeFile(repo, `.superman-ci/${dirName}/product/coverage-final.json`, productFinalText);
+      writeFile(repo, `.superman-ci/${dirName}/product/coverage-final.json`, productCoverage);
       writeFile(
         repo,
         `.superman-ci/${dirName}/node/coverage-final.json`,
@@ -3550,128 +3713,136 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
         `.superman-ci/${dirName}/deno/coverage-final.json`,
         JSON.stringify({ ".superman/deno-bootstrap/mod.ts": {} }),
       );
-      writeFile(repo, `.superman-ci/${dirName}/coverage-receipt.json`, JSON.stringify(receiptObj));
-      if (mtimeSec !== undefined) {
-        utimesSync(join(repo, `.superman-ci/${dirName}/coverage-receipt.json`), mtimeSec, mtimeSec);
-      }
+      writeFile(repo, `.superman-ci/${dirName}/coverage-receipt.json`, JSON.stringify(receipt));
+      utimesSync(join(repo, `.superman-ci/${dirName}/coverage-receipt.json`), mtimeSec, mtimeSec);
     };
-    const runG2 = (stage: "ci" | "nightly" = "ci") =>
+    const runG2 = (stage: "ci" | "nightly") =>
       evaluateFullStageQuality({
         root: repo,
         stage,
-        baseSha: sha,
-        evaluatedSha: sha,
+        baseSha: PASSING_COVERAGE_RECEIPT.evaluatedSha,
+        evaluatedSha: PASSING_COVERAGE_RECEIPT.evaluatedSha,
         branch: "main",
         leg: "linux-x64",
         gate: "G2",
-        host: makeStageHost(validBoot),
+        host,
         env: {},
         now: FIXED_NOW,
       });
+    return { writeCoverageReceipt, runG2 };
+  }
 
-    // Two coverage-deno-* dirs with same mtime (exercises sort tie-break b.path.localeCompare(a.path)) and relative key
-    const baseRec = {
-      schema: "superman.coverage/1",
-      evaluatedSha: sha,
-      execution: "incremental",
-      cachedFiles: 0,
-      verdict: "pass",
-      inventories: {
-        product: { files: 1, total: fullTotals },
-        node: { files: 1, total: fullTotals },
-        deno: { files: 1, total: fullTotals },
-      },
-    };
-    writeUnified("coverage-deno-a", { ...baseRec, verdict: "fail" }, JSON.stringify({ "src/a.ts": {} }), 1_700_000_000);
-    writeUnified("coverage-deno-z", baseRec, JSON.stringify({ "src/a.ts": {} }), 1_700_000_000);
-    const incPass = await runG2("ci");
-    expect(incPass.results[0].status, incPass.stderr).toBe("pass");
+  test.each([
+    { defect: "that is not an object", broadAudit: "deferred", refusal: "broadAudit must be an object" },
+    {
+      defect: "with an unknown status",
+      broadAudit: { status: "active" },
+      refusal: "unsupported broadAudit.status",
+    },
+    {
+      defect: "without until",
+      broadAudit: { status: "deferred", until: "", reason: "why" },
+      refusal: "requires until and reason",
+    },
+    {
+      defect: "without a reason",
+      broadAudit: { status: "deferred", until: "spec/x", reason: "" },
+      refusal: "requires until and reason",
+    },
+  ])("evaluateFullStageQuality refuses a broadAudit policy $defect", async ({ broadAudit, refusal }) => {
+    const { runG2 } = createCoverageReceiptFixture({ version: 1, broadAudit });
+    const refused = await runG2("ci");
+    expect(refused.code).toBe(1);
+    expect(refused.stderr).toContain(refusal);
+  });
 
-    // Newer mtime wins (exercises b.mtimeMs - a.mtimeMs) + verdict !== pass
-    writeUnified("coverage-deno-z", { ...baseRec, verdict: "fail" }, JSON.stringify({ "src/a.ts": {} }), 1_700_000_500);
+  test("evaluateFullStageQuality takes the coverage receipt whose directory sorts last when two receipts share an mtime", async () => {
+    const { writeCoverageReceipt, runG2 } = createCoverageReceiptFixture();
+    writeCoverageReceipt("coverage-deno-a", { ...PASSING_COVERAGE_RECEIPT, verdict: "fail" }, OLDER_RECEIPT_MTIME);
+    writeCoverageReceipt("coverage-deno-z", PASSING_COVERAGE_RECEIPT, OLDER_RECEIPT_MTIME);
+    const tied = await runG2("ci");
+    expect(tied.results[0].status, tied.stderr).toBe("pass");
+  });
+
+  test("evaluateFullStageQuality refuses the newest coverage receipt for its fail verdict although an older one passes", async () => {
+    const { writeCoverageReceipt, runG2 } = createCoverageReceiptFixture();
+    writeCoverageReceipt("coverage-deno-z", PASSING_COVERAGE_RECEIPT, OLDER_RECEIPT_MTIME);
+    writeCoverageReceipt("coverage-deno-a", { ...PASSING_COVERAGE_RECEIPT, verdict: "fail" }, NEWER_RECEIPT_MTIME);
     expect((await runG2("ci")).results[0].reason).toContain("verdict is fail");
+  });
 
-    // Missing/negative cachedFiles
-    writeUnified("coverage-deno-z", { ...baseRec, cachedFiles: -1 }, JSON.stringify({ "src/a.ts": {} }), 1_700_000_600);
-    expect((await runG2("ci")).results[0].reason).toContain("missing cachedFiles");
-
-    // Nightly with cachedFiles > 0 and with execution: "incremental"
-    writeUnified(
-      "coverage-deno-z",
-      { ...baseRec, execution: "full", cachedFiles: 2 },
-      JSON.stringify({ "src/a.ts": {} }),
-      1_700_000_700,
-    );
-    expect((await runG2("nightly")).results[0].reason).toContain("nightly coverage must be uncached full");
-    writeUnified(
-      "coverage-deno-z",
-      { ...baseRec, execution: "incremental", cachedFiles: 0 },
-      JSON.stringify({ "src/a.ts": {} }),
-      1_700_000_800,
-    );
-    expect((await runG2("nightly")).results[0].reason).toContain("nightly coverage must be uncached full");
-
-    // Nightly valid uncached full passes
-    writeUnified(
-      "coverage-deno-z",
-      { ...baseRec, execution: "full", cachedFiles: 0 },
-      JSON.stringify({ "src/a.ts": {} }),
-      1_700_000_900,
-    );
+  test("evaluateFullStageQuality accepts an uncached full coverage receipt on nightly under a deferred broadAudit policy", async () => {
+    const { writeCoverageReceipt, runG2 } = createCoverageReceiptFixture();
+    writeCoverageReceipt("coverage-deno-a", { ...PASSING_COVERAGE_RECEIPT, verdict: "fail" }, OLDER_RECEIPT_MTIME);
+    writeCoverageReceipt("coverage-deno-z", { ...PASSING_COVERAGE_RECEIPT, execution: "full" }, NEWER_RECEIPT_MTIME);
     expect((await runG2("nightly")).results[0].status).toBe("pass");
+  });
 
-    // Missing inventories object
-    writeUnified(
-      "coverage-deno-z",
-      { ...baseRec, inventories: null },
-      JSON.stringify({ "src/a.ts": {} }),
-      1_700_001_000,
-    );
-    expect((await runG2("ci")).results[0].reason).toContain("missing inventories");
-
-    // Missing inventory totals
-    writeUnified(
-      "coverage-deno-z",
-      {
-        ...baseRec,
-        inventories: {
-          node: { files: 1, total: fullTotals },
-          product: { files: 1 },
-          deno: { files: 1, total: fullTotals },
-        },
+  test.each<{
+    defect: string;
+    stage: "ci" | "nightly";
+    changes: Record<string, unknown>;
+    productCoverage?: string;
+    refusal: string;
+  }>([
+    {
+      defect: "with a negative cachedFiles",
+      stage: "ci",
+      changes: { cachedFiles: -1 },
+      refusal: "missing cachedFiles",
+    },
+    {
+      defect: "that reused cached files on nightly",
+      stage: "nightly",
+      changes: { execution: "full", cachedFiles: 2 },
+      refusal: "nightly coverage must be uncached full",
+    },
+    {
+      defect: "from an incremental nightly run",
+      stage: "nightly",
+      changes: { execution: "incremental", cachedFiles: 0 },
+      refusal: "nightly coverage must be uncached full",
+    },
+    { defect: "without inventories", stage: "ci", changes: { inventories: null }, refusal: "missing inventories" },
+    {
+      defect: "without product totals",
+      stage: "ci",
+      changes: { inventories: { ...PASSING_COVERAGE_RECEIPT.inventories, product: { files: 1 } } },
+      refusal: "missing product totals",
+    },
+    {
+      defect: "with broken product/coverage-final.json",
+      stage: "ci",
+      changes: {},
+      productCoverage: "{broken-json",
+      refusal: "malformed product/coverage-final.json",
+    },
+    {
+      defect: "with product totals below the 90% floor",
+      stage: "ci",
+      changes: {
+        inventories: { ...PASSING_COVERAGE_RECEIPT.inventories, product: { files: 1, total: HALF_COVERAGE_TOTALS } },
       },
-      JSON.stringify({ "src/a.ts": {} }),
-      1_700_001_100,
-    );
-    expect((await runG2("ci")).results[0].reason).toContain("missing product totals");
+      refusal: "coverage (product): lines 5/10 below 90%",
+    },
+  ])(
+    "evaluateFullStageQuality refuses a coverage receipt $defect",
+    async ({ stage, changes, productCoverage, refusal }) => {
+      const { writeCoverageReceipt, runG2 } = createCoverageReceiptFixture();
+      writeCoverageReceipt("coverage-deno-a", { ...PASSING_COVERAGE_RECEIPT, verdict: "fail" }, OLDER_RECEIPT_MTIME);
+      writeCoverageReceipt(
+        "coverage-deno-z",
+        { ...PASSING_COVERAGE_RECEIPT, ...changes },
+        NEWER_RECEIPT_MTIME,
+        productCoverage,
+      );
+      const [refused] = (await runG2(stage)).results;
+      expect(refused.status).toBe("fail");
+      expect(refused.reason).toContain(refusal);
+    },
+  );
 
-    // Malformed coverage-final.json
-    writeUnified("coverage-deno-z", baseRec, "{broken-json", 1_700_001_200);
-    expect((await runG2("ci")).results[0].reason).toContain("malformed product/coverage-final.json");
-
-    // Below 90% floor triggers evaluateCoverageReport failure
-    const lowTotals = {
-      lines: { total: 10, covered: 5, skipped: 0, pct: 50 },
-      statements: { total: 10, covered: 5, skipped: 0, pct: 50 },
-      branches: { total: 4, covered: 2, skipped: 0, pct: 50 },
-      functions: { total: 2, covered: 1, skipped: 0, pct: 50 },
-    };
-    writeUnified(
-      "coverage-deno-z",
-      {
-        ...baseRec,
-        inventories: {
-          node: { files: 1, total: fullTotals },
-          product: { files: 1, total: lowTotals },
-          deno: { files: 1, total: fullTotals },
-        },
-      },
-      JSON.stringify({ "src/a.ts": {} }),
-      1_700_001_300,
-    );
-    expect((await runG2("ci")).results[0].status).toBe("fail");
-
-    // 5. gateRunner scoped CI without explicit options.env falls back to process.env
+  test("runStageGate ends a scoped CI G4 run with exit 1 instead of throwing when options.env is omitted", async () => {
     const gRepo = makeDir("superman-b6-runner-");
     git(gRepo, "init", "-b", "main");
     writeFile(
@@ -3700,7 +3871,7 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     expect(noEnvRes.code).toBe(1);
   });
 
-  test("B7: stageMutation policy-include edge cases, ratchet validation matrix, changed-hunks new files, and tightening failure/pass paths", async () => {
+  function createStageMutationRatchetHarness() {
     const dir = makeDir("superman-b7-");
     const srcA = "export function add(a: number, b: number): number {\n  return a + b;\n}\nexport const tail = 1;\n";
     const srcNew = "export function mul(a: number, b: number): number {\n  return a * b;\n}\n";
@@ -3744,20 +3915,32 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     const baseHash = hashFor([["stryker.config.json", strykerCfg]]);
     const validBase = JSON.stringify({ jscpdPct: 2, mutationScore: 80, qualityInputsHash: baseHash });
 
-    let dryCallNum = 0;
-    let runCallNum = 0;
-    let failDryOnCall = 0;
-    let failRunOnCall = 0;
-    let dryCounts: number[] = [1, 2];
-    let secondRunScoreLow = false;
-    let secondRunCriticalFail = false;
+    const state = {
+      dryCallNum: 0,
+      runCallNum: 0,
+      failDryOnCall: 0,
+      failRunOnCall: 0,
+      dryCounts: [1, 2],
+      secondRunScoreLow: false,
+      secondRunCriticalFail: false,
+    };
+
+    const resetCounters = () => {
+      state.dryCallNum = 0;
+      state.runCallNum = 0;
+      state.failDryOnCall = 0;
+      state.failRunOnCall = 0;
+      state.secondRunScoreLow = false;
+      state.secondRunCriticalFail = false;
+      state.dryCounts = [1, 2];
+    };
 
     const makeStrykerReport = (cwd: string, sels: string[], callIdx: number) => {
       const filesMap: Record<string, unknown> = {};
       for (const f of sels.map((sel) => sel.split(":")[0])) {
         if (f === "src/empty.ts") continue;
-        const isSecondLow = callIdx === 2 && secondRunScoreLow && f === "src/a.ts";
-        const isSecondCrit = callIdx === 2 && secondRunCriticalFail && f === "src/a.ts";
+        const isSecondLow = callIdx === 2 && state.secondRunScoreLow && f === "src/a.ts";
+        const isSecondCrit = callIdx === 2 && state.secondRunCriticalFail && f === "src/a.ts";
         filesMap[f] = {
           language: "typescript",
           source: readFileSync(join(cwd, f), "utf8"),
@@ -3801,20 +3984,20 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
         [
           ({ args }) => args.includes("stryker") && args.includes("--dryRunOnly"),
           ({ args }) => {
-            dryCallNum += 1;
-            if (dryCallNum === failDryOnCall) return { status: 1, stderr: "dry failed" };
+            state.dryCallNum += 1;
+            if (state.dryCallNum === state.failDryOnCall) return { status: 1, stderr: "dry failed" };
             const sels = args[args.indexOf("--mutate") + 1].split(",");
-            const cnt = dryCounts[Math.min(dryCallNum - 1, dryCounts.length - 1)];
+            const cnt = state.dryCounts[Math.min(state.dryCallNum - 1, state.dryCounts.length - 1)];
             return { stdout: `Instrumented ${sels.length} source file(s) with ${cnt} mutant(s)\n` };
           },
         ],
         [
           ({ args }) => args.includes("stryker") && !args.includes("--dryRunOnly"),
           (c) => {
-            runCallNum += 1;
-            if (runCallNum === failRunOnCall) return { status: 1, stderr: "run failed" };
+            state.runCallNum += 1;
+            if (state.runCallNum === state.failRunOnCall) return { status: 1, stderr: "run failed" };
             const sels = c.args[c.args.indexOf("--mutate") + 1].split(",");
-            makeStrykerReport(c.cwd ?? dir, sels, runCallNum);
+            makeStrykerReport(c.cwd ?? dir, sels, state.runCallNum);
             return { stdout: "" };
           },
         ],
@@ -3862,8 +4045,11 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       readUnifiedDiff: async () => "@@ -2,1 +2,1 @@\n-  return a;\n+  return a + b;\n",
       ...overrides,
     });
+    return { dir, srcA, strykerCfg, hashFor, baseHash, validBase, baseSha, candSha, state, resetCounters, makeCtx };
+  }
 
-    // 1. validatePolicyInputIncludes: extends array, non-array references, references with/without dot, malformed JSON, require(), colon scheme
+  test("executeStageG6 rejects policy inputs with unlisted extends or references, a non-array references value, malformed JSON, an unlisted require, or a file: extends", async () => {
+    const { validBase, makeCtx } = createStageMutationRatchetHarness();
     for (const [label, policyInputs, extra] of [
       [
         "extends array unlisted",
@@ -3898,8 +4084,10 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       expect(r.result, label).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
       expect(r.result.reason, label).toContain("unmodeled quality policy input");
     }
+  });
 
-    // 2. Disk fallback for executable policy input (mode 100755) + bootstrap quality.ts/replay.ts on disk
+  test("executeStageG6 falls back to disk for executable policy inputs and bootstrap checker files", async () => {
+    const { srcA, strykerCfg, hashFor, makeCtx } = createStageMutationRatchetHarness();
     const bootDir = makeDir("superman-b7-boot-");
     writeFile(bootDir, ".superman/deno-bootstrap/quality.ts", "// q\n");
     writeFile(bootDir, ".superman/deno-bootstrap/replay.ts", "// r\n");
@@ -3939,8 +4127,10 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       ),
     );
     expect(bootRes.result, bootRes.result.reason).toMatchObject({ gate: "G6", status: "n/a" });
+  });
 
-    // 3. Invalid base ratchet, malformed M05 ratchet, first-init hash mismatch, and same-hash lowering (G6) / raising (G5)
+  test("executeStageG6 rejects malformed base or versioned ratchets, first-init hash mismatches, and same-hash score lowering", async () => {
+    const { baseHash, validBase, makeCtx } = createStageMutationRatchetHarness();
     expect((await executeStageG6(makeCtx({ base: "{bad", cand: validBase }))).result.reason).toContain(
       "invalid base superman.ratchet.json",
     );
@@ -3968,8 +4158,10 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
         )
       ).result.reason,
     ).toContain("lowers approved floor");
+  });
 
-    // G5 raising jscpdPct on same hash fails closed via inspectQualityRatchet
+  test("evaluateFullStageQuality G5 refuses raising jscpdPct on an unchanged qualityInputsHash", async () => {
+    const { srcA, strykerCfg, baseSha, candSha } = createStageMutationRatchetHarness();
     const g5Dir = makeDir("superman-b7-g5-");
     writeFile(g5Dir, "src/a.ts", srcA);
     writeFile(g5Dir, "stryker.config.json", strykerCfg);
@@ -4069,8 +4261,10 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     });
     expect(g5Raise.results[0]).toMatchObject({ gate: "G5", status: "fail", kind: "policy-refusal" });
     expect(g5Raise.results[0].reason).toContain("raises approved floor");
+  });
 
-    // 4. First-baseline init (mode.base === undefined), empty whole-scope refusal, routeAndMeasureSelected run failure & count mismatch
+  test("executeStageG6 passes a first baseline initialization without a recorded floor and refuses an empty source scope, a failed Stryker run, or a dry-run count mismatch", async () => {
+    const { baseHash, state, makeCtx } = createStageMutationRatchetHarness();
     const initRatchet = JSON.stringify({ jscpdPct: 0, mutationScore: 100, qualityInputsHash: baseHash });
     expect(
       (
@@ -4079,37 +4273,31 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
         )
       ).result.reason,
     ).toContain("empty source scope");
-    dryCallNum = 0;
-    runCallNum = 0;
-    dryCounts = [2];
+    state.dryCallNum = 0;
+    state.runCallNum = 0;
+    state.dryCounts = [2];
     const initPass = await executeStageG6(makeCtx({ base: undefined, cand: initRatchet }));
     expect(initPass.result.status, initPass.result.reason).toBe("pass");
     expect(initPass.quality).not.toHaveProperty("floor");
 
-    dryCallNum = 0;
-    runCallNum = 0;
-    failRunOnCall = 1;
+    state.dryCallNum = 0;
+    state.runCallNum = 0;
+    state.failRunOnCall = 1;
     expect((await executeStageG6(makeCtx({ base: undefined, cand: initRatchet }))).result.status).toBe("fail");
-    failRunOnCall = 0;
+    state.failRunOnCall = 0;
 
-    dryCallNum = 0;
-    runCallNum = 0;
-    dryCounts = [9];
+    state.dryCallNum = 0;
+    state.runCallNum = 0;
+    state.dryCounts = [9];
     expect((await executeStageG6(makeCtx({ base: undefined, cand: initRatchet }))).result.reason).toContain(
       "not the 9",
     );
+  });
 
-    // 5. Changed-hunks new file + tightening failure paths (empty whole-scope, fullDry fail, measured fail, fullMeasured fail, crit fail, below floor, pass) + risk-affected empty tightening
+  test("executeStageG6 passes changed-hunks tightening with a new file and fails it on an empty whole scope, a failed whole-scope dry run, a failed changed-line or whole-scope measurement, a score below the proposed one, or a critical survivor", async () => {
+    const { dir, srcA, strykerCfg, baseHash, validBase, state, resetCounters, makeCtx } =
+      createStageMutationRatchetHarness();
     const tightRatchet = JSON.stringify({ jscpdPct: 2, mutationScore: 90, qualityInputsHash: baseHash });
-    const resetCounters = () => {
-      dryCallNum = 0;
-      runCallNum = 0;
-      failDryOnCall = 0;
-      failRunOnCall = 0;
-      secondRunScoreLow = false;
-      secondRunCriticalFail = false;
-      dryCounts = [1, 2];
-    };
 
     writeFile(dir, "src/empty.ts", "export type OnlyType = { id: string };\n");
     resetCounters();
@@ -4136,7 +4324,6 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       },
     });
 
-    // Empty whole-scope when pullRequestScope matches lib/x.ts but mutationPolicy.scope is src/**/*.ts
     writeFile(dir, "lib/x.ts", srcA);
     const emptyFullHash = sha256(
       JSON.stringify({
@@ -4187,9 +4374,8 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     );
     expect(emptyFullTight.result.reason).toContain("empty source scope");
 
-    // fullDry failure on 2nd dry-run call
     resetCounters();
-    failDryOnCall = 2;
+    state.failDryOnCall = 2;
     expect(
       (
         await executeStageG6(
@@ -4201,9 +4387,8 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       ).result.reason,
     ).toContain("dry run failed");
 
-    // measured failure on 1st Stryker run
     resetCounters();
-    failRunOnCall = 1;
+    state.failRunOnCall = 1;
     expect(
       (
         await executeStageG6(
@@ -4215,9 +4400,8 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       ).result.reason,
     ).toContain("Stryker run failed");
 
-    // fullMeasured failure on 2nd Stryker run
     resetCounters();
-    failRunOnCall = 2;
+    state.failRunOnCall = 2;
     expect(
       (
         await executeStageG6(
@@ -4229,9 +4413,8 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       ).result.reason,
     ).toContain("Stryker run failed");
 
-    // fullMeasured below tightening floor (50 < 90)
     resetCounters();
-    secondRunScoreLow = true;
+    state.secondRunScoreLow = true;
     expect(
       (
         await executeStageG6(
@@ -4243,7 +4426,6 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       ).result.reason,
     ).toContain("is below proposed 90");
 
-    // fullMeasured non-namedFault critical survivor
     writeFile(
       dir,
       ".superman/ci/critical-campaign.json",
@@ -4262,7 +4444,7 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       }),
     );
     resetCounters();
-    secondRunCriticalFail = true;
+    state.secondRunCriticalFail = true;
     expect(
       (
         await executeStageG6(
@@ -4274,13 +4456,15 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       ).result,
     ).toMatchObject({ gate: "G6", status: "fail", kind: "critical-survivor" });
     rmSync(join(dir, ".superman/ci/critical-campaign.json"), { force: true });
+  });
 
-    // risk-affected mode with 0 changed src/ files and ratchet tightening runs whole-scope tightening
+  test("executeStageG6 runs whole-scope tightening in risk-affected mode with zero changed src files and refuses an empty whole scope", async () => {
+    const { strykerCfg, hashFor, state, resetCounters, makeCtx } = createStageMutationRatchetHarness();
     const riskHash = hashFor([["stryker.config.json", strykerCfg]], { pullRequestSelection: "risk-affected" });
     const riskBase = JSON.stringify({ jscpdPct: 2, mutationScore: 80, qualityInputsHash: riskHash });
     const riskTight = JSON.stringify({ jscpdPct: 2, mutationScore: 90, qualityInputsHash: riskHash });
     resetCounters();
-    dryCounts = [2];
+    state.dryCounts = [2];
     const riskRes = await executeStageG6(
       makeCtx(
         { base: riskBase, cand: riskTight },
@@ -4306,8 +4490,6 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       },
     });
 
-    // risk-affected tightening with no product files at all: an empty whole scope cannot verify the raised
-    // floor, so G6 refuses instead of degrading to the declared n/a
     const emptyRisk = await executeStageG6(
       makeCtx(
         { base: riskBase, cand: riskTight },
@@ -4329,8 +4511,7 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     expect(emptyRisk.result.reason).toBe("G6: empty source scope cannot verify baseline refresh or ratchet tightening");
   });
 
-  test("Review B1–B4, producer alignments, and exec/directGates/gateRunner/stageQuality mutant hotspots", async () => {
-    // 1. Hotspot #1 (src/exec.ts:85-87): hostRuntimeVersions with Deno={}, Deno=undefined, and non-string fields
+  test("hostRuntimeVersions returns an empty object without a Deno version and leaves out its non-string fields", () => {
     const getVersions = (execMod as Record<string, unknown>).hostRuntimeVersions as
       | typeof execMod.hostRuntimeVersions
       | undefined;
@@ -4349,8 +4530,9 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       if (savedDeno === undefined) delete globalObj.Deno;
       else globalObj.Deno = savedDeno;
     }
+  });
 
-    // 2. B1 + Hotspot #2 (directGates.ts: parseJsonObject + archgateViolationCount)
+  test("runG1Archgate accepts JSON on its own line or inside text, rejects non-object JSON and missing or negative counts, and fails on failed, errors, or ruleErrors violations", async () => {
     const dgRoot = makeDir();
     const runG1With = async (stdout: string) => {
       const { host } = responderHost([
@@ -4372,21 +4554,17 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
         ruleDeclarations: [],
       });
     };
-    // Multi-line fallback: banner with invalid \n{bad} before valid \n{...}
     const multiLine = await runG1With(
       'banner {junk\n{bad-json\n{"pass":true,"failed":0,"errors":0,"ruleErrors":0,"results":[]}\n',
     );
     expect(multiLine.status, multiLine.reason).toBe("pass");
-    // Single-line wrapped JSON (no newline before `{`) proves clean.slice(first, last + 1)
     const singleLineWrapped = await runG1With(
       'banner {"pass":true,"failed":0,"errors":0,"ruleErrors":0,"results":[]} trailing',
     );
     expect(singleLineWrapped.status, singleLineWrapped.reason).toBe("pass");
-    // Non-object JSON ([1,2]), no braces, bad-only JSON -> incomplete-report
     expect((await runG1With("[1, 2, 3]\n")).kind).toBe("incomplete-report");
     expect((await runG1With("plain output without braces\n")).kind).toBe("incomplete-report");
     expect((await runG1With("header {not-json}\n{still-bad}\n")).kind).toBe("incomplete-report");
-    // Individual failed / errors / ruleErrors violations and missing/negative fields
     for (const payload of [
       { pass: true, failed: 1, errors: 0, ruleErrors: 0 },
       { pass: true, failed: 0, errors: 1, ruleErrors: 0 },
@@ -4407,8 +4585,10 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       expect(res.status).toBe("fail");
       expect(res.kind).toBe("incomplete-report");
     }
+  });
 
-    // 3. Hotspot #3 (directGates.ts:700): space-separated ["--outputFile", "existing.json"]
+  test("runG2TypecheckAndTests adds no second --outputFile when the caller passes it space-separated", async () => {
+    const dgRoot = makeDir();
     const g2Calls: Call[] = [];
     const g2SpaceHost = responderHost([
       [({ args }) => args.includes("--noEmit"), { status: 0, stdout: "" }],
@@ -4444,14 +4624,15 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       ruleDeclarations: [],
       sourceFiles: ["src/a.ts"],
       testFiles: ["test/a.test.ts"],
-      ...DEFAULT_TYPECHECK,
+      ...DEFAULT_STAGE_G2_TYPECHECK,
       testArgv: ["pnpm", "exec", "vitest", "run", "--outputFile", "existing.json"],
     });
     expect(g2Space.status, g2Space.reason).toBe("pass");
     expect(g2Calls[0]?.args.filter((a) => a === "--outputFile")).toHaveLength(1);
     expect(g2Calls[0]?.args).toContain("--reporter=json");
+  });
 
-    // 4. B4 + Hotspot #4 (gateRunner.ts:578 & 689): real runStageGate spec/* stale disposition + pre-pr ignores BASE_SHA
+  test("runStageGate allows unrelated spec PRs with pre-existing stale dispositions, fails when a spec PR edits mutation-dispositions.json, distinguishes scoped pre-pr, scoped CI G8, and unscoped CI, and ignores BASE_SHA on pre-pr", async () => {
     const specRepo = makeDir("superman-b4-spec-");
     git(specRepo, "init", "-b", "main");
     writeFile(
@@ -4584,7 +4765,6 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     git(specRepo, "commit", "-m", "base");
     const specBaseSha = git(specRepo, "rev-parse", "HEAD");
     git(specRepo, "update-ref", "refs/remotes/origin/main", specBaseSha);
-    // (a) Unrelated spec/* PR passes G4 despite pre-existing stale assumption
     git(specRepo, "checkout", "-b", "spec/demo-unrelated");
     writeFile(specRepo, ".scratch/demo/spec.md", "# Demo spec updated\n");
     git(specRepo, "add", ".");
@@ -4655,7 +4835,6 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     const unrelatedG4Receipt = JSON.parse(readFileSync(unrelatedG4.receipt as string, "utf8"));
     expect(unrelatedG4Receipt.satisfiesFullBar).toBe(false);
     expect(unrelatedG4Receipt.executionIdentity.leg).toBe("custom-leg-1");
-    // Scoped pre-pr quality gate (G12 n/a) records stage="scoped" & feedback="partial" (kills scopedCi mutants!)
     const prePrScopedG12 = await runStageGate({
       cwd: specRepo,
       stage: "pre-pr",
@@ -4668,7 +4847,6 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     const prePrScopedRec = JSON.parse(readFileSync(prePrScopedG12.receipt as string, "utf8"));
     expect(prePrScopedRec.stage).toBe("scoped");
     expect(prePrScopedRec.feedback).toBe("partial");
-    // Unscoped CI run (gate omitted) records feedback="full", stage="ci" (kills options.stage === "ci" || Boolean(options.gate)!)
     const unscopedCiRun = await runStageGate({
       cwd: specRepo,
       stage: "ci",
@@ -4712,7 +4890,6 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       { gate: "G4", status: "pass" },
       { gate: "G8", status: "n/a", reason: "spec-kind" },
     ]);
-    // (b) spec/* PR touching .superman/ci/mutation-dispositions.json fails G4 on the stale assumption
     git(specRepo, "checkout", "spec/demo-unrelated");
     writeFile(
       specRepo,
@@ -4764,7 +4941,6 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     expect(touchedG4.code).toBe(1);
     expect(touchedG4.stderr).toContain("disp-stale-1");
     git(specRepo, "checkout", "spec/demo-unrelated");
-    // Hotspot #4 (gateRunner.ts:689): pre-pr ignores BASE_SHA env (uses origin/main, not BASE_SHA)
     const prePrBaseIgnore = await runStageGate({
       cwd: specRepo,
       stage: "pre-pr",
@@ -4777,22 +4953,18 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       },
       now: FIXED_NOW,
     });
-    // Fails because origin/main -> HEAD touched stale disposition (NOT "cannot resolve base 000...")
     expect(prePrBaseIgnore.code).toBe(1);
     expect(prePrBaseIgnore.stderr).not.toContain("cannot resolve base");
     expect(prePrBaseIgnore.stderr).toContain("disp-stale-1");
     expect(unrelatedHead).toMatch(/^[a-f0-9]{40}$/u);
+  });
 
-    // 5. Producer Alignments #1, #2, #3 (stageQuality.ts: buildExecutionIdentity) + B2 (hashIfRegularFile)
+  test("buildExecutionIdentity trims workflow and job overrides, falls back when they are blank, and maps runId and platform", () => {
     const buildExecId = (stageQualityMod as Record<string, unknown>).buildExecutionIdentity as
       | typeof stageQualityMod.buildExecutionIdentity
       | undefined;
-    const buildRuntimeId = (stageQualityMod as Record<string, unknown>).buildRuntimeIdentity as
-      | typeof stageQualityMod.buildRuntimeIdentity
-      | undefined;
     expect(typeof buildExecId).toBe("function");
-    expect(typeof buildRuntimeId).toBe("function");
-    if (!buildExecId || !buildRuntimeId) return;
+    if (!buildExecId) return;
     const sha40 = "a".repeat(40);
     const idPosInt = buildExecId("ci", sha40, "linux-x64", {
       GITHUB_RUN_ID: "9",
@@ -4814,13 +4986,11 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     expect(idWsFallback.runId).toBe(9001);
     expect(idWsFallback.workflow).toBe("gh-wf");
     expect(idWsFallback.job).toBe("gh-job");
-    // Non-positive / unsafe / non-numeric runId fallbacks
     expect(buildExecId("ci", sha40, "linux-x64", {}).runId).toBe("local");
     expect(buildExecId("ci", sha40, "linux-x64", { GITHUB_RUN_ID: "a9" }).runId).toBe("a9");
     expect(buildExecId("ci", sha40, "linux-x64", { GITHUB_RUN_ID: "99999999999999999999" }).runId).toBe(
       "99999999999999999999",
     );
-    // Platform normalization darwin -> macos AND linux -> linux (kills mutants on both macOS and Linux CI!)
     const savedPlatform = Object.getOwnPropertyDescriptor(process, "platform");
     try {
       Object.defineProperty(process, "platform", { value: "darwin", configurable: true });
@@ -4834,7 +5004,16 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     } finally {
       if (savedPlatform) Object.defineProperty(process, "platform", savedPlatform);
     }
-    // B2: hashIfRegularFile on missing path, directory, and regular file via buildRuntimeIdentity
+  });
+
+  test("buildRuntimeIdentity hashes the Deno executable only when its path is a regular file", () => {
+    const dgRoot = makeDir();
+    const globalObj = globalThis as unknown as { Deno?: unknown };
+    const buildRuntimeId = (stageQualityMod as Record<string, unknown>).buildRuntimeIdentity as
+      | typeof stageQualityMod.buildRuntimeIdentity
+      | undefined;
+    expect(typeof buildRuntimeId).toBe("function");
+    if (!buildRuntimeId) return;
     const rtFile = join(dgRoot, "fake-deno-bin");
     writeFileSync(rtFile, "deno-bin-bytes", "utf8");
     const savedDeno2 = globalObj.Deno;
@@ -4849,9 +5028,10 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       if (savedDeno2 === undefined) delete globalObj.Deno;
       else globalObj.Deno = savedDeno2;
     }
+  });
 
-    // 6. B3 + Producer Alignment #4 + Hotspots #5 & #6 (stageQuality.ts)
-    const sqRepo = makeDir("superman-sq-hot-");
+  function createStageQualityRepoFixture() {
+    const sqRepo = makeDir("superman-stage-quality-");
     const sqBase = "b".repeat(40);
     const sqMergeBase = "d".repeat(40);
     const sqHead = "c".repeat(40);
@@ -5021,7 +5201,35 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
         },
       ],
     ]);
-    // Hotspot #5 + #6 (merge-base diff + concurrency=2 + pullRequestSelection=changed-hunks + pullRequestScope)
+    return {
+      sqRepo,
+      sqBase,
+      sqMergeBase,
+      sqHead,
+      sqBootstrap,
+      sqFiles,
+      sqDiffBases,
+      sqStrykerCalls,
+      sqHost,
+      setMergeBaseMode: (mode: "diff" | "blank" | "fail") => {
+        mergeBaseMode = mode;
+      },
+    };
+  }
+
+  test("evaluateFullStageQuality resolves merge-base fallbacks, ignores non-positive or non-integer concurrency, validates pullRequestSelection in qualityInputsHash, and fails closed on undefined gate status", async () => {
+    const {
+      sqRepo,
+      sqBase,
+      sqMergeBase,
+      sqHead,
+      sqBootstrap,
+      sqFiles,
+      sqDiffBases,
+      sqStrykerCalls,
+      sqHost,
+      setMergeBaseMode,
+    } = createStageQualityRepoFixture();
     const sqG6 = await evaluateFullStageQuality({
       root: sqRepo,
       stage: "ci",
@@ -5037,8 +5245,7 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     expect(sqG6.code, sqG6.stderr).toBe(0);
     expect(sqDiffBases[0]).toBe(sqMergeBase);
     expect(sqStrykerCalls[0]?.args).toContain("2");
-    // merge-base blank stdout and failure both fall back to baseSha
-    mergeBaseMode = "blank";
+    setMergeBaseMode("blank");
     sqDiffBases.length = 0;
     const sqG6Blank = await evaluateFullStageQuality({
       root: sqRepo,
@@ -5054,7 +5261,7 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     });
     expect(sqG6Blank.code, sqG6Blank.stderr).toBe(0);
     expect(sqDiffBases[0]).toBe(sqBase);
-    mergeBaseMode = "fail";
+    setMergeBaseMode("fail");
     sqDiffBases.length = 0;
     const sqG6Fallback = await evaluateFullStageQuality({
       root: sqRepo,
@@ -5070,8 +5277,6 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     });
     expect(sqG6Fallback.code, sqG6Fallback.stderr).toBe(0);
     expect(sqDiffBases[0]).toBe(sqBase);
-    // Kill stageQuality.ts:410 (concurrency <= 0 & non-integer ignored -> falls back to 3 instead of throwing)
-    // and stageQuality.ts:358 (parsePullRequestSelection: "risk-affected" vs invalid "bogus" -> "changed-files" in hash)
     for (const badConc of [0, 1.5]) {
       writeFile(
         sqRepo,
@@ -5211,17 +5416,14 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
         now: FIXED_NOW,
       });
       if (rawSel === "risk-affected") {
-        // Matching hash with selection="risk-affected" + measured 8% <= base 10% -> passes
         expect(selG5.code, selG5.stderr).toBe(0);
       } else {
-        // Matching hash with bogus->changed-files, NOT in changedFiles, candPct (5) !== baselinePct (10), measured 8% -> forged proposedPct!
         expect(selG5.code).toBe(1);
         expect(selG5.stderr).toContain("forged proposed jscpdPct");
       }
     }
     writeFile(sqRepo, ".superman/ci/bootstrap.json", JSON.stringify(sqBootstrap));
     rmSync(join(sqRepo, "superman.ratchet.json"), { force: true });
-    // Hotspot #6 (stageQuality.ts:1237): r.status === undefined in computeVerdict fails closed!
     const undefStatus = await evaluateFullStageQuality({
       root: sqRepo,
       stage: "ci",
@@ -5237,8 +5439,10 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     });
     expect(undefStatus.code).toBe(1);
     expect(undefStatus.verdict).toBe("fail");
+  });
 
-    // B3 + Producer Alignment #4 + Hotspot #6 coverage discovery & validation matrix
+  test("evaluateFullStageQuality unified coverage discovery skips non-directories, sorts file keys, selects newest mtime, and rejects missing inventories, missing files, invalid cachedFiles, and invalid execution values", async () => {
+    const { sqRepo, sqBase, sqHead, sqHost } = createStageQualityRepoFixture();
     const fullTotals = {
       lines: { total: 10, covered: 10, skipped: 0, pct: 100 },
       statements: { total: 10, covered: 10, skipped: 0, pct: 100 },
@@ -5258,7 +5462,6 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
         env: {},
         now: FIXED_NOW,
       });
-    // Regular file named coverage-deno-file + empty dir coverage-deno-empty + dir named coverage-receipt.json -> all skipped cleanly
     writeFile(sqRepo, ".superman-ci/coverage-deno-file", "not a dir");
     mkdirSync(join(sqRepo, ".superman-ci/coverage-deno-empty"), { recursive: true });
     mkdirSync(join(sqRepo, ".superman-ci/coverage-deno-dirrec/coverage-receipt.json"), { recursive: true });
@@ -5272,20 +5475,16 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       cachedFiles: 0,
       inventories: { product: { total: fullTotals } },
     };
-    // Missing inventory key (inventories: {}) kills invObj?.total -> invObj.total!
     writeFile(
       sqRepo,
       ".superman-ci/coverage-deno-z/coverage-receipt.json",
       JSON.stringify({ ...baseUnified, inventories: {} }),
     );
     expect((await runSqG2()).results[0].reason).toContain("missing product totals");
-    // Missing product/ dir
     writeFile(sqRepo, ".superman-ci/coverage-deno-z/coverage-receipt.json", JSON.stringify(baseUnified));
     expect((await runSqG2()).results[0].reason).toContain("inventory directory product is missing");
-    // Missing product/coverage-final.json
     mkdirSync(join(sqRepo, ".superman-ci/coverage-deno-z/product"), { recursive: true });
     expect((await runSqG2()).results[0].reason).toContain("missing or unsafe product/coverage-final.json");
-    // Valid product/coverage-final.json with UNSORTED keys (kills .sort() removal!) without total -> passes without coverage.total
     const finalJson = JSON.stringify({ "src/b.ts": {}, "src/a.ts": {} });
     writeFile(sqRepo, ".superman-ci/coverage-deno-z/product/coverage-final.json", finalJson);
     utimesSync(join(sqRepo, ".superman-ci/coverage-deno-z/coverage-receipt.json"), 1_700_000_000, 1_700_000_000);
@@ -5293,7 +5492,6 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     expect(noTotalPass.code, noTotalPass.stderr).toBe(0);
     expect(noTotalPass.coverage).toBeDefined();
     expect(Object.hasOwn(noTotalPass.coverage ?? {}, "total")).toBe(false);
-    // coverage-deno-a NEWER mtime than coverage-deno-z -> picks coverage-deno-a AND emits total, reusedFiles, structured inventories
     writeFile(sqRepo, ".superman-ci/coverage-deno-a/product/coverage-final.json", finalJson);
     writeFile(
       sqRepo,
@@ -5319,7 +5517,6 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
         },
       ],
     });
-    // B3: cachedFiles rejects null, "", false, [] and execution rejects "bogus"
     for (const badCached of [null, "", false, []]) {
       writeFile(
         sqRepo,
@@ -5342,8 +5539,35 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     expect(badExec.results[0].reason).toContain("invalid execution bogus");
   });
 
-  test("Review B5–B6 and stageMutation policy/ratchet/budget/phase mutant hotspots", async () => {
-    const dir = makeDir("superman-sm-hot-");
+  function buildPhaseTraceTicks(): number[] {
+    const critBegan = 1000;
+    const critEnd = 1100;
+    const startupBegan = 1100;
+    const startupRecorded = 1300;
+    const dryBegan = 1500;
+    const dryEnd = 1800;
+    const budgetCreated = 1800;
+    const faultControlsEvaluated = 1800;
+    const candBegan = 1800;
+    const candEnd = 2200;
+    const finalized = 2200;
+    return [
+      critBegan,
+      critEnd,
+      startupBegan,
+      startupRecorded,
+      dryBegan,
+      dryEnd,
+      budgetCreated,
+      faultControlsEvaluated,
+      candBegan,
+      candEnd,
+      finalized,
+    ];
+  }
+
+  function createRatchetedG6Fixture() {
+    const dir = makeDir("superman-ratcheted-g6-");
     const BASE = "a".repeat(40);
     const HEAD = "b".repeat(40);
     const srcA = "export function add(a: number, b: number): number {\n  return a + b;\n}\nexport const tail = 1;\n";
@@ -5454,8 +5678,7 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
         ],
       ]);
 
-    // 1. B5: nightly validates superman.ratchet.json + computeCanonicalQualityInputsHash (even when broadAudit is deferred)
-    //        AND runMeasuredLane enforces assertInstrumentedCount
+    const okHost = makeStrykerHost({ dryCount: 1 });
     const nightlyHash = makeHash([blobId("stryker.config.json", strykerCfg)], { selection: "changed-files" });
     const nightlyRatchet = JSON.stringify({ jscpdPct: 0, mutationScore: 95, qualityInputsHash: nightlyHash });
     const makeNightlyCtx = (
@@ -5493,22 +5716,78 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       materializeBaseSnapshot: async () => dir,
       ...overrides,
     });
-    const okHost = makeStrykerHost({ dryCount: 1 });
+    const runRatchetPolicy = async (
+      blobs: Record<string, string | undefined>,
+      opts: {
+        policyInputs: string[];
+        hasDeclaredPolicyInputs?: boolean;
+        baseFiles?: string[];
+        candidateFiles?: string[];
+        branch?: string;
+      },
+    ) =>
+      executeStageG6({
+        root: dir,
+        scanRoot: dir,
+        stage: "ci",
+        leg: "linux-x64",
+        branch: opts.branch ?? "ticket/demo-01",
+        baseSha: BASE,
+        headSha: HEAD,
+        testedMergeSha: HEAD,
+        evaluatedSha: HEAD,
+        baseFiles: opts.baseFiles ?? ["src/a.ts", "stryker.config.json", "superman.ratchet.json"],
+        candidateFiles: opts.candidateFiles ?? ["src/a.ts", "stryker.config.json", "superman.ratchet.json"],
+        changedFiles: ["src/a.ts"],
+        policyInputs: opts.policyInputs,
+        hasDeclaredPolicyInputs: opts.hasDeclaredPolicyInputs,
+        duplicationCorpus: "src/**/*.ts",
+        tools: { stryker: "10.1.1" },
+        mutationPolicy: {
+          scope: ["src/**/*.ts", "!**/*.test.ts"],
+          pullRequestSelection: "changed-hunks",
+          budget: 40,
+          critical: [],
+        },
+        gateDeclarations: [],
+        host: okHost.host,
+        env: {},
+        now: FIXED_NOW,
+        readGitBlob: async (sha, path) =>
+          path === "superman.ratchet.json" ? (sha === BASE ? blobs.baseRatchet : blobs.candRatchet) : blobs[path],
+        readUnifiedDiff: async () => "@@ -2,1 +2,1 @@\n-  return a;\n+  return a + b;\n",
+      });
+    return {
+      dir,
+      BASE,
+      HEAD,
+      srcA,
+      strykerCfg,
+      blobId,
+      makeHash,
+      makeStrykerHost,
+      okHost,
+      nightlyHash,
+      nightlyRatchet,
+      makeNightlyCtx,
+      runRatchetPolicy,
+    };
+  }
+
+  test("executeStageG6 nightly accepts a ratchet with the canonical qualityInputsHash and refuses a drifted, malformed, or deleted ratchet or a missing policy input while broadAudit is deferred", async () => {
+    const { okHost, nightlyHash, nightlyRatchet, makeNightlyCtx } = createRatchetedG6Fixture();
     const nightlyValid = await executeStageG6(
       makeNightlyCtx(okHost.host, { base: nightlyRatchet, cand: nightlyRatchet }),
     );
     expect(nightlyValid.result.status, nightlyValid.result.reason).toBe("pass");
     expect(nightlyValid.broadAudit).toMatchObject({ status: "deferred", qualityInputsHash: nightlyHash });
-    // Nightly drifted ratchet -> fail
     const drifted = JSON.stringify({ jscpdPct: 0, mutationScore: 95, qualityInputsHash: "f".repeat(64) });
     expect((await executeStageG6(makeNightlyCtx(okHost.host, { base: drifted, cand: drifted }))).result.kind).toBe(
       "policy-refusal",
     );
-    // Nightly malformed ratchet -> fail
     expect(
       (await executeStageG6(makeNightlyCtx(okHost.host, { base: nightlyRatchet, cand: "{bad" }))).result.kind,
     ).toBe("policy-refusal");
-    // Nightly deleted ratchet -> fail
     expect(
       (
         await executeStageG6(
@@ -5520,7 +5799,6 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
         )
       ).result.reason,
     ).toContain("cannot be deleted");
-    // Nightly deferred broadAudit with NO ratchet but missing policy input -> fails closed
     expect(
       (
         await executeStageG6(
@@ -5536,7 +5814,10 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
         )
       ).result.reason,
     ).toContain("missing from the candidate: missing-policy.json");
-    // B5: runMeasuredLane enforces assertInstrumentedCount on nightly/broad AND same-SHA, skips on range-narrowed PR
+  });
+
+  test("executeStageG6 refuses a measured count that differs from the dry-run count on nightly broad and same-SHA runs", async () => {
+    const { HEAD, makeStrykerHost, nightlyRatchet, makeNightlyCtx } = createRatchetedG6Fixture();
     const mismatchHost = makeStrykerHost({ dryCount: 2 });
     const nightlyMismatch = await executeStageG6(
       makeNightlyCtx(mismatchHost.host, { base: nightlyRatchet, cand: nightlyRatchet }),
@@ -5558,8 +5839,10 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       ),
     );
     expect(sameShaMismatch.result.reason).toContain("instrumented 1 mutant(s), not the 2");
+  });
 
-    // 2. B6: diskCand gated on candidateFiles.includes("superman.ratchet.json")
+  test("executeStageG6 refuses a ratchet missing from candidateFiles as deleted even when superman.ratchet.json is still on disk", async () => {
+    const { dir, okHost, nightlyRatchet, makeNightlyCtx } = createRatchetedG6Fixture();
     writeFile(dir, "superman.ratchet.json", nightlyRatchet);
     const deletedMasked = await executeStageG6(
       makeNightlyCtx(
@@ -5575,8 +5858,10 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     );
     expect(deletedMasked.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
     expect(deletedMasked.result.reason).toContain("cannot be deleted");
-    rmSync(join(dir, "superman.ratchet.json"));
+  });
 
+  test("executeStageG6 changed-hunks lane blocks a survivor on a changed line, refuses a mutant that spans unchanged lines, and passes without mutants", async () => {
+    const { dir, BASE, HEAD, makeStrykerHost } = createRatchetedG6Fixture();
     const runRangeCase = async (mutants: Record<string, unknown>[], dryCount: number) => {
       const mHost = makeStrykerHost({ dryCount, mutants });
       return executeStageG6({
@@ -5622,51 +5907,11 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     expect(spanned.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
     expect(spanned.result.reason).toContain("outside the changed-line selection");
     expect((await runRangeCase([], 0)).result.status).toBe("pass");
+  });
 
-    // 4. Hotspots #7, #8, #9: validatePolicyInputIncludes, maybeBootstrap/.ignore/hasDeclaredPolicyInputs, parseRatchetBlob boundaries
-    const runRatchetPolicy = async (
-      blobs: Record<string, string | undefined>,
-      opts: {
-        policyInputs: string[];
-        hasDeclaredPolicyInputs?: boolean;
-        baseFiles?: string[];
-        candidateFiles?: string[];
-        branch?: string;
-      },
-    ) =>
-      executeStageG6({
-        root: dir,
-        scanRoot: dir,
-        stage: "ci",
-        leg: "linux-x64",
-        branch: opts.branch ?? "ticket/demo-01",
-        baseSha: BASE,
-        headSha: HEAD,
-        testedMergeSha: HEAD,
-        evaluatedSha: HEAD,
-        baseFiles: opts.baseFiles ?? ["src/a.ts", "stryker.config.json", "superman.ratchet.json"],
-        candidateFiles: opts.candidateFiles ?? ["src/a.ts", "stryker.config.json", "superman.ratchet.json"],
-        changedFiles: ["src/a.ts"],
-        policyInputs: opts.policyInputs,
-        hasDeclaredPolicyInputs: opts.hasDeclaredPolicyInputs,
-        duplicationCorpus: "src/**/*.ts",
-        tools: { stryker: "10.1.1" },
-        mutationPolicy: {
-          scope: ["src/**/*.ts", "!**/*.test.ts"],
-          pullRequestSelection: "changed-hunks",
-          budget: 40,
-          critical: [],
-        },
-        gateDeclarations: [],
-        host: okHost.host,
-        env: {},
-        now: FIXED_NOW,
-        readGitBlob: async (sha, path) =>
-          path === "superman.ratchet.json" ? (sha === BASE ? blobs.baseRatchet : blobs.candRatchet) : blobs[path],
-        readUnifiedDiff: async () => "@@ -2,1 +2,1 @@\n-  return a;\n+  return a + b;\n",
-      });
+  test("executeStageG6 validates policy-input includes, hashes .ignore contents, and reads bootstrap files from allTracked without disk copies", async () => {
+    const { strykerCfg, blobId, makeHash, runRatchetPolicy } = createRatchetedG6Fixture();
     const dummyRatchet = JSON.stringify({ jscpdPct: 0, mutationScore: 90, qualityInputsHash: "a".repeat(64) });
-    // Hotspot #7: validatePolicyInputIncludes rejections & acceptances
     for (const [file, content] of [
       ["tsconfig.json", JSON.stringify({ extends: "/abs/base.json" })],
       ["tsconfig.json", JSON.stringify({ extends: "#internal" })],
@@ -5682,7 +5927,6 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       );
       expect(res.result.reason, `${file}: ${content}`).toContain("unmodeled quality policy input");
     }
-    // Allowed node:fs + listed relative ref + listed tsconfig reference
     const okTsCfg = JSON.stringify({ references: [{ path: "sub.json" }] });
     const okSubJson = JSON.stringify({ ok: true });
     const okVitest = 'import fs from "node:fs";\nimport "./listed.ts";\nexport default fs;\n';
@@ -5715,7 +5959,6 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       },
     );
     expect(incPass.result.status, incPass.result.reason).toBe("pass");
-    // Changing .ignore content causes hash mismatch (proves .ignore is hashed!)
     const incIgnoreDrift = await runRatchetPolicy(
       {
         baseRatchet: incRatchet,
@@ -5735,7 +5978,6 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     );
     expect(incIgnoreDrift.result.reason).toContain("qualityInputsHash mismatch");
 
-    // Hotspot #8: maybeBootstrap from allTracked (no disk files) + hasDeclaredPolicyInputs === false
     const qTs = "// quality checker\n";
     const rTs = "// replay runner\n";
     const bootBlobs: Record<string, string> = {
@@ -5782,8 +6024,10 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       },
     );
     expect(bootPass.result.status, bootPass.result.reason).toBe("pass");
+  });
 
-    // Hotspot #9: parseRatchetBlob boundaries ({ version: 1 } without profiles, jscpdPct -1/0/100/101, mutationScore -1/0/100/101, deleting empty-profiles)
+  test("executeStageG6 accepts ratchet percentages of 0 and 100 and refuses values outside them, a ratchet without profiles, and the deletion of an empty-profiles ratchet", async () => {
+    const { strykerCfg, blobId, makeHash, runRatchetPolicy } = createRatchetedG6Fixture();
     const minHash = makeHash([blobId("stryker.config.json", strykerCfg)]);
     for (const badCand of [
       JSON.stringify({ version: 1 }),
@@ -5799,7 +6043,6 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       expect(res.result.kind).toBe("policy-refusal");
       expect(res.result.reason).toContain("malformed candidate superman.ratchet.json");
     }
-    // Valid boundary jscpdPct=100, mutationScore=0 on matching base/cand passes
     const boundRatchet = JSON.stringify({ jscpdPct: 100, mutationScore: 0, qualityInputsHash: minHash });
     expect(
       (
@@ -5809,7 +6052,6 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
         )
       ).result.status,
     ).toBe("pass");
-    // Deleting empty-profiles base ratchet fails closed
     const emptyProfiles = JSON.stringify({ version: 1, profiles: {} });
     expect(
       (
@@ -5819,8 +6061,11 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
         )
       ).result.reason,
     ).toContain("cannot be deleted");
+  });
 
-    // 5. Hotspot #10 (stageMutation.ts:524-529): normal-lane whole-scope refresh 1_000_000 ms passes (< 25m cap), 1_600_000 ms fails (> 25m cap)
+  test("executeStageG6 normal lane passes a 16.7m baseline refresh and fails a 26.7m one past the 25m cap", async () => {
+    const { dir, BASE, HEAD, strykerCfg, blobId, makeHash, makeStrykerHost } = createRatchetedG6Fixture();
+    const minHash = makeHash([blobId("stryker.config.json", strykerCfg)]);
     const oldHash = "e".repeat(64);
     const oldBaseRatchet = JSON.stringify({ jscpdPct: 0, mutationScore: 80, qualityInputsHash: oldHash });
     const refreshRatchet = JSON.stringify({
@@ -5876,11 +6121,10 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     const refresh27m = await runNormalRefresh(1_600_000);
     expect(refresh27m.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
     expect(refresh27m.result.reason).toContain("1500000 ms");
+  });
 
-    // 6. Hotspot #11 (stageMutation.ts:933, 1440, 1495-1497, 1581, 2011):
-    //    - Missing file on disk in runDryRunCount
-    //    - recordStartupOnce duplicate guard on changed-hunks + 0 changed files + tightening
-    //    - Exact phases.controls / startup / dryRun / wallMs on normal-lane pass and normal-lane deferral
+  test("executeStageG6 fails closed as incomplete-report when a changed source file is missing on disk", async () => {
+    const { dir, BASE, HEAD, okHost } = createRatchetedG6Fixture();
     const missingDisk = await executeStageG6({
       root: dir,
       scanRoot: dir,
@@ -5905,8 +6149,10 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       readUnifiedDiff: async () => undefined,
     });
     expect(missingDisk.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
+  });
 
-    // Exact pre-phases accounting (controls=100, startup=200, dryRun=300) on normal-lane pass & deferral + recordStartupOnce guard
+  test("executeStageG6 records controls, single-counted startup, and dryRun phases on a pass and on a slow-lane deferral", async () => {
+    const { dir, BASE, HEAD, srcA, strykerCfg, blobId } = createRatchetedG6Fixture();
     const traceCritical = [{ id: "crit-a", module: "src/a.ts", case: "test/a.test.ts", runner: "vitest" as const }];
     const tightHash = sha256(
       JSON.stringify({
@@ -5929,19 +6175,7 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     const tightCand = JSON.stringify({ jscpdPct: 0, mutationScore: 95, qualityInputsHash: tightHash });
     const runPhaseTrace = async (dryCount: number) => {
       let nowTick = 0;
-      const ticks = [
-        1000, // critBegan
-        1100, // critEnd -> controls = 100
-        1100, // startupBegan
-        1300, // recordStartupOnce #1 -> startup = 200 (recordStartupOnce #2 must NOT add more!)
-        1500, // dryBegan
-        1800, // dryEnd -> dryRun = 300
-        1800, // budget created
-        1800, // evaluateFaultControls
-        1800, // candBegan
-        2200, // candEnd -> candidateRun = 400
-        2200, // finalize
-      ];
+      const ticks = buildPhaseTraceTicks();
       const traceHost = responderHost([
         [
           ({ args }) => args.includes("vitest"),
@@ -6050,8 +6284,48 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     });
   });
 
-  test("Stryker 4a+4b: 100% mutant kill coverage for stageMutation", async () => {
-    const dir = makeDir("superman-sm-100-");
+  function writeStrykerMutationReport(
+    cwd: string,
+    selectors: string[],
+    filesMap: Record<string, Record<string, unknown>[]>,
+    testName = "ok",
+  ): void {
+    const files: Record<string, unknown> = {};
+    for (const [f, mutants] of Object.entries(filesMap)) {
+      files[f] = { language: "typescript", source: readFileSync(join(cwd, f), "utf8"), mutants };
+    }
+    writeFile(
+      cwd,
+      ".superman-ci/mutation.json",
+      JSON.stringify({
+        schemaVersion: "1.0",
+        framework: { name: "StrykerJS", version: "10.1.1", dependencies: { typescript: "5.9.3" } },
+        projectRoot: realpathSync(cwd),
+        thresholds: { high: 80, low: 60, break: null },
+        config: {
+          inPlace: true,
+          force: true,
+          incremental: false,
+          dryRunOnly: false,
+          testRunner: "vitest",
+          mutate: selectors,
+          mutator: { excludedMutations: ["StringLiteral"] },
+        },
+        testFiles: {
+          "test/a.test.ts": {
+            tests: [
+              { id: "t1", name: testName },
+              { id: "t2", name: "other" },
+            ],
+          },
+        },
+        files,
+      }),
+    );
+  }
+
+  function createRatchetAndCampaignFixture() {
+    const dir = makeDir("superman-ratchet-campaign-");
     const BASE = "a".repeat(40);
     const HEAD = "b".repeat(40);
     const srcA = "export function add(a: number, b: number): number {\n  return a + b;\n}\nexport const tail = 1;\n";
@@ -6095,18 +6369,13 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
           snapshotRunner: "superman-cli",
         }),
       );
-    const inspectFn = (stageMutationMod as Record<string, unknown>).inspectQualityRatchet as
-      | typeof stageMutationMod.inspectQualityRatchet
-      | undefined;
-    expect(typeof inspectFn).toBe("function");
-    if (!inspectFn) return;
     const minHash = makeHash([blobId("stryker.config.json", strykerCfg)]);
     const inspectBase = (
       gate: "G5" | "G6",
       blobs: Record<string, string | undefined>,
       overrides: Partial<Parameters<typeof stageMutationMod.inspectQualityRatchet>[1]> = {},
     ) =>
-      inspectFn(gate, {
+      stageMutationMod.inspectQualityRatchet(gate, {
         root: dir,
         scanRoot: dir,
         baseSha: BASE,
@@ -6126,17 +6395,98 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
           path === "superman.ratchet.json" ? (sha === BASE ? blobs.base : blobs.cand) : blobs[path],
         ...overrides,
       });
+    const mkKilled = (id: number, line = 2, killedBy = ["t1"]) => ({
+      id: String(id),
+      mutatorName: "ArithmeticOperator",
+      replacement: "-",
+      location: { start: { line, column: 10 }, end: { line, column: 15 } },
+      status: "Killed",
+      killedBy,
+      testsCompleted: 1,
+    });
+    const mkSurvived = (id: number, line = 2) => ({
+      id: String(id),
+      mutatorName: "ArithmeticOperator",
+      replacement: "-",
+      location: { start: { line, column: 10 }, end: { line, column: 15 } },
+      status: "Survived",
+      coveredBy: ["t1"],
+      testsCompleted: 1,
+    });
+    const mkIgnored = (id: number, line = 2) => ({
+      id: String(id),
+      mutatorName: "StringLiteral",
+      replacement: '""',
+      location: { start: { line, column: 1 }, end: { line, column: 15 } },
+      status: "Ignored",
+      statusReason: 'Ignored because of excluded mutation "StringLiteral"',
+    });
+    const nfCampaign = JSON.stringify({
+      version: 1,
+      root: "src",
+      groups: [
+        {
+          id: "grp-nf",
+          name: "NF",
+          platform: "all",
+          case: "test/a.test.ts",
+          spans: [
+            {
+              module: "a.ts",
+              anchor: "return a + b;",
+              faults: [
+                { replaced: "a + b", mutatorName: "ArithmeticOperator", replacement: "-", case: "intended-case" },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+    const critOnlyCampaign = JSON.stringify({
+      version: 1,
+      root: "src",
+      groups: [
+        {
+          id: "grp-c",
+          name: "Crit",
+          platform: "all",
+          case: "test/a.test.ts",
+          spans: [{ module: "a.ts", anchor: "return a + b;" }],
+        },
+      ],
+    });
+    return {
+      dir,
+      BASE,
+      HEAD,
+      srcA,
+      strykerCfg,
+      blobId,
+      makeHash,
+      minHash,
+      inspectBase,
+      mkKilled,
+      mkSurvived,
+      mkIgnored,
+      nfCampaign,
+      critOnlyCampaign,
+    };
+  }
 
-    // 1. 4a Regexes (138, 139, 140) & parseRatchetBlob (329, 334, 339, 342, 344, 364, 367)
-    // Malformed JSON asserts "malformed JSON" (kills catch {})
+  test("inspectQualityRatchet validates malformed JSON, version/profiles schemas, hash/decision regexes, spec branch anchors, versioned product profiles with or without jscpdPct, disk fallback, empty-profile transitions, and G5/G6 monotonicity isolation", async () => {
+    const { dir, srcA, strykerCfg, minHash, inspectBase } = createRatchetAndCampaignFixture();
+    const inspectFn = (stageMutationMod as Record<string, unknown>).inspectQualityRatchet as
+      | typeof stageMutationMod.inspectQualityRatchet
+      | undefined;
+    expect(typeof inspectFn).toBe("function");
+    if (!inspectFn) return;
+
     const badJsonR = await inspectBase("G6", { cand: "{bad" });
     expect(badJsonR.ok).toBe(false);
     if (!badJsonR.ok) expect(badJsonR.result.reason).toContain("malformed JSON");
-    // { profiles: {} } without version hits readQualityRecord ("version", NOT "unexpected key")
     const profOnly = await inspectBase("G6", { cand: JSON.stringify({ profiles: {} }) });
     expect(profOnly.ok).toBe(false);
     if (!profOnly.ok) expect(profOnly.result.reason).toContain("version");
-    // Invalid hashes (140, 345), bad keys (334), bad jscpdPct/mutationScore (339, 342), non-object root (316), & decisions (138)
     const nonObjR = await inspectBase("G6", { cand: "[]", "stryker.config.json": strykerCfg });
     expect(nonObjR.ok).toBe(false);
     if (!nonObjR.ok) expect(nonObjR.result.reason).toContain("JSON object");
@@ -6165,7 +6515,6 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       expect(res.ok, JSON.stringify(badObj)).toBe(false);
       if (!res.ok) expect(res.result.reason, JSON.stringify(badObj)).toContain(expectedFragment);
     }
-    // SPEC_BRANCH anchors (139): "x/spec/demo" and "spec/demo_bad" rejected for init
     const validInit = JSON.stringify({ jscpdPct: 0, mutationScore: 90, qualityInputsHash: minHash });
     for (const badBranch of ["x/spec/demo", "spec/demo_bad"]) {
       const res = await inspectBase(
@@ -6175,9 +6524,8 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       );
       expect(res.ok, badBranch).toBe(false);
     }
-    // M05 product profile WITH and WITHOUT jscpdPct (kills 339, 342, 344!)
-    const m05Files = { "src/a.ts": sha256(srcA) };
-    const m05Base = (withJscpd: boolean) =>
+    const productFiles = { "src/a.ts": sha256(srcA) };
+    const versionedProductRatchet = (withJscpd: boolean) =>
       JSON.stringify({
         version: 1,
         profiles: {
@@ -6187,8 +6535,8 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
             scope: "src/**/*.ts",
             lane: "corpus",
             qualityInputsHash: minHash,
-            sourceDigest: computeSourceDigest(m05Files),
-            files: m05Files,
+            sourceDigest: computeSourceDigest(productFiles),
+            files: productFiles,
             mutationScore: 90,
             ...(withJscpd ? { jscpdPct: 5 } : {}),
             counts: {
@@ -6214,32 +6562,30 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
           },
         },
       });
-    const m05With = await inspectBase("G5", {
-      base: m05Base(true),
-      cand: m05Base(true),
+    const versionedWithJscpd = await inspectBase("G5", {
+      base: versionedProductRatchet(true),
+      cand: versionedProductRatchet(true),
       "stryker.config.json": strykerCfg,
     });
-    expect(m05With.ok).toBe(true);
-    if (m05With.ok) {
-      expect(m05With.ratchet.candidateHasJscpdPct).toBe(true);
-      expect(m05With.ratchet.candidateRatchet?.jscpdPct).toBe(5);
+    expect(versionedWithJscpd.ok).toBe(true);
+    if (versionedWithJscpd.ok) {
+      expect(versionedWithJscpd.ratchet.candidateHasJscpdPct).toBe(true);
+      expect(versionedWithJscpd.ratchet.candidateRatchet?.jscpdPct).toBe(5);
     }
-    const m05Without = await inspectBase("G5", {
-      base: m05Base(false),
-      cand: m05Base(false),
+    const versionedWithoutJscpd = await inspectBase("G5", {
+      base: versionedProductRatchet(false),
+      cand: versionedProductRatchet(false),
       "stryker.config.json": strykerCfg,
     });
-    expect(m05Without.ok).toBe(true);
-    if (m05Without.ok) {
-      expect(m05Without.ratchet.candidateHasJscpdPct).toBe(false);
-      expect(m05Without.ratchet.candidateRatchet?.jscpdPct).toBe(0);
+    expect(versionedWithoutJscpd.ok).toBe(true);
+    if (versionedWithoutJscpd.ok) {
+      expect(versionedWithoutJscpd.ratchet.candidateHasJscpdPct).toBe(false);
+      expect(versionedWithoutJscpd.ratchet.candidateRatchet?.jscpdPct).toBe(0);
     }
-    // Positive disk fallback (406): superman.ratchet.json in candidateFiles + on disk, readGitBlob=undefined
     writeFile(dir, "superman.ratchet.json", validInit);
     const diskOk = await inspectBase("G6", { base: validInit, cand: undefined, "stryker.config.json": strykerCfg });
     expect(diskOk.ok).toBe(true);
     rmSync(join(dir, "superman.ratchet.json"));
-    // Base ok + cand empty-profiles MUST fail closed (never drop a recorded product baseline!)
     const empCand = await inspectBase("G6", {
       base: validInit,
       cand: JSON.stringify({ version: 1, profiles: {} }),
@@ -6250,7 +6596,6 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       expect(empCand.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
       expect(empCand.result.reason).toContain("removes recorded product baseline");
     }
-    // Base missing + cand empty-profiles MUST fail closed (never accept empty profiles on initialization!)
     const initEmpCand = await inspectBase(
       "G6",
       {
@@ -6265,10 +6610,9 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       expect(initEmpCand.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
       expect(initEmpCand.result.reason).toContain("must record a product baseline on initialization");
     }
-    // Base ok (with jscpdPct) + cand M05 product profile dropping jscpdPct: G5 fails closed, G6 isolated
     const dropJscpdG5 = await inspectBase("G5", {
       base: validInit,
-      cand: m05Base(false),
+      cand: versionedProductRatchet(false),
       "stryker.config.json": strykerCfg,
     });
     expect(dropJscpdG5.ok).toBe(false);
@@ -6278,11 +6622,10 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     }
     const dropJscpdG6 = await inspectBase("G6", {
       base: validInit,
-      cand: m05Base(false),
+      cand: versionedProductRatchet(false),
       "stryker.config.json": strykerCfg,
     });
     expect(dropJscpdG6.ok).toBe(true);
-    // Base empty-profiles + cand empty-profiles stays valid (uninitialized M05 file unchanged)
     const bothEmp = await inspectBase("G6", {
       base: JSON.stringify({ version: 1, profiles: {} }),
       cand: JSON.stringify({ version: 1, profiles: {} }),
@@ -6290,7 +6633,6 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     });
     expect(bothEmp.ok).toBe(true);
     if (bothEmp.ok) expect(bothEmp.ratchet).toEqual({ tightening: false });
-    // G5 vs G6 monotonicity isolation (469, 476)
     const lowerMut = JSON.stringify({ jscpdPct: 0, mutationScore: 80, qualityInputsHash: minHash });
     const higherDup = JSON.stringify({ jscpdPct: 5, mutationScore: 90, qualityInputsHash: minHash });
     expect((await inspectBase("G5", { base: validInit, cand: lowerMut, "stryker.config.json": strykerCfg })).ok).toBe(
@@ -6305,8 +6647,11 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     expect((await inspectBase("G5", { base: validInit, cand: higherDup, "stryker.config.json": strykerCfg })).ok).toBe(
       false,
     );
+  });
 
-    // 2. 4a validatePolicyInputIncludes & JS_STATIC_IMPORT_RE / JS_DYNAMIC_POLICY_RE (152, 154, 196, 202, 204, 205, 208, 216)
+  test("inspectQualityRatchet validates policy-input static/dynamic import regexes, safe non-JS files, single bootstrap files, and superman.ratchet.json filtering", async () => {
+    const { strykerCfg, blobId, makeHash, minHash, inspectBase } = createRatchetAndCampaignFixture();
+    const validInit = JSON.stringify({ jscpdPct: 0, mutationScore: 90, qualityInputsHash: minHash });
     for (const [file, content] of [
       ["tsconfig.json", "[1, 2]"],
       ["tsconfig.json", JSON.stringify({ extends: [123] })],
@@ -6331,7 +6676,6 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       );
       expect(res.ok, `${file}: ${content}`).toBe(false);
     }
-    // Allowed: non-json .json.txt, non-js .npmrc & .ts.txt containing readFile, comment fooimport, spaced import( "node:fs" ), only-one bootstrap file, and superman.ratchet.json filtered from policyInputs
     const okSafeJs = 'const ximport = "ok";\n// fooimport "./nope.ts"\nconst fs = import( "node:fs" );\n';
     const okSafeHash = makeHash([
       blobId(".npmrc", 'readFile("x")\n'),
@@ -6341,7 +6685,6 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       blobId("vitest.config.ts", okSafeJs),
     ]);
     const okSafeRatchet = JSON.stringify({ jscpdPct: 0, mutationScore: 90, qualityInputsHash: okSafeHash });
-    // Single bootstrap file only (quality.ts alone, then replay.ts alone -> hasBootstrapChecker=false!) + superman.ratchet.json in policyInputs
     for (const singleBoot of [
       { ".superman/deno-bootstrap/quality.ts": "// only quality" },
       { ".superman/deno-bootstrap/replay.ts": "// only replay" },
@@ -6391,7 +6734,6 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       );
       expect(res.ok).toBe(true);
     }
-    // Same with hasDeclaredPolicyInputs: true + superman.ratchet.json in policyInputs (kills line 270 filter!)
     const declNonRatchet = await inspectBase(
       "G6",
       {
@@ -6417,7 +6759,6 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     );
     expect(declNonRatchet.ok).toBe(true);
 
-    // Policy include edge cases killing 152, 154, 208, 211, 215
     const expectUnmodeled = async (
       blobs: Record<string, string>,
       policyInputs: string[],
@@ -6434,7 +6775,7 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     await expectUnmodeled(
       { "tsconfig.json": JSON.stringify({ references: "" }) },
       ["stryker.config.json", "tsconfig.json"],
-      "references empty string (208)",
+      "references empty string",
     );
     await expectUnmodeled(
       {
@@ -6442,12 +6783,12 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
         "tsconfig.base.json": "{}",
       },
       ["stryker.config.json", "tsconfig.json", "tsconfig.base.json"],
-      "reference leading slash even when basename listed (211)",
+      "reference leading slash even when basename listed",
     );
     await expectUnmodeled(
       { "vitest.config.mts": 'readFile("x");\n' },
       ["stryker.config.json", "vitest.config.mts"],
-      ".mts matched as JS policy input (215)",
+      ".mts matched as JS policy input",
     );
     for (const [label, js] of [
       ["indented import double space", '  import  "./missing.ts";\n'],
@@ -6462,75 +6803,10 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     ] as const) {
       await expectUnmodeled({ "vitest.config.ts": js }, ["stryker.config.json", "vitest.config.ts"], label);
     }
+  });
 
-    // 3. 4b Helper to build Stryker reports cleanly
-    const writeRep = (
-      cwd: string,
-      selectors: string[],
-      filesMap: Record<string, Record<string, unknown>[]>,
-      testName = "ok",
-    ) => {
-      const files: Record<string, unknown> = {};
-      for (const [f, mutants] of Object.entries(filesMap)) {
-        files[f] = { language: "typescript", source: readFileSync(join(cwd, f), "utf8"), mutants };
-      }
-      writeFile(
-        cwd,
-        ".superman-ci/mutation.json",
-        JSON.stringify({
-          schemaVersion: "1.0",
-          framework: { name: "StrykerJS", version: "10.1.1", dependencies: { typescript: "5.9.3" } },
-          projectRoot: realpathSync(cwd),
-          thresholds: { high: 80, low: 60, break: null },
-          config: {
-            inPlace: true,
-            force: true,
-            incremental: false,
-            dryRunOnly: false,
-            testRunner: "vitest",
-            mutate: selectors,
-            mutator: { excludedMutations: ["StringLiteral"] },
-          },
-          testFiles: {
-            "test/a.test.ts": {
-              tests: [
-                { id: "t1", name: testName },
-                { id: "t2", name: "other" },
-              ],
-            },
-          },
-          files,
-        }),
-      );
-    };
-    const mkKilled = (id: number, line = 2, killedBy = ["t1"]) => ({
-      id: String(id),
-      mutatorName: "ArithmeticOperator",
-      replacement: "-",
-      location: { start: { line, column: 10 }, end: { line, column: 15 } },
-      status: "Killed",
-      killedBy,
-      testsCompleted: 1,
-    });
-    const mkSurvived = (id: number, line = 2) => ({
-      id: String(id),
-      mutatorName: "ArithmeticOperator",
-      replacement: "-",
-      location: { start: { line, column: 10 }, end: { line, column: 15 } },
-      status: "Survived",
-      coveredBy: ["t1"],
-      testsCompleted: 1,
-    });
-    const mkIgnored = (id: number, line = 2) => ({
-      id: String(id),
-      mutatorName: "StringLiteral",
-      replacement: '""',
-      location: { start: { line, column: 1 }, end: { line, column: 15 } },
-      status: "Ignored",
-      statusReason: 'Ignored because of excluded mutation "StringLiteral"',
-    });
-
-    // 4b: 1273 (existing.excluded + added.excluded)
+  test("executeStageG6 combines existing and added excluded mutant counts and records slow-lane controls, startup, and dryRun phases without double-counting", async () => {
+    const { dir, BASE, HEAD, mkKilled, mkIgnored } = createRatchetAndCampaignFixture();
     const exclHost = responderHost([
       [
         ({ args }) => args.includes("stryker") && args.includes("--dryRunOnly"),
@@ -6541,7 +6817,7 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
         (call) => {
           const sels = call.args[call.args.indexOf("--mutate") + 1].split(",");
           const f = sels[0].split(":")[0];
-          writeRep(call.cwd ?? dir, sels, { [f]: [mkKilled(1), mkIgnored(2)] });
+          writeStrykerMutationReport(call.cwd ?? dir, sels, { [f]: [mkKilled(1), mkIgnored(2)] });
           return { stdout: "ok\n" };
         },
       ],
@@ -6572,7 +6848,6 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     });
     expect(exclRes.result.status, exclRes.result.reason).toBe("pass");
 
-    // 4b: 1448, 1613, 2012 (slow lane phases: controls=120, startup=250, dryRun=300 — no double-count!)
     let slowClock = 1000;
     const slowPhaseHost = responderHost([
       [
@@ -6601,7 +6876,9 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
         ({ args }) => args.includes("stryker") && !args.includes("--dryRunOnly"),
         (call) => {
           const sels = call.args[call.args.indexOf("--mutate") + 1].split(",");
-          writeRep(call.cwd ?? dir, sels, { "src/a.ts": Array.from({ length: 50 }, (_, i) => mkKilled(i + 1)) });
+          writeStrykerMutationReport(call.cwd ?? dir, sels, {
+            "src/a.ts": Array.from({ length: 50 }, (_, i) => mkKilled(i + 1)),
+          });
           return { stdout: "ok\n" };
         },
       ],
@@ -6640,8 +6917,11 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     });
     expect(slowPhaseRes.result.status, slowPhaseRes.result.reason).toBe("pass");
     expect(slowPhaseRes.quality?.phases).toMatchObject({ controls: 120, startup: 250, dryRun: 600 });
+  });
 
-    // 4b: 1627-1628 (valid vs reopened disposition), 1631/1671/1705 (exact recorded shape & broadened=false), 1662-1663 (killed namedFault unintended killer), 1670/1896/1904 (21 blocking + critical non-overlapping survivor), 1682/1698 (sorted files), 1863 (startup > 0)
+  test("executeStageG6 changed-hunks lane honors valid vs reopened dispositions, blocks unintended namedFault killers, caps blocking failures at 20, and distinguishes critical from non-critical survivors", async () => {
+    const { dir, BASE, HEAD, srcA, mkKilled, mkSurvived, nfCampaign, critOnlyCampaign } =
+      createRatchetAndCampaignFixture();
     const survIdent = mutantIdentity(
       {
         mutatorName: "ArithmeticOperator",
@@ -6692,7 +6972,7 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
           ({ args }) => args.includes("stryker") && !args.includes("--dryRunOnly"),
           (call) => {
             const sels = call.args[call.args.indexOf("--mutate") + 1].split(",");
-            writeRep(call.cwd ?? dir, sels, opts.filesMap, "intended-case");
+            writeStrykerMutationReport(call.cwd ?? dir, sels, opts.filesMap, "intended-case");
             return { stdout: "ok\n" };
           },
         ],
@@ -6725,7 +7005,6 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
         },
       });
     };
-    // Valid disposition resolves Survived mutant on added line 2 -> passes; reopened disposition -> fails!
     const validDispRes = await runChangedHunksWith({
       filesMap: { "src/a.ts": [mkSurvived(1, 2)] },
       dryCount: 1,
@@ -6760,28 +7039,6 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     });
     expect(recordedRes.quality?.phases).toMatchObject({ startup: 250 });
 
-    // Killed namedFault by WRONG test ("t2", not "intended-case") blocks in changed-hunks (1662, 1663)
-    const nfCampaign = JSON.stringify({
-      version: 1,
-      root: "src",
-      groups: [
-        {
-          id: "grp-nf",
-          name: "NF",
-          platform: "all",
-          case: "test/a.test.ts",
-          spans: [
-            {
-              module: "a.ts",
-              anchor: "return a + b;",
-              faults: [
-                { replaced: "a + b", mutatorName: "ArithmeticOperator", replacement: "-", case: "intended-case" },
-              ],
-            },
-          ],
-        },
-      ],
-    });
     const nfKilledWrong = await runChangedHunksWith({
       filesMap: { "src/a.ts": [mkKilled(1, 2, ["t2"])] },
       dryCount: 1,
@@ -6789,20 +7046,6 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     });
     expect(nfKilledWrong.result).toMatchObject({ status: "fail", kind: "critical-survivor" });
 
-    // Critical survivor on non-overlapping line 2 (diff on line 4) + 20 non-critical overlapping survivors -> slice(0, 20) + kind="critical-survivor" (1670, 1896, 1904)
-    const critOnlyCampaign = JSON.stringify({
-      version: 1,
-      root: "src",
-      groups: [
-        {
-          id: "grp-c",
-          name: "Crit",
-          platform: "all",
-          case: "test/a.test.ts",
-          spans: [{ module: "a.ts", anchor: "return a + b;" }],
-        },
-      ],
-    });
     const twentyOneBlocking = await runChangedHunksWith({
       filesMap: {
         "src/a.ts": [
@@ -6819,22 +7062,23 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     expect(twentyOneBlocking.result).toMatchObject({ status: "fail", kind: "critical-survivor" });
     expect(twentyOneBlocking.result.survivors).toHaveLength(20);
     expect(twentyOneBlocking.result.survivors?.[0]).toMatchObject({ id: "1", critical: "grp-c" });
-    // Single non-overlapping critical survivor alone (kills mutant.critical !== undefined -> false)
     const critAlone = await runChangedHunksWith({
       filesMap: { "src/a.ts": [mkSurvived(1, 2)] },
       dryCount: 1,
       campaign: critOnlyCampaign,
     });
     expect(critAlone.result).toMatchObject({ status: "fail", kind: "critical-survivor" });
-    // Single non-critical overlapping survivor alone (kills m.critical || m.namedFault -> true)
     const nonCritAlone = await runChangedHunksWith({
       filesMap: { "src/a.ts": [mkSurvived(1, 4)] },
       dryCount: 1,
       diffLine: 4,
     });
     expect(nonCritAlone.result).toMatchObject({ status: "fail", kind: "mutation-survivor" });
+  });
 
-    // 4b: Whole-scope verification: 1648 (killed namedFault wrong killer), 1650 (killed critical passes), 1713/1719/1744 (unsorted + omitted 0-mutant file + broadened=true), 1766 (21 critical failures sliced to 20), 1811 (startup > 0), 1844 (score === floor passes)
+  test("executeStageG6 whole-scope verification passes with unsorted files and omitted zero-mutant files, blocks wrong namedFault killers, caps critical failures at 20, and passes at exact floor equality", async () => {
+    const { dir, BASE, HEAD, strykerCfg, minHash, mkKilled, mkSurvived, nfCampaign, critOnlyCampaign } =
+      createRatchetAndCampaignFixture();
     const wholeBaseHash = "d".repeat(64);
     const wholeBaseRatchet = JSON.stringify({ jscpdPct: 0, mutationScore: 80, qualityInputsHash: wholeBaseHash });
     const wholePropRatchet = JSON.stringify({
@@ -6863,7 +7107,7 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
           ({ args }) => args.includes("stryker") && !args.includes("--dryRunOnly"),
           (call) => {
             const sels = call.args[call.args.indexOf("--mutate") + 1].split(",");
-            writeRep(call.cwd ?? dir, sels, opts.filesMap, "intended-case");
+            writeStrykerMutationReport(call.cwd ?? dir, sels, opts.filesMap, "intended-case");
             return { stdout: "ok\n" };
           },
         ],
@@ -6910,7 +7154,6 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
         readUnifiedDiff: async () => undefined,
       });
     };
-    // Proposed refresh with unsorted files, omitted src/z.ts (0 mutants), killed critical mutant, startup=250, broadened=true!
     const wholePass = await runWholeWith({
       filesMap: { "src/a.ts": [mkKilled(1, 2)] },
       dryCount: 1,
@@ -6921,7 +7164,6 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     expect(wholePass.quality?.broadened).toBe(true);
     expect(wholePass.quality?.existingFiles).toEqual(["src/a.ts", "src/z.ts"]);
     expect(wholePass.quality?.phases).toMatchObject({ startup: 250 });
-    // Whole-scope killed namedFault by wrong killer fails (1648)
     const wholeNfFail = await runWholeWith({
       filesMap: { "src/a.ts": [mkKilled(1, 2, ["t2"])] },
       dryCount: 1,
@@ -6929,7 +7171,6 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       mode: "proposed",
     });
     expect(wholeNfFail.result).toMatchObject({ status: "fail", kind: "critical-survivor" });
-    // Whole-scope 21 critical failures sliced to 20 (1766)
     const whole21 = await runWholeWith({
       filesMap: { "src/a.ts": Array.from({ length: 21 }, (_, i) => mkSurvived(i + 1, 2)) },
       dryCount: 21,
@@ -6940,7 +7181,6 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     expect(whole21.result.evidence).toMatchObject({
       scope: { mode: "full", reason: "the corpus lane: a baseline refresh measures the whole declared mutation scope" },
     });
-    // Exact score === floor === 100 tightening passes (1844)
     const tightExact0 = await runWholeWith({
       filesMap: { "src/a.ts": [mkKilled(1, 2)] },
       dryCount: 1,
@@ -6950,8 +7190,10 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     expect(tightExact0.result.evidence).toMatchObject({
       scope: { mode: "full", reason: "ratchet tightening measures the whole declared mutation scope" },
     });
-    rmSync(join(dir, ".superman/ci/critical-campaign.json"), { force: true });
+  });
 
+  test("executeStageG6 adds every dry run of a ratchet tightening to the dryRun phase on the normal and the slow lane", async () => {
+    const { dir, BASE, HEAD, strykerCfg, minHash, mkKilled } = createRatchetAndCampaignFixture();
     for (const laneMode of ["normal", "slow"] as const) {
       let ck = 1000;
       let dryCall = 0;
@@ -6970,7 +7212,9 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
           (call) => {
             const sels = call.args[call.args.indexOf("--mutate") + 1].split(",");
             const n = laneMode === "slow" ? 25 : 1;
-            writeRep(call.cwd ?? dir, sels, { "src/a.ts": Array.from({ length: n }, (_, i) => mkKilled(i + 1, 2)) });
+            writeStrykerMutationReport(call.cwd ?? dir, sels, {
+              "src/a.ts": Array.from({ length: n }, (_, i) => mkKilled(i + 1, 2)),
+            });
             return { stdout: "ok\n" };
           },
         ],
@@ -7014,8 +7258,10 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       expect(res.result.status, `${laneMode}: ${res.result.reason}`).toBe("pass");
       expect(res.quality?.phases).toMatchObject({ dryRun: 650 });
     }
+  });
 
-    // 4b: 1949, 1956, 1977, 1981-1983 (runMeasuredLane broad vs normal + omitted files + mixed whole/range selectors)
+  test("executeStageG6 broad vs normal lane enforces omitted-file rules, empty-scope tightening refusal, whole-file dry-run count matching without narrowing proof, sorted file selectors, zero startup when no diff is read, and forged broad-lane proposed score rejection", async () => {
+    const { dir, BASE, HEAD, strykerCfg, blobId, makeHash, mkKilled } = createRatchetAndCampaignFixture();
     const omitHost = responderHost([
       [
         ({ args }) => args.includes("stryker") && args.includes("--dryRunOnly"),
@@ -7025,12 +7271,11 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
         ({ args }) => args.includes("stryker") && !args.includes("--dryRunOnly"),
         (call) => {
           const sels = call.args[call.args.indexOf("--mutate") + 1].split(",");
-          writeRep(call.cwd ?? dir, sels, { "src/a.ts": [mkKilled(1, 2)] });
+          writeStrykerMutationReport(call.cwd ?? dir, sels, { "src/a.ts": [mkKilled(1, 2)] });
           return { stdout: "ok\n" };
         },
       ],
     ]);
-    // Nightly broad with pullRequestSelection="changed-hunks", changedFiles=[], omitted src/b.ts -> PASSES (kills 1949 & 1977 false!)
     const broadPass = await executeStageG6({
       root: dir,
       scanRoot: dir,
@@ -7057,7 +7302,6 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       materializeBaseSnapshot: async () => dir,
     });
     expect(broadPass.result.status, broadPass.result.reason).toBe("pass");
-    // Normal risk-affected with omitted src/b.ts -> FAILS (kills 1977 true!)
     const normalOmitFail = await executeStageG6({
       root: dir,
       scanRoot: dir,
@@ -7083,7 +7327,6 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       materializeBaseSnapshot: async () => dir,
     });
     expect(normalOmitFail.result).toMatchObject({ status: "fail", kind: "incomplete-report" });
-    // Nightly broad with EMPTY src/ scope + tightened ratchet MUST fail closed (never n/a!)
     const nightlyEmptyHash = makeHash([blobId("stryker.config.json", strykerCfg)], { selection: "risk-affected" });
     const nightlyEmptyBase = JSON.stringify({ jscpdPct: 0, mutationScore: 80, qualityInputsHash: nightlyEmptyHash });
     const nightlyEmptyCand = JSON.stringify({ jscpdPct: 0, mutationScore: 95, qualityInputsHash: nightlyEmptyHash });
@@ -7123,8 +7366,6 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     });
     expect(nightlyEmpty.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
     expect(nightlyEmpty.result.reason).toContain("empty source scope");
-    // Without a narrowing proof the risk-affected lane measures whole files, so a dry-run count of 1 against
-    // 2 measured mutants fails closed even when the base snapshot is compared (ticket 13 AC 3)
     const mixedRangeHost = responderHost([
       [
         ({ args }) => args.includes("stryker") && args.includes("--dryRunOnly"),
@@ -7134,7 +7375,10 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
         ({ args }) => args.includes("stryker") && !args.includes("--dryRunOnly"),
         (call) => {
           const sels = call.args[call.args.indexOf("--mutate") + 1].split(",");
-          writeRep(call.cwd ?? dir, sels, { "src/a.ts": [mkKilled(1, 2)], "src/b.ts": [mkKilled(2, 2)] });
+          writeStrykerMutationReport(call.cwd ?? dir, sels, {
+            "src/a.ts": [mkKilled(1, 2)],
+            "src/b.ts": [mkKilled(2, 2)],
+          });
           return { stdout: "ok\n" };
         },
       ],
@@ -7170,7 +7414,6 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       reason: "G6: the measurement instrumented 2 mutant(s), not the 1 the routing counted",
     });
 
-    // 4b: 1688 allFiles sorted when newFile ("src/a.ts") sorts before existingFile ("src/z.ts")
     const sortedMutateArgs: string[] = [];
     const sortedChHost = responderHost([
       [
@@ -7184,7 +7427,10 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
         ({ args }) => args.includes("stryker") && !args.includes("--dryRunOnly"),
         (call) => {
           const sels = call.args[call.args.indexOf("--mutate") + 1].split(",");
-          writeRep(call.cwd ?? dir, sels, { "src/a.ts": [mkKilled(1, 2)], "src/z.ts": [mkKilled(2, 2)] });
+          writeStrykerMutationReport(call.cwd ?? dir, sels, {
+            "src/a.ts": [mkKilled(1, 2)],
+            "src/z.ts": [mkKilled(2, 2)],
+          });
           return { stdout: "ok\n" };
         },
       ],
@@ -7215,7 +7461,6 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     expect(sortedChRes.result.status, sortedChRes.result.reason).toBe("pass");
     expect(sortedMutateArgs).toEqual(["src/a.ts,src/z.ts:2-2", "src/a.ts,src/z.ts"]);
 
-    // CI g6-slow #1 (L1944 recordStartupOnce in runMeasuredLane) & #2 (L1604 !prep.budget in runDryRunAndRoute)
     let measuredSlowClock = 2000;
     const measuredSlowHost = responderHost([
       [
@@ -7229,7 +7474,9 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
         ({ args }) => args.includes("stryker") && !args.includes("--dryRunOnly"),
         (call) => {
           const sels = call.args[call.args.indexOf("--mutate") + 1].split(",");
-          writeRep(call.cwd ?? dir, sels, { "src/a.ts": Array.from({ length: 50 }, (_, i) => mkKilled(i + 1)) });
+          writeStrykerMutationReport(call.cwd ?? dir, sels, {
+            "src/a.ts": Array.from({ length: 50 }, (_, i) => mkKilled(i + 1)),
+          });
           return { stdout: "ok\n" };
         },
       ],
@@ -7260,10 +7507,8 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       materializeBaseSnapshot: async () => dir,
     });
     expect(measuredSlowRes.result.status, measuredSlowRes.result.reason).toBe("pass");
-    // The risk-affected lane reads no diff since ticket 13 (whole files without a narrowing proof): startup is 0
     expect(measuredSlowRes.quality?.phases).toMatchObject({ startup: 0, dryRun: 300 });
 
-    // Broad lane on spec/* with proposed baseline MUST verify forged score (never skip proposed verification!)
     const broadPropHost = responderHost([
       [
         ({ args }) => args.includes("stryker") && args.includes("--dryRunOnly"),
@@ -7273,7 +7518,7 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
         ({ args }) => args.includes("stryker") && !args.includes("--dryRunOnly"),
         (call) => {
           const sels = call.args[call.args.indexOf("--mutate") + 1].split(",");
-          writeRep(call.cwd ?? dir, sels, { "src/a.ts": [mkKilled(1, 2)] });
+          writeStrykerMutationReport(call.cwd ?? dir, sels, { "src/a.ts": [mkKilled(1, 2)] });
           return { stdout: "ok\n" };
         },
       ],
@@ -7337,117 +7582,107 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     expect(broadPropMatchRes.quality?.floor).toEqual({ from: 80, to: 100, decision: "gate1.md#1" });
   });
 
-  test("Blocker #1 & Bug #2: sanitizes CI/Git env vars for child Vitest/Stryker/critical cases and runs pre-pr G2 in repo root", async () => {
-    const sanitizeEnv = (execMod as Record<string, unknown>).sanitizeChildToolEnv as
-      | ((env: Record<string, string | undefined>) => Record<string, string | undefined>)
-      | undefined;
-    expect(typeof sanitizeEnv).toBe("function");
-    if (!sanitizeEnv) return;
+  const DIRTY_CHILD_TOOL_ENV: Record<string, string | undefined> = {
+    PATH: "/usr/bin:/opt/bin",
+    HOME: "/home/runner",
+    TMPDIR: "/tmp",
+    CI: "true",
+    SUPERMAN_DENO_BIN: "/opt/deno",
+    SUPERMAN_NODE_BIN: "/opt/node",
+    DENO_BIN: "/opt/deno2",
+    ARCHGATE_BIN: "/opt/archgate",
+    TRIVY_BIN: "/opt/trivy",
+    PNPM_HOME: "/opt/pnpm",
+    MY_GITHUB_SAFE: "keep1",
+    KEEP_GIT_VAL: "keep2",
+    X_GH_SAFE: "keep3",
+    X_SUPERMAN_APP_SAFE: "keep4",
+    X_RUNNER_SAFE: "keep5",
+    X_SUPERMAN_SAFE: "keep6",
+    GIT_DIR: "/outer/.git",
+    GIT_INDEX_FILE: "/outer/.git/index",
+    GIT_CONFIG_GLOBAL: "/evil/gitconfig",
+    GITHUB_ACTIONS: "true",
+    GITHUB_EVENT_NAME: "pull_request",
+    GITHUB_EVENT_PATH: "/tmp/ev.json",
+    GITHUB_SHA: "a".repeat(40),
+    GITHUB_REF: "refs/pull/54/merge",
+    GH_TOKEN: "ghs_secret",
+    RUNNER_NAME: "r3dlex-linux-x64-3",
+    RUNNER_OS: "Linux",
+    RUNNER_ARCH: "X64",
+    RUNNER_TEMP: "/tmp/runner-temp",
+    SUPERMAN_APP_KEY_PATH: "/tmp/key.pem",
+    SUPERMAN_WORKFLOW: ".github/workflows/ci.yml",
+    SUPERMAN_JOB: "bootstrap (ubuntu-24.04)",
+    SUPERMAN_LEG: "linux-x64",
+    SUPERMAN_APPROVER: "glenn-the-frog",
+    SUPERMAN_SLOW_REASON: "budget-exceeded",
+    SUPERMAN_PRIOR_FAILURES: "[]",
+    SUPERMAN_ORIGINATING_HEAD_SHA: "d".repeat(40),
+    SUPERMAN_COVERAGE_REPORT: "/tmp/cov.json",
+    SUPERMAN_ALLOW_CANDIDATE_ASSETS: "1",
+    HEAD_SHA: "b".repeat(40),
+    BASE_SHA: "c".repeat(40),
+    HEAD_REF: "ticket/superman-v0-45",
+    BASE_REF: "main",
+  };
 
-    const dirtyEnv: Record<string, string | undefined> = {
-      PATH: "/usr/bin:/opt/bin",
-      HOME: "/home/runner",
-      TMPDIR: "/tmp",
-      CI: "true",
-      SUPERMAN_DENO_BIN: "/opt/deno",
-      SUPERMAN_NODE_BIN: "/opt/node",
-      DENO_BIN: "/opt/deno2",
-      ARCHGATE_BIN: "/opt/archgate",
-      TRIVY_BIN: "/opt/trivy",
-      PNPM_HOME: "/opt/pnpm",
-      MY_GITHUB_SAFE: "keep1",
-      KEEP_GIT_VAL: "keep2",
-      X_GH_SAFE: "keep3",
-      X_SUPERMAN_APP_SAFE: "keep4",
-      X_RUNNER_SAFE: "keep5",
-      X_SUPERMAN_SAFE: "keep6",
-      GIT_DIR: "/outer/.git",
-      GIT_INDEX_FILE: "/outer/.git/index",
-      GIT_CONFIG_GLOBAL: "/evil/gitconfig",
-      GITHUB_ACTIONS: "true",
-      GITHUB_EVENT_NAME: "pull_request",
-      GITHUB_EVENT_PATH: "/tmp/ev.json",
-      GITHUB_SHA: "a".repeat(40),
-      GITHUB_REF: "refs/pull/54/merge",
-      GH_TOKEN: "ghs_secret",
-      RUNNER_NAME: "r3dlex-linux-x64-3",
-      RUNNER_OS: "Linux",
-      RUNNER_ARCH: "X64",
-      RUNNER_TEMP: "/tmp/runner-temp",
-      SUPERMAN_APP_KEY_PATH: "/tmp/key.pem",
-      SUPERMAN_WORKFLOW: ".github/workflows/ci.yml",
-      SUPERMAN_JOB: "bootstrap (ubuntu-24.04)",
-      SUPERMAN_LEG: "linux-x64",
-      SUPERMAN_APPROVER: "glenn-the-frog",
-      SUPERMAN_SLOW_REASON: "budget-exceeded",
-      SUPERMAN_PRIOR_FAILURES: "[]",
-      SUPERMAN_ORIGINATING_HEAD_SHA: "d".repeat(40),
-      SUPERMAN_COVERAGE_REPORT: "/tmp/cov.json",
-      SUPERMAN_ALLOW_CANDIDATE_ASSETS: "1",
-      HEAD_SHA: "b".repeat(40),
-      BASE_SHA: "c".repeat(40),
-      HEAD_REF: "ticket/superman-v0-45",
-      BASE_REF: "main",
-    };
+  function assertChildToolEnvSanitized(env: Record<string, string | undefined> | undefined, label: string): void {
+    expect(env, label).toBeDefined();
+    for (const stripped of [
+      "GIT_DIR",
+      "GIT_INDEX_FILE",
+      "GITHUB_ACTIONS",
+      "GITHUB_EVENT_NAME",
+      "GITHUB_EVENT_PATH",
+      "GITHUB_SHA",
+      "GITHUB_REF",
+      "GH_TOKEN",
+      "RUNNER_NAME",
+      "RUNNER_OS",
+      "RUNNER_ARCH",
+      "RUNNER_TEMP",
+      "SUPERMAN_APP_KEY_PATH",
+      "SUPERMAN_WORKFLOW",
+      "SUPERMAN_JOB",
+      "SUPERMAN_LEG",
+      "SUPERMAN_APPROVER",
+      "SUPERMAN_SLOW_REASON",
+      "SUPERMAN_PRIOR_FAILURES",
+      "SUPERMAN_ORIGINATING_HEAD_SHA",
+      "SUPERMAN_COVERAGE_REPORT",
+      "SUPERMAN_ALLOW_CANDIDATE_ASSETS",
+      "HEAD_SHA",
+      "BASE_SHA",
+      "HEAD_REF",
+      "BASE_REF",
+    ]) {
+      expect(env?.[stripped], `${label}:${stripped}`).toBeUndefined();
+    }
+    expect(env?.PATH, `${label}:PATH`).toContain("/usr/bin:/opt/bin");
+    expect(env?.HOME, `${label}:HOME`).toBe("/home/runner");
+    expect(env?.TMPDIR, `${label}:TMPDIR`).toBe("/tmp");
+    expect(env?.CI, `${label}:CI`).toBe("true");
+    expect(env?.SUPERMAN_DENO_BIN, `${label}:SUPERMAN_DENO_BIN`).toBe("/opt/deno");
+    expect(env?.SUPERMAN_NODE_BIN, `${label}:SUPERMAN_NODE_BIN`).toBe("/opt/node");
+    expect(env?.DENO_BIN, `${label}:DENO_BIN`).toBe("/opt/deno2");
+    expect(env?.ARCHGATE_BIN, `${label}:ARCHGATE_BIN`).toBe("/opt/archgate");
+    expect(env?.TRIVY_BIN, `${label}:TRIVY_BIN`).toBe("/opt/trivy");
+    expect(env?.PNPM_HOME, `${label}:PNPM_HOME`).toBe("/opt/pnpm");
+    expect(env?.MY_GITHUB_SAFE, `${label}:MY_GITHUB_SAFE`).toBe("keep1");
+    expect(env?.KEEP_GIT_VAL, `${label}:KEEP_GIT_VAL`).toBe("keep2");
+    expect(env?.X_GH_SAFE, `${label}:X_GH_SAFE`).toBe("keep3");
+    expect(env?.X_SUPERMAN_APP_SAFE, `${label}:X_SUPERMAN_APP_SAFE`).toBe("keep4");
+    expect(env?.X_RUNNER_SAFE, `${label}:X_RUNNER_SAFE`).toBe("keep5");
+    expect(env?.X_SUPERMAN_SAFE, `${label}:X_SUPERMAN_SAFE`).toBe("keep6");
+    expect(env?.GIT_CONFIG_GLOBAL, `${label}:GIT_CONFIG_GLOBAL`).toBe("/dev/null");
+    expect(env?.GIT_CONFIG_SYSTEM, `${label}:GIT_CONFIG_SYSTEM`).toBe("/dev/null");
+    expect(env?.GIT_CONFIG_NOSYSTEM, `${label}:GIT_CONFIG_NOSYSTEM`).toBe("1");
+    expect(env?.GIT_OPTIONAL_LOCKS, `${label}:GIT_OPTIONAL_LOCKS`).toBe("0");
+  }
 
-    const assertSanitized = (env: Record<string, string | undefined> | undefined, label: string) => {
-      expect(env, label).toBeDefined();
-      for (const stripped of [
-        "GIT_DIR",
-        "GIT_INDEX_FILE",
-        "GITHUB_ACTIONS",
-        "GITHUB_EVENT_NAME",
-        "GITHUB_EVENT_PATH",
-        "GITHUB_SHA",
-        "GITHUB_REF",
-        "GH_TOKEN",
-        "RUNNER_NAME",
-        "RUNNER_OS",
-        "RUNNER_ARCH",
-        "RUNNER_TEMP",
-        "SUPERMAN_APP_KEY_PATH",
-        "SUPERMAN_WORKFLOW",
-        "SUPERMAN_JOB",
-        "SUPERMAN_LEG",
-        "SUPERMAN_APPROVER",
-        "SUPERMAN_SLOW_REASON",
-        "SUPERMAN_PRIOR_FAILURES",
-        "SUPERMAN_ORIGINATING_HEAD_SHA",
-        "SUPERMAN_COVERAGE_REPORT",
-        "SUPERMAN_ALLOW_CANDIDATE_ASSETS",
-        "HEAD_SHA",
-        "BASE_SHA",
-        "HEAD_REF",
-        "BASE_REF",
-      ]) {
-        expect(env?.[stripped], `${label}:${stripped}`).toBeUndefined();
-      }
-      expect(env?.PATH, `${label}:PATH`).toContain("/usr/bin:/opt/bin");
-      expect(env?.HOME, `${label}:HOME`).toBe("/home/runner");
-      expect(env?.TMPDIR, `${label}:TMPDIR`).toBe("/tmp");
-      expect(env?.CI, `${label}:CI`).toBe("true");
-      expect(env?.SUPERMAN_DENO_BIN, `${label}:SUPERMAN_DENO_BIN`).toBe("/opt/deno");
-      expect(env?.SUPERMAN_NODE_BIN, `${label}:SUPERMAN_NODE_BIN`).toBe("/opt/node");
-      expect(env?.DENO_BIN, `${label}:DENO_BIN`).toBe("/opt/deno2");
-      expect(env?.ARCHGATE_BIN, `${label}:ARCHGATE_BIN`).toBe("/opt/archgate");
-      expect(env?.TRIVY_BIN, `${label}:TRIVY_BIN`).toBe("/opt/trivy");
-      expect(env?.PNPM_HOME, `${label}:PNPM_HOME`).toBe("/opt/pnpm");
-      expect(env?.MY_GITHUB_SAFE, `${label}:MY_GITHUB_SAFE`).toBe("keep1");
-      expect(env?.KEEP_GIT_VAL, `${label}:KEEP_GIT_VAL`).toBe("keep2");
-      expect(env?.X_GH_SAFE, `${label}:X_GH_SAFE`).toBe("keep3");
-      expect(env?.X_SUPERMAN_APP_SAFE, `${label}:X_SUPERMAN_APP_SAFE`).toBe("keep4");
-      expect(env?.X_RUNNER_SAFE, `${label}:X_RUNNER_SAFE`).toBe("keep5");
-      expect(env?.X_SUPERMAN_SAFE, `${label}:X_SUPERMAN_SAFE`).toBe("keep6");
-      expect(env?.GIT_CONFIG_GLOBAL, `${label}:GIT_CONFIG_GLOBAL`).toBe("/dev/null");
-      expect(env?.GIT_CONFIG_SYSTEM, `${label}:GIT_CONFIG_SYSTEM`).toBe("/dev/null");
-      expect(env?.GIT_CONFIG_NOSYSTEM, `${label}:GIT_CONFIG_NOSYSTEM`).toBe("1");
-      expect(env?.GIT_OPTIONAL_LOCKS, `${label}:GIT_OPTIONAL_LOCKS`).toBe("0");
-    };
-
-    // 1. Direct sanitizeChildToolEnv unit check
-    assertSanitized(sanitizeEnv(dirtyEnv), "sanitizeChildToolEnv");
-
-    // 2. G2 Vitest child receives sanitized env
+  function createSanitizedEnvFixtureRoot(): string {
     const root = makeDir("superman-env-san-");
     writeFile(root, "src/a.ts", "export function add(a: number, b: number): number {\n  return a + b;\n}\n");
     writeFile(root, "test/a.test.ts", "export const ok = true;\n");
@@ -7456,6 +7691,20 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       "stryker.config.json",
       JSON.stringify({ testRunner: "vitest", incremental: false, mutator: { excludedMutations: ["StringLiteral"] } }),
     );
+    return root;
+  }
+
+  test("sanitizeChildToolEnv strips CI and Git variables while preserving non-CI runtime variables", () => {
+    const sanitizeEnv = (execMod as Record<string, unknown>).sanitizeChildToolEnv as
+      | ((env: Record<string, string | undefined>) => Record<string, string | undefined>)
+      | undefined;
+    expect(typeof sanitizeEnv).toBe("function");
+    if (!sanitizeEnv) return;
+    assertChildToolEnvSanitized(sanitizeEnv(DIRTY_CHILD_TOOL_ENV), "sanitizeChildToolEnv");
+  });
+
+  test("runG2TypecheckAndTests passes sanitized child env to Vitest", async () => {
+    const root = createSanitizedEnvFixtureRoot();
     let g2VitestEnv: Record<string, string | undefined> | undefined;
     const g2Host = responderHost([
       [({ args }) => args.includes("tsrs"), { status: 0, stdout: "" }],
@@ -7488,7 +7737,7 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       stage: "ci",
       leg: "linux-x64",
       host: g2Host.host,
-      env: dirtyEnv,
+      env: DIRTY_CHILD_TOOL_ENV,
       now: FIXED_NOW,
       tools: { tsrs: "7.1.0", deno: "2.9.8", vitest: "5.0.5" },
       g11Delegations: [],
@@ -7496,12 +7745,14 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       ruleDeclarations: [],
       sourceFiles: ["src/a.ts"],
       testFiles: ["test/a.test.ts"],
-      ...DEFAULT_TYPECHECK,
+      ...DEFAULT_STAGE_G2_TYPECHECK,
     });
     expect(g2Res.status, g2Res.reason).toBe("pass");
-    assertSanitized(g2VitestEnv, "G2 vitest");
+    assertChildToolEnvSanitized(g2VitestEnv, "G2 vitest");
+  });
 
-    // 3. G6 Stryker --dryRunOnly AND measured run receive sanitized env
+  test("executeStageG6 passes sanitized child env to Stryker dry-run and measured runs", async () => {
+    const root = createSanitizedEnvFixtureRoot();
     let dryRunEnv: Record<string, string | undefined> | undefined;
     let measuredEnv: Record<string, string | undefined> | undefined;
     const g6Host = responderHost([
@@ -7577,16 +7828,18 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       mutationPolicy: { scope: ["src/**/*.ts"], pullRequestSelection: "changed-hunks", budget: 40, critical: [] },
       gateDeclarations: [],
       host: g6Host.host,
-      env: dirtyEnv,
+      env: DIRTY_CHILD_TOOL_ENV,
       now: FIXED_NOW,
       readGitBlob: async () => undefined,
       readUnifiedDiff: async () => "@@ -2,1 +2,1 @@\n-  return a;\n+  return a + b;\n",
     });
     expect(g6Res.result.status, g6Res.result.reason).toBe("pass");
-    assertSanitized(dryRunEnv, "G6 stryker dryRun");
-    assertSanitized(measuredEnv, "G6 stryker measured");
+    assertChildToolEnvSanitized(dryRunEnv, "G6 stryker dryRun");
+    assertChildToolEnvSanitized(measuredEnv, "G6 stryker measured");
+  });
 
-    // 4. executeFreshCriticalCases receives sanitized env + SUPERMAN_CRITICAL_CASE_CHILD=1
+  test("executeFreshCriticalCases passes sanitized child env with SUPERMAN_CRITICAL_CASE_CHILD=1", async () => {
+    const root = createSanitizedEnvFixtureRoot();
     let critEnv: Record<string, string | undefined> | undefined;
     const critHost = responderHost([
       [
@@ -7613,13 +7866,14 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       root,
       cases: [{ id: "c1", module: "src/a.ts", case: "test/a.test.ts", runner: "vitest" }],
       host: critHost.host,
-      env: dirtyEnv,
+      env: DIRTY_CHILD_TOOL_ENV,
     });
     expect(critRes.ok).toBe(true);
-    assertSanitized(critEnv, "G6 critical case");
+    assertChildToolEnvSanitized(critEnv, "G6 critical case");
     expect(critEnv?.SUPERMAN_CRITICAL_CASE_CHILD).toBe("1");
+  });
 
-    // 5. Bug #2: local pre-pr --gate G2 runs Vitest in repo root (with .git), not .git-less ownedSnap
+  test("evaluateFullStageQuality pre-pr G2 runs Vitest in repo root rather than a .git-less owned snapshot", async () => {
     const prePrRepo = makeDir("superman-prepr-g2-root-");
     git(prePrRepo, "init", "-b", "main");
     writeFile(prePrRepo, "src/a.ts", "export const a = 1;\n");
@@ -7709,14 +7963,14 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       leg: "linux-x64",
       gate: "G2",
       host: prePrHost.host,
-      env: dirtyEnv,
+      env: DIRTY_CHILD_TOOL_ENV,
       now: FIXED_NOW,
     });
     expect(prePrG2.code, prePrG2.stderr).toBe(0);
     expect(prePrVitestCwd).toBe(prePrRepo);
   });
 
-  test("Fail-closed parity regressions: empty-profiles candidate bypass, broadAudit forged proposed/tightening, and risk-affected whole-scope tightening", async () => {
+  function createTwoFileTighteningFixture(initialBStatus: "Killed" | "Survived" = "Survived") {
     const dir = makeDir();
     const srcA = "export function a(x: number): number {\n  return x + 1;\n}\n";
     const srcB = "export function b(x: number): number {\n  return x + 2;\n}\n";
@@ -7791,8 +8045,61 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
         }),
       );
     };
+    const recordedBase = JSON.stringify({ jscpdPct: 0, mutationScore: 80, qualityInputsHash: riskHash });
+    const tight95 = JSON.stringify({ jscpdPct: 0, mutationScore: 95, qualityInputsHash: riskHash });
+    const tight100 = JSON.stringify({ jscpdPct: 0, mutationScore: 100, qualityInputsHash: riskHash });
+    let strykerSpawned = false;
+    const guardHost = responderHost([
+      [
+        ({ args }) => args.includes("stryker"),
+        () => {
+          strykerSpawned = true;
+          return { stdout: "" };
+        },
+      ],
+    ]);
+    const twoFileHost = responderHost([
+      [
+        ({ args }) => args.includes("stryker") && args.includes("--dryRunOnly"),
+        (call) => {
+          const sels = call.args[call.args.indexOf("--mutate") + 1].split(",");
+          const count = sels.filter((s) => s !== "src/empty.ts").length;
+          return { stdout: `Instrumented ${count} source file(s) with ${count} mutant(s)\n` };
+        },
+      ],
+      [
+        ({ args }) => args.includes("stryker") && !args.includes("--dryRunOnly"),
+        (call) => {
+          const sels = call.args[call.args.indexOf("--mutate") + 1].split(",");
+          const files: Record<string, { source: string; mutants: Record<string, unknown>[] }> = {};
+          if (sels.includes("src/a.ts")) files["src/a.ts"] = { source: srcA, mutants: [mkMutant("m1", "Killed")] };
+          if (sels.includes("src/b.ts"))
+            files["src/b.ts"] = { source: srcB, mutants: [mkMutant("m2", initialBStatus)] };
+          writeReport(call.cwd ?? dir, sels, files);
+          return { stdout: "ok\n" };
+        },
+      ],
+    ]);
+    return {
+      dir,
+      srcA,
+      strykerCfg,
+      BASE,
+      HEAD,
+      riskHash,
+      changedHash,
+      recordedBase,
+      tight95,
+      tight100,
+      guardHost,
+      twoFileHost,
+      wasStrykerSpawned: () => strykerSpawned,
+    };
+  }
 
-    // 1. Empty-profiles candidate bypass fails closed end-to-end in executeStageG6 without running Stryker
+  test("executeStageG6 refuses an empty or broad-only profiles ratchet that drops the recorded product baseline without spawning Stryker", async () => {
+    const { dir, srcA, strykerCfg, BASE, HEAD, riskHash, recordedBase, guardHost, wasStrykerSpawned } =
+      createTwoFileTighteningFixture();
     const broadProfileObj = {
       profile: "broad",
       engine: "stryker",
@@ -7825,17 +8132,6 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       },
       dispositions: [],
     };
-    const recordedBase = JSON.stringify({ jscpdPct: 0, mutationScore: 80, qualityInputsHash: riskHash });
-    let strykerSpawned = false;
-    const guardHost = responderHost([
-      [
-        ({ args }) => args.includes("stryker"),
-        () => {
-          strykerSpawned = true;
-          return { stdout: "" };
-        },
-      ],
-    ]);
     for (const [label, branch, candBlob] of [
       ["ticket empty profiles", "ticket/demo-01", JSON.stringify({ version: 1, profiles: {} })],
       ["spec empty profiles", "spec/drop-baseline", JSON.stringify({ version: 1, profiles: {} })],
@@ -7875,9 +8171,11 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       expect(res.result, label).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
       expect(res.result.reason, label).toContain("removes recorded product baseline");
     }
-    expect(strykerSpawned).toBe(false);
+    expect(wasStrykerSpawned()).toBe(false);
+  });
 
-    // 2. Broad lane + spec/* proposed baseline with EMPTY source scope fails closed
+  test("executeStageG6 fails closed on a broad-lane spec proposed baseline with empty source scope", async () => {
+    const { dir, strykerCfg, BASE, HEAD, changedHash, guardHost } = createTwoFileTighteningFixture();
     const proposedInit = JSON.stringify({
       jscpdPct: 0,
       mutationScore: 100,
@@ -7914,32 +8212,11 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     });
     expect(broadEmptyProposed.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
     expect(broadEmptyProposed.result.reason).toContain("empty source scope");
+  });
 
-    // 3. Broad lane (broadAudit: true) + tightened ratchet (80 -> 95) rejects forged score (50 < 95) and passes exact boundary (100 >= 100)
-    let bStatus: "Killed" | "Survived" = "Survived";
-    const twoFileHost = responderHost([
-      [
-        ({ args }) => args.includes("stryker") && args.includes("--dryRunOnly"),
-        (call) => {
-          const sels = call.args[call.args.indexOf("--mutate") + 1].split(",");
-          const count = sels.filter((s) => s !== "src/empty.ts").length;
-          return { stdout: `Instrumented ${count} source file(s) with ${count} mutant(s)\n` };
-        },
-      ],
-      [
-        ({ args }) => args.includes("stryker") && !args.includes("--dryRunOnly"),
-        (call) => {
-          const sels = call.args[call.args.indexOf("--mutate") + 1].split(",");
-          const files: Record<string, { source: string; mutants: Record<string, unknown>[] }> = {};
-          if (sels.includes("src/a.ts")) files["src/a.ts"] = { source: srcA, mutants: [mkMutant("m1", "Killed")] };
-          if (sels.includes("src/b.ts")) files["src/b.ts"] = { source: srcB, mutants: [mkMutant("m2", bStatus)] };
-          writeReport(call.cwd ?? dir, sels, files);
-          return { stdout: "ok\n" };
-        },
-      ],
-    ]);
-    const tight95 = JSON.stringify({ jscpdPct: 0, mutationScore: 95, qualityInputsHash: riskHash });
-    const tight100 = JSON.stringify({ jscpdPct: 0, mutationScore: 100, qualityInputsHash: riskHash });
+  test("executeStageG6 broad lane refuses a tightened ratchet whose measured score is below the proposed one", async () => {
+    const { dir, strykerCfg, BASE, HEAD, recordedBase, tight95, twoFileHost } =
+      createTwoFileTighteningFixture("Survived");
     const broadTightFail = await executeStageG6({
       root: dir,
       scanRoot: dir,
@@ -7971,8 +8248,11 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     });
     expect(broadTightFail.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
     expect(broadTightFail.result.reason).toContain("is below proposed 95");
+  });
 
-    // 4. Normal risk-affected lane with tightened ratchet (80 -> 95) broadens to whole scope even when superman.ratchet.json is omitted from changedFiles, catching 50% < 95%
+  test("executeStageG6 normal risk-affected lane broadens to whole scope for tightened ratchets even when superman.ratchet.json is omitted from changedFiles", async () => {
+    const { dir, strykerCfg, BASE, HEAD, recordedBase, tight95, twoFileHost } =
+      createTwoFileTighteningFixture("Survived");
     const riskTightFail = await executeStageG6({
       root: dir,
       scanRoot: dir,
@@ -8003,9 +8283,11 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
     });
     expect(riskTightFail.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
     expect(riskTightFail.result.reason).toContain("is below proposed 95");
+  });
 
-    // 5. Normal risk-affected tightening passes exact boundary (100 === 100) even with an omitted 0-mutant file (src/empty.ts)
-    bStatus = "Killed";
+  test("executeStageG6 normal risk-affected tightening passes exact boundary with an omitted zero-mutant file", async () => {
+    const { dir, strykerCfg, BASE, HEAD, recordedBase, tight100, twoFileHost } =
+      createTwoFileTighteningFixture("Killed");
     const riskTightPass = await executeStageG6({
       root: dir,
       scanRoot: dir,
@@ -8039,9 +8321,9 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
   });
 });
 
-describe("ticket 48 — G6 cutover parity (worker TMPDIR, headroom, nightly single-corpus, zero-mutant critical, replay cap)", () => {
-  test("Fix 1: injects strykerWorkerTmpEnv preload + stryker-workers root into Stryker dryRun/measure/replay, isolates worker TMPDIR safely, and cleans up in finally", async () => {
-    const dir = makeDir("superman-t48-worker-tmp-");
+describe("G6 worker TMPDIR isolation, slow-refresh headroom, nightly single-corpus measurement, and replay cap", () => {
+  function createWorkerTmpRepo() {
+    const dir = makeDir("superman-worker-tmp-");
     const srcA = "export function inc(x: number): number {\n  const y = x + 1;\n  return y;\n}\n";
     writeFile(dir, "src/a.ts", srcA);
     writeFile(
@@ -8049,6 +8331,11 @@ describe("ticket 48 — G6 cutover parity (worker TMPDIR, headroom, nightly sing
       "stryker.config.json",
       JSON.stringify({ testRunner: "vitest", incremental: false, mutator: { excludedMutations: ["StringLiteral"] } }),
     );
+    return { dir, srcA };
+  }
+
+  test("executeStageG6 injects the worker TMPDIR preload into Stryker dry-run, measure, and replay, isolates valid worker IDs, preserves nested explicit TMPDIR, rejects traversal worker IDs, and removes the temp root after the run", async () => {
+    const { dir, srcA } = createWorkerTmpRepo();
     const observedEnvs: { kind: string; nodeOptions?: string; tmpRoot?: string; githubActions?: string }[] = [];
     const seenTempRoots = new Set<string>();
     let preloadChecked = false;
@@ -8112,7 +8399,6 @@ describe("ticket 48 — G6 cutover parity (worker TMPDIR, headroom, nightly sing
         preloadChecked = true;
         const probe =
           "console.log(JSON.stringify({TMPDIR:process.env.TMPDIR,TEMP:process.env.TEMP,TMP:process.env.TMP,ISO:process.env.SUPERMAN_STRYKER_WORKER_ISOLATED}))";
-        // 1. Valid worker id isolates TMPDIR/TEMP/TMP into worker-2 and sets SUPERMAN_STRYKER_WORKER_ISOLATED
         const isolated = JSON.parse(
           execFileSync(process.execPath, [nodeOptions as string, "-e", probe], {
             encoding: "utf8",
@@ -8133,7 +8419,6 @@ describe("ticket 48 — G6 cutover parity (worker TMPDIR, headroom, nightly sing
         });
         expect(existsSync(expectedWorkerDir)).toBe(true);
 
-        // 2. Nested child with SUPERMAN_STRYKER_WORKER_ISOLATED already matching worker does NOT clobber explicit TMPDIR
         const nested = JSON.parse(
           execFileSync(process.execPath, [nodeOptions as string, "-e", probe], {
             encoding: "utf8",
@@ -8148,7 +8433,6 @@ describe("ticket 48 — G6 cutover parity (worker TMPDIR, headroom, nightly sing
         );
         expect(nested.TMPDIR).toBe("/child-explicit-tmp");
 
-        // 3. Invalid worker id (path traversal) is rejected and does NOT touch TMPDIR
         const traversal = JSON.parse(
           execFileSync(process.execPath, [nodeOptions as string, "-e", probe], {
             encoding: "utf8",
@@ -8224,8 +8508,10 @@ describe("ticket 48 — G6 cutover parity (worker TMPDIR, headroom, nightly sing
     for (const rootTmp of seenTempRoots) {
       expect(existsSync(rootTmp)).toBe(false);
     }
+  });
 
-    // Failure path also cleans up per-run temp dir in finally
+  test("executeStageG6 cleans up the per-run worker TMPDIR root in finally when Stryker fails", async () => {
+    const { dir } = createWorkerTmpRepo();
     let failTempRoot: string | undefined;
     const failHost = responderHost(
       [
@@ -8270,7 +8556,7 @@ describe("ticket 48 — G6 cutover parity (worker TMPDIR, headroom, nightly sing
     expect(existsSync(failTempRoot as string)).toBe(false);
   });
 
-  test("Fix 2: raises slow-refresh headroom to 270m/300m, keeps the broad lane at its 60m corpus cap, and excludes executeFreshCriticalCases from Stryker deadlines", async () => {
+  function createSlowHeadroomFixture() {
     const dir = makeDir("superman-t48-headroom-");
     const srcA = "export function add(a: number, b: number): number {\n  return a + b;\n}\n";
     writeFile(dir, "src/a.ts", srcA);
@@ -8313,14 +8599,13 @@ describe("ticket 48 — G6 cutover parity (worker TMPDIR, headroom, nightly sing
     });
 
     let clockMs = Date.parse("2026-12-10T12:00:00.000Z");
-    let critStepMs = 0;
-    let runStepMs = 0;
+    const state = { critStepMs: 0, runStepMs: 0 };
     const { host } = responderHost(
       [
         [
           ({ args }) => args.includes("vitest"),
           () => {
-            clockMs += critStepMs;
+            clockMs += state.critStepMs;
             return {
               stdout: JSON.stringify({
                 success: true,
@@ -8343,7 +8628,7 @@ describe("ticket 48 — G6 cutover parity (worker TMPDIR, headroom, nightly sing
         [
           ({ args }) => args.includes("stryker") && !args.includes("--dryRunOnly"),
           (c) => {
-            clockMs += runStepMs;
+            clockMs += state.runStepMs;
             const sels = c.args[c.args.indexOf("--mutate") + 1].split(",");
             const ranged = sels.some((sel) => sel.includes(":"));
             writeFile(
@@ -8460,10 +8745,13 @@ describe("ticket 48 — G6 cutover parity (worker TMPDIR, headroom, nightly sing
       readUnifiedDiff: async () => "@@ -2,1 +2,1 @@\n-  return a;\n+  return a + b;\n",
       ...overrides,
     });
+    return { strykerCfg, state, makeSlowRefreshCtx };
+  }
 
-    // 1. Slow-refresh 250m (15_000_000 ms > old 135m/150m caps) + 15m critical cases (900_000 ms) PASSES, recording controls=900_000!
-    critStepMs = 900_000;
-    runStepMs = 15_000_000;
+  test("executeStageG6 slow-refresh passes a 250m run with 15m critical cases while recording controls duration", async () => {
+    const { state, makeSlowRefreshCtx } = createSlowHeadroomFixture();
+    state.critStepMs = 900_000;
+    state.runStepMs = 15_000_000;
     const slowRefresh250mWith15mCriticals = await executeStageG6(makeSlowRefreshCtx());
     expect(slowRefresh250mWith15mCriticals.result.status, slowRefresh250mWith15mCriticals.result.reason).toBe("pass");
     expect(slowRefresh250mWith15mCriticals.quality?.phases).toMatchObject({
@@ -8471,10 +8759,12 @@ describe("ticket 48 — G6 cutover parity (worker TMPDIR, headroom, nightly sing
       candidateRun: 15_000_000,
     });
     expect(slowRefresh250mWith15mCriticals.quality?.wallMs).toBe(15_000_000);
+  });
 
-    // 2. Slow-refresh 272m (> 270m = 16_200_000) fails aggregate deadline; 301m (> 300m = 18_000_000) fails job cap!
-    critStepMs = 0;
-    runStepMs = 16_320_000;
+  test("executeStageG6 slow-refresh fails the aggregate deadline past 270m and the job cap past 300m", async () => {
+    const { state, makeSlowRefreshCtx } = createSlowHeadroomFixture();
+    state.critStepMs = 0;
+    state.runStepMs = 16_320_000;
     const slowRefresh272mExceedsAggregateDeadline = await executeStageG6(makeSlowRefreshCtx());
     expect(slowRefresh272mExceedsAggregateDeadline.result).toMatchObject({
       gate: "G6",
@@ -8484,7 +8774,7 @@ describe("ticket 48 — G6 cutover parity (worker TMPDIR, headroom, nightly sing
     expect(slowRefresh272mExceedsAggregateDeadline.result.reason).toContain("aggregate mutation deadline");
     expect(slowRefresh272mExceedsAggregateDeadline.result.reason).toContain("16200000 ms");
 
-    runStepMs = 18_060_000;
+    state.runStepMs = 18_060_000;
     const slowRefresh301mExceedsJobCap = await executeStageG6(makeSlowRefreshCtx());
     expect(slowRefresh301mExceedsJobCap.result).toMatchObject({
       gate: "G6",
@@ -8493,10 +8783,12 @@ describe("ticket 48 — G6 cutover parity (worker TMPDIR, headroom, nightly sing
     });
     expect(slowRefresh301mExceedsJobCap.result.reason).toContain("exceeded job cap");
     expect(slowRefresh301mExceedsJobCap.result.reason).toContain("18000000 ms");
+  });
 
-    // 3. Standard slow lane (60m cap) with 65m spent in executeFreshCriticalCases STILL PASSES with full 60m Stryker headroom!
-    critStepMs = 3_900_000; // 65 min > 60 min standard slow cap!
-    runStepMs = 3_000_000; // 50 min < 60 min standard slow cap!
+  test("executeStageG6 standard slow lane excludes 65m of critical cases from its 60m cap and passes a 50m Stryker run", async () => {
+    const { strykerCfg, state, makeSlowRefreshCtx } = createSlowHeadroomFixture();
+    state.critStepMs = 3_900_000;
+    state.runStepMs = 3_000_000;
     const slowCritExcluded = await executeStageG6(
       makeSlowRefreshCtx({
         branch: "ticket/demo-48",
@@ -8506,8 +8798,10 @@ describe("ticket 48 — G6 cutover parity (worker TMPDIR, headroom, nightly sing
     );
     expect(slowCritExcluded.result.status, slowCritExcluded.result.reason).toBe("pass");
     expect(slowCritExcluded.quality?.phases).toMatchObject({ controls: 3_900_000, candidateRun: 3_000_000 });
+  });
 
-    // 4. Nightly broad lane (D19, 60m cap): 50m run + 15m criticals PASSES; 65m fails deadline (3600000); 151m fails job cap (9000000)!
+  test("executeStageG6 nightly broad lane enforces the 60m corpus deadline and 150m job cap while excluding critical-case duration", async () => {
+    const { strykerCfg, state, makeSlowRefreshCtx } = createSlowHeadroomFixture();
     const makeNightlyCtx = (): StageMutationContext =>
       makeSlowRefreshCtx({
         stage: "nightly",
@@ -8516,25 +8810,25 @@ describe("ticket 48 — G6 cutover parity (worker TMPDIR, headroom, nightly sing
         broadAuditPolicy: { status: "deferred", until: "spec/superman-v0-broad-audit", reason: "deferred" },
         readGitBlob: async (_sha, path) => (path === "stryker.config.json" ? strykerCfg : undefined),
       });
-    critStepMs = 900_000;
-    runStepMs = 3_000_000;
+    state.critStepMs = 900_000;
+    state.runStepMs = 3_000_000;
     const broad50m = await executeStageG6(makeNightlyCtx());
     expect(broad50m.result.status, broad50m.result.reason).toBe("pass");
     expect(broad50m.quality?.phases).toMatchObject({ controls: 900_000, candidateRun: 3_000_000 });
 
-    critStepMs = 0;
-    runStepMs = 3_900_000;
+    state.critStepMs = 0;
+    state.runStepMs = 3_900_000;
     const broad65m = await executeStageG6(makeNightlyCtx());
     expect(broad65m.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
     expect(broad65m.result.reason).toContain("3600000 ms");
 
-    runStepMs = 9_060_000;
+    state.runStepMs = 9_060_000;
     const broad151m = await executeStageG6(makeNightlyCtx());
     expect(broad151m.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
     expect(broad151m.result.reason).toContain("9000000 ms");
   });
 
-  test("Fix 3: nightly deferred/first-audit runs single whole-corpus HEAD measurement (never HEAD^1), enforces approved ratchet floor, criticals, and broad floor", async () => {
+  function createNightlySingleCorpusFixture(initialSecondStatus: "Killed" | "Survived" = "Killed") {
     const dir = makeDir("superman-t48-nightly-");
     const srcA = "export function add(a: number, b: number): number {\n  return a + b;\n}\n";
     const srcNew = "export function sub(a: number, b: number): number {\n  return a - b;\n}\n";
@@ -8571,15 +8865,18 @@ describe("ticket 48 — G6 cutover parity (worker TMPDIR, headroom, nightly sing
 
     const BASE = "1".repeat(40);
     const HEAD = "2".repeat(40);
-    let secondStatus: "Killed" | "Survived" = "Killed";
-    let dryRuns = 0;
+    const state = {
+      secondStatus: initialSecondStatus as "Killed" | "Survived",
+      dryRuns: 0,
+      baseSnapCalls: 0,
+    };
     const measuredSelectors: string[][] = [];
     const { host } = responderHost(
       [
         [
           ({ args }) => args.includes("stryker") && args.includes("--dryRunOnly"),
           (c) => {
-            dryRuns += 1;
+            state.dryRuns += 1;
             const sels = c.args[c.args.indexOf("--mutate") + 1].split(",");
             return { stdout: `Instrumented ${sels.length} source file(s) with ${sels.length} mutant(s)\n` };
           },
@@ -8617,8 +8914,8 @@ describe("ticket 48 — G6 cutover parity (worker TMPDIR, headroom, nightly sing
                     mutatorName: "ArithmeticOperator",
                     replacement: "a + b",
                     location: { start: { line: 2, column: 10 }, end: { line: 2, column: 15 } },
-                    status: secondStatus,
-                    ...(secondStatus === "Killed" ? { killedBy: ["t1"] } : {}),
+                    status: state.secondStatus,
+                    ...(state.secondStatus === "Killed" ? { killedBy: ["t1"] } : {}),
                     testsCompleted: 1,
                   },
                 ],
@@ -8652,7 +8949,6 @@ describe("ticket 48 — G6 cutover parity (worker TMPDIR, headroom, nightly sing
       dir,
     );
 
-    let baseSnapCalls = 0;
     const makeNightly = (
       ratchetFloor?: number,
       overrides: Partial<StageMutationContext> = {},
@@ -8700,35 +8996,39 @@ describe("ticket 48 — G6 cutover parity (worker TMPDIR, headroom, nightly sing
         },
         readUnifiedDiff: async () => undefined,
         materializeBaseSnapshot: async () => {
-          baseSnapCalls += 1;
+          state.baseSnapCalls += 1;
           return dir;
         },
         ...overrides,
       };
     };
+    return { dir, srcA, srcNew, strykerCfg, nightlyHash, BASE, state, measuredSelectors, makeNightly };
+  }
 
-    // 1. Nightly deferred with HEAD^1 !== HEAD + new file in HEAD: 0 materializeBaseSnapshot calls, 1 dryRun, 1 Stryker run covering BOTH files!
+  test("executeStageG6 nightly deferred runs a single whole-corpus HEAD measurement covering new files without materializing a base snapshot", async () => {
+    const { state, measuredSelectors, makeNightly } = createNightlySingleCorpusFixture("Killed");
     const pass100 = await executeStageG6(makeNightly(80));
     expect(pass100.result.status, pass100.result.reason).toBe("pass");
-    expect(baseSnapCalls).toBe(0);
-    expect(dryRuns).toBe(1);
+    expect(state.baseSnapCalls).toBe(0);
+    expect(state.dryRuns).toBe(1);
     expect(measuredSelectors).toEqual([["src/a.ts", "src/added.ts"]]);
+  });
 
-    // 2. Score 50 < approved ratchet 80 (unchanged ratchet between HEAD^1 and HEAD) MUST fail closed!
-    secondStatus = "Survived";
-    measuredSelectors.length = 0;
+  test("executeStageG6 nightly deferred fails closed when measured score falls below the approved ratchet and passes at exact floor equality", async () => {
+    const { state, measuredSelectors, makeNightly } = createNightlySingleCorpusFixture("Survived");
     const belowFloor = await executeStageG6(makeNightly(80));
     expect(belowFloor.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
     expect(belowFloor.result.reason).toContain("is below approved 80");
-    expect(baseSnapCalls).toBe(0);
+    expect(state.baseSnapCalls).toBe(0);
     expect(measuredSelectors).toEqual([["src/a.ts", "src/added.ts"]]);
 
-    // 3. Exact boundary: score 50 === approved ratchet 50 PASSES (kills < vs <=)!
     const exactFloor = await executeStageG6(makeNightly(50));
     expect(exactFloor.result.status, exactFloor.result.reason).toBe("pass");
-    expect(baseSnapCalls).toBe(0);
+    expect(state.baseSnapCalls).toBe(0);
+  });
 
-    // 4. Unresolved mandatory critical mutant on nightly deferred MUST fail closed even if score >= floor!
+  test("executeStageG6 nightly deferred fails closed on an unresolved mandatory critical survivor even at the approved floor", async () => {
+    const { dir, makeNightly } = createNightlySingleCorpusFixture("Survived");
     writeFile(
       dir,
       ".superman/ci/critical-campaign.json",
@@ -8748,9 +9048,10 @@ describe("ticket 48 — G6 cutover parity (worker TMPDIR, headroom, nightly sing
     );
     const critFail = await executeStageG6(makeNightly(50));
     expect(critFail.result).toMatchObject({ gate: "G6", status: "fail", kind: "critical-survivor" });
-    rmSync(join(dir, ".superman/ci/critical-campaign.json"));
+  });
 
-    // 5. Nightly with empty src/ scope: fails closed when approved ratchet exists, declared n/a when no ratchet!
+  test("executeStageG6 nightly empty src scope fails closed when an approved ratchet exists and returns declared n/a when none exists", async () => {
+    const { makeNightly } = createNightlySingleCorpusFixture("Killed");
     const emptyWithRatchet = await executeStageG6(
       makeNightly(50, {
         baseFiles: ["stryker.config.json", "superman.ratchet.json"],
@@ -8769,16 +9070,18 @@ describe("ticket 48 — G6 cutover parity (worker TMPDIR, headroom, nightly sing
       }),
     );
     expect(emptyNoRatchet.result).toMatchObject({ gate: "G6", status: "n/a", reason: "empty scope" });
+  });
 
-    // 6. Nightly first-audit (`broadAudit: true`) ALSO runs single HEAD corpus (0 baseSnapCalls)!
-    secondStatus = "Killed";
-    measuredSelectors.length = 0;
+  test("executeStageG6 nightly first-audit runs a single HEAD corpus without base snapshot materialization", async () => {
+    const { state, measuredSelectors, makeNightly } = createNightlySingleCorpusFixture("Killed");
     const firstAudit = await executeStageG6(makeNightly(80, { broadAudit: true, broadAuditPolicy: undefined }));
     expect(firstAudit.result.status, firstAudit.result.reason).toBe("pass");
-    expect(baseSnapCalls).toBe(0);
+    expect(state.baseSnapCalls).toBe(0);
     expect(measuredSelectors).toEqual([["src/a.ts", "src/added.ts"]]);
+  });
 
-    // 7. Nightly deferred with tightened ratchet records ratchetTightening & checks proposed floor!
+  test("executeStageG6 nightly deferred records ratchetTightening for a met tightened ratchet and omits it for an unchanged one", async () => {
+    const { strykerCfg, nightlyHash, BASE, state, makeNightly } = createNightlySingleCorpusFixture("Killed");
     const baseRatchet80 = JSON.stringify({ jscpdPct: 0, mutationScore: 80, qualityInputsHash: nightlyHash });
     const candRatchet100 = JSON.stringify({ jscpdPct: 0, mutationScore: 100, qualityInputsHash: nightlyHash });
     const tightNightlyPass = await executeStageG6(
@@ -8795,9 +9098,16 @@ describe("ticket 48 — G6 cutover parity (worker TMPDIR, headroom, nightly sing
     );
     expect(tightNightlyPass.result.status, tightNightlyPass.result.reason).toBe("pass");
     expect(tightNightlyPass.quality?.ratchetTightening).toMatchObject({ mutationScore: 100, totalMutants: 2 });
-    expect(baseSnapCalls).toBe(0);
+    expect(state.baseSnapCalls).toBe(0);
 
-    // 7b. Nightly deferred enforces baseBroadProfile (checkBroadFloor) and records reporting phase!
+    const untightenedPass = await executeStageG6(makeNightly(80));
+    expect(untightenedPass.result.status, untightenedPass.result.reason).toBe("pass");
+    expect(untightenedPass.quality?.ratchetTightening).toBeUndefined();
+  });
+
+  test("executeStageG6 nightly deferred fails below the baseBroadProfile floor and records startup and reporting phases when the floor holds", async () => {
+    const { srcA, srcNew, strykerCfg, nightlyHash, BASE, state, makeNightly } =
+      createNightlySingleCorpusFixture("Killed");
     let reportClock = Date.parse("2026-12-10T12:00:00.000Z");
     const broadFiles = { "src/a.ts": sha256(srcA), "src/added.ts": sha256(srcNew) };
     const broadProfile100 = {
@@ -8830,7 +9140,7 @@ describe("ticket 48 — G6 cutover parity (worker TMPDIR, headroom, nightly sing
       dispositions: [],
       evaluatedSha: BASE,
     };
-    secondStatus = "Survived";
+    state.secondStatus = "Survived";
     const broadFloorFail = await executeStageG6(
       makeNightly(undefined, {
         baseBroadProfile: broadProfile100,
@@ -8846,7 +9156,7 @@ describe("ticket 48 — G6 cutover parity (worker TMPDIR, headroom, nightly sing
     expect(broadFloorFail.result.reason).toContain("broad floor regression");
     expect(broadFloorFail.broadAudit).toMatchObject({ status: "deferred" });
 
-    secondStatus = "Killed";
+    state.secondStatus = "Killed";
     const broadFloorPass = await executeStageG6(
       makeNightly(undefined, {
         baseBroadProfile: broadProfile100,
@@ -8870,12 +9180,11 @@ describe("ticket 48 — G6 cutover parity (worker TMPDIR, headroom, nightly sing
     expect(broadFloorPass.result.evidence).toMatchObject({
       scope: { mode: "full", reason: "the corpus lane: the nightly run measures the whole declared mutation scope" },
     });
-    expect(baseSnapCalls).toBe(0);
+    expect(state.baseSnapCalls).toBe(0);
+  });
 
-    // 7c. Nightly deferred without tightening does NOT emit quality.ratchetTightening
-    expect(pass100.quality?.ratchetTightening).toBeUndefined();
-
-    // 7d. CI broadAudit with pullRequestSelection="changed-hunks" and changedFiles=[] still runs broad lane (not changed-hunks n/a)
+  test("executeStageG6 CI broadAudit runs the broad lane even when pullRequestSelection is changed-hunks with empty changedFiles", async () => {
+    const { makeNightly } = createNightlySingleCorpusFixture("Killed");
     const ciBroadChangedHunks = await executeStageG6(
       makeNightly(undefined, {
         stage: "ci",
@@ -8896,9 +9205,10 @@ describe("ticket 48 — G6 cutover parity (worker TMPDIR, headroom, nightly sing
         reason: "the broad audit measures the whole approved operational mutation inventory G6 declares",
       },
     });
+  });
 
-    // 8. PR risk-affected STILL calls materializeBaseSnapshot for base vs candidate comparison, and fails closed if base snapshot misses a source file!
-    baseSnapCalls = 0;
+  test("executeStageG6 PR risk-affected lane materializes the base snapshot and fails closed when a base source file is missing", async () => {
+    const { state, makeNightly } = createNightlySingleCorpusFixture("Killed");
     const prRisk = await executeStageG6(
       makeNightly(undefined, {
         stage: "ci",
@@ -8911,7 +9221,7 @@ describe("ticket 48 — G6 cutover parity (worker TMPDIR, headroom, nightly sing
       }),
     );
     expect(prRisk.result.status, prRisk.result.reason).toBe("pass");
-    expect(baseSnapCalls).toBe(1);
+    expect(state.baseSnapCalls).toBe(1);
 
     const emptyBaseDir = makeDir("superman-t48-missing-base-");
     const prRiskMissingBaseSrc = await executeStageG6(
@@ -8934,7 +9244,7 @@ describe("ticket 48 — G6 cutover parity (worker TMPDIR, headroom, nightly sing
     });
   });
 
-  test("Fix 4: executeStageG6 fails closed as policy-refusal when a critical campaign file produces zero mutants (omitted from Stryker report)", async () => {
+  test("executeStageG6 fails closed as policy-refusal when a critical campaign file produces zero mutants and is omitted from the Stryker report", async () => {
     const dir = makeDir("superman-t48-zero-crit-");
     const srcCrit = "export function guard(x: boolean): boolean {\n  return x;\n}\n";
     const srcOk = "export function add(a: number, b: number): number {\n  return a + b;\n}\n";
@@ -8990,7 +9300,6 @@ describe("ticket 48 — G6 cutover parity (worker TMPDIR, headroom, nightly sing
                   mutator: { excludedMutations: ["StringLiteral"] },
                 },
                 testFiles: { "test/crit.test.ts": { tests: [{ id: "t1", name: "ok" }] } },
-                // src/crit.ts omitted (0 mutants)!
                 files: {
                   "src/ok.ts": {
                     language: "typescript",
@@ -9155,28 +9464,7 @@ describe("ticket 48 — G6 cutover parity (worker TMPDIR, headroom, nightly sing
     expect(res.result, JSON.stringify(res.result)).toMatchObject({ gate: "G6", status: "pass" });
   });
 
-  test("Ticket 38 producer alignment: authentic runtimeIdentity disk/permission/nodeHost probes, executionIdentity os/arch/runnerEnvironment, and canonical tool-name inventory", async () => {
-    const dir = makeDir("superman-t38-align-");
-    const outsideDir = makeDir("superman-t38-out-");
-    writeFile(outsideDir, "secret.json", JSON.stringify({ launchFlags: ["--no-prompt"] }));
-
-    // The approved base takes no options and has no probeNodeToolHost export. The aliases keep
-    // G9's base compile to missing modules rather than arity/property errors, and the guard below
-    // keeps the base replay's failure a completed assertion (test/config.test.ts precedent).
-    type BuildRuntimeIdentityFn = (options?: {
-      scanRoot?: string;
-      nodeHost?: { version: string; nodeDenoGlobal: string };
-    }) => Record<string, unknown>;
-    type ProbeNodeToolHostFn = (
-      cwd: string,
-      env: Record<string, string | undefined>,
-      host?: unknown,
-    ) => Promise<unknown>;
-    const buildRuntimeIdentity = stageQualityMod.buildRuntimeIdentity as unknown as BuildRuntimeIdentityFn;
-    const probeNodeToolHost = (stageQualityMod as unknown as { probeNodeToolHost?: ProbeNodeToolHostFn })
-      .probeNodeToolHost;
-
-    // 1. buildExecutionIdentity emits os, arch, and optional runnerEnvironment
+  test("buildExecutionIdentity emits os, arch, and optional runnerEnvironment", () => {
     const sha40 = "a".repeat(40);
     const savedPlatform = Object.getOwnPropertyDescriptor(process, "platform");
     const savedArch = Object.getOwnPropertyDescriptor(process, "arch");
@@ -9201,8 +9489,13 @@ describe("ticket 48 — G6 cutover parity (worker TMPDIR, headroom, nightly sing
       if (savedPlatform) Object.defineProperty(process, "platform", savedPlatform);
       if (savedArch) Object.defineProperty(process, "arch", savedArch);
     }
+  });
 
-    // 2. buildRuntimeIdentity: channel stable vs prerelease, allowAll true vs false, scanRoot disk digests + launchFlags + symlink escape + malformed JSON
+  test("buildRuntimeIdentity records channel, allowAll, custom runtime-config digests, launchFlags, symlink rejections, and malformed-config fallbacks", () => {
+    const dir = makeDir("superman-t38-align-");
+    const outsideDir = makeDir("superman-t38-out-");
+    writeFile(outsideDir, "secret.json", JSON.stringify({ launchFlags: ["--no-prompt"] }));
+
     const g = globalThis as unknown as { Deno?: unknown };
     const prevDeno = g.Deno;
     try {
@@ -9210,13 +9503,11 @@ describe("ticket 48 — G6 cutover parity (worker TMPDIR, headroom, nightly sing
         version: { deno: "2.9.8" },
         permissions: { querySync: () => ({ state: "granted" }) },
       };
-      // Non-existent scanRoot returns no digests/launchFlags, but allowAll=true is recorded
-      const absentScan = buildRuntimeIdentity({ scanRoot: join(dir, "does-not-exist") });
+      const absentScan = stageQualityMod.buildRuntimeIdentity({ scanRoot: join(dir, "does-not-exist") });
       expect(absentScan.allowAll).toBe(true);
       expect(absentScan.digests).toBeUndefined();
       expect(absentScan.launchFlags).toBeUndefined();
 
-      // Custom runtime-config path in tool-assets.json + symlink escape + invalid digest entries + valid digest
       const customCfg = JSON.stringify({ launchFlags: ["--no-prompt", "--no-config"] });
       writeFile(dir, "custom/rt.json", customCfg);
       writeFile(dir, "caps.json", '{"ok":true}\n');
@@ -9248,18 +9539,18 @@ describe("ticket 48 — G6 cutover parity (worker TMPDIR, headroom, nightly sing
           querySync: ({ name }: { name: string }) => ({ state: name === "net" ? "prompt" : "granted" }),
         },
       };
-      const rich = buildRuntimeIdentity({
+      const rich = stageQualityMod.buildRuntimeIdentity({
         scanRoot: dir,
         nodeHost: { version: "v26.0.0", nodeDenoGlobal: "undefined" },
       });
       expect(rich.channel).toBe("prerelease");
       for (const stableVer of ["2.9.8", "12.34.56"]) {
         g.Deno = { version: { deno: stableVer } };
-        expect(buildRuntimeIdentity().channel, stableVer).toBe("stable");
+        expect(stageQualityMod.buildRuntimeIdentity().channel, stableVer).toBe("stable");
       }
       for (const nonStable of ["v2.9.8", "a.b.c", "2.9.8-beta.1"]) {
         g.Deno = { version: { deno: nonStable } };
-        expect(buildRuntimeIdentity().channel, nonStable).toBe("prerelease");
+        expect(stageQualityMod.buildRuntimeIdentity().channel, nonStable).toBe("prerelease");
       }
       g.Deno = {
         version: { deno: "2.9.8-rc.1" },
@@ -9275,7 +9566,6 @@ describe("ticket 48 — G6 cutover parity (worker TMPDIR, headroom, nightly sing
       expect(rich.launchFlags).toEqual(["--no-prompt", "--no-config"]);
       expect(rich.nodeHost).toEqual({ version: "v26.0.0", nodeDenoGlobal: "undefined" });
 
-      // Invalid/malformed runtime-config.json or empty/non-string launchFlags omits launchFlags
       for (const badCfg of [
         "{bad json",
         "[]",
@@ -9283,21 +9573,27 @@ describe("ticket 48 — G6 cutover parity (worker TMPDIR, headroom, nightly sing
         JSON.stringify({ launchFlags: ["--no-prompt", ""] }),
       ]) {
         writeFile(dir, "custom/rt.json", badCfg);
-        expect(buildRuntimeIdentity({ scanRoot: dir }).launchFlags).toBeUndefined();
+        expect(stageQualityMod.buildRuntimeIdentity({ scanRoot: dir }).launchFlags).toBeUndefined();
       }
-      // Malformed tool-assets.json falls back cleanly to default .superman/deno-bootstrap/runtime-config.json
       writeFile(dir, ".superman/ci/tool-assets.json", "{invalid");
       writeFile(dir, ".superman/deno-bootstrap/runtime-config.json", JSON.stringify({ launchFlags: ["--no-prompt"] }));
-      const fallbackCfg = buildRuntimeIdentity({ scanRoot: dir });
+      const fallbackCfg = stageQualityMod.buildRuntimeIdentity({ scanRoot: dir });
       expect(fallbackCfg.digests).toBeUndefined();
       expect(fallbackCfg.launchFlags).toEqual(["--no-prompt"]);
+    } finally {
+      if (prevDeno === undefined) delete g.Deno;
+      else g.Deno = prevDeno;
+    }
+  });
 
-      // 3. probeNodeToolHost: no host, no Deno, custom SUPERMAN_NODE_BIN, error/non-zero/empty stdout, real Node, Deno shim
-      // On the approved base the export does not exist: assert it (G9's base red) and return
-      // instead of letting the call throw a TypeError the replay cannot classify.
-      expect(typeof probeNodeToolHost).toBe("function");
-      if (typeof probeNodeToolHost !== "function") return;
-      expect(await probeNodeToolHost(dir, {}, undefined)).toBeUndefined();
+  test("probeNodeToolHost reads the version and Deno global of SUPERMAN_NODE_BIN or node and returns undefined without a host, after a failed or oversized command, or on blank output", async () => {
+    const dir = makeDir("superman-t38-align-");
+    const g = globalThis as unknown as { Deno?: unknown };
+    const prevDeno = g.Deno;
+    try {
+      g.Deno = { version: { deno: "2.9.8-rc.1" } };
+      expect(typeof stageQualityMod.probeNodeToolHost).toBe("function");
+      expect(await stageQualityMod.probeNodeToolHost(dir, {}, undefined)).toBeUndefined();
       const customNodeHost = responderHost(
         [
           [
@@ -9311,7 +9607,9 @@ describe("ticket 48 — G6 cutover parity (worker TMPDIR, headroom, nightly sing
         ],
         dir,
       ).host;
-      expect(await probeNodeToolHost(dir, { SUPERMAN_NODE_BIN: "/opt/node/bin/node" }, customNodeHost)).toEqual({
+      expect(
+        await stageQualityMod.probeNodeToolHost(dir, { SUPERMAN_NODE_BIN: "/opt/node/bin/node" }, customNodeHost),
+      ).toEqual({
         version: "v26.1.0",
         nodeDenoGlobal: "undefined",
       });
@@ -9323,7 +9621,7 @@ describe("ticket 48 — G6 cutover parity (worker TMPDIR, headroom, nightly sing
         ],
         dir,
       ).host;
-      expect(await probeNodeToolHost(dir, {}, shimHost)).toEqual({
+      expect(await stageQualityMod.probeNodeToolHost(dir, {}, shimHost)).toEqual({
         version: "v26.1.0",
         nodeDenoGlobal: "object",
       });
@@ -9363,10 +9661,20 @@ describe("ticket 48 — G6 cutover parity (worker TMPDIR, headroom, nightly sing
         ] as Row[],
       ]) {
         const h = responderHost(badRows, dir).host;
-        expect(await probeNodeToolHost(dir, {}, h)).toBeUndefined();
+        expect(await stageQualityMod.probeNodeToolHost(dir, {}, h)).toBeUndefined();
       }
+    } finally {
+      if (prevDeno === undefined) delete g.Deno;
+      else g.Deno = prevDeno;
+    }
+  });
 
-      // 4. evaluateFullStageQuality: pnpm probe (success & fail), node_modules installed package lookup (valid, dir, malformed, custom unmapped tool, shim nodeHost does NOT populate tools.node), and gateRunner scoped CI G8 nodeHost probing
+  test("evaluateFullStageQuality merges gate-observed and node_modules tool versions, omits missing or unmapped keys, handles failing or errored pnpm probes, and probeNodeToolHost returns undefined without Deno", async () => {
+    const dir = makeDir("superman-t38-align-");
+    const g = globalThis as unknown as { Deno?: unknown };
+    const prevDeno = g.Deno;
+    try {
+      g.Deno = { version: { deno: "2.9.8-rc.1" } };
       const repo = makeDir("superman-t38-tools-");
       const sha = "c".repeat(40);
       writeFile(
@@ -9464,7 +9772,6 @@ describe("ticket 48 — G6 cutover parity (worker TMPDIR, headroom, nightly sing
         now: FIXED_NOW,
       });
       expect(okStage.code, okStage.stderr).toBe(0);
-      // Gate-observed biome ("2.6.4") wins over node_modules ("9.9.9"); pnpm & vitest populated; dir/malformed/unmapped omitted strictly (no undefined values).
       expect(okStage.tools).toStrictEqual({
         biome: "2.6.4",
         node: "v26.0.0",
@@ -9472,7 +9779,6 @@ describe("ticket 48 — G6 cutover parity (worker TMPDIR, headroom, nightly sing
         vitest: "5.0.5",
       });
 
-      // Policy gate not in GATE_TOOL_NAME (G4 even if toolVersion set) does not pollute tools with undefined key.
       const g4Only = await evaluateFullStageQuality({
         root: repo,
         stage: "ci",
@@ -9488,8 +9794,6 @@ describe("ticket 48 — G6 cutover parity (worker TMPDIR, headroom, nightly sing
       });
       expect(g4Only.tools).toStrictEqual({ biome: "9.9.9", vitest: "5.0.5" });
 
-      // Mapped gate returning no toolVersion (G10 failing before --version, e.g. missing biome.json) does not assign undefined to tools.biome,
-      // and when bootstrap.json omits `pnpm` from `tools`, pnpm --version is NOT probed even if the host has pnpm.
       const noToolVerRepo = makeDir("superman-t38-notool-");
       writeFile(
         noToolVerRepo,
@@ -9512,7 +9816,6 @@ describe("ticket 48 — G6 cutover parity (worker TMPDIR, headroom, nightly sing
       expect(noToolVer.code).toBe(1);
       expect(noToolVer.tools).toStrictEqual({});
 
-      // Deno shim nodeHost ("object") does NOT populate tools.node, and failing pnpm omits tools.pnpm strictly.
       const shimStage = await evaluateFullStageQuality({
         root: repo,
         stage: "ci",
@@ -9529,7 +9832,6 @@ describe("ticket 48 — G6 cutover parity (worker TMPDIR, headroom, nightly sing
       expect(shimStage.tools).toStrictEqual({ biome: "2.6.4", vitest: "5.0.5" });
       expect(shimStage.runtimeIdentity.nodeHost).toEqual({ version: "v26.0.0", nodeDenoGlobal: "object" });
 
-      // pnpm spawn error & ENOBUFS omit tools.pnpm strictly
       const pnpmErrStage = await evaluateFullStageQuality({
         root: repo,
         stage: "ci",
@@ -9558,9 +9860,15 @@ describe("ticket 48 — G6 cutover parity (worker TMPDIR, headroom, nightly sing
       });
       expect(pnpmEnobufsStage.tools).toStrictEqual({ biome: "2.6.4", node: "v26.0.0", vitest: "5.0.5" });
 
-      // Non-Deno host skips probeNodeToolHost
+      const shimHost = responderHost(
+        [
+          [({ program, args }) => program === "node" && args[0] === "--version", { stdout: "v26.1.0\n" }],
+          [({ program, args }) => program === "node" && args[0] === "-p", { stdout: "object\n" }],
+        ],
+        dir,
+      ).host;
       delete g.Deno;
-      expect(await probeNodeToolHost(dir, {}, shimHost)).toBeUndefined();
+      expect(await stageQualityMod.probeNodeToolHost(dir, {}, shimHost)).toBeUndefined();
     } finally {
       if (prevDeno === undefined) delete g.Deno;
       else g.Deno = prevDeno;
@@ -9568,7 +9876,7 @@ describe("ticket 48 — G6 cutover parity (worker TMPDIR, headroom, nightly sing
   });
 });
 
-describe("ticket 60 — pre-pr owned snapshot TMPDIR and Stryker SUPERMAN_REPO_ROOT", () => {
+describe("pre-pr owned snapshot TMPDIR and Stryker SUPERMAN_REPO_ROOT", () => {
   test("executeStageG6 exposes SUPERMAN_REPO_ROOT bound to ctx.root in Stryker child env", async () => {
     const repoRoot = makeDir("superman-repo-root-");
     const snapRoot = makeDir("superman-snap-root-");
@@ -9626,7 +9934,7 @@ describe("ticket 60 — pre-pr owned snapshot TMPDIR and Stryker SUPERMAN_REPO_R
   });
 });
 
-describe("ticket 65 - throughput knobs are outside the measurement identity", () => {
+describe("throughput knobs are excluded from the measurement identity", () => {
   const project = stageMutationMod.normalizedPolicyText;
   const requireProjection = () => {
     expect(typeof project).toBe("function");
