@@ -872,14 +872,15 @@ test("doctor verifies fresh signed safety ledger with latestTrustedAudit and fla
     };
   });
   writeSignedLedger(repo.root, repo.config, keys);
-  const freshRes = await runDoctor({
+  const doctorOptions = {
     cwd: repo.root,
     host: makeFakeDoctorHost(repo.denoBin),
     env: repo.env,
     http: fakeDoctorHttp,
     now: () => AUDIT_NOW_MS,
     latestTrustedAudit: makeLatestTrustedAudit(),
-  });
+  };
+  const freshRes = await runDoctor(doctorOptions);
   expect(freshRes.code, freshRes.stderr).toBe(0);
   const freshRec = JSON.parse(readFileSync(freshRes.receipt as string, "utf8")) as {
     tools: { optimizationSafety?: string; mutationAudit?: string };
@@ -898,14 +899,8 @@ test("doctor verifies fresh signed safety ledger with latestTrustedAudit and fla
 
   const staleAt = new Date(AUDIT_NOW_MS - 72 * 3_600_000).toISOString();
   writeSignedLedger(repo.root, repo.config, keys, { updatedAt: staleAt });
-  const staleRes = await runDoctor({
-    cwd: repo.root,
-    host: makeFakeDoctorHost(repo.denoBin),
-    env: repo.env,
-    http: fakeDoctorHttp,
-    now: () => AUDIT_NOW_MS,
-    latestTrustedAudit: makeLatestTrustedAudit(),
-  });
+  const staleOptions = { ...doctorOptions, host: makeFakeDoctorHost(repo.denoBin) };
+  const staleRes = await runDoctor(staleOptions);
   expect(staleRes.code).toBe(0);
   expect(staleRes.stdout).toContain("expired");
   expect(staleRes.stdout).toContain("falling back to uncached full execution");

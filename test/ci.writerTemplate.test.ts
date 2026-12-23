@@ -1768,7 +1768,7 @@ test("superman cache publish handles multi-platform subdir payloads and records 
   const multiRes = await runCachePublishCommand(args, {
     cwd: dir,
     env: pushEnv,
-    fetchFn: async (url) => {
+    fetchFn: async (url: string) => {
       putUrls.push(url);
       return new Response("", { status: 200 });
     },
