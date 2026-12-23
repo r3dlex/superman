@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, expect, test } from "vitest";
+import { sha256Hex } from "../src/core/hash.ts";
 import type { ExecHost } from "../src/exec.ts";
 import { embeddedSchemaDigests } from "../src/release/assemble.ts";
 import {
@@ -17,7 +18,6 @@ import {
   loadReleasePolicy,
   RELEASE_PLATFORMS,
   type ReleasePlatform,
-  sha256Hex,
 } from "../src/release/manifest.ts";
 import { SCHEMA_NAMES } from "../src/schema.ts";
 import { type Call, responderHost } from "./support/execHost.ts";
