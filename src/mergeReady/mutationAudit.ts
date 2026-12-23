@@ -15,7 +15,7 @@ export type MutationAuditInput = {
 
 export type MutationAuditOutcome =
   | { status: "n/a"; reason: string; reasons: [] }
-  | { status: "pass"; reasons: [] }
+  | { status: "pass"; reasons: []; warnings?: string[] }
   | { status: "fail"; reasons: string[] };
 
 const ATTEMPT_STATUSES = new Set(["accepted", "failed", "partial", "incomplete", "unrelated"]);
@@ -298,5 +298,10 @@ export function evaluateMutationAudit(input: MutationAuditInput): MutationAuditO
   }
 
   const unique = [...new Set(reasons)];
-  return unique.length > 0 ? { status: "fail", reasons: unique } : { status: "pass", reasons: [] };
+  if (unique.length > 0) return { status: "fail", reasons: unique };
+  if (clock.weeklyOverdue || clock.firstAuditOverdue) {
+    const warnings = [...new Set(clock.reasons.map((reason) => `mutation audit: ${reason}`))];
+    if (warnings.length > 0) return { status: "pass", reasons: [], warnings };
+  }
+  return { status: "pass", reasons: [] };
 }

@@ -1,5 +1,6 @@
 import { runAffectedCommand } from "./affected/cli.ts";
 import { parseSince, runAudit } from "./audit.ts";
+import { runCachePublishCommand } from "./cache/writerCli.ts";
 import { runClaim } from "./claim.ts";
 import { init } from "./commands/init.ts";
 import { runCommentsRecord } from "./comments.ts";
@@ -33,7 +34,7 @@ export type RunOptions = {
 export type RunResult = { code: 0 | 1 | 2; stdout: string; stderr: string; receipt?: string };
 
 const USAGE =
-  "usage: superman --version | doctor | pr open <ticket> [--draft] [--body-file <path>] | init [--force] | gate pre-commit | gate pre-pr|ci|nightly [--base <ref>] [--gate <gate>] [--receipt <path>] [--mutation-lane <fast|slow>] [--incremental] [--affected] [--broad-audit] [--release-revision <sha>] | affected [--base <ref>] [--staged] [--json] | comments record | next | claim <ticket> [--release|--reclaim] | skills sync [--harness claude|codex|opencode] [--copy] | skills lock --pocock <sha> | skills verify [--ci] | merge-ready <pr> | audit [--since <date>] | wiki check [--base <ref>] [--staged] [--full] [--pr <number>] [--receipt <path>]\n";
+  "usage: superman --version | doctor | pr open <ticket> [--draft] [--body-file <path>] | init [--force] | gate pre-commit | gate pre-pr|ci|nightly [--base <ref>] [--gate <gate>] [--receipt <path>] [--mutation-lane <fast|slow>] [--incremental] [--affected] [--broad-audit] [--release-revision <sha>] | affected [--base <ref>] [--staged] [--json] | comments record | next | claim <ticket> [--release|--reclaim] | skills sync [--harness claude|codex|opencode] [--copy] | skills lock --pocock <sha> | skills verify [--ci] | merge-ready <pr> | audit [--since <date>] | wiki check [--base <ref>] [--staged] [--full] [--pr <number>] [--receipt <path>] | cache publish --policy <path> --artifacts <dir> --receipt <path>\n";
 const DAY = 86_400_000;
 
 async function guarded(label: string, action: () => Promise<RunResult>): Promise<RunResult> {
@@ -547,6 +548,37 @@ function dispatchGate(args: readonly string[], options: RunOptions): Promise<Run
   return undefined;
 }
 
+function dispatchAuxCommand(args: readonly string[], options: RunOptions): Promise<RunResult> | undefined {
+  const command = args[0];
+  if (command === "affected") {
+    return guarded("affected", () =>
+      runAffectedCommand(args.slice(1), { cwd: options.cwd, host: options.host, env: options.env }),
+    );
+  }
+  if (command === "comments") {
+    if (args.length !== 2 || args[1] !== "record") return Promise.resolve({ code: 2, stdout: "", stderr: USAGE });
+    return guarded("comments record", () =>
+      runCommentsRecord({ cwd: options.cwd, host: options.host, env: options.env }),
+    );
+  }
+  if (command === "wiki" && args[1] === "check") {
+    return guarded("wiki check", () =>
+      runWikiCheckCommand(args.slice(2), { cwd: options.cwd, host: options.host, env: options.env, now: options.now }),
+    );
+  }
+  if (command === "cache" && args[1] === "publish") {
+    const nowFn = options.now;
+    return guarded("cache publish", () =>
+      runCachePublishCommand(args.slice(2), {
+        cwd: options.cwd,
+        env: options.env,
+        now: nowFn ? () => new Date(nowFn()) : undefined,
+      }),
+    );
+  }
+  return undefined;
+}
+
 export async function run(args: readonly string[], options: RunOptions = { cwd: process.cwd() }): Promise<RunResult> {
   const command = args[0];
   if (args.length === 1 && command === "--version") return { code: 0, stdout: "superman 0.0.0\n", stderr: "" };
@@ -558,27 +590,8 @@ export async function run(args: readonly string[], options: RunOptions = { cwd: 
   if (command === "pr" && args[1] === "open") return dispatchPrOpen(args.slice(2), options);
   if (command === "claim") return dispatchClaim(args.slice(1), options);
   if (command === "skills") return dispatchSkills(args, options);
-  if (command === "affected") {
-    return guarded("affected", () =>
-      runAffectedCommand(args.slice(1), { cwd: options.cwd, host: options.host, env: options.env }),
-    );
-  }
-  if (command === "comments") {
-    if (args.length !== 2 || args[1] !== "record") return { code: 2, stdout: "", stderr: USAGE };
-    return guarded("comments record", () =>
-      runCommentsRecord({ cwd: options.cwd, host: options.host, env: options.env }),
-    );
-  }
-  if (command === "wiki" && args[1] === "check") {
-    return guarded("wiki check", () =>
-      runWikiCheckCommand(args.slice(2), {
-        cwd: options.cwd,
-        host: options.host,
-        env: options.env,
-        now: options.now,
-      }),
-    );
-  }
+  const auxResult = dispatchAuxCommand(args, options);
+  if (auxResult) return auxResult;
   const gateResult = dispatchGate(args, options);
   if (gateResult) return gateResult;
   if (command === "merge-ready") return mergeReady(args.slice(1), options);

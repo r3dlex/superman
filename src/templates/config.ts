@@ -1,3 +1,4 @@
+import type { AffectedProviderName } from "../config.ts";
 import type { MutationEngineConfigEntry } from "../gates/mutationEngine.ts";
 import { schemaUrl } from "../schema.ts";
 import type { RequiredCheck } from "./ci.ts";
@@ -16,6 +17,7 @@ export type ConfigOptions = {
   whyAdrs?: string;
   glossary?: string;
   mutationEngines?: readonly MutationEngineConfigEntry[];
+  affectedProviders?: "auto" | AffectedProviderName[];
 };
 
 const TS_GATES = {
@@ -125,8 +127,18 @@ export const PROTECTED_PACKAGE_POINTERS = [
   ...DEPENDENCY_SECTIONS.flatMap((section) => GATE_TOOL_PACKAGES.map((pkg) => `/${section}/${pkg}`)),
 ];
 
+export function hasControlChar(value: string): boolean {
+  for (const ch of value) {
+    const code = ch.charCodeAt(0);
+    if (code < 32 || code === 127) return true;
+  }
+  return false;
+}
+
 export function isSafeRepoPath(value: string): boolean {
-  if (!value || value.trim() !== value || /[\r\n"\\]/u.test(value) || value.startsWith("/")) return false;
+  if (!value || value.trim() !== value || hasControlChar(value) || /["\\]/u.test(value) || value.startsWith("/")) {
+    return false;
+  }
   return !value.split("/").some((segment) => segment === "..");
 }
 
@@ -137,6 +149,29 @@ export function normalizeAdrsDir(whyAdrs?: string): string {
 export function protectedList(whyAdrs: string): string[] {
   const customAdrs = `${normalizeAdrsDir(whyAdrs)}/**`;
   return [...new Set([...PROTECTED_PATHS, customAdrs])];
+}
+
+function defaultAffectedConfig(providers: ConfigOptions["affectedProviders"]): Record<string, unknown> {
+  return {
+    enabled: false,
+    providers: Array.isArray(providers) && providers.length > 0 ? [...providers] : "auto",
+    typecheck: { mode: "verified-projects" },
+    global: [],
+    links: [],
+    globs: [],
+    ignore: ["docs/**", ".scratch/**"],
+    forceFull: [],
+    missWindowPrs: 50,
+    missResetAt: null,
+    safetyLedgerMaxAgeHours: 48,
+    cache: {
+      local: false,
+      actions: false,
+      resetAt: null,
+      remote: { url: null, bucketPrefix: "superman", publicKey: null },
+    },
+    deploy: {},
+  };
 }
 
 export function configTemplate(options: ConfigOptions): string {
@@ -185,6 +220,7 @@ export function configTemplate(options: ConfigOptions): string {
       ],
     },
     gates,
+    affected: defaultAffectedConfig(options.affectedProviders),
   };
   return `${JSON.stringify(config, null, 2)}\n`;
 }

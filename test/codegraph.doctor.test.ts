@@ -215,7 +215,14 @@ function createDoctorFixture(
       ? mkdtempSync("/tmp/cg-")
       : mkdtempSync(defaultPrefix);
   directories.push(root);
-  writeFileSync(join(root, "superman.config.json"), VALID_CONFIG);
+  const cfg = JSON.parse(VALID_CONFIG) as {
+    affected: { enabled: boolean; cache: { local: boolean; actions: boolean } };
+  };
+  cfg.affected.enabled = false;
+  cfg.affected.cache.local = false;
+  cfg.affected.cache.actions = false;
+  writeFileSync(join(root, "superman.config.json"), JSON.stringify(cfg));
+  mkdirSync(join(root, ".git"), { recursive: true });
   const tools: Record<string, string> = { trivy: "0.76.1", node: "26" };
   if (options.lockPin !== null) tools.codegraph = options.lockPin ?? CODEGRAPH_PIN.version;
   writeFileSync(
@@ -286,6 +293,7 @@ function baseRoutes(root: string, denoBin: string, extra: Route[] = []): Route[]
     { program: "node", args: ["--version"], stdout: "v26.1.0\n" },
     { program: "node", args: ["-p", "typeof Deno"], stdout: "undefined\n" },
     { program: "git", args: ["rev-parse", "--git-path", "superman/receipts"], stdout: join(root, ".git", "receipts") },
+    { program: "git", args: ["rev-parse", "--path-format=absolute", "--git-common-dir"], stdout: join(root, ".git") },
     { program: "git", args: ["rev-parse", "HEAD"], stdout: `${HEAD_SHA}\n` },
     ...extra,
   ];

@@ -65,8 +65,13 @@ type Fixture = { root: string; key: string; denoBin: string };
 function fixture(agent?: unknown): Fixture {
   const root = directory();
   const config = JSON.parse(valid) as Record<string, unknown>;
+  const affected = config.affected as { enabled: boolean; cache: { local: boolean; actions: boolean } };
+  affected.enabled = false;
+  affected.cache.local = false;
+  affected.cache.actions = false;
   if (agent) (config.identity as Record<string, unknown>).agent = agent;
   writeFileSync(join(root, "superman.config.json"), JSON.stringify(config));
+  mkdirSync(join(root, ".git"), { recursive: true });
   writeFileSync(
     join(root, "superman.lock.json"),
     JSON.stringify({
@@ -239,6 +244,7 @@ function baseRoutes(overrides: Route[] = []): Route[] {
     { program: "node", args: ["--version"], stdout: "v26.0.0\n" },
     { program: "node", args: ["-p", "typeof Deno"], stdout: "undefined\n" },
     { program: "git", args: ["rev-parse", "--git-path", "superman/receipts"], stdout: ".git/superman/receipts\n" },
+    { program: "git", args: ["rev-parse", "--path-format=absolute", "--git-common-dir"], stdout: ".git\n" },
     { program: "git", args: ["rev-parse", "HEAD"], stdout: `${"a".repeat(40)}\n` },
     ...overrides,
   ];
