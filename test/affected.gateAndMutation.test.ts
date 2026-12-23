@@ -17,8 +17,7 @@ import { nodeHost, responderHost } from "./support/execHost.ts";
 
 const dirs: string[] = [];
 
-/** Git's blob object id for `content`, so `ls-tree` names the content a reader would verify against the worktree. */
-function blobOid(content: string): string {
+function gitBlobOid(content: string): string {
   return createHash("sha1")
     .update(`blob ${Buffer.byteLength(content)}\0`)
     .update(content)
@@ -161,7 +160,7 @@ function makeMockGateHost(dir: string, files: Record<string, string>, diffOut: s
         ({ args }: { args: string[] }) => args[0] === "ls-tree",
         {
           stdout: `${Object.entries(files)
-            .map(([p, content]) => `100644 blob ${blobOid(content)}\t${p}`)
+            .map(([p, content]) => `100644 blob ${gitBlobOid(content)}\t${p}`)
             .join("\0")}\0`,
         },
       ],
@@ -187,7 +186,7 @@ function makeMockGateHost(dir: string, files: Record<string, string>, diffOut: s
   return { base, head, host };
 }
 
-describe("gate ci --affected push-on-base, H/B/M diff separation, nightly refusal, critical acceptance, fail-closed errors, and CLI-receipt parity (AC 7, AC 8)", () => {
+describe("gate ci --affected push-on-base, H/B/M diff separation, nightly refusal, critical acceptance, fail-closed errors, and CLI-receipt parity", () => {
   test("gate nightly --affected exits 2 with a usage error", async () => {
     const res = await run(["gate", "nightly", "--affected"], { cwd: process.cwd(), env: cleanAffectedEnv() });
     expect(res.code).toBe(2);
@@ -332,8 +331,8 @@ describe("gate ci --affected push-on-base, H/B/M diff separation, nightly refusa
     expect(canonicalJson(JSON.parse(affectedRes.stdout))).toBe(canonicalJson(receipt.affected));
   });
 
-  test("superman affected --json equals gate pre-pr --affected receipt affected block, and --staged matches gate pre-commit receipt", async () => {
-    const { cwd } = createGateRepo(
+  function createWidgetVerifiedRepo(): { cwd: string; baseSha: string } {
+    const repo = createGateRepo(
       {
         providers: "auto",
         typecheck: {
@@ -363,10 +362,13 @@ describe("gate ci --affected push-on-base, H/B/M diff separation, nightly refusa
       },
       ["pnpm", "exec", "tsrs", "--noEmit", "-p", "apps/widget/tsconfig.json"],
     );
-    gitIn(cwd, "checkout", "-b", "ticket/demo-01");
-    const env = cleanAffectedEnv();
+    gitIn(repo.cwd, "checkout", "-b", "ticket/demo-01");
+    return repo;
+  }
 
-    // 1. pre-pr --affected receipt parity with affected --json
+  test("superman affected --json matches the gate pre-pr --affected receipt affected block", async () => {
+    const { cwd } = createWidgetVerifiedRepo();
+    const env = cleanAffectedEnv();
     const prePrFiles: Record<string, string> = {
       "superman.config.json": readFileSync(join(cwd, "superman.config.json"), "utf8"),
       "apps/widget/index.ts": "export const w = 2;\n",
@@ -402,8 +404,11 @@ describe("gate ci --affected push-on-base, H/B/M diff separation, nightly refusa
     expect(JSON.parse(affectedCli.stdout)).toEqual(receipt.affected);
     expect(receipt.affected.targets.map((t: { id: string }) => t.id)).toEqual(["glob:widget-tests", "projects:widget"]);
     expect(receipt.affected.typecheckFallback).toBeNull();
+  });
 
-    // 2. Real-git staged --staged parity with gate pre-commit receipt
+  test("superman affected --staged --json matches the gate pre-commit receipt affected block", async () => {
+    const { cwd } = createWidgetVerifiedRepo();
+    const env = cleanAffectedEnv();
     writeRepoFile(cwd, "apps/widget/index.ts", "export const w = 3;\n");
     gitIn(cwd, "add", "apps/widget/index.ts");
     const stagedCli = await run(["affected", "--staged", "--json"], { cwd, host: nodeHost(), env });
@@ -421,33 +426,46 @@ describe("gate ci --affected push-on-base, H/B/M diff separation, nightly refusa
     expect(pcReceipt.affected).toEqual(JSON.parse(stagedCli.stdout));
   });
 
-  test("gate pre-pr --affected --gate G2 executes critical acceptance fresh, runs verified compiler targets without recomputing git diff, and forces full tests on single-file and 2-file mixed typecheck-only ownership (B2)", async () => {
-    const bootstrapCritical = JSON.stringify({
-      quality: {
-        mutation: {
-          critical: [
-            {
-              id: "crit-bootstrap",
-              module: ".superman/deno-bootstrap/raw-gates.ts",
-              case: ".superman/deno-bootstrap/critical/policy-selection-and-result-completeness.critical.test.ts",
-              runner: "vitest",
-            },
-            {
-              id: "crit-vitest",
-              module: "src/gates/pathPolicy.ts",
-              case: "test/crit-vitest.test.ts",
-              runner: "vitest",
-            },
-            {
-              id: "crit-node",
-              module: "src/gates/directGates.ts",
-              case: "test/crit-node.mjs",
-              runner: "node-test",
-            },
-          ],
-        },
+  const bootstrapCritical = JSON.stringify({
+    quality: {
+      mutation: {
+        critical: [
+          {
+            id: "crit-bootstrap",
+            module: ".superman/deno-bootstrap/raw-gates.ts",
+            case: ".superman/deno-bootstrap/critical/policy-selection-and-result-completeness.critical.test.ts",
+            runner: "vitest",
+          },
+          {
+            id: "crit-vitest",
+            module: "src/gates/pathPolicy.ts",
+            case: "test/crit-vitest.test.ts",
+            runner: "vitest",
+          },
+          {
+            id: "crit-node",
+            module: "src/gates/directGates.ts",
+            case: "test/crit-node.mjs",
+            runner: "node-test",
+          },
+        ],
       },
-    });
+    },
+  });
+
+  const critBootstrapPrefix =
+    "pnpm exec vitest run --config .superman/deno-bootstrap/critical/vitest.config.mjs --no-cache --reporter=json";
+  const critOrdinaryPrefix = "pnpm exec vitest run --config vitest.config.ts --no-cache --reporter=json";
+  const critNodeCmd = "node --test --test-concurrency=1 test/crit-node.mjs";
+  const critBootstrapCase =
+    ".superman/deno-bootstrap/critical/policy-selection-and-result-completeness.critical.test.ts";
+  const critOrdinaryCase = "test/crit-vitest.test.ts";
+  const ranFullOrdinary = (recorded: string[]): boolean =>
+    recorded.some((cmd: string) => cmd.startsWith("pnpm exec vitest run") && !cmd.includes(".test."));
+  const ranCritical = (recorded: string[], prefix: string, testCase: string): boolean =>
+    recorded.some((cmd: string) => cmd.startsWith(prefix) && cmd.endsWith(` ${testCase}`));
+
+  function createCoreAppG2Fixture(): { cwd: string; baseSha: string; mockFiles: Record<string, string> } {
     const { cwd, baseSha } = createGateRepo(
       {
         providers: "auto",
@@ -496,27 +514,6 @@ describe("gate ci --affected push-on-base, H/B/M diff separation, nightly refusa
     gitIn(cwd, "commit", "-m", "edit core and app (mixed ownership)");
     installFakePnpm(cwd);
 
-    const env = cleanAffectedEnv();
-
-    // 1. Real-git B2 regression — 2-file mixed ownership (packages/core/a.ts + packages/app/b.ts):
-    //    projects claims both, glob claims ONLY packages/core/a.ts -> MUST run FULL tests, NEVER only core-tests!
-    const mixedRecorded: string[] = [];
-    const mixedRes = await run(
-      ["gate", "pre-pr", "--affected", "--base", baseSha, "--gate", "G2", "--receipt", ".superman-ci/mixed-b2.json"],
-      { cwd, host: nodeHost(mixedRecorded), env },
-    );
-    expect(mixedRes.code, mixedRes.stderr).toBe(0);
-    const mixedReceipt = JSON.parse(readFileSync(mixedRes.receipt as string, "utf8")) as {
-      affected?: AffectedReceiptBlock;
-    };
-    expect(mixedReceipt.affected?.mode).toBe("full");
-    expect(mixedReceipt.affected?.forceFull?.group).toBe("unknown-ownership");
-    expect(mixedReceipt.affected?.forceFull?.file).toBe("packages/app/b.ts");
-    const ranFullOrdinary = (recorded: string[]): boolean =>
-      recorded.some((cmd: string) => cmd.startsWith("pnpm exec vitest run") && !cmd.includes(".test."));
-    expect(ranFullOrdinary(mixedRecorded)).toBe(true);
-    expect(mixedRecorded.some((cmd: string) => cmd.includes("vitest run packages/core"))).toBe(false);
-
     const mockFiles: Record<string, string> = {
       "superman.config.json": readFileSync(join(cwd, "superman.config.json"), "utf8"),
       "packages/core/a.ts": "export const a = 2;\n",
@@ -532,18 +529,41 @@ describe("gate ci --affected push-on-base, H/B/M diff separation, nightly refusa
         "export const ok = true;\n",
       ".superman/ci/bootstrap.json": bootstrapCritical,
     };
+    return { cwd, baseSha, mockFiles };
+  }
 
-    const critBootstrapPrefix =
-      "pnpm exec vitest run --config .superman/deno-bootstrap/critical/vitest.config.mjs --no-cache --reporter=json";
-    const critOrdinaryPrefix = "pnpm exec vitest run --config vitest.config.ts --no-cache --reporter=json";
-    const critNodeCmd = "node --test --test-concurrency=1 test/crit-node.mjs";
-    const critBootstrapCase =
-      ".superman/deno-bootstrap/critical/policy-selection-and-result-completeness.critical.test.ts";
-    const critOrdinaryCase = "test/crit-vitest.test.ts";
-    const ranCritical = (recorded: string[], prefix: string, testCase: string): boolean =>
-      recorded.some((cmd: string) => cmd.startsWith(prefix) && cmd.endsWith(` ${testCase}`));
+  test("gate pre-pr --affected --gate G2 runs full tests when two changed files have mixed test and typecheck-only ownership", async () => {
+    const { cwd, baseSha } = createCoreAppG2Fixture();
+    const env = cleanAffectedEnv();
+    const mixedRecorded: string[] = [];
+    const mixedRes = await run(
+      [
+        "gate",
+        "pre-pr",
+        "--affected",
+        "--base",
+        baseSha,
+        "--gate",
+        "G2",
+        "--receipt",
+        ".superman-ci/mixed-ownership.json",
+      ],
+      { cwd, host: nodeHost(mixedRecorded), env },
+    );
+    expect(mixedRes.code, mixedRes.stderr).toBe(0);
+    const mixedReceipt = JSON.parse(readFileSync(mixedRes.receipt as string, "utf8")) as {
+      affected?: AffectedReceiptBlock;
+    };
+    expect(mixedReceipt.affected?.mode).toBe("full");
+    expect(mixedReceipt.affected?.forceFull?.group).toBe("unknown-ownership");
+    expect(mixedReceipt.affected?.forceFull?.file).toBe("packages/app/b.ts");
+    expect(ranFullOrdinary(mixedRecorded)).toBe(true);
+    expect(mixedRecorded.some((cmd: string) => cmd.includes("vitest run packages/core"))).toBe(false);
+  });
 
-    // 2. Narrow affected G2 with verified projects + critical acceptance fresh (including .superman/deno-bootstrap/critical config) + single git diff
+  test("gate pre-pr --affected --gate G2 narrows verified compiler targets, runs critical acceptance fresh, and reuses one git diff", async () => {
+    const { cwd, mockFiles } = createCoreAppG2Fixture();
+    const env = cleanAffectedEnv();
     const coreMock = makeMockGateHost(cwd, mockFiles, "M\0packages/core/a.ts\0", "ticket/demo-02");
     const coreRes = await run(
       [
@@ -568,8 +588,11 @@ describe("gate ci --affected push-on-base, H/B/M diff separation, nightly refusa
     expect(ranCritical(coreRecorded, critBootstrapPrefix, critBootstrapCase)).toBe(true);
     expect(ranCritical(coreRecorded, critOrdinaryPrefix, critOrdinaryCase)).toBe(true);
     expect(coreRecorded.includes(critNodeCmd)).toBe(true);
+  });
 
-    // 3. Docs-only: ordinary targets = [], yet critical acceptance STILL runs fresh!
+  test("gate pre-pr --affected --gate G2 runs critical acceptance fresh when docs-only changes select zero ordinary targets", async () => {
+    const { cwd, mockFiles } = createCoreAppG2Fixture();
+    const env = cleanAffectedEnv();
     const docsMock = makeMockGateHost(cwd, mockFiles, "M\0docs/readme.md\0", "ticket/demo-02");
     const docsRes = await run(
       [
@@ -592,8 +615,11 @@ describe("gate ci --affected push-on-base, H/B/M diff separation, nightly refusa
     expect(docsRecorded.includes(critNodeCmd)).toBe(true);
     expect(docsRecorded.some((cmd: string) => cmd.includes("vitest run packages/core"))).toBe(false);
     expect(ranFullOrdinary(docsRecorded)).toBe(false);
+  });
 
-    // 3b. Force-full (mode: "full") STILL runs full tests AND fresh critical acceptance cases!
+  test("gate pre-pr --affected --gate G2 runs both full tests and fresh critical acceptance under force-full mode", async () => {
+    const { cwd, mockFiles } = createCoreAppG2Fixture();
+    const env = cleanAffectedEnv();
     const fullMock = makeMockGateHost(cwd, mockFiles, "M\0tsconfig.json\0", "ticket/demo-02");
     const fullRes = await run(
       [
@@ -616,8 +642,11 @@ describe("gate ci --affected push-on-base, H/B/M diff separation, nightly refusa
     expect(ranCritical(fullRecorded, critOrdinaryPrefix, critOrdinaryCase)).toBe(true);
     expect(fullRecorded.includes(critNodeCmd)).toBe(true);
     expect(fullRecorded.some((cmd: string) => cmd.includes("vitest run packages/core"))).toBe(false);
+  });
 
-    // 4. Single-file typecheck-only change (packages/app/b.ts has NO test target): forces full tests!
+  test("gate pre-pr --affected --gate G2 runs full tests when a single changed file has typecheck-only ownership", async () => {
+    const { cwd, mockFiles } = createCoreAppG2Fixture();
+    const env = cleanAffectedEnv();
     const tcOnlyMock = makeMockGateHost(cwd, mockFiles, "M\0packages/app/b.ts\0", "ticket/demo-02");
     const tcOnlyRes = await run(
       [
@@ -637,8 +666,10 @@ describe("gate ci --affected push-on-base, H/B/M diff separation, nightly refusa
     const tcOnlyRecorded = tcOnlyMock.host.calls.map((c) => [c.program, ...c.args].join(" "));
     expect(ranFullOrdinary(tcOnlyRecorded)).toBe(true);
     expect(tcOnlyRecorded.some((cmd: string) => cmd.includes("vitest run packages/core"))).toBe(false);
+  });
 
-    // 5. Glob-only (no verified compiler graph) falls back to full gates.typecheck without guessed file args
+  test("gate pre-pr --affected --gate G2 falls back to full configured typecheck without guessed file args when no verified compiler graph exists", async () => {
+    const env = cleanAffectedEnv();
     const fbDir = mkdtempSync(join(tmpdir(), "superman-affected-fb-"));
     dirs.push(fbDir);
     mkdirSync(join(fbDir, ".git"), { recursive: true });
@@ -670,8 +701,8 @@ describe("gate ci --affected push-on-base, H/B/M diff separation, nightly refusa
     expect(fbRecorded.some((cmd: string) => cmd.includes("tsrs") && cmd.includes("apps/widget/index.ts"))).toBe(false);
   });
 
-  test("gate pre-pr --affected and gate pre-commit fail closed (exit 2) when change-model computation fails", async () => {
-    const cwd = mkdtempSync(join(tmpdir(), "superman-affected-failclosed-"));
+  function createFailClosedConfigDir(prefix: string): { cwd: string; cfg: ReturnType<typeof affectedConfig> } {
+    const cwd = mkdtempSync(join(tmpdir(), prefix));
     dirs.push(cwd);
     mkdirSync(join(cwd, ".git"), { recursive: true });
     const cfg = affectedConfig({
@@ -679,11 +710,14 @@ describe("gate ci --affected push-on-base, H/B/M diff separation, nightly refusa
       globs: [{ match: "apps/**", target: "apps", test: ["pnpm", "exec", "vitest", "run", "apps"] }],
     });
     writeRepoFile(cwd, "superman.config.json", `${JSON.stringify(cfg, null, 2)}\n`);
+    return { cwd, cfg };
+  }
+
+  test("gate pre-pr --affected exits 2 when ls-tree fails during change-model collection", async () => {
+    const { cwd } = createFailClosedConfigDir("superman-affected-failclosed-");
     const baseSha = "1".repeat(40);
     const headSha = "2".repeat(40);
     const env = cleanAffectedEnv();
-
-    // 1. gate pre-pr --affected fails closed when ls-tree fails during affected collection
     const prePrHost = responderHost(
       [
         [({ args }: { args: string[] }) => args[1] === "--show-toplevel", { stdout: `${cwd}\n` }],
@@ -722,8 +756,12 @@ describe("gate ci --affected push-on-base, H/B/M diff separation, nightly refusa
     );
     expect(prePrFail.code).toBe(2);
     expect(prePrFail.stderr).toContain("cannot list tree objects");
+  });
 
-    // 2. gate pre-commit fails closed when git diff --cached -M fails during affected collection (fallback preflight passes)
+  test("gate pre-commit exits 2 when git diff --cached -M fails during change-model collection", async () => {
+    const { cwd } = createFailClosedConfigDir("superman-affected-failclosed-");
+    const headSha = "2".repeat(40);
+    const env = cleanAffectedEnv();
     const preCommitHost = responderHost(
       [
         [({ args }: { args: string[] }) => args[1] === "--show-toplevel", { stdout: `${cwd}\n` }],
@@ -745,15 +783,17 @@ describe("gate ci --affected push-on-base, H/B/M diff separation, nightly refusa
     const preCommitFail = await run(["gate", "pre-commit"], { cwd, host: preCommitHost.host, env });
     expect(preCommitFail.code).toBe(2);
     expect(preCommitFail.stderr).toContain("index damaged");
+  });
 
-    // 3. NB3: gate pre-commit runs staged policy preflight BEFORE computeAffectedForRepo (refuses protected path without running affected)
-    const refusedDir = mkdtempSync(join(tmpdir(), "superman-precommit-nb3-"));
-    dirs.push(refusedDir);
+  test("gate pre-commit refuses staged protected paths in policy preflight before computing affected targets", async () => {
+    const { cwd: refusedDir } = createFailClosedConfigDir("superman-precommit-refusal-");
     mkdirSync(join(refusedDir, ".git", "objects"), { recursive: true });
     writeFileSync(join(refusedDir, ".git", "index"), "FAKE-INDEX", "utf8");
-    writeRepoFile(refusedDir, "superman.config.json", `${JSON.stringify(cfg, null, 2)}\n`);
+    const baseSha = "1".repeat(40);
+    const headSha = "2".repeat(40);
     const snapSha = "3".repeat(40);
     const treeSha = "4".repeat(40);
+    const env = cleanAffectedEnv();
     const baseFiles: Record<string, string> = {
       ".scratch/demo/spec.md": "# Demo\n",
       ".scratch/demo/issues/01-demo.md":
@@ -827,8 +867,14 @@ describe("gate ci --affected push-on-base, H/B/M diff separation, nightly refusa
     expect(snapRefusal.stderr).toContain("CODEOWNERS");
     expect(snapshotRefusalHost.calls.some((c) => c.args[0] === "diff" && c.args.includes("-M"))).toBe(false);
     expect(snapshotRefusalHost.calls.some((c) => c.args[0] === "ls-files")).toBe(false);
+  });
 
-    // Fallback refusal (no origin/main) also refuses protected path BEFORE computeAffectedForRepo
+  test("gate pre-commit fallback preflight without origin/main refuses staged protected paths before computing affected targets", async () => {
+    const { cwd: refusedDir } = createFailClosedConfigDir("superman-precommit-fallback-");
+    mkdirSync(join(refusedDir, ".git", "objects"), { recursive: true });
+    writeFileSync(join(refusedDir, ".git", "index"), "FAKE-INDEX", "utf8");
+    const headSha = "2".repeat(40);
+    const env = cleanAffectedEnv();
     const fallbackRefusalHost = responderHost(
       [
         [({ args }: { args: string[] }) => args[1] === "--show-toplevel", { stdout: `${refusedDir}\n` }],
@@ -857,8 +903,8 @@ describe("gate ci --affected push-on-base, H/B/M diff separation, nightly refusa
     expect(fallbackRefusalHost.calls.some((c) => c.args[0] === "ls-files" && c.args.includes("--stage"))).toBe(false);
   });
 
-  test("B4: loadGitTreesAndDiff does NOT reuse affectedModel.changedFiles when evaluatedSha = M !== H and diffs baseSha..evaluatedSha instead", async () => {
-    const root = mkdtempSync(join(tmpdir(), "superman-b4-hbm-"));
+  test("evaluateFullStageQuality diffs baseSha to evaluatedSha and broadens G6 to Stryker when evaluatedSha differs from PR head", async () => {
+    const root = mkdtempSync(join(tmpdir(), "superman-merge-candidate-"));
     dirs.push(root);
     const shaB = "1".repeat(40);
     const shaH = "2".repeat(40);
@@ -933,7 +979,6 @@ describe("gate ci --affected push-on-base, H/B/M diff separation, nightly refusa
       host: host.host,
       env: cleanAffectedEnv(),
     } as unknown as StageQualityOptions);
-    // Ticket 13 AC 4: under --affected G6 keeps the scope of the lane that ran; B..M's lockfile broadened it
     expect(g6.results[0]?.evidence).toMatchObject({
       scope: {
         mode: "full",
@@ -946,13 +991,25 @@ describe("gate ci --affected push-on-base, H/B/M diff separation, nightly refusa
     expect(diffCalls).toHaveLength(1);
     expect(diffCalls[0]?.args).toContain(shaB);
     expect(diffCalls[0]?.args).toContain(shaM);
-    // Because B..M changed pnpm-lock.yaml (not just H's docs/notes.md), G6 MUST invoke stryker!
     expect(host.calls.some((c) => c.args.includes("stryker"))).toBe(true);
   });
 });
 
-describe("G6 mutation consumer on the shared change model (AC 13)", () => {
-  test("retains product and operational enforcement inputs, preserves base/candidate vs new populations, requires proof for function narrowing, and stays fresh", async () => {
+describe("G6 mutation consumer on the shared change model", () => {
+  const mutationConfig = affectedConfig({
+    providers: ["glob"],
+    globs: [
+      { match: "src/**", target: "src-tests", test: ["pnpm", "exec", "vitest", "run", "test"] },
+      {
+        match: "enforcement/**",
+        target: "enforcement",
+        kind: "bootstrap-process",
+        test: ["node", "--test"],
+      },
+    ],
+  });
+
+  test("selectMutationFromChangeModel preserves base/candidate vs new populations, requires proof for function narrowing, and stays fresh", async () => {
     const sourceText = [
       "export function keepA(x: number): number {",
       "  return x + 1;",
@@ -963,23 +1020,11 @@ describe("G6 mutation consumer on the shared change model (AC 13)", () => {
       "",
     ].join("\n");
 
-    const config = affectedConfig({
-      providers: ["glob"],
-      globs: [
-        { match: "src/**", target: "src-tests", test: ["pnpm", "exec", "vitest", "run", "test"] },
-        {
-          match: "enforcement/**",
-          target: "enforcement",
-          kind: "bootstrap-process",
-          test: ["node", "--test"],
-        },
-      ],
-    });
     const baseFiles = ["src/a.ts", "src/b.ts", "enforcement/guard.ts"];
     const candidateFiles = ["src/a.ts", "src/b.ts", "src/brandNew.ts", "enforcement/guard.ts"];
     const model = await evaluateChangeModel({
       root: "/repo",
-      config,
+      config: mutationConfig,
       diff: makeInMemoryDiff(
         [
           { path: "src/a.ts", status: "M" },
@@ -1041,11 +1086,12 @@ describe("G6 mutation consumer on the shared change model (AC 13)", () => {
     expect(topLevelFallback.functionNarrowingApplied).toBe(false);
     expect(topLevelFallback.selectors).toEqual(["enforcement/guard.ts", "src/a.ts"]);
     expect(topLevelFallback.enclosingUnits).toEqual([]);
+  });
 
-    // Editing protected operational enforcement (.superman/deno-bootstrap/guard.ts) broadens honestly under policy-change
+  test("selectMutationFromChangeModel broadens under policy-change when protected operational enforcement code changes", async () => {
     const protectedModel = await evaluateChangeModel({
       root: "/repo",
-      config,
+      config: mutationConfig,
       diff: makeInMemoryDiff(
         [{ path: ".superman/deno-bootstrap/guard.ts", status: "M" }],
         ["src/a.ts", "src/b.ts", ".superman/deno-bootstrap/guard.ts"],

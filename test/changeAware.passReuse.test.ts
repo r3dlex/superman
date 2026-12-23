@@ -8,15 +8,13 @@ afterEach(() => {
   for (const repo of repos.splice(0)) repo.dispose();
 });
 
-/** A reused pass in the receipt's §5.5 shape: the cache key, its tier and the commit that produced it. */
-const PLANTED = {
+const PLANTED_CACHED_PASS = {
   key: "sha256-0b7c3f0a9e2d4c6b8a1f3e5d7c9b0a2f4e6d8c0b1a3f5e7d9c2b4a6f8e0d1c3b",
   tier: "local",
   producerSha: "5f0c1e2d3b4a5968778695a4b3c2d1e0f9a8b7c6",
 } as const;
 
-/** A cached-pass lookup that offers a planted pass for every gate and scope it is asked about. */
-const plantedEverywhere = { lookup: () => PLANTED };
+const plantedEverywhere = { lookup: () => PLANTED_CACHED_PASS };
 
 const CRITICAL_BOOTSTRAP = `${JSON.stringify({
   quality: {
@@ -41,7 +39,7 @@ function knipRepo(): GateRepo {
   return repo;
 }
 
-describe("cached-pass reuse seam (ticket 13 AC 9)", () => {
+describe("cached-pass reuse seam", () => {
   test("a gate whose planned scope is eligible reuses a planted pass instead of running, and its result and output say the pass was cached", async () => {
     const run = await runAffectedEntry(knipRepo(), "G3", { cachedPasses: plantedEverywhere });
 
@@ -52,7 +50,7 @@ describe("cached-pass reuse seam (ticket 13 AC 9)", () => {
       {
         gate: "G3",
         status: "pass",
-        cached: PLANTED,
+        cached: PLANTED_CACHED_PASS,
         evidence: { scope: { mode: "full", cache: "eligible", reason: "knip checks the whole repository" } },
       },
     ]);

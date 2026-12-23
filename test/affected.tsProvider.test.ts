@@ -72,12 +72,6 @@ function listRepositoryFiles(repoRoot: string): string[] {
   return walkRepositoryFiles(repoRoot);
 }
 
-/**
- * Asserts AC 6's `< 1 s` provider budget, measured as CPU time on reference hardware. Shared CI runners are slower (a
- * measured 2.5x), so CI gets a ceiling that still catches an order-of-magnitude regression while the product target
- * stays enforced on developer machines. Under Stryker the provider itself is instrumented, so the measured CPU time is
- * mutant-switch overhead rather than provider cost and the budget says nothing.
- */
 function expectWithinProviderBudget(cpuMs: number): void {
   if (isUnderStryker()) return;
   const ceilingMs = process.env.CI || isCoverageInstrumented() ? 6000 : 1000;
@@ -205,12 +199,16 @@ async function affectedJson(cwd: string, baseSha: string): Promise<AffectedRecei
   return JSON.parse(res.stdout) as AffectedReceiptBlock;
 }
 
-describe("Ticket 14 AC 1: reverse import closure and explicit gates.test argv", () => {
-  test("a.ts <- b.ts <- b.test.ts and c.ts <- c.test.ts selects only b.test.ts with reason a.ts -> b.ts -> b.test.ts", async () => {
+describe("reverse import closure and explicit gates.test argv", () => {
+  test("ts provider selects only b.test.ts for a.ts -> b.ts -> b.test.ts while leaving typecheck fallback full", async () => {
     const { cwd, baseSha } = createTsFixtureRepo({
       pathsTests: ["**/*.test.ts"],
       files: {
-        "package.json": JSON.stringify({ name: "fixture-ac1", type: "module", devDependencies: { vitest: "5.0.5" } }),
+        "package.json": JSON.stringify({
+          name: "fixture-closure",
+          type: "module",
+          devDependencies: { vitest: "5.0.5" },
+        }),
         "a.ts": "export const value = 1;\n",
         "b.ts": 'import { value } from "./a.ts";\nexport const doubled = () => value * 2;\n',
         "b.test.ts":
@@ -237,7 +235,6 @@ describe("Ticket 14 AC 1: reverse import closure and explicit gates.test argv", 
     expect(model.targets[0]?.reasons).toContain("a.ts → b.ts → b.test.ts");
     expect(model.targets[0]?.commands.test).toEqual(["pnpm", "exec", "vitest", "run", "b.test.ts"]);
     expect(model.targets[0]?.commands.test?.includes("related")).toBe(false);
-    // Test import graph alone never scopes a typecheck
     expect(model.typecheckFallback).not.toBeNull();
     expect(model.typecheckFallback?.command).toEqual(["pnpm", "exec", "tsrs", "--noEmit"]);
   });
@@ -271,7 +268,7 @@ describe("Ticket 14 AC 1: reverse import closure and explicit gates.test argv", 
   });
 });
 
-describe("Ticket 14 AC 2: paths alias, extends, exports conditions, workspaces, and .js -> .ts resolution", () => {
+describe("paths alias, extends, exports conditions, workspaces, and .js to .ts resolution", () => {
   test("resolves tsconfig paths alias (@/x) inherited via extends chain", async () => {
     const model = await evaluateTsFixture({
       pathsTests: ["test/**/*.test.ts"],
@@ -378,7 +375,7 @@ describe("Ticket 14 AC 2: paths alias, extends, exports conditions, workspaces, 
   });
 });
 
-describe("Ticket 14 AC 3: type-only imports create edges", () => {
+describe("type-only imports create edges", () => {
   test("import type and export type create edges so type changes select dependent tests", async () => {
     const model = await evaluateTsFixture({
       pathsTests: ["test/**/*.test.ts"],
@@ -399,8 +396,8 @@ describe("Ticket 14 AC 3: type-only imports create edges", () => {
   });
 });
 
-describe("Ticket 14 AC 4: non-literal dynamic import forces full required-test selection", () => {
-  test("non-literal import(name) forces full mode and selects all required tests with explicit reason; literal import retains narrow selection", async () => {
+describe("non-literal dynamic import forces full required-test selection", () => {
+  test("ts affected provider forces full mode with explicit reason when a module uses non-literal import(name)", async () => {
     const dynModel = await evaluateTsFixture({
       pathsTests: ["test/**/*.test.ts"],
       files: {
@@ -425,8 +422,9 @@ describe("Ticket 14 AC 4: non-literal dynamic import forces full required-test s
     expect(
       dynModel.targets.every((t: { reasons: string[] }) => t.reasons.some((r: string) => r.includes("src/loader.ts"))),
     ).toBe(true);
+  });
 
-    // Supported static literal import("./a.ts") + strings/comments mentioning import(name) retain narrow selection!
+  test('ts affected provider keeps selection narrow for static literal import("./a.ts") and import(name) inside strings or comments', async () => {
     const litModel = await evaluateTsFixture({
       pathsTests: ["test/**/*.test.ts"],
       files: {
@@ -447,7 +445,7 @@ describe("Ticket 14 AC 4: non-literal dynamic import forces full required-test s
   });
 });
 
-describe("Ticket 14 AC 5: deleting a.ts selects tests that imported it in the base graph", () => {
+describe("deleting or renaming a source file selects base-graph importers", () => {
   test("deleting a.ts selects b.test.ts via base graph closure and omits unrelated c.test.ts", async () => {
     const { cwd, baseSha } = createTsFixtureRepo({
       pathsTests: ["**/*.test.ts"],
@@ -494,7 +492,7 @@ describe("Ticket 14 AC 5: deleting a.ts selects tests that imported it in the ba
   });
 });
 
-describe("Ticket 14 AC 6: gate-module change selects narrow unit tests + declared broad CLI-process tests, duration <1s", () => {
+describe("gate-module change selects narrow unit tests and declared broad CLI-process tests within CPU budget", () => {
   test("changing a gate module selects its narrow unit tests and every declared broad CLI-process test, omits unrelated narrow tests, and runs under 1s", async () => {
     const { cwd, baseSha } = createTsFixtureRepo({
       pathsTests: ["test/**/*.test.ts"],
@@ -607,9 +605,7 @@ describe("Ticket 14 AC 6: gate-module change selects narrow unit tests + declare
     for (const f of files) {
       try {
         contentByPath.set(f, readFileSync(join(repoRoot, f), "utf8"));
-      } catch {
-        // Skip unreadable entries
-      }
+      } catch {}
     }
     const read = async (p: string): Promise<string | undefined> => contentByPath.get(p);
     const cpu0 = process.cpuUsage();
@@ -647,7 +643,7 @@ describe("Ticket 14 AC 6: gate-module change selects narrow unit tests + declare
   });
 });
 
-describe("Ticket 14 AC 8: verified compiler-project references vs full typecheck fallback", () => {
+describe("verified compiler-project references and full typecheck fallback", () => {
   test("verified tsconfig project references select complete compiler projects and reverse dependents with explicit tsrs argv", async () => {
     const model = await evaluateTsFixture({
       pathsTests: ["packages/**/*.test.ts"],
@@ -706,8 +702,7 @@ describe("Ticket 14 AC 8: verified compiler-project references vs full typecheck
     expect(model.targets.some((t: { id: string }) => t.id === "ts:project:packages/leaf")).toBe(false);
   });
 
-  test("single-root-project, missing composite option, unreferenced cross-project import, and invalid tsrs argv each fall back to full typecheck", async () => {
-    // 1. Single-root-project case
+  test("ts affected provider falls back to full typecheck for a single-root-project tsconfig", async () => {
     const singleModel = await evaluateTsFixture({
       pathsTests: ["test/**/*.test.ts"],
       files: {
@@ -725,8 +720,9 @@ describe("Ticket 14 AC 8: verified compiler-project references vs full typecheck
     expect(singleModel.mode).toBe("affected");
     expect(singleModel.typecheckFallback).not.toBeNull();
     expect(singleModel.typecheckFallback?.command).toEqual(["pnpm", "exec", "tsrs", "--noEmit"]);
+  });
 
-    // 2. Referenced project missing composite: true
+  test("ts affected provider falls back to full typecheck when a referenced project omits composite true", async () => {
     const badOptsModel = await evaluateTsFixture({
       pathsTests: ["packages/**/*.test.ts"],
       files: {
@@ -750,8 +746,9 @@ describe("Ticket 14 AC 8: verified compiler-project references vs full typecheck
     });
     expect(badOptsModel.mode).toBe("affected");
     expect(badOptsModel.typecheckFallback?.reason).toContain("composite");
+  });
 
-    // 3. Cross-project import missing tsconfig reference
+  test("ts affected provider falls back to full typecheck on an unreferenced cross-project import", async () => {
     const missingRefModel = await evaluateTsFixture({
       pathsTests: ["packages/**/*.test.ts"],
       files: {
@@ -777,8 +774,9 @@ describe("Ticket 14 AC 8: verified compiler-project references vs full typecheck
     });
     expect(missingRefModel.mode).toBe("affected");
     expect(missingRefModel.typecheckFallback?.reason).toContain("reference");
+  });
 
-    // 4. Non-tsrs / incompatible typecheck argv falls back to full typecheck
+  test("ts affected provider falls back to full typecheck when configured gates.typecheck is incompatible with per-project tsrs", async () => {
     const badArgvModel = await evaluateTsFixture({
       pathsTests: ["packages/**/*.test.ts"],
       gates: { typecheck: ["pnpm", "exec", "tsrs", "--noEmit", "--fast"] },
@@ -809,7 +807,7 @@ describe("Ticket 14 AC 8: verified compiler-project references vs full typecheck
   });
 });
 
-describe("Ticket 14 AC 9: runtime skill/template Markdown changes reach declared tests without blanket ignore hiding them", () => {
+describe("runtime skill and template Markdown changes reach declared tests", () => {
   test("a runtime skill Markdown change reaches its declared test even when affected.ignore attempts blanket **/*.md", async () => {
     const model = await evaluateTsFixture({
       pathsTests: ["test/**/*.test.ts"],
@@ -851,47 +849,46 @@ describe("Ticket 14 AC 9: runtime skill/template Markdown changes reach declared
   });
 });
 
-describe("Ticket 14 AC 10: Deno §5.10 inputs, unsupported resolution fail-closed, process non-import deps, and supplemental compiler-entry safety", () => {
-  test("adopted Deno module + source/compiled process targets with non-import deps select declared targets; config/declaration/launch inputs force full", async () => {
-    const denoFixture = {
-      pathsTests: ["test/**/*.test.ts"],
-      affected: {
-        providers: ["ts"],
-        globs: [
-          {
-            match: "test/deno-source.process.test.ts",
-            target: "ts:test/deno-source.process.test.ts",
-            kind: "bootstrap-process",
-            nonImportInputs: ["schema/config.v1.json", "src/main.ts"],
-            test: ["pnpm", "exec", "vitest", "run", "test/deno-source.process.test.ts"],
-          },
-          {
-            match: "test/compiled-bin.process.test.ts",
-            target: "ts:test/compiled-bin.process.test.ts",
-            kind: "cli-process",
-            sourceDependencies: ["src/main.ts"],
-            runtimeAssets: ["skills/ship/SKILL.md"],
-            nonImportInputs: ["schema/config.v1.json"],
-            test: ["pnpm", "exec", "vitest", "run", "test/compiled-bin.process.test.ts"],
-          },
-        ],
-      },
-      files: {
-        "package.json": JSON.stringify({ name: "fixture-deno", type: "module" }),
-        ".deno-version": "2.9.8\n",
-        ".superman/runtime.json": JSON.stringify({ deno: "2.9.8" }),
-        "types/deno.d.ts": "declare namespace Deno { const version: { deno: string }; }\n",
-        "schema/config.v1.json": JSON.stringify({ type: "object" }),
-        "skills/ship/SKILL.md": "# ship\n",
-        "src/main.ts": 'import { join } from "node:path";\nexport const entry = join("a", "b");\n',
-        "src/unrelated.ts": "export const u = 1;\n",
-        "test/unrelated.test.ts": 'import { u } from "../src/unrelated.ts";\nvoid u;\n',
-        "test/deno-source.process.test.ts": "export const ok = true;\n",
-        "test/compiled-bin.process.test.ts": "export const ok = true;\n",
-      },
-    };
+describe("Deno runtime inputs, unsupported specifier fallback, process non-import dependencies, and supplemental compiler-entry safety", () => {
+  const denoFixture = {
+    pathsTests: ["test/**/*.test.ts"],
+    affected: {
+      providers: ["ts"],
+      globs: [
+        {
+          match: "test/deno-source.process.test.ts",
+          target: "ts:test/deno-source.process.test.ts",
+          kind: "bootstrap-process",
+          nonImportInputs: ["schema/config.v1.json", "src/main.ts"],
+          test: ["pnpm", "exec", "vitest", "run", "test/deno-source.process.test.ts"],
+        },
+        {
+          match: "test/compiled-bin.process.test.ts",
+          target: "ts:test/compiled-bin.process.test.ts",
+          kind: "cli-process",
+          sourceDependencies: ["src/main.ts"],
+          runtimeAssets: ["skills/ship/SKILL.md"],
+          nonImportInputs: ["schema/config.v1.json"],
+          test: ["pnpm", "exec", "vitest", "run", "test/compiled-bin.process.test.ts"],
+        },
+      ],
+    },
+    files: {
+      "package.json": JSON.stringify({ name: "fixture-deno", type: "module" }),
+      ".deno-version": "2.9.8\n",
+      ".superman/runtime.json": JSON.stringify({ deno: "2.9.8" }),
+      "types/deno.d.ts": "declare namespace Deno { const version: { deno: string }; }\n",
+      "schema/config.v1.json": JSON.stringify({ type: "object" }),
+      "skills/ship/SKILL.md": "# ship\n",
+      "src/main.ts": 'import { join } from "node:path";\nexport const entry = join("a", "b");\n',
+      "src/unrelated.ts": "export const u = 1;\n",
+      "test/unrelated.test.ts": 'import { u } from "../src/unrelated.ts";\nvoid u;\n',
+      "test/deno-source.process.test.ts": "export const ok = true;\n",
+      "test/compiled-bin.process.test.ts": "export const ok = true;\n",
+    },
+  };
 
-    // Changing a non-import schema asset selects both declared source & compiled process targets and omits unrelated unit tests
+  test("ts affected provider selects declared source and compiled process targets when a non-import schema asset changes", async () => {
     const schemaModel = await evaluateTsFixture({
       ...denoFixture,
       candidateOverrides: { "schema/config.v1.json": JSON.stringify({ type: "object", additionalProperties: false }) },
@@ -904,8 +901,9 @@ describe("Ticket 14 AC 10: Deno §5.10 inputs, unsupported resolution fail-close
     ]);
     expect(schemaModel.targets[0]?.nonImportInputs).toContain("schema/config.v1.json");
     expect(schemaModel.targets[1]?.kind).toBe("bootstrap-process");
+  });
 
-    // Changing Deno launch/config/declaration inputs forces full via deno-runtime
+  test("ts affected provider forces full mode under deno-runtime when .superman/runtime.json changes", async () => {
     const launchModel = await evaluateTsFixture({
       ...denoFixture,
       candidateOverrides: { ".superman/runtime.json": JSON.stringify({ deno: "2.9.9" }) },
@@ -916,7 +914,7 @@ describe("Ticket 14 AC 10: Deno §5.10 inputs, unsupported resolution fail-close
     expect(launchModel.typecheckFallback).not.toBeNull();
   });
 
-  test("unsupported third-party Deno specifiers (jsr:/npm:/https:) and Deno scopes force all required targets and full typecheck", async () => {
+  test("ts affected provider forces all required targets and full typecheck when an unchanged file imports an unsupported jsr: specifier", async () => {
     const tpModel = await evaluateTsFixture({
       pathsTests: ["test/**/*.test.ts"],
       files: {
@@ -934,8 +932,9 @@ describe("Ticket 14 AC 10: Deno §5.10 inputs, unsupported resolution fail-close
     expect(tpModel.forceFull?.reason).toContain("jsr:");
     expect(tpModel.targets.map((t: { id: string }) => t.id)).toEqual(["ts:test/a.test.ts", "ts:test/b.test.ts"]);
     expect(tpModel.typecheckFallback).not.toBeNull();
+  });
 
-    // Deno config with scopes or remote import map forces all required targets and disables compiler project narrowing
+  test("ts affected provider forces all required targets and full typecheck instead of compiler-project narrowing when deno.json declares scopes", async () => {
     const scopesModel = await evaluateTsFixture({
       pathsTests: ["packages/**/*.test.ts"],
       files: {

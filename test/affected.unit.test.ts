@@ -67,20 +67,20 @@ function makeDiff(overrides: Partial<DiffCollection> = {}): DiffCollection {
 }
 
 describe("forceFull classification, normalization, ordering, and ignore precedence edge cases", () => {
-  test("knowledge exceptions allow only Markdown, while protectedFields, custom policy dirs, path traversal, and case-insensitive globs force full", () => {
-    const cfg = baseConfig({
-      enabled: true,
-      providers: ["glob"],
-      typecheck: { mode: "verified-projects" },
-      global: ["./Shared//Contract.json"],
-      forceFull: ["Scripts//Custom.txt"],
-      globs: [],
-    });
-    // Knowledge exceptions under wiki/ and .superman/vault/candidates/ apply ONLY to exact canonical lowercase Markdown files
+  const forceFullFixtureCfg = baseConfig({
+    enabled: true,
+    providers: ["glob"],
+    typecheck: { mode: "verified-projects" },
+    global: ["./Shared//Contract.json"],
+    forceFull: ["Scripts//Custom.txt"],
+    globs: [],
+  });
+
+  test("classifyForceFullPath allows canonical lowercase Markdown knowledge exceptions and blocks non-Markdown and case-alias paths", () => {
+    const cfg = forceFullFixtureCfg;
     expect(classifyForceFullPath("wiki/architecture.md", cfg)).toBeUndefined();
     expect(classifyForceFullPath(".superman/vault/candidates/note.md", cfg)).toBeUndefined();
 
-    // Non-Markdown files AND case aliases under wiki/ or .superman/vault/candidates/ do NOT bypass protected paths!
     const vaultProtectedCfg: SupermanConfig = {
       ...cfg,
       paths: { ...cfg.paths, protected: [...cfg.paths.protected, "wiki/**", ".superman/vault/**"] },
@@ -103,8 +103,10 @@ describe("forceFull classification, normalization, ordering, and ignore preceden
       group: "policy",
       file: "wiki/script.ts",
     });
+  });
 
-    // Path normalization blocks dot-dot, repeated slashes, leading ././, backslashes, and escapes
+  test("normalizeRepoPath collapses dot-dot, ././, repeated slashes, and backslashes, so a disguised path is classified by its real path, and a path outside the repository is classified as policy", () => {
+    const cfg = forceFullFixtureCfg;
     expect(normalizeRepoPath("././.moon//workspace.yml")).toBe(".moon/workspace.yml");
     expect(normalizeRepoPath("docs\\..\\.archgate\\adrs\\SUP-001.md")).toBe(".archgate/adrs/SUP-001.md");
     expect(classifyForceFullPath("docs/../.archgate/adrs/SUP-001.md", cfg)).toMatchObject({
@@ -122,8 +124,10 @@ describe("forceFull classification, normalization, ordering, and ignore preceden
     });
     expect(classifyForceFullPath("../outside.json", cfg)).toMatchObject({ group: "policy" });
     expect(classifyForceFullPath("/etc/passwd", cfg)).toMatchObject({ group: "policy" });
+  });
 
-    // Case-insensitive + normalized matching for affected.global, affected.forceFull, and protectedFields
+  test("classifyForceFullPath matches affected.global, affected.forceFull, custom protectedFields, and custom ADR/rule dirs case-insensitively", () => {
+    const cfg = forceFullFixtureCfg;
     expect(classifyForceFullPath("shared/contract.json", cfg)).toMatchObject({
       group: "provider-global",
       file: "shared/contract.json",
@@ -133,7 +137,6 @@ describe("forceFull classification, normalization, ordering, and ignore preceden
       file: "scripts/custom.txt",
     });
 
-    // Custom protectedFields (case-insensitive) and custom paths.whyAdrs / paths.rules trigger policy
     const customPolicyCfg: SupermanConfig = {
       ...cfg,
       paths: {
@@ -155,16 +158,18 @@ describe("forceFull classification, normalization, ordering, and ignore preceden
       group: "policy",
       file: "governance/rules/SUP-001.rules.ts",
     });
+  });
 
-    // Renamed file whose oldPath was protected triggers force-full
+  test("collectFileForceFullTriggers triggers force-full when a renamed file's oldPath was protected", () => {
     const triggers = collectFileForceFullTriggers(
       [{ status: "R", oldPath: ".archgate/adrs/SUP-001.md", path: "notes/moved.md" }],
-      cfg,
+      forceFullFixtureCfg,
     );
     expect(triggers).toHaveLength(1);
     expect(triggers[0]).toMatchObject({ group: "policy", file: ".archgate/adrs/SUP-001.md" });
+  });
 
-    // Default ignore applies when config.affected is absent
+  test("isIgnorableDocumentation applies the default ignores when config.affected is absent", () => {
     expect(isIgnorableDocumentation("docs/guide.md", baseConfig())).toBe(true);
     expect(isIgnorableDocumentation("src/code.ts", baseConfig())).toBe(false);
   });
@@ -269,13 +274,8 @@ describe("parseNameStatusZ and gitDiff env/revision/fail-closed behavior", () =>
     }
   });
 
-  test("collectStagedDiff and collectBranchDiff fail closed on git errors instead of returning empty arrays or falling back from M to H", async () => {
+  test("collectStagedDiff fails closed when git diff --cached fails", async () => {
     const shaB = "b".repeat(40);
-    const shaH = "c".repeat(40);
-    const shaM = "d".repeat(40);
-    const treeOut = `100644 blob ${shaB}\tapps/a.ts\0`;
-
-    // 1. collectStagedDiff fails when git diff --cached fails
     const diffFail = responderHost(
       [
         [({ args }: { args: string[] }) => args[0] === "symbolic-ref", { stdout: "ticket/x-01\n" }],
@@ -288,8 +288,11 @@ describe("parseNameStatusZ and gitDiff env/revision/fail-closed behavior", () =>
     const stagedDiffErr = await collectStagedDiff("/repo", { host: diffFail.host, env: cleanAffectedEnv() });
     expect(stagedDiffErr.ok).toBe(false);
     if (!stagedDiffErr.ok) expect(stagedDiffErr.error).toContain("corrupt index");
+  });
 
-    // 2. collectStagedDiff fails when ls-files -s fails
+  test("collectStagedDiff fails closed when git ls-files -s fails", async () => {
+    const shaB = "b".repeat(40);
+    const treeOut = `100644 blob ${shaB}\tapps/a.ts\0`;
     const lsStagedFail = responderHost(
       [
         [({ args }: { args: string[] }) => args[0] === "symbolic-ref", { stdout: "ticket/x-01\n" }],
@@ -302,8 +305,10 @@ describe("parseNameStatusZ and gitDiff env/revision/fail-closed behavior", () =>
     );
     const stagedLsErr = await collectStagedDiff("/repo", { host: lsStagedFail.host, env: cleanAffectedEnv() });
     expect(stagedLsErr).toEqual({ ok: false, error: "cannot list staged index objects" });
+  });
 
-    // 3. collectStagedDiff fails when ls-tree for HEAD fails
+  test("collectStagedDiff fails closed when git ls-tree for HEAD fails", async () => {
+    const shaB = "b".repeat(40);
     const headTreeFail = responderHost(
       [
         [({ args }: { args: string[] }) => args[0] === "symbolic-ref", { stdout: "ticket/x-01\n" }],
@@ -316,8 +321,13 @@ describe("parseNameStatusZ and gitDiff env/revision/fail-closed behavior", () =>
     );
     const stagedTreeErr = await collectStagedDiff("/repo", { host: headTreeFail.host, env: cleanAffectedEnv() });
     expect(stagedTreeErr.ok).toBe(false);
+  });
 
-    // 4. collectBranchDiff fails when ls-tree fails for base, head, or evaluated M (never falls back M -> H)
+  test("collectBranchDiff fails closed when git ls-tree fails for base, head, or evaluated merge M without falling back from M to H", async () => {
+    const shaB = "b".repeat(40);
+    const shaH = "c".repeat(40);
+    const shaM = "d".repeat(40);
+    const treeOut = `100644 blob ${shaB}\tapps/a.ts\0`;
     for (const badRev of [shaB, shaH, shaM]) {
       const treeFail = responderHost(
         [
@@ -345,7 +355,7 @@ describe("parseNameStatusZ and gitDiff env/revision/fail-closed behavior", () =>
     }
   });
 
-  test("explicit --base overrides GITHUB_EVENT_PATH base.sha, empty-string env vars fall through, and evaluatedFiles comes from M", async () => {
+  function createHbmMergeFixture() {
     const cwd = mkdtempSync(join(tmpdir(), "superman-hbm-env-"));
     dirs.push(cwd);
     gitIn(cwd, "init", "-b", "main");
@@ -354,21 +364,18 @@ describe("parseNameStatusZ and gitDiff env/revision/fail-closed behavior", () =>
     gitIn(cwd, "commit", "-m", "root");
     const rootSha = gitIn(cwd, "rev-parse", "HEAD");
 
-    // Branch H changes only a.ts
     gitIn(cwd, "checkout", "-b", "ticket/demo-08");
     writeFileSync(join(cwd, "a.ts"), "export const a = 2;\n");
     gitIn(cwd, "add", "a.ts");
     gitIn(cwd, "commit", "-m", "pr head");
     const headH = gitIn(cwd, "rev-parse", "HEAD");
 
-    // Base B adds .deno-version (absent in H, present in M!)
     gitIn(cwd, "checkout", "main");
     writeFileSync(join(cwd, ".deno-version"), "2.9.8\n");
     gitIn(cwd, "add", ".deno-version");
     gitIn(cwd, "commit", "-m", "add deno-version on main");
     const baseB = gitIn(cwd, "rev-parse", "HEAD");
 
-    // Merge commit M = merge(B, H)
     gitIn(cwd, "checkout", "--detach", baseB);
     gitIn(cwd, "merge", "--no-ff", headH, "-m", "synthetic M");
     const mergeM = gitIn(cwd, "rev-parse", "HEAD");
@@ -383,10 +390,11 @@ describe("parseNameStatusZ and gitDiff env/revision/fail-closed behavior", () =>
         },
       }),
     );
+    return { cwd, rootSha, headH, baseB, mergeM, eventPath };
+  }
 
-    // 1. Explicit baseRef = baseB MUST win over eventPath's base.sha (rootSha)!
-    //    AND empty HEAD_REF="" / GITHUB_HEAD_REF="" must fall through cleanly;
-    //    AND evaluatedFiles must come from M (containing .deno-version) even though H does not have it!
+  test("collectBranchDiff prefers explicit baseRef over GITHUB_EVENT_PATH base.sha, ignores empty HEAD_REF env vars, reads evaluatedFiles from M, and feeds them to resolveRuntimeIdentity", async () => {
+    const { cwd, headH, baseB, mergeM, eventPath } = createHbmMergeFixture();
     const env = cleanAffectedEnv({
       GITHUB_EVENT_NAME: "pull_request",
       GITHUB_EVENT_PATH: eventPath,
@@ -407,7 +415,6 @@ describe("parseNameStatusZ and gitDiff env/revision/fail-closed behavior", () =>
       expect(res.diff.candidateFiles).not.toContain(".deno-version");
       expect(res.diff.evaluatedFiles).toContain(".deno-version");
 
-      // And evaluateChangeModel feeds M's evaluatedFiles into resolveRuntimeIdentity!
       const model = await evaluateChangeModel({
         root: cwd,
         config: baseConfig({
@@ -420,8 +427,10 @@ describe("parseNameStatusZ and gitDiff env/revision/fail-closed behavior", () =>
       });
       expect(model.runtimeIdentity.inputHashes.runtimeVersion).toMatch(/^sha256-[a-f0-9]{64}$/u);
     }
+  });
 
-    // 2. Empty-string env vars on detached-HEAD push fall through to GITHUB_REF
+  test("collectBranchDiff falls through empty-string env vars to GITHUB_REF on a detached-HEAD push", async () => {
+    const { cwd, rootSha } = createHbmMergeFixture();
     const pushEnv = cleanAffectedEnv({
       GITHUB_EVENT_NAME: "push",
       HEAD_REF: "",
@@ -442,7 +451,7 @@ describe("parseNameStatusZ and gitDiff env/revision/fail-closed behavior", () =>
     }
   });
 
-  test("handles unborn repo staged diff, malformed GITHUB_EVENT_PATH, and diff command errors cleanly", async () => {
+  function createUnbornRepo() {
     const cwd = mkdtempSync(join(tmpdir(), "superman-unborn-"));
     dirs.push(cwd);
     gitIn(cwd, "init", "-b", "main");
@@ -456,7 +465,11 @@ describe("parseNameStatusZ and gitDiff env/revision/fail-closed behavior", () =>
     mkdirSync(join(cwd, "apps"), { recursive: true });
     writeFileSync(join(cwd, "apps/hello.ts"), "export const h = 1;\n");
     gitIn(cwd, "add", "apps/hello.ts");
+    return cwd;
+  }
 
+  test("superman affected --staged reports base UNBORN and the staged file as added in a repository without a commit", async () => {
+    const cwd = createUnbornRepo();
     const staged = await runAffectedCommand(["--staged", "--json"], {
       cwd,
       host: nodeHost(),
@@ -467,8 +480,10 @@ describe("parseNameStatusZ and gitDiff env/revision/fail-closed behavior", () =>
     expect(stagedModel.base).toBe("UNBORN");
     expect(stagedModel.head).toBe("STAGED");
     expect(stagedModel.changedFiles).toEqual([{ path: "apps/hello.ts", status: "A" }]);
+  });
 
-    // Malformed GITHUB_EVENT_PATH + failing git diff yields shallow-clone fallback instead of throwing
+  test("superman affected --base falls back to shallow-clone force-full and names the git error when GITHUB_EVENT_PATH cannot be read and git diff fails", async () => {
+    const cwd = createUnbornRepo();
     const sha = "a".repeat(40);
     const { host } = responderHost(
       [
@@ -508,8 +523,10 @@ describe("parseNameStatusZ and gitDiff env/revision/fail-closed behavior", () =>
     expect(badEventRes.code, badEventRes.stderr).toBe(0);
     expect(badEventRes.stdout).toContain("forceFull: group=shallow-clone");
     expect(badEventRes.stdout).toContain("corrupt object");
+  });
 
-    // Non-repo returns exit 2 cleanly
+  test("superman affected exits 2 cleanly outside a git repository", async () => {
+    const cwd = createUnbornRepo();
     const { host: nonRepoHost } = responderHost([[() => true, { status: 128, stderr: "not a git repo" }]], cwd);
     const nonRepo = await runAffectedCommand(["--staged"], {
       cwd: "/nonexistent",
@@ -521,7 +538,7 @@ describe("parseNameStatusZ and gitDiff env/revision/fail-closed behavior", () =>
   });
 });
 
-describe("runtimeIdentity, provider safety, evaluateChangeModel, and mutationConsumer regressions", () => {
+describe("runtimeIdentity, provider safety, evaluateChangeModel, and mutationConsumer behavior", () => {
   test("resolveRuntimeIdentity derives form from host.build.standalone and never leaks Deno compat version as nodeToolHostVersion", async () => {
     const standaloneHost = {
       ...nodeHost(),
@@ -588,8 +605,7 @@ describe("runtimeIdentity, provider safety, evaluateChangeModel, and mutationCon
     ).toContain("safety ledger state is quarantined");
   });
 
-  test("vacuous-truth verified typecheck bypass, command-less targets, cli-process scoping, link provider preference, empty error fallbacks, and duplicate projects", async () => {
-    // 1. Verified provider returning targets: [] with non-empty claimed MUST emit typecheckFallback (no vacuous-truth bypass!)
+  test("evaluateChangeModel emits typecheckFallback when a verified provider returns empty targets with non-empty claimed files", async () => {
     const vacuousProvider: AffectedProvider = {
       id: "vacuous",
       async detect() {
@@ -619,8 +635,9 @@ describe("runtimeIdentity, provider safety, evaluateChangeModel, and mutationCon
     expect(vacuousModel.mode).toBe("affected");
     expect(vacuousModel.typecheckFallback).not.toBeNull();
     expect(vacuousModel.typecheckFallback?.reason).toContain("without emitting any typecheck target");
+  });
 
-    // 2. Unresolved affected.links stub (commands: {}) and command-less glob rule emit unknown-ownership force-full
+  test("evaluateChangeModel emits unknown-ownership force-full for an affected.links target that no provider resolves", async () => {
     const stubModel = await evaluateChangeModel({
       root: "/repo",
       config: baseConfig({
@@ -640,8 +657,9 @@ describe("runtimeIdentity, provider safety, evaluateChangeModel, and mutationCon
     expect(stubModel.mode).toBe("full");
     expect(stubModel.forceFull?.group).toBe("unknown-ownership");
     expect(stubModel.forceFull?.reason).toContain("external:unregistered");
+  });
 
-    // 3. When a real provider supplies commands for the linked target, merging prefers the matching provider over glob stub!
+  test("evaluateChangeModel takes the target of a matching provider instead of a glob link stub and fills empty unavailable reasons", async () => {
     const zetaProvider: AffectedProvider = {
       id: "zeta",
       async detect() {
@@ -685,10 +703,10 @@ describe("runtimeIdentity, provider safety, evaluateChangeModel, and mutationCon
     expect(linkedResolved.targets).toHaveLength(1);
     expect(linkedResolved.targets[0]?.id).toBe("zeta:catalog");
     expect(linkedResolved.targets[0]?.provider).toBe("zeta");
-    // Empty unavailable reason from zeta falls back to a non-empty schema-valid reason
     expect(linkedResolved.typecheckFallback?.reason.length).toBeGreaterThan(0);
+  });
 
-    // 4. Default cli-process rule does NOT claim unowned files outside src/**, AND explicit sourceDependencies works for schema/**!
+  test("evaluateChangeModel keeps default cli-process rules from claiming outside src/** while honoring explicit sourceDependencies", async () => {
     const cliOutsideSrc = await evaluateChangeModel({
       root: "/repo",
       config: baseConfig({
@@ -741,8 +759,9 @@ describe("runtimeIdentity, provider safety, evaluateChangeModel, and mutationCon
     });
     expect(cliSchemaDep.mode).toBe("affected");
     expect(cliSchemaDep.targets.map((t: { id: string }) => t.id)).toEqual(["glob:cli-schema"]);
+  });
 
-    // 5. Omitted config.affected triggers affected-disabled
+  test("evaluateChangeModel triggers affected-disabled when config.affected is omitted", async () => {
     const omittedAffected = await evaluateChangeModel({
       root: "/repo",
       config: baseConfig(),
@@ -750,8 +769,9 @@ describe("runtimeIdentity, provider safety, evaluateChangeModel, and mutationCon
     });
     expect(omittedAffected.mode).toBe("full");
     expect(omittedAffected.forceFull?.group).toBe("affected-disabled");
+  });
 
-    // 6. Empty Error("") message from provider defaults to non-empty schema-valid string
+  test("evaluateChangeModel records a non-empty error text for a provider that throws an empty message", async () => {
     const emptyErrProvider: AffectedProvider = {
       id: "empty-err",
       async detect() {
@@ -768,8 +788,9 @@ describe("runtimeIdentity, provider safety, evaluateChangeModel, and mutationCon
       providers: [emptyErrProvider],
     });
     expect(emptyErrModel.providers[0]?.error?.length).toBeGreaterThan(0);
+  });
 
-    // 7. Duplicate project.id rejected by validateProjectGraph
+  test("evaluateChangeModel falls back to full typecheck and names the id when two declared projects share it", async () => {
     const dupProjModel = await evaluateChangeModel({
       root: "/repo",
       config: baseConfig({
@@ -917,20 +938,22 @@ describe("runtimeIdentity, provider safety, evaluateChangeModel, and mutationCon
     expect(errModel.forceFull?.reason).toContain("raw string boom");
   });
 
-  test("selectMutationFromChangeModel broadens on ALL forceFull groups & secondary triggers, treats .gitignore as broadening, and follows deleted/renamed reverse dependents", async () => {
+  async function createEmptyMutationBaseModel(): Promise<AffectedReceiptBlock> {
     const cfg = baseConfig({
       enabled: true,
       providers: ["glob"],
       typecheck: { mode: "verified-projects" },
       globs: [{ match: "src/**", target: "src", test: ["pnpm", "exec", "vitest", "run", "test"] }],
     });
-    const baseModel = await evaluateChangeModel({
+    return evaluateChangeModel({
       root: "/repo",
       config: cfg,
       diff: makeDiff({ changedFiles: [] }),
     });
+  }
 
-    // 1. Secondary trigger inside model.forceFull.triggers[] broadens even when primary is affected-disabled
+  test("selectMutationFromChangeModel broadens on eleven forceFull groups, from policy to unclaimed, when each is only a secondary trigger behind affected-disabled", async () => {
+    const baseModel = await createEmptyMutationBaseModel();
     const secondaryGroups: readonly {
       group:
         | "policy"
@@ -981,8 +1004,10 @@ describe("runtimeIdentity, provider safety, evaluateChangeModel, and mutationCon
       expect(plan.broadenedReasons, item.group).toContain(item.expectedReason);
       expect(plan.existingFiles, item.group).toEqual(["src/a.ts", "src/b.ts"]);
     }
+  });
 
-    // 2. .gitignore is NOT dismissed as non-executable documentation!
+  test("selectMutationFromChangeModel treats .gitignore changes as broadening rather than ignorable documentation", async () => {
+    const baseModel = await createEmptyMutationBaseModel();
     const gitignoreModel: AffectedReceiptBlock = {
       ...baseModel,
       changedFiles: [{ path: ".gitignore", status: "M" }],
@@ -995,8 +1020,10 @@ describe("runtimeIdentity, provider safety, evaluateChangeModel, and mutationCon
     });
     expect(gitignorePlan.broadened).toBe(true);
     expect(gitignorePlan.categories).not.toContain("non-executable");
+  });
 
-    // 3. Deleted or renamed base source file still selects surviving reverse dependents!
+  test("selectMutationFromChangeModel selects surviving reverse dependents when a base source file is deleted", async () => {
+    const baseModel = await createEmptyMutationBaseModel();
     const deletedModel: AffectedReceiptBlock = {
       ...baseModel,
       changedFiles: [{ path: "src/deleted.ts", status: "D" }],
@@ -1014,8 +1041,9 @@ describe("runtimeIdentity, provider safety, evaluateChangeModel, and mutationCon
     expect(
       deletedPlan.selectionReasons.some((r: string) => r.includes("src/consumer.ts") && r.includes("reverse-import")),
     ).toBe(true);
+  });
 
-    // 4. Reverse import graph + criticalModules + broad lane + bad/valid project configs, every change claimed
+  test("selectMutationFromChangeModel adds reverse importers and the module of a changed critical case, reports why function narrowing was withheld, and applies none in the broad lane", async () => {
     const richModel = await evaluateChangeModel({
       root: "/repo",
       config: baseConfig({
@@ -1058,7 +1086,9 @@ describe("runtimeIdentity, provider safety, evaluateChangeModel, and mutationCon
     });
     expect(broadPlan.existingFiles).toEqual(["src/a.ts", "src/b.ts"]);
     expect(broadPlan.functionNarrowingApplied).toBe(false);
+  });
 
+  test("evaluateChangeModel falls back to full typecheck when a declared project has an empty command", async () => {
     const badProjectModel = await evaluateChangeModel({
       root: "/repo",
       config: baseConfig({
@@ -1073,7 +1103,9 @@ describe("runtimeIdentity, provider safety, evaluateChangeModel, and mutationCon
       diff: makeDiff({ changedFiles: [{ path: "apps/e/a.ts", status: "M" }] }),
     });
     expect(badProjectModel.typecheckFallback?.reason).toContain("missing explicit typecheck argv");
+  });
 
+  test("loadConfig accepts a verified-projects config whose project declares inputs and an explicit tsrs command", () => {
     const tmp = mkdtempSync(join(tmpdir(), "superman-proj-cfg-"));
     dirs.push(tmp);
     const fullCfg = baseConfig({
