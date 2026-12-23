@@ -1,4 +1,4 @@
-import { normalizeAdrsDir } from "./config.ts";
+import { normalizeAdrsDir } from "../policy/defaults.ts";
 
 export const GEN002_WHY_ADR_FILENAME = "0002-tests-through-superman.md";
 
