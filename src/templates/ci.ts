@@ -551,7 +551,7 @@ function checkoutSteps(
     "          persist-credentials: false",
     ...jobLocalToolSteps(tools),
     ...extraSteps,
-    "      - run: superman doctor",
+    "      - run: exec superman doctor",
   ];
 }
 
@@ -586,7 +586,7 @@ function broadMutationCanonicalJob(
     "      SUPERMAN_LEG: linux-x64",
     ...canonicalRunsOn,
     ...checkoutSteps(actions.checkout, tools, cargoSteps),
-    "      - run: superman gate nightly --broad-audit --receipt .superman-ci/broad-mutation.json",
+    "      - run: exec superman gate nightly --broad-audit --receipt .superman-ci/broad-mutation.json",
     "        env:",
     '          SUPERMAN_CANONICAL_PLATFORM: "linux-x64"',
     '          SUPERMAN_NATIVE_BOUNDARY_CHECKS: "true"',
@@ -628,7 +628,7 @@ function broadMutationBoundaryJob(
     ...matrixRows(delegated, withRunnerGroup),
     ...matrixRunsOnLines(withRunnerGroup),
     ...checkoutSteps(actions.checkout, actions.tools, cargoSteps),
-    "      - run: superman gate nightly --receipt .superman-ci/broad-mutation-boundary.json",
+    "      - run: exec superman gate nightly --receipt .superman-ci/broad-mutation-boundary.json",
     "        env:",
     '          SUPERMAN_CANONICAL_PLATFORM: "linux-x64"',
     `          SUPERMAN_CANONICAL_RUN_ID: ${ghaExpr("github.run_id")}`,
@@ -734,7 +734,7 @@ function slowMutationEngineJobs(
       `      SUPERMAN_MUTATION_ENGINE: ${quote(singleLine(engine.tool))}`,
       ...singlePlatformRunsOn(platform),
       ...checkoutSteps(actions.checkout, profile.jobLocalTools, cargoSteps),
-      `      - run: superman gate ci --gate G6 --mutation-lane slow --mutation-engine ${singleLine(engine.tool)} --receipt ${receiptPath}`,
+      `      - run: exec superman gate ci --gate G6 --mutation-lane slow --mutation-engine ${singleLine(engine.tool)} --receipt ${receiptPath}`,
       ...uploadReceiptSteps(actions.uploadArtifact, receiptArtifactName(`g6-slow-${slug}-${platform.id}`), receiptPath),
     );
   }
@@ -787,7 +787,7 @@ export function ciTemplate(
     ...matrixRows(profile.profiles, withRunnerGroup),
     ...runsOn,
     ...checkoutSteps(actions.checkout, profile.jobLocalTools, matrixCargoSteps),
-    "      - run: superman gate ci --receipt .superman-ci/gates.json",
+    "      - run: exec superman gate ci --receipt .superman-ci/gates.json",
     ...uploadReceiptSteps(
       actions.uploadArtifact,
       receiptArtifactName(ghaExpr("matrix.platform")),
@@ -805,7 +805,7 @@ export function ciTemplate(
     ...matrixRows(profile.profiles, withRunnerGroup),
     ...runsOn,
     ...checkoutSteps(actions.checkout, profile.jobLocalTools, matrixCargoSteps),
-    "      - run: superman gate nightly --receipt .superman-ci/nightly.json",
+    "      - run: exec superman gate nightly --receipt .superman-ci/nightly.json",
     ...uploadReceiptSteps(
       actions.uploadArtifact,
       receiptArtifactName(`nightly-${ghaExpr("matrix.platform")}`),

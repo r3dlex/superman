@@ -8,7 +8,7 @@ import type { LatestTrustedAuditIdentity } from "../cache/safetyLedgerEnvelope.t
 import { isStageGateCacheActive, resolveRepoSafetyLedger } from "../cache/stageContext.ts";
 import type { GateCacheRuntimeOptions } from "../cache/types.ts";
 import { type SupermanConfig, typecheckArgvs } from "../config.ts";
-import { type ExecHost, exec, hostRuntimeVersion } from "../exec.ts";
+import { type ExecHost, exec, hostRuntimeVersion, requestedStop } from "../exec.ts";
 import { currentBranch, type GitOptions, receiptDirectory, showBlob } from "../git.ts";
 import { asObject, nonEmptyText, text } from "../json.ts";
 import { line } from "../line.ts";
@@ -1073,6 +1073,9 @@ export async function runStageGate(options: GateRunnerOptions): Promise<GateRunn
     evaluation = await evaluateRequestedGate(root, config, identity, stageOptions, target, affectedModel);
   }
 
+  if (requestedStop()) {
+    evaluation = { ...evaluation, code: 1, verdict: "fail", satisfiesFullBar: false, stdout: "" };
+  }
   const receiptKind = options.stage === "ci" ? "gate.ci" : options.stage === "nightly" ? "gate.nightly" : "gate.pre-pr";
   const tools = { superman: "0.0.0", ...runtimeToolsEntry(), ...(evaluation.tools ?? {}) };
   const receiptInput: ReceiptInput = {
