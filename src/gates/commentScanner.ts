@@ -1,9 +1,4 @@
-export type ScannedComment = {
-  line: number;
-  column: number;
-  text: string;
-  beforeCode: boolean;
-};
+import { type ScannedComment, withoutBom } from "../core/syntax/jsonc.ts";
 
 type BlockScalarState = {
   parentIndent: number;
@@ -29,10 +24,6 @@ type YamlLineTracker = {
 };
 
 type YamlLineContext = { index: number; lineNumber: number };
-
-function withoutBom(text: string): string {
-  return text.startsWith("\uFEFF") ? text.slice(1) : text;
-}
 
 function countLeadingSpaces(line: string): number {
   return line.search(/[^ ]|$/u);
@@ -213,39 +204,4 @@ export function scanYamlComments(text: string): ScannedComment[] {
   if (state.quote !== "") throw new Error("Unterminated YAML quoted scalar");
   if (state.flowStack.length > 0) throw new Error("Unterminated YAML flow collection");
   return state.comments;
-}
-
-function positionAt(text: string, offset: number): { line: number; column: number } {
-  const lines = text.slice(0, offset).split(/\r\n|\n|\r/u);
-  return { line: lines.length, column: lines[lines.length - 1].length + 1 };
-}
-
-function assertJsonSyntax(stripped: string): void {
-  try {
-    JSON.parse(stripped.replace(/(?<![[{,][ \t\r\n]*),(?=[ \t\r\n]*[\]}])/gu, ""));
-  } catch {
-    throw new Error("Invalid JSON syntax");
-  }
-}
-
-export function scanJsonComments(text: string): ScannedComment[] {
-  const source = withoutBom(text);
-  const comments: ScannedComment[] = [];
-  let beforeCode = true;
-  let lastEnd = 0;
-  const stripped = source.replace(
-    /"(?:[^"\\]|\\.)*"|\/\/[^\r\n]*|\/\*[\s\S]*?\*\//gu,
-    (token: string, offset: number) => {
-      if (/\S/u.test(source.slice(lastEnd, offset))) beforeCode = false;
-      lastEnd = offset + token.length;
-      if (token.startsWith('"')) {
-        beforeCode = false;
-        return token;
-      }
-      comments.push({ ...positionAt(source, offset), text: token, beforeCode });
-      return " ";
-    },
-  );
-  assertJsonSyntax(stripped);
-  return comments;
 }

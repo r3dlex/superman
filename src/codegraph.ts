@@ -1,6 +1,7 @@
 import { realpathSync } from "node:fs";
 import { basename, isAbsolute, resolve } from "node:path";
-import { asObject } from "./core/json.ts";
+import { asObject, parseJsonObject } from "./core/json.ts";
+import { stripJsoncCommentsToLineFeed } from "./core/syntax/jsonc.ts";
 import {
   escapeTomlString,
   type Harness,
@@ -241,20 +242,6 @@ function parseStringRecord(
   return { ok: true, record };
 }
 
-function stripJsonc(raw: string): string {
-  const withoutComments = raw.replace(/"(?:\\.|[^"\\])*"|\/\/[^\n]*|\/\*[\s\S]*?\*\//gu, (match) =>
-    match.startsWith('"') ? match : match.startsWith("/*") ? " " : "",
-  );
-  return withoutComments.replace(/"(?:\\.|[^"\\])*"|,(?=\s*[}\]])/gu, (match) => (match === "," ? "" : match));
-}
-
-function parseJsonConfig(raw: string, allowComments: boolean): Record<string, unknown> | undefined {
-  try {
-    return asObject(JSON.parse(allowComments ? stripJsonc(raw) : raw));
-  } catch {}
-  return undefined;
-}
-
 function renderClaudeEntry(spec: CodegraphLaunchSpec): Record<string, unknown> {
   return {
     type: "stdio",
@@ -283,7 +270,7 @@ function mergeClaudeMcpConfig(existingText: string | undefined, spec: CodegraphL
       alreadyMatched: false,
     };
   }
-  const existing = parseJsonConfig(existingText, false);
+  const existing = parseJsonObject(existingText);
   if (!existing) return { ok: false, error: ".mcp.json must be a JSON object" };
   if (existing.mcpServers !== undefined && !asObject(existing.mcpServers)) {
     return { ok: false, error: ".mcp.json mcpServers must be a JSON object" };
@@ -332,7 +319,7 @@ function mergeOpenCodeMcpConfig(existingText: string | undefined, spec: Codegrap
       alreadyMatched: false,
     };
   }
-  const existing = parseJsonConfig(existingText, false);
+  const existing = parseJsonObject(existingText);
   if (!existing) return { ok: false, error: "opencode.json must be a JSON object" };
   if (existing.mcp !== undefined && !asObject(existing.mcp)) {
     return { ok: false, error: "opencode.json mcp must be a JSON object" };
@@ -696,7 +683,7 @@ function lookupJsonCodegraphEntry(
   raw: string,
   rootKey: "mcpServers" | "mcp",
 ): JsonServerLookup {
-  const parsed = parseJsonConfig(raw, file.endsWith(".jsonc"));
+  const parsed = parseJsonObject(file.endsWith(".jsonc") ? stripJsoncCommentsToLineFeed(raw) : raw);
   if (!parsed) {
     return {
       kind: "done",

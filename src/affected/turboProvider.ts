@@ -1,5 +1,6 @@
 import { posix } from "node:path";
 import { asObject, nonEmptyText } from "../core/json.ts";
+import { stripJsoncComments } from "../core/syntax/jsonc.ts";
 import { matchesAny } from "../glob.ts";
 import { normalizeRepoPath } from "./forceFull.ts";
 import {
@@ -130,15 +131,6 @@ function parseTurboDryRun(raw: string, label: string): ParsedTurboDryRun {
   const globalFiles = new Set<string>(Object.keys(globalFilesObj).map(normalizeRepoPath));
   const tasks = parsed.tasks.map(parseTurboTask);
   return { packages, globalFiles, tasks };
-}
-
-export function stripJsoncComments(raw: string): string {
-  const withoutComments = raw.replace(/"(?:\\.|[^"\\])*"|\/\/[^\r\n]*|\/\*[\s\S]*?\*\//gu, (token) =>
-    token.startsWith('"') ? token : " ",
-  );
-  return withoutComments.replace(/"(?:\\.|[^"\\])*"|,(\s*[}\]])/gu, (token, closing: string | undefined) =>
-    closing !== undefined ? closing : token,
-  );
 }
 
 function extractTurboGlobalDependencies(turboJsonRaw: string | undefined): string[] {
