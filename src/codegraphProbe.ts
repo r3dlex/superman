@@ -4,7 +4,6 @@ import {
   buildCodegraphLaunchSpec,
   buildCodegraphProbeEnv,
   CODEGRAPH_OPT_OUT_ENV,
-  CODEGRAPH_PIN,
   type HostMcpInspection,
   inspectCodegraphGitignore,
   inspectHostMcpConfig,
@@ -14,6 +13,7 @@ import { asObject } from "./core/json.ts";
 import { type ExecHost, type ExecResult, exec, runOwned } from "./exec.ts";
 import type { Harness } from "./harness.ts";
 import type { Lock } from "./lock.ts";
+import { CODEGRAPH_PIN } from "./policy/defaults.ts";
 import { RELEASE_VERSION } from "./version.ts";
 
 const DEFAULT_PROBE_TIMEOUT_MS = 10_000;
