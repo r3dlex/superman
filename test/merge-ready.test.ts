@@ -22,7 +22,6 @@ afterAll(() => {
   for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true });
 });
 
-// The fixture config requires two jobs of one workflow, both from GitHub Actions.
 const valid = readFileSync(new URL("./fixtures/config.valid.json", import.meta.url), "utf8");
 const REPO = "r3dlex/superman";
 const PR = 42;
@@ -255,8 +254,6 @@ function defaultBaseFiles(): Record<string, string> {
   };
 }
 
-// One forge state, shaped like the REST answers for r3dlex/superman PR #16
-// (pulls, reviews, workflow runs, jobs, check runs, artifacts, commits).
 type Forge = {
   pull: Json;
   reviews: Json[];
@@ -267,24 +264,18 @@ type Forge = {
   artifacts: Json[];
   receipts: Record<string, Json | string>;
   commits: Record<string, unknown>;
-  /** Changed files returned by `pulls/<n>/files` plus base/head blob contents for forge G4 path policy. */
   pullFiles: Json[];
   baseFiles: Record<string, string>;
   headFiles: Record<string, string>;
-  /** Raw JSON bodies returned for diff-bearing `commits/<sha>` (for >1 MiB patch payload tests). */
   restCommits?: Record<string, unknown>;
   replies?: Record<string, { stdout: string; code: number; stderr?: string }>;
   rules: Json[];
-  /** Per-run jobs, artifacts and receipts; RUN's are the fields above. */
   jobsByRun?: Record<string, Json[]>;
   artifactsByRun?: Record<string, Json[]>;
   receiptsByRun?: Record<string, Record<string, Json>>;
-  /** Other files an artifact carries beside its receipt. */
   files?: Record<string, Record<string, string>>;
-  /** `gh api` resources (paths without the query) that exit 1, or answer text that is not JSON. */
   failing?: string[];
   garbled?: string[];
-  /** Resources GitHub hides or lacks: exit 1 with an HTTP 404, or refuses: an HTTP 403, on stderr. */
   hidden?: string[];
   refused?: string[];
   rateLimited?: string[];
@@ -293,17 +284,14 @@ type Forge = {
   download?: "fails";
   downloadSetup?: (directory: string, args: string[]) => void;
   git?: "fails" | "missing";
-  /** Simulate a hung command so exec timeout handling is exercised through fake timers. */
   hanging?: {
     target: "api" | "download" | "git" | "rules";
     stderr?: string;
     onSpawn: (kill: () => void) => void;
   };
-  /** The host itself fails to spawn, the way a permission error would. */
   spawn?: "throws";
 };
 
-/** What the fake host saw: every call with its environment, and every download directory. */
 type Seen = { calls: { program: string; args: string[]; env: Record<string, string> }[]; downloads: string[] };
 
 function ciReceipt(leg: "mac" | "x64" = "mac"): Json {
@@ -557,10 +545,6 @@ function route(forge: Forge, path: string): unknown {
 
 const notFound = (program: string) => Object.assign(new Error(`missing ${program}`), { name: "NotFound" });
 
-// `gh api` answers from the forge state, wrapping pages for `--slurp`; an
-// unknown resource exits 1 like a 404. `gh run download` writes each
-// artifact's receipt, and any other files it carries, into its own directory
-// under `--dir`.
 function answer(
   forge: Forge,
   seen: Seen,
@@ -960,7 +944,7 @@ test.each([
 const CHECKED =
   "merge-ready: checked §9.2 conditions 1–6, execution identities, runtime identities, quality accounting, and mutation-audit consequences; audit checks condition 7 after the merge\n";
 
-test("the output lists full merge-ready scope beside the command and no longer names ticket 38 or by-hand checks", async () => {
+test("merge-ready output lists full checked scope before the merge command without legacy placeholder text", async () => {
   const result = await mergeReady(passingForge());
   expect(result.code).toBe(0);
   expect(result.stdout).toContain(CHECKED);
@@ -1105,8 +1089,6 @@ test("a run of another workflow than the required one does not count", async () 
   expect(result.stderr).toBe(`merge-ready: condition 4: no ${WORKFLOW} run tested the head ${H} on ${BRANCH}\n`);
 });
 
-// Failures of the forge, the host or the clone are tool errors (exit 2), never a verdict.
-
 test("without a config merge-ready fails as misconfigured", async () => {
   const root = mkdtempSync(join(tmpdir(), "superman-merge-ready-"));
   directories.push(root);
@@ -1167,8 +1149,6 @@ test("an artifact's other files, JSON or not, are not receipts", async () => {
   expect(result.code).toBe(0);
 });
 
-// The run, review and receipt that decide: chosen as GitHub records them, not by list order.
-
 test("the head's latest run decides, whatever order GitHub lists the runs in", async () => {
   const forge = passingForge();
   const run = forge.runs[0] as Json;
@@ -1180,7 +1160,7 @@ test("the head's latest run decides, whatever order GitHub lists the runs in", a
   expect(result.code).toBe(0);
 });
 
-test("another PR's run on the same head does not count, like PR #15's beside PR #16", async () => {
+test("another pull request's workflow run on the same head commit does not count for the target pull request", async () => {
   const forge = passingForge();
   forge.runs = [...forge.runs, { ...forge.runs[0], id: 4300, run_number: 9, head_branch: "spec/another-pr" }];
   forge.jobsByRun = { "4300": [] };
@@ -1313,7 +1293,7 @@ test.each(["chore/skills-pin/extra", "x/chore/skills-pin", "chore/skills-", "cho
   },
 );
 
-test("without configured branch templates the spec's defaults apply", async () => {
+test("without configured branch templates the default spec and ticket branch templates apply", async () => {
   const result = await mergeReady(passingForge(), (config) => {
     delete config.branches;
   });
@@ -1376,8 +1356,6 @@ test.each([
   expect(result.stdout).toContain("main does not require up-to-date checks");
 });
 
-// The receipt: where it lands and what it records.
-
 test("the receipt lands in the clone's git-path superman/receipts and times the run", async () => {
   const forge = passingForge();
   const clock = [NOW, NOW + 250];
@@ -1426,8 +1404,6 @@ test("superman merge-ready takes any positive PR number and refuses trailing tex
   });
   expect((await cliRun(["merge-ready", "42x"], { cwd: root, host })).stderr).toMatch(/^usage: superman /u);
 });
-
-// Re-runs, namesakes, kinds, rules and artifact files.
 
 test("a re-run passes: carried-over jobs keep their uploads, a re-run job brings its own", async () => {
   const forge = passingForge();
@@ -1724,7 +1700,6 @@ test("a draft PR fails condition 6", async () => {
 
 test("overlapping required jobs match distinct artifacts via augmenting paths", async () => {
   const forge = passingForge();
-  // Job 0 runs 10:05-10:20 (overlaps both artifacts); Job 1 runs 10:00-10:10 (only artifact 0).
   forge.jobs = [
     { ...forge.jobs[0], started_at: "2026-12-04T10:05:00Z", completed_at: "2026-12-04T10:20:00Z" },
     { ...forge.jobs[1], started_at: "2026-12-04T10:00:00Z", completed_at: "2026-12-04T10:10:00Z" },
@@ -1754,8 +1729,6 @@ test.each([
   expect(result.stderr).toBe("");
   expect(result.code).toBe(0);
 });
-
-// HIGH-1: explicit timeouts and paginated maxBytes headroom.
 
 test.each<[string, "api" | "download" | "git" | "rules", number, string, string | undefined]>([
   ["gh api", "api", 30_000, "merge-ready: cannot read the PR\n", undefined],
@@ -1819,8 +1792,6 @@ test("paginated forge lists larger than 1 MiB do not overflow exec maxBytes", as
   const result = await mergeReady(forge);
   expect(result.code).toBe(0);
 });
-
-// HIGH-2: conditional gh run download, --name scoping, and expired artifact filtering.
 
 test.each(["cancelled", "skipped", null] as const)(
   "a run with zero succeeded required jobs (%s) and no artifacts skips download, exits 1, and writes a failing receipt",
@@ -1895,7 +1866,6 @@ test("a single-artifact gh download extracted flat into --dir is attributed to t
     writeFileSync(join(directory, "bootstrap.json"), JSON.stringify(ciReceipt()));
     writeFileSync(join(directory, "summary.json"), '{"schema":"other/1"}');
     writeFileSync(join(directory, "lcov.info"), "TN:\nend_of_record\n");
-    // Internal subdirectories from real bootstrap artifacts must not be descended into.
     mkdirSync(join(directory, "coverage-incremental-123"), { recursive: true });
     const coveragePath = join(directory, "coverage-incremental-123", "coverage-final.json");
     writeFileSync(coveragePath, "");
@@ -1919,8 +1889,6 @@ test("carriedReceipts returns empty immediately without spawning when names is e
   expect(await carriedReceipts(context, RUN, [])).toEqual([]);
   expect(seen.calls).toHaveLength(0);
 });
-
-// HIGH-3: safe artifact reading (non-object JSON, symlinks, non-regular files, size cap, stray files).
 
 test.each(["null", "[1, 2, 3]", "42", '"hello"'])(
   "an artifact JSON file holding %s does not throw TypeError",
@@ -2025,8 +1993,6 @@ test("a zero-exit ruleset response with HTTP 404 warning text on stderr is still
   expect(result.stdout).toContain("main requires up-to-date checks");
 });
 
-// MEDIUM-5: strict CI receipt gate-outcome validation.
-
 test.each<[string, Json, string]>([
   ["duplicate skipped alongside pass", { gate: "G1", status: "skipped" }, "reports skipped for G1"],
   ["duplicate unimplemented alongside pass", { gate: "G1", status: "unimplemented" }, "reports unimplemented for G1"],
@@ -2123,8 +2089,6 @@ test.each<[string, Json, string]>([
   expect(result.code).toBe(1);
   expect(result.stderr).toContain(expected);
 });
-
-// LOW-9: defensive null-safety, PR state check, review tie-break, rate-limit 403, machine-user mode.
 
 test("a closed PR fails condition 6 with its state rather than mergeable-not-computed", async () => {
   const forge = passingForge();
@@ -2273,7 +2237,6 @@ test("artifact pairing prefers any matching executionIdentity.job in multi-recei
   };
   const result = await mergeReady(forge);
   expect(result.code).toBe(1);
-  // Pass 1 pairs ubuntu -> a-multi (preserving both receipt.json and z-wrong.json); Pass 2 falls back mac -> b-unlabeled.
   expect(result.stderr).not.toContain("uploaded no CI receipt");
   expect(result.stderr).toContain("job gates (macos-15) receipt is missing executionIdentity");
   expect(result.stderr).not.toContain("job gates (ubuntu-24.04) receipt is missing executionIdentity");
@@ -2282,10 +2245,6 @@ test("artifact pairing prefers any matching executionIdentity.job in multi-recei
 
 test("artifact pairing uses Kuhn augmenting paths when an earlier unlabeled job must yield its upload to a constrained job", async () => {
   const forge = passingForge();
-  // mac runs 10:01–10:25 (overlaps BOTH shared-early and mac-only-late);
-  // ubuntu runs 10:01–10:05 (overlaps ONLY shared-early).
-  // Both uploads lack executionIdentity.job so Pass 2 runs Kuhn's algorithm:
-  // job 0 (mac) greedily claims shared-early first, then job 1 (ubuntu) augments to move mac to b-mac-late.
   forge.jobs[0].started_at = "2026-12-04T10:01:00Z";
   forge.jobs[0].completed_at = "2026-12-04T10:25:00Z";
   forge.jobs[1].started_at = "2026-12-04T10:01:00Z";

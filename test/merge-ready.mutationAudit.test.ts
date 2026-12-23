@@ -1,10 +1,3 @@
-// Ticket 38 AC2 (Gate 1 M07 merge consequences):
-// §5.4 mutation-audit consequences in `merge-ready` through public fixtures:
-// unresolved critical findings (bounded & unbounded), 14-day freshness clock
-// starting at activation, non-resetting attempts, docs-only remediation
-// exemption, recovery requiring BOTH fresh evidence and resolved criticals,
-// owned findings & 2-working-day triage, canonical delegation verification,
-// and strict separation from Ticket 23's optimization-safety ledger.
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -34,6 +27,7 @@ const DAY_MS = 86_400_000;
 const ACTIVATED_AT = "2026-11-01T00:00:00.000Z";
 const ACTIVATED_MS = Date.parse(ACTIVATED_AT);
 const QUALITY_HASH = "9".repeat(64);
+const UPDATED_QUALITY_HASH = "7".repeat(64);
 const DENO_MAC_SHA = "1".repeat(64);
 const DENO_X64_SHA = "2".repeat(64);
 const ARCH_MAC_SHA = "3".repeat(64);
@@ -561,7 +555,7 @@ async function runAuditScenario(scenario: AuditScenario) {
   return cliRun(["merge-ready", String(PR)], { cwd: root, host, env: { PATH: "/bin" }, now: () => scenario.nowMs });
 }
 
-describe("merge-ready §5.4 mutation-audit consequences (Gate 1 M07)", () => {
+describe("merge-ready broad mutation-audit consequences", () => {
   test("records explicit n/a before activation and fails closed if activated without broad-audit-state.json", async () => {
     const unactivated = await runAuditScenario({ nowMs: ACTIVATED_MS + 30 * DAY_MS });
     expect(unactivated.stderr).toBe("");
@@ -642,9 +636,9 @@ describe("merge-ready §5.4 mutation-audit consequences (Gate 1 M07)", () => {
     expect(docsExempt.code).toBe(0);
   });
 
-  test("unresolved critical findings block affected source work and all source work when attribution is unbounded; recovery needs BOTH fresh audit and resolved criticals", async () => {
+  function boundedCriticalState(): Json {
     const freshAcceptedAt = new Date(ACTIVATED_MS + 10 * DAY_MS).toISOString();
-    const stateWithBoundedCritical: Json = {
+    return {
       version: 1,
       kind: "broad-mutation-audit",
       activatedAt: ACTIVATED_AT,
@@ -668,36 +662,40 @@ describe("merge-ready §5.4 mutation-audit consequences (Gate 1 M07)", () => {
         },
       ],
     };
+  }
 
-    // Affected source PR (src/auth.ts) blocks even with fresh audit
+  test("merge-ready blocks an affected source PR when an unresolved critical finding maps to its contract even with a fresh audit", async () => {
     const affected = await runAuditScenario({
       nowMs: ACTIVATED_MS + 12 * DAY_MS,
       changedFile: "src/auth.ts",
-      broadAuditState: stateWithBoundedCritical,
+      broadAuditState: boundedCriticalState(),
     });
     expect(affected.code).toBe(1);
     expect(affected.stderr).toContain("CRIT-1");
+  });
 
-    // Unaffected bounded source PR (src/billing.ts) passes
+  test("merge-ready allows a bounded unaffected source PR when an unresolved critical finding maps only to another contract", async () => {
     const unaffected = await runAuditScenario({
       nowMs: ACTIVATED_MS + 12 * DAY_MS,
       changedFile: "src/billing.ts",
-      broadAuditState: stateWithBoundedCritical,
+      broadAuditState: boundedCriticalState(),
     });
     expect(unaffected.stderr).toBe("");
     expect(unaffected.code).toBe(0);
+  });
 
-    // Unmapped source file (src/unmapped.ts) has unbounded attribution -> blocked!
+  test("merge-ready blocks an unmapped source file under unbounded attribution when an unresolved critical exists", async () => {
     const unmapped = await runAuditScenario({
       nowMs: ACTIVATED_MS + 12 * DAY_MS,
       changedFile: "src/unmapped.ts",
-      broadAuditState: stateWithBoundedCritical,
+      broadAuditState: boundedCriticalState(),
     });
     expect(unmapped.code).toBe(1);
     expect(unmapped.stderr).toContain("CRIT-1");
+  });
 
-    // Resolved critical ALONE with stale (>14d) audit STILL blocks recovery
-    const resolvedButStale = structuredClone(stateWithBoundedCritical);
+  test("merge-ready keeps blocking recovery when critical findings are resolved but the last accepted audit is older than 14 days", async () => {
+    const resolvedButStale = boundedCriticalState();
     (resolvedButStale.findings as Json[])[0].status = "resolved";
     (resolvedButStale.findings as Json[])[0].resolvedAt = new Date(ACTIVATED_MS + 25 * DAY_MS).toISOString();
     const staleRecovery = await runAuditScenario({
@@ -707,9 +705,12 @@ describe("merge-ready §5.4 mutation-audit consequences (Gate 1 M07)", () => {
     });
     expect(staleRecovery.code).toBe(1);
     expect(staleRecovery.stderr).toContain("14");
+  });
 
-    // BOTH fresh accepted broad audit AND resolved critical -> recovered!
-    const recoveredState = structuredClone(resolvedButStale);
+  test("merge-ready recovers and passes when both a fresh accepted broad audit and resolved critical findings are present", async () => {
+    const recoveredState = boundedCriticalState();
+    (recoveredState.findings as Json[])[0].status = "resolved";
+    (recoveredState.findings as Json[])[0].resolvedAt = new Date(ACTIVATED_MS + 25 * DAY_MS).toISOString();
     (recoveredState.attempts as Json[]).push(
       makeAcceptedAttempt("audit-2", new Date(ACTIVATED_MS + 24 * DAY_MS).toISOString()),
     );
@@ -722,11 +723,8 @@ describe("merge-ready §5.4 mutation-audit consequences (Gate 1 M07)", () => {
     expect(recovered.code).toBe(0);
   });
 
-  test("enforces approver ownership, 2-working-day triage, canonical delegation proof, and rejects optimization-safety ledger substitution", async () => {
+  test("merge-ready blocks an unresolved broad-audit finding whose owner is not an approver", async () => {
     const monday = "2026-11-02T10:00:00.000Z";
-    const freshAudit = makeAcceptedAttempt("audit-1", monday);
-
-    // Unowned / non-approver finding blocks
     const badOwner = await runAuditScenario({
       nowMs: Date.parse("2026-11-03T10:00:00.000Z"),
       broadAuditState: {
@@ -734,7 +732,7 @@ describe("merge-ready §5.4 mutation-audit consequences (Gate 1 M07)", () => {
         kind: "broad-mutation-audit",
         activatedAt: ACTIVATED_AT,
         expectedQualityInputsHash: QUALITY_HASH,
-        attempts: [freshAudit],
+        attempts: [makeAcceptedAttempt("audit-1", monday)],
         findings: [
           {
             id: "F-OWN",
@@ -749,8 +747,9 @@ describe("merge-ready §5.4 mutation-audit consequences (Gate 1 M07)", () => {
     });
     expect(badOwner.code).toBe(1);
     expect(badOwner.stderr).toContain("F-OWN");
+  });
 
-    // Open finding past 2 working days (opened Fri -> due Tue -> checked Wed) blocks
+  test("merge-ready blocks an open broad-audit finding past its two-working-day triage deadline", async () => {
     const overdueTriage = await runAuditScenario({
       nowMs: Date.parse("2026-11-11T10:00:00.000Z"),
       broadAuditState: {
@@ -773,8 +772,9 @@ describe("merge-ready §5.4 mutation-audit consequences (Gate 1 M07)", () => {
     });
     expect(overdueTriage.code).toBe(1);
     expect(overdueTriage.stderr).toContain("F-TRIAGE");
+  });
 
-    // Missing canonical delegation on accepted audit blocks AND does not reset clock
+  test("merge-ready blocks more than 14 days after activation when the only accepted audit lacks canonical delegation", async () => {
     const missingDelegationAttempt = makeAcceptedAttempt("audit-nodel", "2026-11-18T00:00:00.000Z");
     delete missingDelegationAttempt.delegation;
     const missingDelegation = await runAuditScenario({
@@ -790,8 +790,9 @@ describe("merge-ready §5.4 mutation-audit consequences (Gate 1 M07)", () => {
     });
     expect(missingDelegation.code).toBe(1);
     expect(missingDelegation.stderr).toContain("delegation");
+  });
 
-    // Failed native bridge in canonical delegation blocks
+  test("merge-ready blocks when canonical delegation records a failed native bridge", async () => {
     const badDel = validDelegation(AUDIT_SHA);
     ((badDel.delegatedLegs as Json[])[0] as Json).nativeBridgePassed = false;
     const failedDelegation = await runAuditScenario({
@@ -807,8 +808,9 @@ describe("merge-ready §5.4 mutation-audit consequences (Gate 1 M07)", () => {
     });
     expect(failedDelegation.code).toBe(1);
     expect(failedDelegation.stderr).toContain("native bridge");
+  });
 
-    // Ticket 23 optimization-safety ledger cannot substitute for §5.4 broad-audit state
+  test("merge-ready rejects an optimization-safety ledger attempting to substitute for broad-audit state", async () => {
     const safetyLedgerAttempt = await runAuditScenario({
       nowMs: Date.parse("2026-11-05T00:00:00.000Z"),
       broadAuditState: {
@@ -821,8 +823,9 @@ describe("merge-ready §5.4 mutation-audit consequences (Gate 1 M07)", () => {
     });
     expect(safetyLedgerAttempt.code).toBe(1);
     expect(safetyLedgerAttempt.stderr).toContain("optimization-safety");
+  });
 
-    // Separate unrelated optimization-safety-ledger.json file does NOT interfere with clean broad-audit pass
+  test("merge-ready ignores a separate unrelated optimization-safety-ledger.json file during a clean broad-audit pass", async () => {
     const separateLedger = await runAuditScenario({
       nowMs: Date.parse("2026-11-05T00:00:00.000Z"),
       broadAuditState: {
@@ -839,8 +842,7 @@ describe("merge-ready §5.4 mutation-audit consequences (Gate 1 M07)", () => {
     expect(separateLedger.code).toBe(0);
   });
 
-  test("handles chore/wiki docs exemption, root docs, explicit canonical profiles, and malformed broad-audit state fields", async () => {
-    // chore/wiki branch is docs-exempt during 14-day stop
+  test("merge-ready exempts a chore/wiki docs PR during an active 14-day mutation-audit stop", async () => {
     const wikiExempt = await runAuditScenario({
       nowMs: ACTIVATED_MS + 20 * DAY_MS,
       branch: "chore/wiki-refresh",
@@ -855,8 +857,9 @@ describe("merge-ready §5.4 mutation-audit consequences (Gate 1 M07)", () => {
     });
     expect(wikiExempt.stderr).toBe("");
     expect(wikiExempt.code).toBe(0);
+  });
 
-    // Explicit approvedCanonicalProfiles filtered against execution-profiles.json + platformClassificationChanged
+  test("merge-ready passes when approvedCanonicalProfiles lists an execution-profiles.json profile beside an unknown one and a changed platform classification carries refreshed delegation proof", async () => {
     const explicitProfileOk = await runAuditScenario({
       nowMs: Date.parse("2026-11-05T00:00:00.000Z"),
       broadAuditState: {
@@ -879,8 +882,9 @@ describe("merge-ready §5.4 mutation-audit consequences (Gate 1 M07)", () => {
     });
     expect(explicitProfileOk.stderr).toBe("");
     expect(explicitProfileOk.code).toBe(0);
+  });
 
-    // Invalid broad-audit-state.json fields: bad version/kind, bad activatedAt, bootstrap mismatch, bad contractMap/attempts/findings/delegation entries
+  test("merge-ready rejects an invalid broad-audit-state.json version or activatedAt, an activatedAt that disagrees with bootstrap.json, and invalid contractMap, attempts, findings, and contracts lists", async () => {
     const badVersionAndActivated = await runAuditScenario({
       nowMs: Date.parse("2026-11-05T00:00:00.000Z"),
       broadAuditState: { version: 2, kind: "wrong", activatedAt: "not-a-date", attempts: [], findings: [] },
@@ -938,44 +942,49 @@ describe("merge-ready §5.4 mutation-audit consequences (Gate 1 M07)", () => {
     expect(badEntries.stderr).toContain("invalid contracts list");
   });
 
-  test("enforces docs-only boundaries, contract-map filtering, and receipt pass/fail reporting", async () => {
-    const expiredState: Json = {
+  function expiredBroadAuditState(): Json {
+    return {
       version: 1,
       kind: "broad-mutation-audit",
       activatedAt: ACTIVATED_AT,
       attempts: [],
       findings: [],
     };
-    // spec PR touching ONLY .scratch/superman-v0/spec.md is docs-exempt via isDocsOnlyFile (not chore/wiki or knowledge)
+  }
+
+  test("merge-ready exempts a spec PR touching only Markdown spec docs during a 14-day stop", async () => {
     const specDocsOnly = await runAuditScenario({
       nowMs: ACTIVATED_MS + 20 * DAY_MS,
       branch: "spec/superman-v0",
       changedFiles: [".scratch/superman-v0/spec.md"],
-      broadAuditState: expiredState,
+      broadAuditState: expiredBroadAuditState(),
     });
     expect(specDocsOnly.stderr).toBe("");
     expect(specDocsOnly.code).toBe(0);
+  });
 
-    // chore/skills PR touching skills/my-skill.md is NOT chore/wiki and NOT docs-only -> blocked during 14d stop
+  test("merge-ready blocks a chore/skills PR touching a skill Markdown file during a 14-day stop", async () => {
     const skillsBlocked = await runAuditScenario({
       nowMs: ACTIVATED_MS + 20 * DAY_MS,
       branch: "chore/skills-sync",
       changedFiles: ["skills/my-skill.md"],
-      broadAuditState: expiredState,
+      broadAuditState: expiredBroadAuditState(),
     });
     expect(skillsBlocked.code).toBe(1);
     expect(skillsBlocked.stderr).toContain("14-calendar-day");
+  });
 
-    // Ticket PR mixing docs (README.md) + source (src/auth.ts) is NOT docs-only -> blocked during 14d stop
+  test("merge-ready blocks a ticket PR mixing docs and source files during a 14-day stop", async () => {
     const mixedBlocked = await runAuditScenario({
       nowMs: ACTIVATED_MS + 20 * DAY_MS,
       changedFiles: ["README.md", "src/auth.ts"],
-      broadAuditState: expiredState,
+      broadAuditState: expiredBroadAuditState(),
     });
     expect(mixedBlocked.code).toBe(1);
     expect(mixedBlocked.stderr).toContain("14-calendar-day");
+  });
 
-    // Empty changedFiles with contractMap + contract-scoped critical still blocks as unbounded (sourceFiles.length === 0)
+  test("merge-ready blocks a PR with empty changedFiles as unbounded when a contract-scoped critical exists", async () => {
     const emptyFilesContractBlocked = await runAuditScenario({
       nowMs: Date.parse("2026-11-05T00:00:00.000Z"),
       changedFiles: [],
@@ -1002,27 +1011,30 @@ describe("merge-ready §5.4 mutation-audit consequences (Gate 1 M07)", () => {
     });
     expect(emptyFilesContractBlocked.code).toBe(1);
     expect(emptyFilesContractBlocked.stderr).toContain("F-AUTH");
+  });
 
-    // Ticket PR with zero changed files is NOT docs-only -> blocked during 14d stop
+  test("merge-ready blocks a ticket PR with zero changed files during a 14-day stop", async () => {
     const emptyFilesBlocked = await runAuditScenario({
       nowMs: ACTIVATED_MS + 20 * DAY_MS,
       changedFiles: [],
-      broadAuditState: expiredState,
+      broadAuditState: expiredBroadAuditState(),
     });
     expect(emptyFilesBlocked.code).toBe(1);
     expect(emptyFilesBlocked.stderr).toContain("14-calendar-day");
+  });
 
-    // Unknown branch ending with chore/wiki- is NOT treated as chore/wiki docs-only
+  test("merge-ready does not treat a branch ending in chore/wiki- as a chore/wiki docs exemption", async () => {
     const unknownBranch = await runAuditScenario({
       nowMs: ACTIVATED_MS + 20 * DAY_MS,
       branch: "feature/chore/wiki-",
       changedFiles: ["src/auth.ts"],
-      broadAuditState: expiredState,
+      broadAuditState: expiredBroadAuditState(),
     });
     expect(unknownBranch.code).toBe(1);
     expect(unknownBranch.stderr).toContain("mutation audit:");
+  });
 
-    // Ticket PR touching README.md + unaffected src/billing.ts passes when critical blocks only auth contract
+  test("merge-ready passes a ticket PR touching docs plus an unaffected bounded source file and records explicit mutation-audit pass and fail results in receipts", async () => {
     const mixedUnaffected = await runAuditScenario({
       nowMs: Date.parse("2026-11-05T00:00:00.000Z"),
       changedFiles: ["README.md", "src/billing.ts"],
@@ -1052,10 +1064,14 @@ describe("merge-ready §5.4 mutation-audit consequences (Gate 1 M07)", () => {
     });
     expect(mixedUnaffected.stderr).toBe("");
     expect(mixedUnaffected.code).toBe(0);
-    // Verify receipt explicitly records pass vs fail for §5.4 mutation audit
     const passReceipt = JSON.parse(readFileSync(mixedUnaffected.receipt ?? "", "utf8")) as Json;
     expect(passReceipt.results).toContainEqual({ gate: "§5.4 mutation audit", status: "pass" });
 
+    const mixedBlocked = await runAuditScenario({
+      nowMs: ACTIVATED_MS + 20 * DAY_MS,
+      changedFiles: ["README.md", "src/auth.ts"],
+      broadAuditState: expiredBroadAuditState(),
+    });
     const failReceipt = JSON.parse(readFileSync(mixedBlocked.receipt ?? "", "utf8")) as Json;
     expect(failReceipt.results).toContainEqual(
       expect.objectContaining({
@@ -1065,8 +1081,7 @@ describe("merge-ready §5.4 mutation-audit consequences (Gate 1 M07)", () => {
     );
   });
 
-  test("validates bootstrap activation flags, ticket-23 markers, invalid JSON, profiles, and delegation refresh", async () => {
-    // Bootstrap activatedAt alone (without activated: true) still requires broad-audit-state.json
+  test("merge-ready requires broad-audit-state.json when bootstrap sets activatedAt alone without activated true", async () => {
     const activatedAtOnly = await runAuditScenario({
       nowMs: Date.parse("2026-11-05T00:00:00.000Z"),
       bootstrapExtra: { broadAudit: { activatedAt: ACTIVATED_AT } },
@@ -1074,8 +1089,9 @@ describe("merge-ready §5.4 mutation-audit consequences (Gate 1 M07)", () => {
     });
     expect(activatedAtOnly.code).toBe(1);
     expect(activatedAtOnly.stderr).toContain("broad-audit-state.json is missing");
+  });
 
-    // Bootstrap activated: true alone (without activatedAt) also requires broad-audit-state.json
+  test("merge-ready requires broad-audit-state.json when bootstrap sets activated true alone without activatedAt", async () => {
     const activatedFlagOnly = await runAuditScenario({
       nowMs: Date.parse("2026-11-05T00:00:00.000Z"),
       bootstrapExtra: { broadAudit: { activated: true } },
@@ -1083,8 +1099,9 @@ describe("merge-ready §5.4 mutation-audit consequences (Gate 1 M07)", () => {
     });
     expect(activatedFlagOnly.code).toBe(1);
     expect(activatedFlagOnly.stderr).toContain("broad-audit-state.json is missing");
+  });
 
-    // Matching bootstrap activatedAt + bootstrap expectedQualityInputsHash fallback
+  test("merge-ready applies bootstrap expectedQualityInputsHash fallback when bootstrap and state activatedAt match", async () => {
     const matchingBootstrapHashMismatch = await runAuditScenario({
       nowMs: Date.parse("2026-11-20T00:00:00.000Z"),
       bootstrapExtra: {
@@ -1100,8 +1117,9 @@ describe("merge-ready §5.4 mutation-audit consequences (Gate 1 M07)", () => {
     expect(matchingBootstrapHashMismatch.code).toBe(1);
     expect(matchingBootstrapHashMismatch.stderr).toContain("14-calendar-day");
     expect(matchingBootstrapHashMismatch.stderr).not.toContain("disagrees with bootstrap.json");
+  });
 
-    // Absent bootstrap.json handles non-ok bootstrap safely during mutation audit
+  test("merge-ready handles absent bootstrap.json without crashing during mutation-audit evaluation", async () => {
     const noBootstrapAudit = await runAuditScenario({
       nowMs: Date.parse("2026-11-05T00:00:00.000Z"),
       omitBootstrap: true,
@@ -1109,8 +1127,9 @@ describe("merge-ready §5.4 mutation-audit consequences (Gate 1 M07)", () => {
     });
     expect(noBootstrapAudit.code).toBe(1);
     expect(noBootstrapAudit.stderr).toContain("bootstrap.json is missing");
+  });
 
-    // Non-object and missing-boundaryControls delegatedLegs are safely filtered without throwing
+  test("merge-ready reports missing delegation evidence without throwing when delegatedLegs entries are null or lack boundaryControls", async () => {
     const badDelegatedLegShape = await runAuditScenario({
       nowMs: Date.parse("2026-11-05T00:00:00.000Z"),
       broadAuditState: {
@@ -1129,16 +1148,18 @@ describe("merge-ready §5.4 mutation-audit consequences (Gate 1 M07)", () => {
     });
     expect(badDelegatedLegShape.code).toBe(1);
     expect(badDelegatedLegShape.stderr).toContain("missing delegation evidence for macos-arm64");
+  });
 
-    // Malformed broad-audit-state.json triggers status === "invalid"
+  test("merge-ready fails with a mutation-audit finding when broad-audit-state.json is malformed JSON", async () => {
     const malformedJson = await runAuditScenario({
       nowMs: Date.parse("2026-11-05T00:00:00.000Z"),
       rawBroadAuditState: "{not-json",
     });
     expect(malformedJson.code).toBe(1);
     expect(malformedJson.stderr).toContain("mutation audit:");
+  });
 
-    // Ticket 23 separation markers (ledgerKind and contract)
+  test("merge-ready rejects broad-audit state carrying optimization-safety ledgerKind or contract markers", async () => {
     for (const marker of [{ ledgerKind: "optimization-safety" }, { contract: "ticket-23" }]) {
       const res = await runAuditScenario({
         nowMs: Date.parse("2026-11-05T00:00:00.000Z"),
@@ -1147,8 +1168,9 @@ describe("merge-ready §5.4 mutation-audit consequences (Gate 1 M07)", () => {
       expect(res.code).toBe(1);
       expect(res.stderr).toContain("optimization-safety");
     }
+  });
 
-    // Version !== 1 alone (with valid kind) and invalid kind alone (with version 1)
+  test("merge-ready rejects broad-audit state with invalid version alone or invalid kind alone", async () => {
     const badVerOnly = await runAuditScenario({
       nowMs: Date.parse("2026-11-05T00:00:00.000Z"),
       broadAuditState: {
@@ -1174,16 +1196,18 @@ describe("merge-ready §5.4 mutation-audit consequences (Gate 1 M07)", () => {
     });
     expect(badKindOnly.code).toBe(1);
     expect(badKindOnly.stderr).toContain("broad-mutation-audit");
+  });
 
-    // Numeric activatedAt (which Date.parse(2026) would coerce as a valid year!) is rejected by isValidIso
+  test("merge-ready rejects numeric activatedAt values rather than coercing them through Date.parse", async () => {
     const numericActivatedAt = await runAuditScenario({
       nowMs: Date.parse("2026-11-05T00:00:00.000Z"),
       broadAuditState: { version: 1, activatedAt: 2026, attempts: [], findings: [] },
     });
     expect(numericActivatedAt.code).toBe(1);
     expect(numericActivatedAt.stderr).toContain("activatedAt");
+  });
 
-    // Non-linux-x64 profile cannot serve as canonical broad mutation profile; missing/null profiles handled safely
+  test("merge-ready rejects non-linux-x64 canonical broad-mutation profiles and handles missing or null profiles", async () => {
     const macProfileCanonical = validDelegation(AUDIT_SHA);
     (macProfileCanonical.canonicalRun as Json).approvedProfileId = "mac-arm64-primary";
     const nonX64Canonical = await runAuditScenario({
@@ -1222,8 +1246,9 @@ describe("merge-ready §5.4 mutation-audit consequences (Gate 1 M07)", () => {
       },
     });
     expect(nullProfileEntry.stderr).toContain("without id");
+  });
 
-    // platformClassificationChanged without delegationProofRefreshed fails
+  test("merge-ready blocks when platformClassificationChanged is true without delegationProofRefreshed", async () => {
     const staleClassification = await runAuditScenario({
       nowMs: Date.parse("2026-11-05T00:00:00.000Z"),
       broadAuditState: {
@@ -1245,8 +1270,24 @@ describe("merge-ready §5.4 mutation-audit consequences (Gate 1 M07)", () => {
     expect(staleClassification.stderr).toContain("platform classification invalidated");
   });
 
-  test("validates individual attempt, finding, and contractMap field errors and unconfirmed criticals", async () => {
-    const validAttempt = makeAcceptedAttempt("ok-1", "2026-11-04T00:00:00.000Z");
+  function validAcceptedAttempt(): Json {
+    return makeAcceptedAttempt("ok-1", "2026-11-04T00:00:00.000Z");
+  }
+
+  function unconfirmedCriticalFinding(): Json {
+    return {
+      id: "F-1",
+      kind: "critical",
+      severity: "critical",
+      status: "triaged",
+      owner: APPROVER,
+      openedAt: "2026-11-04T00:00:00.000Z",
+      confirmed: false,
+    };
+  }
+
+  test("merge-ready rejects invalid attempt, finding, and contractMap field entries individually", async () => {
+    const validAttempt = validAcceptedAttempt();
     const badAttemptCases: [string, unknown][] = [
       ["null attempt", null],
       ["missing id", { ...validAttempt, id: "" }],
@@ -1267,23 +1308,7 @@ describe("merge-ready §5.4 mutation-audit consequences (Gate 1 M07)", () => {
       expect(res.stderr, label).toContain("invalid attempt entry");
     }
 
-    const validFinding: Json = {
-      id: "F-1",
-      kind: "critical",
-      severity: "critical",
-      status: "triaged",
-      owner: APPROVER,
-      openedAt: "2026-11-04T00:00:00.000Z",
-      confirmed: false,
-    };
-    // Unconfirmed critical does NOT block
-    const unconfirmed = await runAuditScenario({
-      nowMs: Date.parse("2026-11-05T00:00:00.000Z"),
-      broadAuditState: { version: 1, activatedAt: ACTIVATED_AT, attempts: [validAttempt], findings: [validFinding] },
-    });
-    expect(unconfirmed.stderr).toBe("");
-    expect(unconfirmed.code).toBe(0);
-
+    const validFinding = unconfirmedCriticalFinding();
     const badFindingCases: [string, unknown][] = [
       ["null finding", null],
       ["missing id", { ...validFinding, id: "" }],
@@ -1322,67 +1347,81 @@ describe("merge-ready §5.4 mutation-audit consequences (Gate 1 M07)", () => {
     }
   });
 
-  test("rejects stale expectedQualityInputsHash overriding bootstrap.json and refuses local cwd fallback on forge 404", async () => {
-    const newHash = "7".repeat(64);
-    const freshStaleAttempt = makeAcceptedAttempt("run-old-hash", "2026-11-05T00:00:00.000Z", {
-      qualityInputsHash: QUALITY_HASH,
+  test("merge-ready does not block source PRs on an unconfirmed critical finding", async () => {
+    const validAttempt = validAcceptedAttempt();
+    const validFinding = unconfirmedCriticalFinding();
+    const unconfirmed = await runAuditScenario({
+      nowMs: Date.parse("2026-11-05T00:00:00.000Z"),
+      broadAuditState: { version: 1, activatedAt: ACTIVATED_AT, attempts: [validAttempt], findings: [validFinding] },
     });
+    expect(unconfirmed.stderr).toBe("");
+    expect(unconfirmed.code).toBe(0);
+  });
 
-    // Finding 5(a): bootstrap.json updated expectedQualityInputsHash to newHash while broad-audit-state.json still holds stale QUALITY_HASH
+  function attemptWithOutdatedQualityHash(): Json {
+    return makeAcceptedAttempt("run-old-hash", "2026-11-05T00:00:00.000Z", { qualityInputsHash: QUALITY_HASH });
+  }
+
+  test("merge-ready rejects stale broad-audit-state expectedQualityInputsHash when bootstrap.json updated expectedQualityInputsHash", async () => {
     const hashConflict = await runAuditScenario({
       nowMs: Date.parse("2026-11-06T00:00:00.000Z"),
       bootstrapExtra: {
-        broadAudit: { activated: true, activatedAt: ACTIVATED_AT, expectedQualityInputsHash: newHash },
+        broadAudit: { activated: true, activatedAt: ACTIVATED_AT, expectedQualityInputsHash: UPDATED_QUALITY_HASH },
       },
       broadAuditState: {
         version: 1,
         kind: "broad-mutation-audit",
         activatedAt: ACTIVATED_AT,
         expectedQualityInputsHash: QUALITY_HASH,
-        attempts: [freshStaleAttempt],
+        attempts: [attemptWithOutdatedQualityHash()],
         findings: [],
       },
     });
     expect(hashConflict.code).toBe(1);
     expect(hashConflict.stderr).toContain("expectedQualityInputsHash disagrees with bootstrap.json");
+  });
 
-    // Finding 5(b): when broad-audit-state.json omits expectedQualityInputsHash, bootstrap.json governs (and blocks stale attempt after 14d)
+  test("merge-ready enforces bootstrap expectedQualityInputsHash when broad-audit-state omits it and blocks stale attempts after 14 days", async () => {
     const bootstrapOnlyHash = await runAuditScenario({
       nowMs: ACTIVATED_MS + 15 * DAY_MS,
       bootstrapExtra: {
-        broadAudit: { activated: true, activatedAt: ACTIVATED_AT, expectedQualityInputsHash: newHash },
+        broadAudit: { activated: true, activatedAt: ACTIVATED_AT, expectedQualityInputsHash: UPDATED_QUALITY_HASH },
       },
       broadAuditState: {
         version: 1,
         kind: "broad-mutation-audit",
         activatedAt: ACTIVATED_AT,
-        attempts: [freshStaleAttempt],
+        attempts: [attemptWithOutdatedQualityHash()],
         findings: [],
       },
     });
     expect(bootstrapOnlyHash.code).toBe(1);
     expect(bootstrapOnlyHash.stderr).toContain("mutation audit:");
     expect(bootstrapOnlyHash.stderr).not.toContain("expectedQualityInputsHash disagrees");
+  });
 
-    // Finding 5(c): matching bootstrap + state expectedQualityInputsHash with matching attempt passes
+  test("merge-ready passes when bootstrap and broad-audit-state expectedQualityInputsHash match the accepted attempt", async () => {
     const hashMatch = await runAuditScenario({
       nowMs: ACTIVATED_MS + 15 * DAY_MS,
       bootstrapExtra: {
-        broadAudit: { activated: true, activatedAt: ACTIVATED_AT, expectedQualityInputsHash: newHash },
+        broadAudit: { activated: true, activatedAt: ACTIVATED_AT, expectedQualityInputsHash: UPDATED_QUALITY_HASH },
       },
       broadAuditState: {
         version: 1,
         kind: "broad-mutation-audit",
         activatedAt: ACTIVATED_AT,
-        expectedQualityInputsHash: newHash,
-        attempts: [makeAcceptedAttempt("run-new-hash", "2026-11-12T00:00:00.000Z", { qualityInputsHash: newHash })],
+        expectedQualityInputsHash: UPDATED_QUALITY_HASH,
+        attempts: [
+          makeAcceptedAttempt("run-new-hash", "2026-11-12T00:00:00.000Z", { qualityInputsHash: UPDATED_QUALITY_HASH }),
+        ],
         findings: [],
       },
     });
     expect(hashMatch.stderr).toBe("");
     expect(hashMatch.code).toBe(0);
+  });
 
-    // Finding 3: local cwd broad-audit-state.json NEVER overrides forge HTTP 404 absence when activated in bootstrap.json
+  test("merge-ready never falls back to a local cwd broad-audit-state.json when the forge returns HTTP 404", async () => {
     const localStateIgnored = await runAuditScenario({
       nowMs: Date.parse("2026-11-06T00:00:00.000Z"),
       bootstrapExtra: { broadAudit: { activated: true, activatedAt: ACTIVATED_AT } },
@@ -1391,7 +1430,7 @@ describe("merge-ready §5.4 mutation-audit consequences (Gate 1 M07)", () => {
         version: 1,
         kind: "broad-mutation-audit",
         activatedAt: ACTIVATED_AT,
-        attempts: [freshStaleAttempt],
+        attempts: [attemptWithOutdatedQualityHash()],
         findings: [],
       },
     });
