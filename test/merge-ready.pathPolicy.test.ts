@@ -6,7 +6,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, test } from "vitest";
 import { run as cliRun } from "../src/cli.ts";
+import { loadConfig, type SupermanConfig } from "../src/config.ts";
 import type { ExecHost } from "../src/exec.ts";
+import { evaluateForgePathPolicy } from "../src/mergeReady/pathPolicy.ts";
 
 const directories: string[] = [];
 afterAll(() => {
@@ -1619,5 +1621,131 @@ describe("merge-ready condition 5: forge-recomputed G4 path policy", () => {
       }),
     );
     expect(pkgFatal.code).toBe(2);
+  });
+});
+
+function commentBaselineText(counts: Record<string, number>): string {
+  return JSON.stringify({ version: 1, exclude: [], directives: [], counts });
+}
+
+function baselineMoveState(
+  options: {
+    beforeCount?: number;
+    afterCount?: number;
+    afterPath?: string;
+    forgeRename?: boolean;
+    renameStatus?: string;
+  } = {},
+): PathForge {
+  const oldPath = "test/affected.changeModel.test.ts";
+  const newPath = "test/moved.audit.test.ts";
+  const afterPath = options.afterPath ?? newPath;
+  const beforeCount = options.beforeCount ?? 2;
+  const afterCount = options.afterCount ?? beforeCount;
+  const pullFiles: PullFile[] =
+    options.forgeRename === false
+      ? [
+          { filename: ".superman/comment-baselines.json", status: "modified" },
+          { filename: oldPath, status: "removed" },
+          { filename: newPath, status: "added" },
+        ]
+      : [
+          { filename: ".superman/comment-baselines.json", status: "modified" },
+          { filename: newPath, previous_filename: oldPath, status: options.renameStatus ?? "renamed" },
+        ];
+  return buildState({
+    pullFiles,
+    baseOverrides: {
+      ".superman/comment-baselines.json": { text: commentBaselineText({ [oldPath]: beforeCount }) },
+      [oldPath]: { text: "// test\n" },
+    },
+    headOverrides: {
+      ".superman/comment-baselines.json": { text: commentBaselineText({ [afterPath]: afterCount }) },
+      [oldPath]: undefined,
+      [newPath]: { text: "// test\n" },
+      ...(afterPath === newPath ? {} : { [afterPath]: { text: "// test\n" } }),
+    },
+  });
+}
+
+describe("merge-ready condition 5: comment baseline moves with a renamed file (ticket 117)", () => {
+  test("evaluateForgePathPolicy accepts a renamed test file whose comment baseline moves with the same count", async () => {
+    const state = baselineMoveState();
+    const apiLog: string[] = [];
+    state.apiLog = apiLog;
+    const dir = createFixtureDir();
+    const config = loadConfig(dir).config as SupermanConfig;
+    const outcome = await evaluateForgePathPolicy({
+      config,
+      context: { repo: REPO, cwd: dir, env: { PATH: "/bin" }, host: fakePathHost(state) },
+      prNumber: String(PR),
+      branch: BRANCH,
+      prKind: "ticket",
+      baseSha: B,
+      headSha: H,
+      expectedChangedFiles: state.pullFiles.length,
+    });
+    expect(outcome.reasons).toEqual([]);
+    expect(apiLog.filter((entry) => entry.startsWith(`pulls/${PR}/files`))).toHaveLength(1);
+  });
+
+  test("merge-ready accepts moving a comment baseline with a renamed test file", async () => {
+    const result = await runWith(baselineMoveState());
+    expect(result.stderr).toBe("");
+    expect(result.code).toBe(0);
+  });
+
+  test("merge-ready accepts a lowered count when the comment baseline moves", async () => {
+    const result = await runWith(baselineMoveState({ beforeCount: 2, afterCount: 1 }));
+    expect(result.stderr).toBe("");
+    expect(result.code).toBe(0);
+  });
+});
+
+describe("merge-ready condition 5: comment baseline moves refused (ticket 117)", () => {
+  test("merge-ready refuses a comment baseline move when the count rises", async () => {
+    const result = await runWith(baselineMoveState({ beforeCount: 2, afterCount: 3 }));
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("moved from");
+    expect(result.stderr).toContain("raised 2 -> 3");
+  });
+
+  test("merge-ready refuses a comment baseline move when the forge entry is not marked renamed", async () => {
+    const result = await runWith(baselineMoveState({ renameStatus: "copied" }));
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain('baseline for "test/moved.audit.test.ts" added (2)');
+  });
+
+  test("merge-ready refuses a comment baseline entry moved to a path the forge does not name", async () => {
+    const result = await runWith(baselineMoveState({ afterPath: "test/elsewhere.audit.test.ts" }));
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain('baseline for "test/elsewhere.audit.test.ts" added (2)');
+  });
+
+  test("merge-ready refuses a comment baseline move that only Git sees", async () => {
+    const result = await runWith(baselineMoveState({ forgeRename: false }));
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain('baseline for "test/moved.audit.test.ts" added (2)');
+  });
+
+  test("merge-ready refuses a baseline entry for a new file that the forge does not list as renamed", async () => {
+    const state = buildState({
+      pullFiles: [
+        { filename: ".superman/comment-baselines.json", status: "modified" },
+        { filename: "test/new.audit.test.ts", status: "added" },
+      ],
+      baseOverrides: {
+        ".superman/comment-baselines.json": { text: commentBaselineText({ "test/existing.audit.test.ts": 2 }) },
+      },
+      headOverrides: {
+        ".superman/comment-baselines.json": {
+          text: commentBaselineText({ "test/existing.audit.test.ts": 2, "test/new.audit.test.ts": 2 }),
+        },
+        "test/new.audit.test.ts": { text: "// test\n" },
+      },
+    });
+    const result = await runWith(state);
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain('baseline for "test/new.audit.test.ts" added (2)');
   });
 });
