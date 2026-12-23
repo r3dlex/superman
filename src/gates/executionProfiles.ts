@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { asObject, nonEmptyText } from "../json.ts";
+import { canonicalJson } from "../core/canonicalJson.ts";
+import { asObject, nonEmptyText } from "../core/json.ts";
 import { PLATFORM_SPECS } from "./ciAccounting.ts";
 
 type ExecutionProfileNativeInventory = {
@@ -38,22 +39,8 @@ export type ExecutionProfile = {
   profileHash: string;
 };
 
-function sortValue(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(sortValue);
-  if (value !== null && typeof value === "object") {
-    const sorted: Record<string, unknown> = {};
-    for (const key of Object.keys(value as Record<string, unknown>).sort()) {
-      sorted[key] = sortValue((value as Record<string, unknown>)[key]);
-    }
-    return sorted;
-  }
-  return value;
-}
-
 export function canonicalProfileHash(profile: Omit<ExecutionProfile, "profileHash">): string {
-  return createHash("sha256")
-    .update(JSON.stringify(sortValue(profile)))
-    .digest("hex");
+  return createHash("sha256").update(canonicalJson(profile)).digest("hex");
 }
 
 function parseApprovedRunners(raw: unknown): ApprovedRunner[] | undefined {

@@ -1,6 +1,8 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
+import { sortedRecord } from "./core/canonicalJson.ts";
+import { asObject, text } from "./core/json.ts";
 import type { HostRuntimeIdentity } from "./exec.ts";
 import {
   renderClaudePluginManifest,
@@ -9,7 +11,6 @@ import {
   validateClaudePluginManifest,
   validateCodexPluginManifest,
 } from "./harness.ts";
-import { asObject, text } from "./json.ts";
 import { validateRootPluginManifest, validateSourceTreeReleaseVersion } from "./releaseVersion.ts";
 import {
   FORBIDDEN_SKILL,
@@ -18,7 +19,6 @@ import {
   inspectOptionalRegularFile,
   SkillsFailure,
   sha256Bytes,
-  sortedRecord,
   walkRegularFiles,
 } from "./skills-policy.ts";
 import { denoConfigTemplate, runtimeTemplate } from "./templates/runtime.ts";

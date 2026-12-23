@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { asObject } from "./json.ts";
+import { asObject } from "./core/json.ts";
 
 const PR_BODY_REQUIRED_SECTIONS = [
   "Summary",

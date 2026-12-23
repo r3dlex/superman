@@ -4,10 +4,10 @@ import { basename, dirname, join, resolve } from "node:path";
 import type { AffectedReceiptBlock, SafetyLedgerSummary } from "../affected/types.ts";
 import { canonicalJson } from "../canonicalJson.ts";
 import type { SupermanConfig } from "../config.ts";
+import { asObject, nonEmptyText } from "../core/json.ts";
 import { type ExecHost, hostRuntimeIdentity, hostRuntimeVersions } from "../exec.ts";
 import type { GitTarget } from "../git.ts";
 import { matchesAny } from "../glob.ts";
-import { asObject, nonEmptyText } from "../json.ts";
 import { resolveCheckerBinaryPath, resolveExecutableOnPath } from "./checker.ts";
 import {
   readHostCpu,
