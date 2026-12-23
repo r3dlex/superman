@@ -7,17 +7,23 @@ test("the approved provisioning suppresses lifecycle scripts and the pnpmfile", 
   expect(provisioningErrors(argv, npmrcTemplate(), { LEFTHOOK: "0" })).toEqual([]);
 });
 
-test("LEFTHOOK=0 alone is not a lifecycle-script suppression", () => {
+test("provisioningErrors reports both missing suppression and LEFTHOOK=0 when lifecycle scripts are unsuppressed", () => {
   const unsuppressed = ["pnpm", "install", "--frozen-lockfile"];
   expect(provisioningErrors(unsuppressed, undefined, { LEFTHOOK: "0" })).toEqual([
     "provision: lifecycle scripts must be suppressed by --ignore-scripts or .npmrc",
     "provision: LEFTHOOK is not a lifecycle-script suppression",
   ]);
-  // Without LEFTHOOK set, only the missing suppression is reported.
+});
+
+test("provisioningErrors reports only missing suppression when LEFTHOOK is unset", () => {
+  const unsuppressed = ["pnpm", "install", "--frozen-lockfile"];
   expect(provisioningErrors(unsuppressed, undefined, {})).toEqual([
     "provision: lifecycle scripts must be suppressed by --ignore-scripts or .npmrc",
   ]);
-  // The reviewed .npmrc suppresses lifecycle scripts, so LEFTHOOK is no longer a finding.
+});
+
+test("provisioningErrors accepts LEFTHOOK=0 once the reviewed .npmrc suppresses lifecycle scripts", () => {
+  const unsuppressed = ["pnpm", "install", "--frozen-lockfile"];
   expect(provisioningErrors(unsuppressed, npmrcTemplate(), { LEFTHOOK: "0" })).toEqual([]);
 });
 

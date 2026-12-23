@@ -16,7 +16,6 @@ export const VITEST_PASS = JSON.stringify({
   numTodoTests: 0,
 });
 
-/** A real Git repository for gate runs, removed by `dispose`. */
 export type GateRepo = { cwd: string; baseSha: string; dispose: () => void };
 
 function writeRepoFiles(cwd: string, files: Record<string, string>): void {
@@ -27,12 +26,6 @@ function writeRepoFiles(cwd: string, files: Record<string, string>): void {
   }
 }
 
-/**
- * Commits `config` and `files` on `main`, then checks out `ticket/demo-13`.
- * Fake `pnpm` (answering Vitest with one passing test, and jscpd with the
- * `jscpd-report.json` extra tool, `@ROOT@` replaced by the scan directory) and
- * any `extraTools` are installed untracked in `node_modules/.bin`.
- */
 export function createGateRepo(
   config: SupermanConfig,
   files: Record<string, string>,
@@ -84,13 +77,11 @@ export type GateRun = {
   recorded: string[];
 };
 
-/** The run's receipt; a gate that stops before writing one leaves none, so the code and stderr assertions report why. */
-function readReceipt(cwd: string): GateRun["receipt"] {
+function readReceiptOrEmpty(cwd: string): GateRun["receipt"] {
   const path = join(cwd, ".superman-ci/receipt.json");
   return existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : { results: [] };
 }
 
-/** Runs `superman gate <args>` through the real host, recording every spawned argv. */
 export async function runGate(
   repo: GateRepo,
   args: readonly string[],
@@ -102,14 +93,9 @@ export async function runGate(
     host: nodeHost(recorded),
     env: cleanAffectedEnv(env),
   });
-  return { code: res.code, stdout: res.stdout, stderr: res.stderr, receipt: readReceipt(repo.cwd), recorded };
+  return { code: res.code, stdout: res.stdout, stderr: res.stderr, receipt: readReceiptOrEmpty(repo.cwd), recorded };
 }
 
-/**
- * Runs `superman gate pre-pr --affected` through the gate entry point itself, adding run options the CLI
- * does not expose (an injected cached-pass lookup, a safety ledger). The options travel as a variable,
- * so a runner that does not know them ignores them.
- */
 export async function runAffectedEntry(
   repo: GateRepo,
   gate: string | undefined,
@@ -128,10 +114,9 @@ export async function runAffectedEntry(
     ...extra,
   };
   const res = await runStageGate(options);
-  return { code: res.code, stdout: res.stdout, stderr: res.stderr, receipt: readReceipt(repo.cwd), recorded };
+  return { code: res.code, stdout: res.stdout, stderr: res.stderr, receipt: readReceiptOrEmpty(repo.cwd), recorded };
 }
 
-/** The `evidence.scope` a gate result recorded. */
 export function scopeOf(run: GateRun, gate: string): unknown {
   const result = run.receipt.results.find((entry) => entry.gate === gate);
   return (result?.evidence as { scope?: unknown } | undefined)?.scope;

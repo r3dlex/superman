@@ -60,7 +60,7 @@ test("the generated protected list covers every Lefthook config shape", () => {
   expect(matchesAny(protectedPaths, ".config/lefthook/main.yml")).toBe(true);
 });
 
-test("the generated protected list and fields cover the full §5.3 inventory", () => {
+test("the generated protected list and fields cover the full protected path inventory", () => {
   const config = JSON.parse(configTemplate(options())) as {
     paths: { protected: string[]; protectedFields: { file: string; pointers: string[] }[] };
   };
@@ -182,9 +182,6 @@ test("mergeAgents keeps every byte after the end marker even without a leading n
   expect(merged).not.toContain("tailmore");
 });
 
-// The version parser is a pure function, so its edge cases run without a
-// process: a mutant of the pattern dies here in milliseconds, not in the
-// end-to-end hook suite (G6 slow lane, PR #9 run 46964692538).
 test.each<[string, string | undefined]>([
   ["2.2.2\n", "2.2.2"],
   ["lefthook version 2.2.2 (abc1234)\n", "2.2.2"],

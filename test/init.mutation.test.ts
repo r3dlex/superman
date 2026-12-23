@@ -16,13 +16,7 @@ afterEach(() => {
 
 type FakeRoute = { stdout?: string; stderr?: string; code?: number; missing?: boolean };
 
-/**
- * A canned host for `git` commands. `routes` maps `"git <argv>"` to a result;
- * anything unmapped fails (exit 1) so a stray spawn is a test failure rather
- * than a silent pass. A route may be an array, consumed one per call, so a
- * test can model a value that changes between two reads.
- */
-function fakeHost(routes: Record<string, FakeRoute | FakeRoute[]>): ExecHost {
+function strictSequentialGitHost(routes: Record<string, FakeRoute | FakeRoute[]>): ExecHost {
   const seen = new Map<string, number>();
   const stream = (value: string) =>
     new ReadableStream<Uint8Array>({
@@ -174,14 +168,13 @@ test("--force replaces a broken polyglot config with the generated one", async (
   expect(after.gates.typecheck).toEqual([]);
 });
 
-test("polyglot --force keeps default gates when existing config is {}, [], or lacks an object gates field", async () => {
+test("polyglot init without --force refuses an existing config missing gates or containing a JSON array as differing", async () => {
   const cwd = fixture();
   expect((await init(cwd, ["--repo-kind", "polyglot"])).code).toBe(0);
   const path = join(cwd, "superman.config.json");
   const full = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
   delete full.gates;
   writeFileSync(path, `${JSON.stringify(full, null, 2)}\n`);
-  // Missing gates or non-object config must be detected as a conflict without --force.
   const refused = await init(cwd, ["--repo-kind", "polyglot"]);
   expect(refused.code).toBe(1);
   expect(refused.stderr).toContain("init: superman.config.json differs; rerun with --force");
@@ -190,7 +183,12 @@ test("polyglot --force keeps default gates when existing config is {}, [], or la
   const refusedArray = await init(cwd, ["--repo-kind", "polyglot"]);
   expect(refusedArray.code).toBe(1);
   expect(refusedArray.stderr).toContain("init: superman.config.json differs; rerun with --force");
+});
 
+test("polyglot init --force restores default gates when existing config is {}, [], or has a non-object gates field", async () => {
+  const cwd = fixture();
+  expect((await init(cwd, ["--repo-kind", "polyglot"])).code).toBe(0);
+  const path = join(cwd, "superman.config.json");
   for (const broken of ["{}", "[]", '{"gates":null}', '{"gates":42}']) {
     writeFileSync(path, broken);
     expect((await init(cwd, ["--repo-kind", "polyglot", "--force"])).code, broken).toBe(0);
@@ -304,7 +302,7 @@ test("an explicit ts repo kind is accepted", async () => {
 
 test("a failed show-toplevel is reported as not a Git repository", async () => {
   const cwd = fixture();
-  const host = fakeHost({
+  const host = strictSequentialGitHost({
     "git rev-parse --show-toplevel": { code: 1, stdout: "" },
   });
   const result = await initRaw(
@@ -317,7 +315,7 @@ test("a failed show-toplevel is reported as not a Git repository", async () => {
 
 test("an empty repository root is refused", async () => {
   const cwd = fixture();
-  const host = fakeHost({
+  const host = strictSequentialGitHost({
     "git rev-parse --show-toplevel": { code: 0, stdout: "" },
   });
   const result = await initRaw(
@@ -334,7 +332,7 @@ test("an empty repository root is refused", async () => {
 
 test("a repository root with a line break is refused before anything is written", async () => {
   const cwd = fixture();
-  const host = fakeHost({
+  const host = strictSequentialGitHost({
     "git rev-parse --show-toplevel": { code: 0, stdout: "a\nb\n" },
   });
   const result = await initRaw(
@@ -353,7 +351,7 @@ test("a failing --git-path hooks probe is not a conflict", async () => {
   const cwd = fixture();
   writeFileSync(join(cwd, "pre-commit"), "#!/bin/sh\nexit 0\n");
   const root = cwd;
-  const host = fakeHost({
+  const host = strictSequentialGitHost({
     "git rev-parse --show-toplevel": { code: 0, stdout: root },
     "git rev-parse --git-path hooks": { code: 1, stdout: "" },
     "git config --global --get core.hooksPath": { code: 1, stdout: "" },
@@ -373,7 +371,7 @@ test("a failing --git-path hooks probe is not a conflict", async () => {
 test("a failing hooksPath write is refused", async () => {
   const cwd = fixture();
   const root = cwd;
-  const host = fakeHost({
+  const host = strictSequentialGitHost({
     "git rev-parse --show-toplevel": { code: 0, stdout: root },
     "git rev-parse --git-path hooks": { code: 0, stdout: ".git/hooks" },
     "git config --global --get core.hooksPath": { code: 1, stdout: "" },
@@ -393,9 +391,7 @@ test("a failing hooksPath write is refused", async () => {
 test("a worktree hooksPath that appears between the two reads takes precedence", async () => {
   const cwd = fixture();
   const root = cwd;
-  // The conflict check reads the worktree value as absent; the enable step then
-  // reads a foreign value, so init must refuse rather than overwrite it.
-  const host = fakeHost({
+  const host = strictSequentialGitHost({
     "git rev-parse --show-toplevel": { code: 0, stdout: root },
     "git rev-parse --git-path hooks": { code: 0, stdout: ".git/hooks" },
     "git config --global --get core.hooksPath": { code: 1, stdout: "" },
@@ -422,7 +418,7 @@ test("a worktree hooksPath that appears between the two reads takes precedence",
 test("re-init skips writing hooksPath when local is already set and worktree config is absent", async () => {
   const cwd = fixture();
   const root = cwd;
-  const host = fakeHost({
+  const host = strictSequentialGitHost({
     "git rev-parse --show-toplevel": { code: 0, stdout: root },
     "git rev-parse --git-path hooks": { code: 0, stdout: ".superman/hooks" },
     "git config --global --get core.hooksPath": { code: 1, stdout: "" },

@@ -3,7 +3,6 @@ import type { ChangedFile } from "../../src/affected/types.ts";
 import type { SupermanConfig } from "../../src/config.ts";
 import { configTemplate } from "../../src/templates/config.ts";
 
-/** An enabled `affected` block with every other option at a fixed test value, then `overrides`. */
 export function affectedBlock(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     enabled: true,
@@ -28,7 +27,6 @@ export function affectedBlock(overrides: Record<string, unknown> = {}): Record<s
   };
 }
 
-/** A generated `superman.config.json` with `affectedBlock(overrides)` as its `affected` block. */
 export function affectedConfig(overrides: Record<string, unknown>): SupermanConfig {
   const config = JSON.parse(
     configTemplate({
@@ -47,10 +45,6 @@ export function affectedConfig(overrides: Record<string, unknown>): SupermanConf
 const BASE_SHA = "1".repeat(40);
 const HEAD_SHA = "2".repeat(40);
 
-/**
- * An in-memory branch diff whose candidate tree is `files`; `readBlob` serves
- * candidate contents only at the head revision, like `git show <head>:<path>`.
- */
 export function memoryDiff(changedFiles: ChangedFile[], files: Record<string, string>): DiffCollection {
   const paths = Object.keys(files).sort();
   return {

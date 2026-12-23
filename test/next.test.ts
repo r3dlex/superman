@@ -618,17 +618,21 @@ test("next does not fall through to a later Status line when the first Status he
   expect(result).toEqual({ code: 0, stdout: "next: no eligible tickets\n", stderr: "" });
 });
 
-test("next isolates spec-scoped claims across specs, encodes baseBranch in forge URLs, and handles ls-tree -z modes", async () => {
+function releaseBranchFixture() {
   const { root, common } = nextFixture();
+  const cfg = JSON.parse(MACHINE_USER_CONFIG) as { forge: { baseBranch: string } };
+  cfg.forge.baseBranch = "release/v1";
+  writeFileSync(join(root, "superman.config.json"), JSON.stringify(cfg));
+  return { root, common };
+}
+
+test("next isolates spec-scoped claims across specs, encodes baseBranch in forge URLs, and ignores symlink 120000 tickets in ls-tree -z", async () => {
+  const { root, common } = releaseBranchFixture();
   const claimsDir = join(common, "superman", "claims");
   mkdirSync(claimsDir, { recursive: true });
   writeFileSync(join(claimsDir, "spec-a--08.json"), "{}");
   writeFileSync(join(claimsDir, "spec-a--00.json"), "{}");
   writeFileSync(join(claimsDir, "00.json"), "{}");
-
-  const cfg = JSON.parse(MACHINE_USER_CONFIG) as { forge: { baseBranch: string } };
-  cfg.forge.baseBranch = "release/v1";
-  writeFileSync(join(root, "superman.config.json"), JSON.stringify(cfg));
 
   const routes = routesFor(common, {
     baseBranch: "release/v1",
@@ -638,7 +642,6 @@ test("next isolates spec-scoped claims across specs, encodes baseBranch in forge
     },
     closedPrs: [{ merged_at: "2026-12-04T22:30:00Z", head: { ref: "spec/release-act" } }],
   });
-  // Include a symlink ticket (mode 120000) in ls-tree -r -z output; it must be ignored.
   const lsRoute = routes.find((r) => r.args?.[0] === "ls-tree");
   if (lsRoute) {
     lsRoute.stdout = `${lsRoute.stdout ?? ""}${lsTreeZ([".scratch/spec-b/issues/09-link.md"], "120000")}`;
@@ -647,7 +650,10 @@ test("next isolates spec-scoped claims across specs, encodes baseBranch in forge
   const result = await runNext({ cwd: root, host: fakeHost(routes), env: { PATH: "/bin" } });
   expect(result.code, result.stderr).toBe(0);
   expect(result.stdout).toBe("08 .scratch/spec-b/issues/08-b.md — 08: B\n");
+});
 
+test("next exits 2 when git ls-tree -z output for the base branch is malformed", async () => {
+  const { root, common } = releaseBranchFixture();
   const badTreeHost = fakeHost([
     { program: "git", args: ["rev-parse", "--git-common-dir"], stdout: `${common}\n` },
     { program: "git", args: ["rev-parse", "--verify", "origin/release/v1"], stdout: `${"a".repeat(40)}\n` },
@@ -658,8 +664,10 @@ test("next isolates spec-scoped claims across specs, encodes baseBranch in forge
     stdout: "",
     stderr: "next: cannot read origin/release/v1\n",
   });
+});
 
-  // Relative --git-common-dir resolves against cwd, and invalid base ticket slugs/filenames are ignored.
+test("next accepts a relative --git-common-dir and ignores base tickets with an invalid spec slug or file name", async () => {
+  const { root, common } = releaseBranchFixture();
   const relRoutes = routesFor(common, {
     baseBranch: "release/v1",
     baseTickets: {
@@ -676,7 +684,9 @@ test("next isolates spec-scoped claims across specs, encodes baseBranch in forge
   const relResult = await runNext({ cwd: root, host: fakeHost(relRoutes), env: { PATH: "/bin" } });
   expect(relResult.code, relResult.stderr).toBe(0);
   expect(relResult.stdout).toBe("08 .scratch/spec-b/issues/08-b.md — 08: B\n");
+});
 
+test("parseClaimFilename reads the spec slug and ticket number and refuses zero, unsafe integers, and a slug with a slash", () => {
   expect(parseClaimFilename("spec-a--01.json")).toEqual({ slug: "spec-a", number: 1 });
   expect(parseClaimFilename("spec-a--00.json")).toBeUndefined();
   expect(parseClaimFilename("spec-a--9007199254740992.json")).toBeUndefined();

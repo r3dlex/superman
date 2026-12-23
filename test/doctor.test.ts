@@ -19,8 +19,6 @@ import type { Http, HttpRequest } from "../src/identity.ts";
 import { parseHttpsRemoteUrl } from "../src/remote.ts";
 import { hangingChild } from "./helpers/hangingChild.ts";
 
-// The base's run() carries the ticket 02 options/result. The cast keeps G9's
-// base compile to missing modules instead of properties this ticket adds.
 type DoctorResult = { code: 0 | 1 | 2; stdout: string; stderr: string; receipt?: string };
 type DoctorOptions = { cwd: string; host?: ExecHost; env?: NodeJS.ProcessEnv; http?: Http; now?: () => number };
 const run = cliRun as unknown as (args: string[], options: DoctorOptions) => Promise<DoctorResult>;
@@ -217,7 +215,6 @@ function appRoutes(overrides: Record<string, { status?: number; body: unknown }>
 
 function pushUrlRoutes(override: Partial<Route>): Route[] {
   return [
-    // Retained for G9 base replay (d37ff73): base doctor calls --push without --all.
     { program: "git", args: ["remote", "get-url", "--push", "origin"], ...override },
     { program: "git", args: ["remote", "get-url", "--push", "--all", "origin"], ...override },
   ];
@@ -239,7 +236,6 @@ function baseRoutes(overrides: Route[] = []): Route[] {
     },
     { program: "trivy", args: ["--version"], stdout: "Version: 0.76.1\n" },
     { program: "deno", args: ["--version"], stdout: DENO_VERSION },
-    // Retained for G9 base replay (d37ff73): base doctor invokes `deno eval` and sees `$deno$eval.mts`.
     { program: "deno", startsWith: "eval", stdout: '{"main":"file:///tmp/$deno$eval.mts","exec":"/opt/deno"}\n' },
     { program: "node", args: ["--version"], stdout: "v26.0.0\n" },
     { program: "node", args: ["-p", "typeof Deno"], stdout: "undefined\n" },
@@ -280,8 +276,7 @@ async function doctor(
   });
 }
 
-function receiptText(path: string): string {
-  // A missing receipt is an assertion failure (G9's base red), not an I/O throw.
+function assertAndReadReceipt(path: string): string {
   expect(path).not.toBe("");
   return readFileSync(path, "utf8");
 }
@@ -292,7 +287,7 @@ test("app mode passes with a verified installation, minted token and a doctor re
   const result = await doctor(data, baseRoutes(), environment(data), fake);
 
   expect(result).toEqual({ code: 0, stdout: "doctor: ok\n", stderr: "", receipt: expect.any(String) });
-  const receipt = receiptText(result.receipt ?? "");
+  const receipt = assertAndReadReceipt(result.receipt ?? "");
   expect(receipt).not.toContain("ghs_installation_token");
   expect(JSON.parse(receipt)).toMatchObject({
     kind: "doctor",
@@ -335,7 +330,7 @@ test("an independently supplied token is unverifiable as the agent and fails alo
     receipt: expect.any(String),
   });
   expect(fake.calls.some((call) => call.url.endsWith("/user"))).toBe(false);
-  expect(receiptText(result.receipt ?? "")).not.toContain("a-user-token");
+  expect(assertAndReadReceipt(result.receipt ?? "")).not.toContain("a-user-token");
 });
 
 test("a push remote that is not the App upstream fails alone", async () => {
@@ -450,7 +445,7 @@ test("missing Trivy is a diagnostic with exit 0 that names the blocked full run"
     "doctor: ok\ndoctor: trivy not found; full local pre-PR/CI is blocked without the required scan\n",
   );
   expect(result.stdout).not.toContain("G11 runs in CI only");
-  expect(JSON.parse(receiptText(result.receipt ?? ""))).toMatchObject({
+  expect(JSON.parse(assertAndReadReceipt(result.receipt ?? ""))).toMatchObject({
     verdict: "pass",
     results: expect.arrayContaining([
       {
@@ -526,10 +521,10 @@ test("every failing condition is one line and the whole output stays within abou
 test("the doctor receipt is deterministic across two runs with the same clock", async () => {
   const data = fixture();
   const first = await doctor(data);
-  const before = receiptText(first.receipt ?? "");
+  const before = assertAndReadReceipt(first.receipt ?? "");
   const second = await doctor(data);
   expect(second.receipt).toBe(first.receipt);
-  expect(receiptText(second.receipt ?? "")).toBe(before);
+  expect(assertAndReadReceipt(second.receipt ?? "")).toBe(before);
   expect(readdirSync(join(data.root, ".git", "superman", "receipts"))).toHaveLength(1);
 });
 
@@ -571,7 +566,7 @@ test("machine-user mode passes with a read collaborator and the bot fork", async
   const data = fixture(machineAgent);
   const result = await doctor(data, machineRoutes(), machineEnvironment(data), fakeHttp({}));
   expect(result).toEqual({ code: 0, stdout: "doctor: ok\n", stderr: "", receipt: expect.any(String) });
-  const receipt = receiptText(result.receipt ?? "");
+  const receipt = assertAndReadReceipt(result.receipt ?? "");
   expect(receipt).not.toContain("bot-pat");
   expect(JSON.parse(receipt)).toMatchObject({
     results: expect.arrayContaining([{ gate: "permission", status: "pass" }]),
@@ -887,7 +882,7 @@ test("a correct pinned tool version passes and is recorded", async () => {
   writeFileSync(join(data.root, "superman.lock.json"), JSON.stringify(lock));
   const result = await doctor(data, baseRoutes([{ program: "pnpm", args: ["--version"], stdout: "12.16.1\n" }]));
   expect(result.code).toBe(0);
-  const receipt = JSON.parse(receiptText(result.receipt ?? "")) as {
+  const receipt = JSON.parse(assertAndReadReceipt(result.receipt ?? "")) as {
     results: { gate: string; status: string }[];
     tools: Record<string, unknown>;
   };
@@ -911,7 +906,7 @@ test("machine-user mode reports missing token scopes as an unarmed diagnostic", 
   );
   expect(result.code).toBe(0);
   expect(result.stdout).toBe("doctor: ok\ndoctor: machine-user token scopes are not reported by gh auth status\n");
-  expect(JSON.parse(receiptText(result.receipt ?? ""))).toMatchObject({
+  expect(JSON.parse(assertAndReadReceipt(result.receipt ?? ""))).toMatchObject({
     results: expect.arrayContaining([
       { gate: "scopes", status: "unarmed", reason: "machine-user token scopes are not reported by gh auth status" },
     ]),
@@ -1017,7 +1012,7 @@ test("missing runtime version evidence fails without inventing a tool version", 
   expect(result.code).toBe(1);
   expect(result.stderr).toContain("doctor: deno version evidence is missing");
   expect(result.stderr).toContain("doctor: Node tool host version evidence is missing");
-  const receipt = JSON.parse(receiptText(result.receipt ?? "")) as { tools: Record<string, unknown> };
+  const receipt = JSON.parse(assertAndReadReceipt(result.receipt ?? "")) as { tools: Record<string, unknown> };
   expect(receipt.tools).not.toHaveProperty("deno");
   expect(receipt.tools).not.toHaveProperty("node");
 });
@@ -1368,7 +1363,7 @@ test("doctor refuses when the running executable differs from SUPERMAN_DENO_BIN 
   expect(mismatched.stderr).toBe(
     `doctor: deno executable ${otherBin} does not match SUPERMAN_DENO_BIN ${data.denoBin}\n`,
   );
-  expect(JSON.parse(receiptText(mismatched.receipt ?? ""))).toMatchObject({ verdict: "fail" });
+  expect(JSON.parse(assertAndReadReceipt(mismatched.receipt ?? ""))).toMatchObject({ verdict: "fail" });
 
   const missingBin = join(data.root, "missing-deno");
   const missing = await doctor(data, baseRoutes(), environment(data), fakeHttp(appRoutes()), missingBin);
@@ -1458,7 +1453,7 @@ test("doctor parses tsrs --version output and matches all lock and tool-asset pi
     ]),
   );
   expect(result).toEqual({ code: 0, stdout: "doctor: ok\n", stderr: "", receipt: expect.any(String) });
-  const receipt = JSON.parse(receiptText(result.receipt ?? "")) as {
+  const receipt = JSON.parse(assertAndReadReceipt(result.receipt ?? "")) as {
     tools: Record<string, unknown>;
     results: { gate: string; status: string }[];
   };
@@ -1485,7 +1480,7 @@ test("doctor handles tsrs --version edge cases and rejects mismatches or spoofed
   for (const stdout of ["Version 7.1.0-beta (tsrs   0.20.1-ts7.1.0-beta)\n", "0.20.1-ts7.1.0-beta\n"]) {
     const ok = await doctor(data, baseRoutes([{ program: "tsrs", args: ["--version"], stdout }]));
     expect(ok.code, stdout).toBe(0);
-    expect(JSON.parse(receiptText(ok.receipt ?? "")).tools).toMatchObject({ tsrs: "0.20.1-ts7.1.0-beta" });
+    expect(JSON.parse(assertAndReadReceipt(ok.receipt ?? "")).tools).toMatchObject({ tsrs: "0.20.1-ts7.1.0-beta" });
   }
 
   for (const [stdout, expectedStderr] of [
@@ -1528,7 +1523,7 @@ test("doctor honors ARCHGATE_BIN and TRIVY_BIN overrides and falls back when emp
     }),
   );
   expect(override.code, override.stderr).toBe(0);
-  expect(JSON.parse(receiptText(override.receipt ?? "")).tools).toMatchObject({
+  expect(JSON.parse(assertAndReadReceipt(override.receipt ?? "")).tools).toMatchObject({
     archgate: "0.61.0",
     trivy: "0.76.1",
   });
@@ -1545,7 +1540,7 @@ test("doctor refuses superman.lock.json vs tool-assets.json drift and omits vacu
   const noOverlap = fixture();
   const baseResult = await doctor(noOverlap);
   expect(baseResult.code).toBe(0);
-  const baseReceipt = JSON.parse(receiptText(baseResult.receipt ?? "")) as {
+  const baseReceipt = JSON.parse(assertAndReadReceipt(baseResult.receipt ?? "")) as {
     results: { gate: string; status: string }[];
   };
   expect(baseReceipt.results.some((entry) => entry.gate === "tool-assets")).toBe(false);
@@ -1559,7 +1554,7 @@ test("doctor refuses superman.lock.json vs tool-assets.json drift and omits vacu
   const denoResult = await doctor(denoDrift);
   expect(denoResult.code).toBe(1);
   expect(denoResult.stderr).toBe("doctor: deno lock pin 2.9.7 does not match tool-assets.json 2.9.8\n");
-  const denoReceipt = JSON.parse(receiptText(denoResult.receipt ?? "")) as {
+  const denoReceipt = JSON.parse(assertAndReadReceipt(denoResult.receipt ?? "")) as {
     results: { gate: string; status: string; reason?: string }[];
   };
   expect(denoReceipt.results).toContainEqual({
@@ -1604,7 +1599,7 @@ test("doctor refuses superman.lock.json vs tool-assets.json drift and omits vacu
       "",
     ].join("\n"),
   );
-  const mixedReceipt = JSON.parse(receiptText(mixedResult.receipt ?? "")) as {
+  const mixedReceipt = JSON.parse(assertAndReadReceipt(mixedResult.receipt ?? "")) as {
     results: { gate: string; status: string }[];
   };
   expect(mixedReceipt.results).not.toContainEqual({ gate: "tool-assets", status: "pass" });

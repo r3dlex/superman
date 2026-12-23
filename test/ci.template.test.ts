@@ -165,7 +165,7 @@ test("an image with both digest and provenance is accepted", () => {
 
 test("a platform that is missing from the set is named", () => {
   const value = profile();
-  value.profiles[1].id = "macos-arm64"; // duplicate; linux-x64 goes missing
+  value.profiles[1].id = "macos-arm64";
   expect(ciProfileErrors(value, tools)).toContain("ci profile: missing platform linux-x64");
 });
 
@@ -381,7 +381,6 @@ test.each<[string, (value: Mutable) => void, string]>([
 
 test("ciTemplate falls back to matrix runs-on when one platform lacks a runner group", () => {
   const value = profile();
-  // Delete runnerGroup from only one platform so .every() vs .some() is distinguished.
   delete value.profiles[0].runnerGroup;
   const rendered = ciTemplate(value as unknown as CiProfile);
   expect(rendered).not.toContain("runnerGroup: undefined");
@@ -770,7 +769,7 @@ test.each<[string, (value: Mutable) => void, string]>([
   expect(ciProfileErrors(value, tools).join("\n")).toContain(expected);
 });
 
-test("ciTemplate renders coverage floors/target, uncached three-platform nightly, broad-mutation canonical linux-x64 delegation, locked job-local tools, telemetry opt-out, and receipt uploads", () => {
+test("ciTemplate renders coverage floors and target, uncached nightly, broad-mutation on canonical linux-x64 with boundary jobs on the other two platforms, and telemetry opt-out", () => {
   const rendered = ciTemplate(fullProfile() as unknown as CiProfile);
   expect(rendered).toContain('    - cron: "17 3 * * *"');
   expect(rendered).toContain('    - cron: "15 4 * * 0"');
@@ -826,17 +825,25 @@ test("ciTemplate renders coverage floors/target, uncached three-platform nightly
   expect(boundaryJob).toContain(
     `          name: superman-receipt-${"$"}{{ github.run_id }}-${"$"}{{ github.run_attempt }}-${"$"}{{ github.sha }}-broad-mutation-boundary-${"$"}{{ matrix.platform }}\n`,
   );
-  // Job-local tool step passes fields via env: and runs frozen/no-scripts pnpm install + checksum check
+});
+
+test("ciTemplate renders job-local tool installation via env, frozen no-scripts pnpm install, and sha256sum verification", () => {
+  const rendered = ciTemplate(fullProfile() as unknown as CiProfile);
   expect(rendered).toContain('          TOOL_NAME: "trivy"');
   expect(rendered).toContain(`          TOOL_VERSION: "${tools.trivy}"`);
   expect(rendered).toContain(`          TOOL_SHA256: "${SHA256_VALID}"`);
   expect(rendered).toContain(`          TOOL_DEST: "${RUNNER_TEMP}/tools/trivy"`);
   expect(rendered).toContain("          pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile");
   expect(rendered).toContain("sha256sum -c -");
-  // Receipt artifact upload steps use SHA-pinned actions/upload-artifact with if: always()
-  expect(rendered).toMatch(/uses: actions\/upload-artifact@[a-f0-9]{40}\n {8}if: always\(\)/u);
+});
 
-  // Security & policy invariants on rendered YAML
+test("ciTemplate pins actions/upload-artifact by 40-hex SHA with if always on receipt uploads", () => {
+  const rendered = ciTemplate(fullProfile() as unknown as CiProfile);
+  expect(rendered).toMatch(/uses: actions\/upload-artifact@[a-f0-9]{40}\n {8}if: always\(\)/u);
+});
+
+test("ciTemplate omits continue-on-error, pull_request_target, and GitHub-hosted runner labels from rendered YAML", () => {
+  const rendered = ciTemplate(fullProfile() as unknown as CiProfile);
   expect(rendered).not.toContain("continue-on-error: true");
   expect(rendered).not.toContain("continue-on-error");
   expect(rendered).not.toContain("pull_request_target");

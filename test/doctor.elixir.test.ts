@@ -162,7 +162,7 @@ function doctorEnv(fix: { key: string; denoBin: string }): Record<string, string
   });
 }
 
-describe("Ticket 16: doctor note for Elixir < 1.19", () => {
+describe("doctor note for Elixir < 1.19", () => {
   test("Elixir < 1.19 emits a non-blocking doctor note and records unarmed elixir status + version", async () => {
     const fix = createDoctorFixture(true);
     const { host } = responderHost(
@@ -232,8 +232,7 @@ describe("Ticket 16: doctor note for Elixir < 1.19", () => {
     }
   });
 
-  test("handles missing elixir (ENOENT), failing elixir --version, unparseable version, and non-Elixir repos", async () => {
-    // 1. Missing elixir (ENOENT) -> unarmed note, exit 0
+  test("doctor exits 0 with an unarmed note when elixir is missing with ENOENT", async () => {
     const missingFix = createDoctorFixture(true);
     const missingHost = responderHost(
       doctorRows([(c) => c.program === "elixir", { throwNotFound: true }]),
@@ -248,8 +247,9 @@ describe("Ticket 16: doctor note for Elixir < 1.19", () => {
     });
     expect(missingRes.code, missingRes.stderr).toBe(0);
     expect(missingRes.stdout).toContain("elixir not found");
+  });
 
-    // 2. Non-zero exit from elixir --version -> tool error (code 2)
+  test("doctor exits 2 with a tool error when elixir --version exits non-zero", async () => {
     const failFix = createDoctorFixture(true);
     const failHost = responderHost(
       doctorRows([(c) => c.program === "elixir", { status: 1, stderr: "boom" }]),
@@ -264,8 +264,9 @@ describe("Ticket 16: doctor note for Elixir < 1.19", () => {
     });
     expect(failRes.code).toBe(2);
     expect(failRes.stderr).toContain("elixir --version failed");
+  });
 
-    // 2b. Non-ENOENT spawn error (ENOBUFS with status 0) -> tool error (code 2), not unarmed
+  test("doctor exits 2 with a tool error on non-ENOENT spawn errors such as ENOBUFS", async () => {
     const bufFix = createDoctorFixture(true);
     const bufHost = responderHost(
       doctorRows([(c) => c.program === "elixir", { stdout: "x".repeat(1_048_577), status: 0 }]),
@@ -280,8 +281,9 @@ describe("Ticket 16: doctor note for Elixir < 1.19", () => {
     });
     expect(bufRes.code).toBe(2);
     expect(bufRes.stderr).toContain("elixir --version failed");
+  });
 
-    // 3. Exit 0 without Elixir X.Y.Z line -> fail (code 1)
+  test("doctor exits 1 when elixir --version exits 0 without an Elixir version line", async () => {
     const badVerFix = createDoctorFixture(true);
     const badVerHost = responderHost(
       doctorRows([(c) => c.program === "elixir", { stdout: "Erlang/OTP 29\n" }]),
@@ -296,8 +298,9 @@ describe("Ticket 16: doctor note for Elixir < 1.19", () => {
     });
     expect(badVerRes.code).toBe(1);
     expect(badVerRes.stderr).toContain("elixir version is missing");
+  });
 
-    // 4. Non-Elixir repo (no mix.exs) does not spawn elixir
+  test("doctor does not spawn elixir in a repository without mix.exs", async () => {
     const nonElixirFix = createDoctorFixture(false);
     const nonElixirHost = responderHost(doctorRows(), nonElixirFix.root);
     const nonElixirRes = await runDoctor({
@@ -309,8 +312,9 @@ describe("Ticket 16: doctor note for Elixir < 1.19", () => {
     });
     expect(nonElixirRes.code, nonElixirRes.stderr).toBe(0);
     expect(nonElixirHost.calls.some((c) => c.program === "elixir")).toBe(false);
+  });
 
-    // 5. NB4: a directory named `mix.exs` is NOT treated as an Elixir manifest and does not spawn elixir
+  test("doctor ignores a directory named mix.exs and does not spawn elixir", async () => {
     const dirMixFix = createDoctorFixture(false);
     mkdirSync(join(dirMixFix.root, "mix.exs"));
     const dirMixHost = responderHost(doctorRows(), dirMixFix.root);
