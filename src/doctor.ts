@@ -6,6 +6,7 @@ import type { LatestTrustedAuditIdentity } from "./cache/safetyLedgerEnvelope.ts
 import { resolveLocalCacheDirectory } from "./cache/store.ts";
 import { inspectCodegraphDoctor } from "./codegraphProbe.ts";
 import { loadConfigOrFail } from "./config.ts";
+import { parseJsonObject } from "./core/json.ts";
 import { recordAffectedSafetyDoctorChecks } from "./doctorAffected.ts";
 import { type ExecHost, type ExecResult, exec } from "./exec.ts";
 import { CARGO_MUTANTS_ENGINE_NAME, readCargoMutantsInstalledVersion } from "./gates/cargoMutantsEngine.ts";
@@ -22,7 +23,6 @@ import {
   verifyStrykerRunnerPin,
 } from "./gates/strykerEngine.ts";
 import { appKeyProblem, createIdentity, defaultHttp, type Http, IdentityError } from "./identity.ts";
-import { asObject } from "./json.ts";
 import { formatLockError, type Lock, loadLock } from "./lock.ts";
 import { type ReceiptInput, receiptDirectory, writeReceipt } from "./receipt.ts";
 import { escapeRegex, normalizeRemote, parseHttpsRemoteUrl } from "./remote.ts";
@@ -77,13 +77,6 @@ const PINNED_TOOLS: readonly {
 const TOOL_TIMEOUT_MS = 30_000;
 const CREDENTIAL_HELPER_PATTERN = "^credential(\\..+)?\\.helper$";
 const ALLOWED_CREDENTIAL_HELPER = /^!(?:[A-Za-z0-9._/@:-]+\/)?gh[ \t]+auth[ \t]+git-credential$/u;
-
-function parseJsonObject(raw: string): Record<string, unknown> | undefined {
-  try {
-    return asObject(JSON.parse(raw));
-  } catch {}
-  return undefined;
-}
 
 function hostMatches(patternHost: string, targetHost: string): boolean {
   const patternLabels = patternHost.toLowerCase().split(".");

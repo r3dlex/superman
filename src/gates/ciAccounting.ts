@@ -1,5 +1,5 @@
 import { posix } from "node:path";
-import { nonEmptyText } from "../json.ts";
+import { nonEmptyText } from "../core/json.ts";
 
 type NativePlatformId = "macos-arm64" | "linux-x64" | "linux-arm64";
 

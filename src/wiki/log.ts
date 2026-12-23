@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
+import { asObject, nonEmptyText } from "../core/json.ts";
 import { type ExecHost, exec } from "../exec.ts";
-import { asObject, nonEmptyText } from "../json.ts";
 import { WIKI_LOG_PATH } from "../vault.ts";
 import { type FenceState, isClosingFence, parseOpeningFence, stripInlineCodeSpans } from "./markdown.ts";
 import { parseIsoDate } from "./timestamp.ts";

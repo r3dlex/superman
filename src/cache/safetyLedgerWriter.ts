@@ -1,6 +1,6 @@
 import { parseStrictUtcTimestamp } from "../affected/safetyLedger.ts";
 import type { SafetyLedgerSummary } from "../affected/types.ts";
-import { asObject, nonEmptyText } from "../json.ts";
+import { asObject, nonEmptyText } from "../core/json.ts";
 import { isHexSha, isSha256Digest, normalizeSha256Digest } from "./key.ts";
 import { loadSigningPrivateKeyFromEnv } from "./remoteSigning.ts";
 import {

@@ -5,7 +5,7 @@ import type {
   SafetyLedgerProviderIncidence,
   SafetyLedgerProviderState,
 } from "../cache/safetyLedgerEnvelope.ts";
-import { nonEmptyText } from "../json.ts";
+import { nonEmptyText } from "../core/json.ts";
 import { evaluateAuditLegs } from "./evidence.ts";
 import { MAX_REPLAY_CANDIDATES, runBoundedCulpritReplay } from "./replay.ts";
 import type {

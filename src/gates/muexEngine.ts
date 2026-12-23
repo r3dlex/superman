@@ -1,8 +1,8 @@
 import { lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { isSafeElixirPathSegment } from "../affected/elixirMix.ts";
+import { asObject, nonEmptyText } from "../core/json.ts";
 import { type ExecHost, runOwned, sanitizeChildToolEnv } from "../exec.ts";
-import { asObject, nonEmptyText } from "../json.ts";
 import {
   type AllowedOptionSpec,
   type EngineMutantRecord,

@@ -1,5 +1,5 @@
 import type { SafetyLedgerSummary } from "../affected/types.ts";
-import { asObject } from "../json.ts";
+import { asObject } from "../core/json.ts";
 import type { ReceiptResultInput } from "../receipt.ts";
 import { evaluateCachePermission, isCacheEligibleGate } from "./eligibility.ts";
 import { computeGateCacheKey } from "./key.ts";

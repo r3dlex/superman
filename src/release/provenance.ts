@@ -1,5 +1,6 @@
-import { nonEmptyText } from "../json.ts";
-import { isCommitSha, sortedRecord } from "../skills-policy.ts";
+import { sortedRecord } from "../core/canonicalJson.ts";
+import { nonEmptyText } from "../core/json.ts";
+import { isCommitSha } from "../skills-policy.ts";
 import type { AssembledArchive } from "./assemble.ts";
 import { assertValidVersion, failPolicy, hasControlChars, SHA256_HEX, sameRecord } from "./common.ts";
 import { RELEASE_PLATFORMS, RELEASE_PROVENANCE_SCHEMA, type ReleasePlatform } from "./manifest.ts";

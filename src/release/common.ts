@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { asObject, nonEmptyText } from "../json.ts";
+import { asObject, nonEmptyText } from "../core/json.ts";
 import { inspectNestedDirectory, inspectOptionalRegularFile } from "../skills-policy.ts";
 
 export const SHA256_HEX = /^[a-f0-9]{64}$/u;

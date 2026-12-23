@@ -1,7 +1,7 @@
 import { parseStrictUtcTimestamp } from "../affected/safetyLedger.ts";
 import { isHexSha } from "../cache/key.ts";
 import type { SafetyLedgerRecoveryScope } from "../cache/safetyLedgerEnvelope.ts";
-import { nonEmptyText } from "../json.ts";
+import { nonEmptyText } from "../core/json.ts";
 import { validateAuditExecutionEvidence, validateAuditRuntimeEvidence } from "./evidence.ts";
 import type {
   CacheQuarantineRecord,
