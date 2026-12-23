@@ -1,9 +1,9 @@
+import { asObject, nonEmptyText } from "../core/json.ts";
 import { exec } from "../exec.ts";
 import { type ForgeContext, gh, TOOL_TIMEOUT_MS, ToolFailure } from "../forge.ts";
 import { isRegularFileMode } from "../gates/effectiveConfig.ts";
 import { isSafeRelativePath } from "../gates/mutationEngine.ts";
 import { matchesAny } from "../glob.ts";
-import { asObject, nonEmptyText } from "../json.ts";
 import { decodeGitHubContent, encodeRepoPath } from "./policyLoader.ts";
 import type { ShardTreeBlob, ShardTreeEvidence } from "./types.ts";
 
