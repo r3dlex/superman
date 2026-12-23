@@ -1,4 +1,5 @@
 import type { CommentsGateConfig } from "../config.ts";
+import { asObject, nonEmptyText } from "../core/json.ts";
 import { isCommentGateEnabled } from "../gates/commentGate.ts";
 import { type CoverageInventoryPolicy, parseCoverageInventoryPolicy } from "../gates/coverage.ts";
 import {
@@ -21,7 +22,6 @@ import {
   validateRuleUnarmed,
   validateStagePolicy,
 } from "../gates/qualityPolicy.ts";
-import { asObject, nonEmptyText } from "../json.ts";
 import { validateReceiptCoverage, validateReplayAndQuality } from "./coverageReplay.ts";
 import type { CoverageRetirementDecision } from "./coverageRetirement.ts";
 import type { PolicyLoadResult } from "./policyLoader.ts";

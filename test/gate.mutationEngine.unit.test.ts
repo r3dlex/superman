@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
+import { sha256Hex } from "../src/core/hash.ts";
 import { validateReviewedDispositions } from "../src/gates/mutation.ts";
 import {
   buildPolyglotMutationDelegations,
@@ -29,7 +30,6 @@ import {
   computeSourceDigest,
   type QualityProfileRecord,
   readQualityRecord,
-  sha256Hex,
   validateProfileReadBack,
 } from "../src/gates/qualityRecord.ts";
 import { validateRatchetChange } from "../src/gates/ratchetPolicy.ts";

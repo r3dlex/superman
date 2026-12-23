@@ -1,4 +1,4 @@
-import { CODEGRAPH_PIN } from "../codegraph.ts";
+import { CODEGRAPH_PIN } from "../policy/defaults.ts";
 import { DENO_VERSION } from "./runtime.ts";
 
 export function lockTemplate(options?: { codegraph?: boolean; cargoMutantsVersion?: string }): string {
