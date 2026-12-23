@@ -35,7 +35,7 @@ import {
   parseStartupNeutralization,
 } from "./startup-env.ts";
 
-export { ReleasePolicyError, sha256Hex } from "./common.ts";
+export { ReleasePolicyError } from "./common.ts";
 export {
   type LoadedReleasePolicy,
   RELEASE_ASSETS_SCHEMA,

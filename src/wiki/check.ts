@@ -5,13 +5,13 @@ import { expandChangedPaths } from "../affected/forceFull.ts";
 import { collectBranchDiff, collectStagedDiff, type DiffCollection } from "../affected/gitDiff.ts";
 import type { AffectedReceiptBlock } from "../affected/types.ts";
 import type { SupermanConfig } from "../config.ts";
+import { findSymlinkSegment } from "../core/fsSafe.ts";
 import { type ExecHost, exec } from "../exec.ts";
 import { wikiForceFullTrigger } from "../gates/gateScopes.ts";
 import type { GitOptions } from "../git.ts";
 import { line } from "../line.ts";
 import type { ReceiptResultInput } from "../receipt.ts";
 import {
-  findSymlinkSegment,
   formatVaultError,
   GOVERNED_FILE_MODE,
   hasUnsafePathSyntax,

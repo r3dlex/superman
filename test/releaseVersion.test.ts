@@ -4,6 +4,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
 import { afterEach, expect, test } from "vitest";
+import { sha256Bytes } from "../src/core/hash.ts";
 import {
   assemblePlatformBundle,
   assembleSourceBundle,
@@ -31,7 +32,6 @@ import {
   validateRootPluginManifest,
   validateSourceTreeReleaseVersion,
 } from "../src/releaseVersion.ts";
-import { sha256Bytes } from "../src/skills-policy.ts";
 import { cleanAffectedEnv } from "./support/affectedEnv.ts";
 import { nodeHost, responderHost } from "./support/execHost.ts";
 import { git, initRepo } from "./support/git.ts";
