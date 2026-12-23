@@ -1,9 +1,9 @@
 import type { CommentsGateConfig } from "../config.ts";
+import { asObject, nonEmptyText } from "../core/json.ts";
 import { type ReviewedSelfHostedProfile, validateSelfHostedRouting } from "../gates/ciAccounting.ts";
 import type { ShardMergeMetadata } from "../gates/mutationShard.ts";
 import type { TicketKind } from "../gates/pathPolicy.ts";
 import { assertToolAssetAllowed, validateToolAssets } from "../gates/toolAssets.ts";
-import { asObject, nonEmptyText } from "../json.ts";
 import { isHostedRunnerName, sameLabelSet } from "../runnerRouting.ts";
 import type { CoverageRetirementDecision } from "./coverageRetirement.ts";
 import type { ProtectedPolicyBundle } from "./policyLoader.ts";

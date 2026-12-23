@@ -1,5 +1,5 @@
 import { canonicalJson } from "../canonicalJson.ts";
-import { asObject } from "../json.ts";
+import { asObject } from "../core/json.ts";
 import {
   computeSourceDigest,
   type QualityProfileRecord,

@@ -11,6 +11,7 @@ import {
 import type { AffectedProviderName } from "../config.ts";
 import { validateAffectedIgnore } from "../config.ts";
 import { findSymlinkSegment } from "../core/fsSafe.ts";
+import { hasDangerousKeys } from "../core/json.ts";
 import { unifiedDiff } from "../diff.ts";
 import { detectInitProviders } from "../doctorAffected.ts";
 import type { ExecHost } from "../exec.ts";
@@ -24,7 +25,6 @@ import {
 } from "../gates/mutationEngine.ts";
 import { configValue, type GitOptions, gitPath, isLinkedWorktree, repoRoot, setLocalConfig } from "../git.ts";
 import { type Harness, parseHarness } from "../harness.ts";
-import { hasDangerousKeys } from "../json.ts";
 import { HOOK_MANAGER_PATHS } from "../lefthookPaths.ts";
 import { normalizeAdrsDir } from "../policy/defaults.ts";
 import { npmrcTemplate, provisionArgv, provisioningErrors } from "../provision.ts";
