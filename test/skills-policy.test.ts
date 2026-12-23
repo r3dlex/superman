@@ -4,6 +4,8 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, expect, test } from "vitest";
 import { sortedRecord } from "../src/core/canonicalJson.ts";
+import { inspectDirectoryRoot, inspectOptionalRegularFile } from "../src/core/fsSafe.ts";
+import { sha256Bytes } from "../src/core/hash.ts";
 import type { Lock } from "../src/lock.ts";
 import {
   collectCanonicalOverlayIssues,
@@ -13,8 +15,6 @@ import {
   collectPluginCacheDrift,
   defaultMarketplaceName,
   homeDir,
-  inspectDirectoryRoot,
-  inspectOptionalRegularFile,
   loadMarketplace,
   type Marketplace,
   POCOCK_REPO,
@@ -24,7 +24,6 @@ import {
   type SkillsConfig,
   SkillsFailure,
   scanCanonicalOverlayTree,
-  sha256Bytes,
   validateSkillList,
   validateSkillsConfig,
 } from "../src/skills-policy.ts";

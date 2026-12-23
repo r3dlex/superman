@@ -8,6 +8,7 @@ import {
   mergeHostMcpConfig,
   validateCodegraphExecutable,
 } from "../codegraph.ts";
+import { findSymlinkSegment } from "../core/fsSafe.ts";
 import { unifiedDiff } from "../diff.ts";
 import type { ExecHost } from "../exec.ts";
 import { CARGO_MUTANTS_DEFAULT_VERSION, CARGO_MUTANTS_ENGINE_NAME } from "../gates/cargoMutantsEngine.ts";
@@ -46,14 +47,7 @@ import { lefthookTemplate } from "../templates/lefthook.ts";
 import { lockTemplate } from "../templates/lock.ts";
 import { DENO_VERSION, denoConfigTemplate, hookTemplate, runtimeTemplate } from "../templates/runtime.ts";
 import { vaultPolicyTemplate, wikiIndexTemplate, wikiLogTemplate } from "../templates/vault.ts";
-import {
-  findSymlinkSegment,
-  VAULT_CANDIDATES_DIR,
-  VAULT_POLICY_PATH,
-  VAULT_RAW_DIR,
-  WIKI_INDEX_PATH,
-  WIKI_LOG_PATH,
-} from "../vault.ts";
+import { VAULT_CANDIDATES_DIR, VAULT_POLICY_PATH, VAULT_RAW_DIR, WIKI_INDEX_PATH, WIKI_LOG_PATH } from "../vault.ts";
 
 export type InitResult = { code: 0 | 1 | 2; stdout: string; stderr: string };
 export type InitOptions = { host?: ExecHost; env?: Record<string, string | undefined> };
