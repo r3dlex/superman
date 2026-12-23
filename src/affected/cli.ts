@@ -1,7 +1,7 @@
 import { typecheckArgvs } from "../config.ts";
+import { sorted } from "../core/canonicalJson.ts";
 import type { ExecHost } from "../exec.ts";
 import { line } from "../line.ts";
-import { sorted } from "../receipt.ts";
 import { loadRepoConfig } from "../repoConfig.ts";
 import { computeAffectedForRepo } from "./model.ts";
 import type { AffectedProvider, AffectedReceiptBlock } from "./types.ts";

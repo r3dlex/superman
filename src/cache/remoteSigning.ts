@@ -2,7 +2,7 @@ import { createHash, createPrivateKey, createPublicKey, type KeyObject, sign, ve
 import { readFileSync, statSync } from "node:fs";
 import { parseStrictUtcTimestamp } from "../affected/safetyLedger.ts";
 import { canonicalJson } from "../canonicalJson.ts";
-import { asObject, nonEmptyText } from "../json.ts";
+import { asObject, nonEmptyText } from "../core/json.ts";
 import { isHexSha, isSha256Digest } from "./key.ts";
 import type { GateCacheEntry } from "./types.ts";
 

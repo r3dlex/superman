@@ -3,7 +3,7 @@ import { normalizeRepoPath } from "../affected/forceFull.ts";
 import { computeAffectedPolicyHash, resolveSafetyLedger } from "../affected/safetyLedger.ts";
 import type { SafetyLedgerSummary } from "../affected/types.ts";
 import type { SupermanConfig } from "../config.ts";
-import { nonEmptyText } from "../json.ts";
+import { nonEmptyText } from "../core/json.ts";
 import type { ReceiptResultInput } from "../receipt.ts";
 import { findActiveLockout, isGateQuarantined, readLockouts } from "./eligibility.ts";
 import { type ExecuteCachedGateOutcome, executeCachedGateCheck } from "./executor.ts";

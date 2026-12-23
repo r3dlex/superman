@@ -1,4 +1,4 @@
-import { nonEmptyText } from "../json.ts";
+import { nonEmptyText } from "../core/json.ts";
 import { isCacheEligibleGate } from "./eligibility.ts";
 import { isSha256Digest } from "./key.ts";
 import { parseEd25519PublicKey, verifyRemoteCacheEnvelope } from "./remoteSigning.ts";

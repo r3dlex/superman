@@ -9,9 +9,9 @@ import { createTsProvider } from "../affected/ts.ts";
 import type { RepoContext } from "../affected/types.ts";
 import { canonicalJson } from "../canonicalJson.ts";
 import type { SupermanConfig } from "../config.ts";
+import { nonEmptyText } from "../core/json.ts";
 import type { ExecHost } from "../exec.ts";
 import { branchMatches } from "../glob.ts";
-import { nonEmptyText } from "../json.ts";
 import type { ReceiptResultInput } from "../receipt.ts";
 import {
   checkLegHardSecondsBudget,

@@ -1,7 +1,7 @@
 import { createPrivateKey, sign } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
 import type { AgentIdentity, AppIdentity } from "./config.ts";
-import { asObject, text } from "./json.ts";
+import { asObject, text } from "./core/json.ts";
 
 export type IdentityConfig = {
   forge: { repo: string; baseBranch: string };

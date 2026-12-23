@@ -1,6 +1,7 @@
 import { evaluateAuditSafetyState } from "./audit/incidents.ts";
 import type { AuditSafetyEvaluationInput, AuditSafetyEvaluationResult } from "./audit/types.ts";
 import { loadConfigOrFail, type SupermanConfig } from "./config.ts";
+import { asObject } from "./core/json.ts";
 import type { ExecHost } from "./exec.ts";
 import {
   carriedReceipts,
@@ -14,7 +15,6 @@ import {
   SHA_PATTERN,
   ToolFailure,
 } from "./forge.ts";
-import { asObject } from "./json.ts";
 
 export type AuditOptions = {
   cwd: string;
