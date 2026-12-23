@@ -1,7 +1,7 @@
 import { compareText } from "../affected/forceFull.ts";
 import { parseStrictUtcTimestamp } from "../affected/safetyLedger.ts";
 import { isHexSha, isSha256Digest, normalizeSha256Digest } from "../cache/key.ts";
-import { nonEmptyText } from "../json.ts";
+import { nonEmptyText } from "../core/json.ts";
 import { isHostedRunnerName, sameLabelSet } from "../runnerRouting.ts";
 import type {
   AuditExecutionEvidence,

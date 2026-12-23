@@ -1,7 +1,7 @@
 import { posix } from "node:path";
 import type { AffectedTypecheckProject } from "../config.ts";
+import { asObject, parseJsonObject } from "../core/json.ts";
 import { matchesAny } from "../glob.ts";
-import { asObject } from "../json.ts";
 import { normalizeRepoPath } from "./forceFull.ts";
 import {
   type Found,
@@ -54,12 +54,6 @@ function tsconfigFile(path: string): string {
   return path.endsWith(".json") ? path : `${path}/tsconfig.json`;
 }
 
-function parseObject(raw: string): Record<string, unknown> | undefined {
-  try {
-    return asObject(JSON.parse(raw));
-  } catch {}
-}
-
 function ownConfig(loaded: LoadedProject): Record<string, unknown> {
   return (loaded.chain[0] as ConfigFile).config;
 }
@@ -75,7 +69,7 @@ async function loadChain(owner: string, path: string, read: ConfigReader, chain:
   for (const next of pending) {
     const raw = await read(next);
     if (raw === undefined) return `cannot read ${next} for compiler project ${owner}`;
-    const config = parseObject(raw);
+    const config = parseJsonObject(raw);
     if (!config) return `${next} for compiler project ${owner} is not a strict JSON object`;
     chain.push({ path: next, config });
     for (const parent of asList(config.extends).map(String)) {
