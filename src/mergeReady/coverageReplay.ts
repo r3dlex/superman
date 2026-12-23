@@ -1,6 +1,7 @@
 import type { CoverageInventoryPolicy, CoverageMetricTotals } from "../gates/coverage.ts";
 import type { TicketKind } from "../gates/pathPolicy.ts";
 import { asObject, nonEmptyText } from "../json.ts";
+import { type CoverageRetirementDecision, retirementRefusalReason } from "./coverageRetirement.ts";
 import { isCommitSha, isSha256Hex, stringArray } from "./types.ts";
 
 const METRICS = ["lines", "statements", "branches", "functions"] as const;
@@ -98,6 +99,7 @@ export function validateReceiptCoverage(
   policy: CoverageInventoryPolicy | undefined,
   requireCoverage: boolean,
   reasons: string[],
+  retirement: CoverageRetirementDecision,
 ): void {
   if (receipt.coverage === undefined) {
     if (requireCoverage) {
@@ -144,10 +146,15 @@ export function validateReceiptCoverage(
     validateCoverageTotals(name, asObject(inv.totals), expectedFiles?.length ?? 0, policy, jobName, reasons);
   }
   if (declared) {
-    for (const expectedName of declared) {
-      if (!seenInventories.has(expectedName)) {
-        reasons.push(`execution identity: job ${jobName} coverage omitted declared inventory ${expectedName}`);
-      }
+    const decisionNames = retirement.inventories.map((entry) => entry.inventory);
+    const missingNames = [...new Set([...decisionNames, ...[...declared].sort()])].filter(
+      (name) => !seenInventories.has(name),
+    );
+    for (const expectedName of missingNames) {
+      const decision = retirement.inventories.find((entry) => entry.inventory === expectedName);
+      if (decision?.retired) continue;
+      reasons.push(`execution identity: job ${jobName} coverage omitted declared inventory ${expectedName}`);
+      if (decision && !decision.retired) reasons.push(retirementRefusalReason(decision));
     }
   }
 }

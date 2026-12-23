@@ -16,7 +16,7 @@ If one fails, `merge-ready` keeps today's reason, `coverage omitted declared inv
 
 **Blocked by:** None
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 **Kind:** behavior
 

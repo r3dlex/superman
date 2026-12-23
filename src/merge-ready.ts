@@ -21,6 +21,7 @@ import { parseStrictJsonObject } from "./gates/effectiveConfig.ts";
 import { branchTemplate } from "./glob.ts";
 import { createIdentity } from "./identity.ts";
 import { asObject } from "./json.ts";
+import { decideCoverageRetirement } from "./mergeReady/coverageRetirement.ts";
 import { evaluateExecutionIdentities } from "./mergeReady/executionIdentities.ts";
 import { loadShardTreeEvidence } from "./mergeReady/forgeTree.ts";
 import { evaluateMutationAudit, type MutationAuditOutcome } from "./mergeReady/mutationAudit.ts";
@@ -679,8 +680,17 @@ async function check(config: SupermanConfig, context: Context, number: string): 
     }
   }
   const shardTree = await loadShardTreeForReceipt(context, bundle, context.evidence.paired, prKind);
+  const coverageRetirement = await decideCoverageRetirement({
+    context,
+    baseCoverage: bundle.coverage,
+    baseSha: base.sha,
+    headSha: pull.head.sha,
+    prKind,
+    paired: context.evidence.paired,
+  });
   const execCheck = evaluateExecutionIdentities({
     bundle,
+    coverageRetirement,
     prKind,
     ticketKind,
     paired: context.evidence.paired,

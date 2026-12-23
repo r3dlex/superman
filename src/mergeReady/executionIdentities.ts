@@ -5,6 +5,7 @@ import type { TicketKind } from "../gates/pathPolicy.ts";
 import { assertToolAssetAllowed, validateToolAssets } from "../gates/toolAssets.ts";
 import { asObject, nonEmptyText } from "../json.ts";
 import { isHostedRunnerName, sameLabelSet } from "../runnerRouting.ts";
+import type { CoverageRetirementDecision } from "./coverageRetirement.ts";
 import type { ProtectedPolicyBundle } from "./policyLoader.ts";
 import { evaluateQualityAccounting, validateShardMergeMetadata } from "./qualityAccounting.ts";
 import {
@@ -40,6 +41,7 @@ type ApprovedExecutionProfile = ReviewedSelfHostedProfile & {
 
 export type ExecutionIdentityInput = {
   bundle: ProtectedPolicyBundle;
+  coverageRetirement?: CoverageRetirementDecision;
   commentsConfig: CommentsGateConfig | undefined;
   prKind?: "spec" | "ticket" | "chore";
   ticketKind?: TicketKind;
@@ -635,6 +637,7 @@ export function evaluateExecutionIdentities(input: ExecutionIdentityInput): Exec
       ...evaluateQualityAccounting({
         bootstrap: bootstrapData,
         coveragePolicy: input.bundle.coverage,
+        coverageRetirement: input.coverageRetirement,
         commentsConfig: input.commentsConfig,
         prKind: input.prKind,
         ticketKind: input.ticketKind,

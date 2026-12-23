@@ -333,10 +333,18 @@ type IdentityScenario = {
   artifacts?: Json[];
   receipts?: Record<string, Json>;
   checkApps?: Record<number, string>;
-  headFilesPatch?: Record<string, string>;
+  baseFilesPatch?: Record<string, string | null>;
+  headFilesPatch?: Record<string, string | null>;
+  headTreeModes?: Record<string, string>;
   trees?: Record<string, Json>;
   contentsOverrides?: Record<string, Json>;
   contentFailures?: Record<string, { stdout: string; stderr?: string; code: number }>;
+  mergeBaseSha?: string;
+  mergeBaseFailure?: boolean;
+  compareRaw?: Json;
+  headTreeFailOnCall?: number;
+  headTreeCallOverrides?: Record<number, unknown>;
+  callLog?: string[];
   runAttempt?: number;
 };
 
@@ -410,19 +418,26 @@ async function runScenario(scenario: IdentityScenario = {}) {
     "src/app.ts": "export const x = 1;\n",
     "wiki/guide.md": "# Guide\n",
   };
+  for (const [path, text] of Object.entries(scenario.baseFilesPatch ?? {})) {
+    if (text === null) delete baseFiles[path];
+    else baseFiles[path] = text;
+  }
   const headFiles: Record<string, string> = {
     ...baseFiles,
     "src/app.ts": "export const x = 2;\n",
     "wiki/guide.md": "# Updated\n",
-    ...(scenario.headFilesPatch ?? {}),
   };
+  for (const [path, text] of Object.entries(scenario.headFilesPatch ?? {})) {
+    if (text === null) delete headFiles[path];
+    else headFiles[path] = text;
+  }
   const forgeBaseContents: Record<string, string> = { ...baseFiles, ...policyContents };
-  const makeTree = (files: Record<string, string>, treeSha: string) => ({
+  const makeTree = (files: Record<string, string>, treeSha: string, modes?: Record<string, string>) => ({
     sha: treeSha,
     truncated: false,
     tree: Object.entries(files).map(([path, text]) => ({
       path,
-      mode: "100644",
+      mode: modes?.[path] ?? "100644",
       type: "blob",
       size: Buffer.byteLength(text, "utf8"),
       sha: sha(text).slice(0, 40),
@@ -437,11 +452,13 @@ async function runScenario(scenario: IdentityScenario = {}) {
       },
     });
 
+  let headTreeCalls = 0;
   const answer = (program: string, args: string[]): { stdout: string; stderr?: string; code: number } => {
     if (program === "git" && args.join(" ") === "rev-parse --git-path superman/receipts") {
       return { stdout: ".git/superman/receipts\n", code: 0 };
     }
     if (program !== "gh") throw new Error(`unexpected ${program} ${args.join(" ")}`);
+    scenario.callLog?.push(args.join(" "));
     if (args[0] === "run" && args[1] === "download") {
       const directory = args[args.indexOf("--dir") + 1] as string;
       const requested: string[] = [];
@@ -511,12 +528,25 @@ async function runScenario(scenario: IdentityScenario = {}) {
     if (rest.startsWith("git/commits/")) {
       return wrap({ sha: rest.slice("git/commits/".length), parents: [{ sha: B }, { sha: H }] });
     }
+    if (rest.startsWith("compare/")) {
+      if (scenario.mergeBaseFailure) return { stdout: "", stderr: "gh: HTTP 500\n", code: 1 };
+      if (scenario.compareRaw !== undefined) return wrap(scenario.compareRaw);
+      return wrap({ merge_base_commit: { sha: scenario.mergeBaseSha ?? B } });
+    }
     const treeMatch = /^git\/trees\/([0-9a-f]{40}|[0-9a-f]{64})$/u.exec(rest);
     if (treeMatch) {
       const treeSha = treeMatch[1] as string;
       if (scenario.trees && Object.hasOwn(scenario.trees, treeSha)) return wrap(scenario.trees[treeSha]);
       if (treeSha === B) return wrap(makeTree(baseFiles, B));
-      if (treeSha === H) return wrap(makeTree({ ...headFiles, "src/head-only.ts": "export const headOnly = 1;\n" }, H));
+      if (treeSha === H) {
+        headTreeCalls += 1;
+        if (scenario.headTreeFailOnCall === headTreeCalls) return { stdout: "", stderr: "gh: HTTP 500\n", code: 1 };
+        const override = scenario.headTreeCallOverrides?.[headTreeCalls];
+        if (override !== undefined) return wrap(override);
+        return wrap(
+          makeTree({ ...headFiles, "src/head-only.ts": "export const headOnly = 1;\n" }, H, scenario.headTreeModes),
+        );
+      }
       if (treeSha === M) return wrap(makeTree(headFiles, M));
     }
     if (rest.startsWith("contents/")) {
@@ -6232,5 +6262,602 @@ describe("merge-ready Ticket 105 execution identity and slow claim mutation cove
         receipt: { executionIdentity: "not-an-object" },
       }),
     ).toBe(false);
+  });
+});
+
+describe("merge-ready ticket 116 retired coverage inventories", () => {
+  const SPEC_BRANCH = "spec/superman-v0-deno-retire";
+  const totals = (linesTotal = 10, statementsTotal = 10): Json => ({
+    lines: { total: linesTotal, covered: linesTotal, skipped: 0, pct: 100 },
+    statements: { total: statementsTotal, covered: statementsTotal, skipped: 0, pct: 100 },
+    branches: { total: 10, covered: 10, skipped: 0, pct: 100 },
+    functions: { total: 10, covered: 10, skipped: 0, pct: 100 },
+  });
+  const basePolicy = (): Json => ({
+    version: 1,
+    target: 100,
+    minimum: { lines: 90, statements: 90, branches: 90, functions: 90 },
+    node: ["scripts/**/*.ts"],
+    product: ["src/**/*.ts"],
+    deno: {
+      root: ".superman/deno-bootstrap",
+      patterns: [".superman/deno-bootstrap/**/*.ts"],
+      members: [".superman/deno-bootstrap/coverage.ts", ".superman/deno-bootstrap/exec.ts"],
+      collector: ".superman/deno-bootstrap/coverage.ts",
+    },
+    exclude: [
+      "**/*.test.ts",
+      "test/**",
+      ".superman/deno-bootstrap/critical/bridge.ts",
+      ".superman/deno-bootstrap/critical/vitest.config.mjs",
+    ],
+  });
+  const retiredHeadPolicy = (): Json => ({
+    version: 1,
+    target: 100,
+    minimum: { lines: 90, statements: 90, branches: 90, functions: 90 },
+    node: ["scripts/**/*.ts"],
+    product: ["src/**/*.ts"],
+    exclude: ["**/*.test.ts", "test/**"],
+  });
+  const encodedPolicy = (value: Json): Json => ({
+    type: "file",
+    encoding: "base64",
+    content: encodeBase64(JSON.stringify(value)),
+  });
+  const nodeInventory = (): Json => ({
+    name: "node",
+    expectedFiles: ["scripts/a.ts"],
+    reportedFiles: ["scripts/a.ts"],
+    totals: totals(10, 0),
+  });
+  const productInventory = (totalsValue: Json = totals(0, 10)): Json => ({
+    name: "product",
+    expectedFiles: ["src/a.ts"],
+    reportedFiles: ["src/a.ts"],
+    totals: totalsValue,
+  });
+  const denoInventory = (totalsValue: Json = totals()): Json => ({
+    name: "deno",
+    expectedFiles: [".superman/deno-bootstrap/old.ts"],
+    reportedFiles: [".superman/deno-bootstrap/old.ts"],
+    totals: totalsValue,
+  });
+  const coverageObject = (inventories: Json[] = [nodeInventory(), productInventory()]): Json => ({
+    reusedFiles: 0,
+    inventories,
+  });
+  const receiptsFor = (coverage: Json, branch = SPEC_BRANCH): Record<string, Json> => {
+    const mac = makeReceipt("mac");
+    mac.branch = branch;
+    mac.coverage = coverage;
+    const x64 = makeReceipt("x64");
+    x64.branch = branch;
+    x64.coverage = coverage;
+    return { "gates-darwin-arm64": mac, "gates-linux-x64": x64 };
+  };
+  const retireReceipts = (branch = SPEC_BRANCH): Record<string, Json> => receiptsFor(coverageObject(), branch);
+  const denoFiles: Record<string, string> = {
+    ".superman/deno-bootstrap/coverage.ts": "export const coverage = 1;\n",
+    ".superman/deno-bootstrap/exec.ts": "export const execFile = 1;\n",
+    ".superman/deno-bootstrap/tests/old.test.ts": "export const oldTest = 1;\n",
+  };
+  const deletedDenoFiles = Object.fromEntries(Object.keys(denoFiles).map((path) => [path, null]));
+  const deletedDenoExcept = (kept: readonly string[]): Record<string, string | null> => ({
+    ".scratch/superman-v0/spec.md": "# Spec retired\n",
+    ...Object.fromEntries(
+      Object.keys(denoFiles)
+        .filter((path) => !kept.includes(path))
+        .map((path) => [path, null]),
+    ),
+  });
+  const retirementScenario = (overrides: Partial<IdentityScenario> = {}): IdentityScenario => ({
+    branch: SPEC_BRANCH,
+    pullFiles: [{ filename: ".scratch/superman-v0/spec.md", status: "modified" }],
+    coveragePolicy: basePolicy(),
+    baseFilesPatch: denoFiles,
+    headFilesPatch: { ".scratch/superman-v0/spec.md": "# Spec retired\n", ...deletedDenoFiles },
+    receipts: retireReceipts(),
+    contentsOverrides: { [`${H}:.superman/ci/coverage.json`]: encodedPolicy(retiredHeadPolicy()) },
+    ...overrides,
+  });
+
+  test("accepts a spec PR that retires a base-declared inventory with its files, declaration and dropped exclusions", async () => {
+    const res = await runScenario(retirementScenario());
+    expect(res.stderr).toBe("");
+    expect(res.code).toBe(0);
+  });
+
+  test("refuses a missing inventory when the branch is ticket or chore", async () => {
+    const ticket = await runScenario(
+      retirementScenario({
+        branch: "ticket/superman-v0-38",
+        pullFiles: [{ filename: ".scratch/superman-v0/issues/38-ticket.md", status: "modified" }],
+        headFilesPatch: {
+          ".scratch/superman-v0/issues/38-ticket.md": "# 38\n\n**Status:** resolved\n\n**Kind:** behavior\n",
+          ...deletedDenoFiles,
+        },
+        receipts: retireReceipts("ticket/superman-v0-38"),
+      }),
+    );
+    expect(ticket.code).toBe(1);
+    expect(ticket.stderr).toContain("coverage omitted declared inventory deno");
+    expect(ticket.stderr).toContain(
+      "coverage inventory deno cannot be retired: condition 1: PR kind is ticket, not spec",
+    );
+
+    const chore = await runScenario(
+      retirementScenario({
+        branch: "chore/wiki-deno-retire",
+        pullFiles: [{ filename: "wiki/guide.md", status: "modified" }],
+        headFilesPatch: { "wiki/guide.md": "# Updated\n", ...deletedDenoFiles },
+        receipts: retireReceipts("chore/wiki-deno-retire"),
+      }),
+    );
+    expect(chore.code).toBe(1);
+    expect(chore.stderr).toContain("coverage omitted declared inventory deno");
+    expect(chore.stderr).toContain(
+      "coverage inventory deno cannot be retired: condition 1: PR kind is chore, not spec",
+    );
+  });
+
+  test("refuses a missing inventory when the head does not contain the base commit", async () => {
+    const mergeBaseShas = "d".repeat(40);
+    const res = await runScenario(retirementScenario({ mergeBaseSha: mergeBaseShas }));
+    expect(res.code).toBe(1);
+    expect(res.stderr).toContain("coverage omitted declared inventory deno");
+    expect(res.stderr).toContain(
+      `coverage inventory deno cannot be retired: condition 2: merge base ${mergeBaseShas} is not the base ${B}`,
+    );
+  });
+
+  test("refuses a missing inventory when the head coverage policy still declares it, is absent, or is invalid", async () => {
+    const policyKey = `${H}:.superman/ci/coverage.json`;
+    const cases: [string, Record<string, Json>, string][] = [
+      ["still declares", { [policyKey]: encodedPolicy(basePolicy()) }, "still declares inventory deno"],
+      ["absent", {}, `is absent at ${H}`],
+      [
+        "invalid JSON",
+        { [policyKey]: { type: "file", encoding: "base64", content: encodeBase64("{") } },
+        "is invalid: .superman/ci/coverage.json is not valid JSON",
+      ],
+      ["invalid policy", { [policyKey]: encodedPolicy({ version: 2 }) }, "is invalid: coverage: version must be 1"],
+    ];
+    for (const [label, contentsOverrides, expected] of cases) {
+      const res = await runScenario(retirementScenario({ contentsOverrides }));
+      expect(res.code, label).toBe(1);
+      expect(res.stderr, label).toContain("coverage omitted declared inventory deno");
+      expect(res.stderr, label).toContain("coverage inventory deno cannot be retired: condition 3:");
+      expect(res.stderr, label).toContain(expected);
+    }
+  });
+
+  test("refuses a missing inventory when a covered file, covered test, or covered symlink remains in the head tree", async () => {
+    const covered = await runScenario(
+      retirementScenario({ headFilesPatch: deletedDenoExcept([".superman/deno-bootstrap/coverage.ts"]) }),
+    );
+    expect(covered.code).toBe(1);
+    expect(covered.stderr).toContain("coverage omitted declared inventory deno");
+    expect(covered.stderr).toContain(
+      "coverage inventory deno cannot be retired: condition 4: head tree entry .superman/deno-bootstrap/coverage.ts matches the base patterns for deno",
+    );
+
+    const coveredTest = await runScenario(
+      retirementScenario({ headFilesPatch: deletedDenoExcept([".superman/deno-bootstrap/tests/old.test.ts"]) }),
+    );
+    expect(coveredTest.code).toBe(1);
+    expect(coveredTest.stderr).toContain("coverage omitted declared inventory deno");
+    expect(coveredTest.stderr).toContain(
+      "coverage inventory deno cannot be retired: condition 4: head tree entry .superman/deno-bootstrap/tests/old.test.ts matches the base patterns for deno",
+    );
+
+    const coveredSymlink = await runScenario(
+      retirementScenario({
+        baseFilesPatch: { ...denoFiles, ".superman/deno-bootstrap/link.ts": "target\n" },
+        headTreeModes: { ".superman/deno-bootstrap/link.ts": "120000" },
+      }),
+    );
+    expect(coveredSymlink.code).toBe(1);
+    expect(coveredSymlink.stderr).toContain("coverage omitted declared inventory deno");
+    expect(coveredSymlink.stderr).toContain(
+      "coverage inventory deno cannot be retired: condition 4: head tree entry .superman/deno-bootstrap/link.ts matches the base patterns for deno",
+    );
+  });
+
+  test("refuses a missing inventory when the head tree listing is truncated", async () => {
+    const res = await runScenario(
+      retirementScenario({
+        headTreeCallOverrides: { 2: { sha: H, truncated: true, tree: [] } },
+      }),
+    );
+    expect(res.code).toBe(1);
+    expect(res.stderr).toContain("coverage omitted declared inventory deno");
+    expect(res.stderr).toContain(
+      `coverage inventory deno cannot be retired: condition 4: head Git tree at ${H} is truncated`,
+    );
+  });
+
+  test("rejects malformed head Git tree payloads as tool failures", async () => {
+    const entry = (overrides: Json = {}): Json => ({
+      path: "src/app.ts",
+      mode: "100644",
+      type: "blob",
+      sha: "e".repeat(40),
+      size: 12,
+      ...overrides,
+    });
+    const acceptedWithoutTruncated = await runScenario(
+      retirementScenario({
+        headTreeCallOverrides: {
+          2: {
+            sha: H,
+            tree: [
+              entry({ size: 0 }),
+              entry({ path: "src/dir", mode: "040000", type: "tree", size: undefined }),
+              entry({ path: "src/sub", mode: "160000", type: "commit", size: undefined }),
+            ],
+          },
+        },
+      }),
+    );
+    expect(acceptedWithoutTruncated.code).toBe(0);
+    expect(acceptedWithoutTruncated.stderr).toBe("");
+    const cases: [string, unknown][] = [
+      ["null payload", null],
+      ["string payload", "nope"],
+      ["missing tree", { sha: H, truncated: false }],
+      ["non-array tree", { sha: H, truncated: false, tree: {} }],
+      ["non-boolean truncated", { sha: H, truncated: "no", tree: [] }],
+      ["non-object entry", { sha: H, truncated: false, tree: [null] }],
+      ["scalar entry", { sha: H, truncated: false, tree: ["src/app.ts"] }],
+      ["missing path", { sha: H, truncated: false, tree: [entry({ path: undefined })] }],
+      ["non-string path", { sha: H, truncated: false, tree: [entry({ path: 42 })] }],
+      ["empty path", { sha: H, truncated: false, tree: [entry({ path: "" })] }],
+      ["traversal path", { sha: H, truncated: false, tree: [entry({ path: "../escape.ts" })] }],
+      ["absolute path", { sha: H, truncated: false, tree: [entry({ path: "/abs.ts" })] }],
+      ["backslash path", { sha: H, truncated: false, tree: [entry({ path: "src\\app.ts" })] }],
+      ["empty segment path", { sha: H, truncated: false, tree: [entry({ path: "src//app.ts" })] }],
+      ["control character path", { sha: H, truncated: false, tree: [entry({ path: "src/\u001fapp.ts" })] }],
+      ["delete character path", { sha: H, truncated: false, tree: [entry({ path: "src/\u007fapp.ts" })] }],
+      ["duplicate path", { sha: H, truncated: false, tree: [entry(), entry()] }],
+      ["malformed mode", { sha: H, truncated: false, tree: [entry({ mode: "bad" })] }],
+      ["mode with leading garbage", { sha: H, truncated: false, tree: [entry({ mode: "x100644" })] }],
+      ["mode with trailing garbage", { sha: H, truncated: false, tree: [entry({ mode: "100644x" })] }],
+      ["out of range mode", { sha: H, truncated: false, tree: [entry({ mode: "100648" })] }],
+      ["non-string mode", { sha: H, truncated: false, tree: [entry({ mode: 100644 })] }],
+      ["malformed type", { sha: H, truncated: false, tree: [entry({ type: "symlink" })] }],
+      ["missing type", { sha: H, truncated: false, tree: [entry({ type: undefined })] }],
+      ["non-string type", { sha: H, truncated: false, tree: [entry({ type: 42 })] }],
+      ["malformed sha", { sha: H, truncated: false, tree: [entry({ sha: "not-a-sha" })] }],
+      ["missing sha", { sha: H, truncated: false, tree: [entry({ sha: undefined })] }],
+      ["negative size", { sha: H, truncated: false, tree: [entry({ size: -1 })] }],
+      ["fractional size", { sha: H, truncated: false, tree: [entry({ size: 1.5 })] }],
+      ["non-string size", { sha: H, truncated: false, tree: [entry({ size: "12" })] }],
+      ["missing blob size", { sha: H, truncated: false, tree: [entry({ size: undefined })] }],
+    ];
+    for (const [label, raw] of cases) {
+      const res = await runScenario(retirementScenario({ headTreeCallOverrides: { 2: raw } }));
+      expect(res.code, label).toBe(2);
+      expect(res.stderr, label).toContain(`cannot parse head ${H}'s Git tree`);
+    }
+  });
+
+  test("skips retirement decisions for receipts with absent, empty, or malformed coverage", async () => {
+    const receiptsWithCoverageMutation = (mutate: (receipt: Json) => void): Record<string, Json> => {
+      const mac = makeReceipt("mac");
+      mac.branch = SPEC_BRANCH;
+      mutate(mac);
+      const x64 = makeReceipt("x64");
+      x64.branch = SPEC_BRANCH;
+      mutate(x64);
+      return { "gates-darwin-arm64": mac, "gates-linux-x64": x64 };
+    };
+    const cases: [string, (receipt: Json) => void, string][] = [
+      [
+        "absent",
+        (receipt) => {
+          delete receipt.coverage;
+        },
+        "receipt is missing required coverage accounting",
+      ],
+      [
+        "non-object",
+        (receipt) => {
+          receipt.coverage = "nope";
+        },
+        "coverage accounting must be an object",
+      ],
+      [
+        "null",
+        (receipt) => {
+          receipt.coverage = null;
+        },
+        "coverage accounting must be an object",
+      ],
+      [
+        "non-array inventories",
+        (receipt) => {
+          receipt.coverage = { reusedFiles: 0, inventories: { length: 1 } };
+        },
+        "must report inventories",
+      ],
+      [
+        "empty inventories",
+        (receipt) => {
+          receipt.coverage = { reusedFiles: 0, inventories: [] };
+        },
+        "must report inventories",
+      ],
+      [
+        "malformed inventory entry",
+        (receipt) => {
+          receipt.coverage = { reusedFiles: 0, inventories: [{ bad: true }] };
+        },
+        "invalid inventory entry",
+      ],
+      [
+        "null inventory entry",
+        (receipt) => {
+          receipt.coverage = { reusedFiles: 0, inventories: [null] };
+        },
+        "invalid inventory entry",
+      ],
+      [
+        "scalar inventory entry",
+        (receipt) => {
+          receipt.coverage = { reusedFiles: 0, inventories: ["bad"] };
+        },
+        "invalid inventory entry",
+      ],
+    ];
+    for (const [label, mutate, expected] of cases) {
+      const callLog: string[] = [];
+      const res = await runScenario(
+        retirementScenario({
+          callLog,
+          receipts: receiptsWithCoverageMutation(mutate),
+          contentsOverrides: {},
+        }),
+      );
+      expect(res.code, label).toBe(1);
+      expect(res.stderr, label).toContain(expected);
+      expect(res.stderr, label).not.toContain("cannot be retired");
+      expect(
+        callLog.filter((entry) => entry.includes("/compare/")),
+        label,
+      ).toEqual([]);
+      expect(
+        callLog.filter((entry) => entry.includes(`contents/.superman/ci/coverage.json?ref=${H}`)),
+        label,
+      ).toEqual([]);
+    }
+  });
+
+  test("orders multiple missing inventories deterministically", async () => {
+    const multiBasePolicy: Json = {
+      version: 1,
+      target: 100,
+      minimum: { lines: 90, statements: 90, branches: 90, functions: 90 },
+      inventories: {
+        zeta: ["zeta/**/*.ts"],
+        alpha: ["alpha/**/*.ts"],
+        beta: ["beta/**/*.ts"],
+        middle: ["middle/**/*.ts"],
+      },
+      exclude: [],
+    };
+    const middleInventory: Json = {
+      name: "middle",
+      expectedFiles: ["middle/a.ts"],
+      reportedFiles: ["middle/a.ts"],
+      totals: totals(),
+    };
+    const res = await runScenario(
+      retirementScenario({
+        coveragePolicy: multiBasePolicy,
+        receipts: receiptsFor(coverageObject([middleInventory])),
+        contentsOverrides: {},
+      }),
+    );
+    expect(res.code).toBe(1);
+    const names = ["alpha", "beta", "zeta"];
+    const positions = names.map((name) => res.stderr.indexOf(`coverage omitted declared inventory ${name}`));
+    expect(positions.every((position) => position >= 0)).toBe(true);
+    expect(positions).toEqual([...positions].sort((left, right) => left - right));
+    const refusalPositions = names.map((name) => res.stderr.indexOf(`coverage inventory ${name} cannot be retired`));
+    expect(refusalPositions.every((position) => position >= 0)).toBe(true);
+    expect(refusalPositions).toEqual([...refusalPositions].sort((left, right) => left - right));
+
+    const unsortedMalformed = receiptsFor(coverageObject([{ reusedFiles: 0, inventories: [{ bad: true }] }]));
+    const fallback = await runScenario(
+      retirementScenario({
+        coveragePolicy: multiBasePolicy,
+        receipts: unsortedMalformed,
+      }),
+    );
+    expect(fallback.code).toBe(1);
+    const fallbackNames = ["alpha", "beta", "middle", "zeta"];
+    const fallbackPositions = fallbackNames.map((name) =>
+      fallback.stderr.indexOf(`coverage omitted declared inventory ${name}`),
+    );
+    expect(fallbackPositions.every((position) => position >= 0)).toBe(true);
+    expect(fallbackPositions).toEqual([...fallbackPositions].sort((left, right) => left - right));
+  });
+
+  test("refuses a missing inventory when the head exclude adds an entry", async () => {
+    const headWithNewExclude: Json = {
+      ...retiredHeadPolicy(),
+      exclude: ["**/*.test.ts", "test/**", "src/generated/**"],
+    };
+    const res = await runScenario(
+      retirementScenario({
+        contentsOverrides: {
+          [`${H}:.superman/ci/coverage.json`]: encodedPolicy(headWithNewExclude),
+        },
+      }),
+    );
+    expect(res.code).toBe(1);
+    expect(res.stderr).toContain("coverage omitted declared inventory deno");
+    expect(res.stderr).toContain(
+      "coverage inventory deno cannot be retired: condition 5: head exclude adds src/generated/**",
+    );
+  });
+
+  test("one retired inventory excuses only itself and a renamed inventory is still undeclared", async () => {
+    const missingProductReceipts = receiptsFor(coverageObject([nodeInventory()]));
+    const missingProduct = await runScenario(retirementScenario({ receipts: missingProductReceipts }));
+    expect(missingProduct.code).toBe(1);
+    expect(missingProduct.stderr).not.toContain("coverage omitted declared inventory deno");
+    expect(missingProduct.stderr).toContain("coverage omitted declared inventory product");
+    expect(missingProduct.stderr).toContain("coverage inventory product cannot be retired: condition 3:");
+
+    const renamedHeadPolicy: Json = {
+      ...retiredHeadPolicy(),
+      inventories: {
+        node: ["scripts/**/*.ts"],
+        product: ["src/**/*.ts"],
+        "deno-next": [".superman/deno-next/**/*.ts"],
+      },
+    };
+    const renamedReceipts = receiptsFor(
+      coverageObject([
+        nodeInventory(),
+        productInventory(),
+        {
+          name: "deno-next",
+          expectedFiles: [".superman/deno-next/a.ts"],
+          reportedFiles: [".superman/deno-next/a.ts"],
+          totals: totals(),
+        },
+      ]),
+    );
+    const renamed = await runScenario(
+      retirementScenario({
+        receipts: renamedReceipts,
+        contentsOverrides: {
+          [`${H}:.superman/ci/coverage.json`]: encodedPolicy(renamedHeadPolicy),
+        },
+      }),
+    );
+    expect(renamed.code).toBe(1);
+    expect(renamed.stderr).not.toContain("coverage omitted declared inventory deno");
+    expect(renamed.stderr).toContain("reported undeclared inventory deno-next");
+  });
+
+  test("one decision holds across legs whether one leg still reports the inventory or falls below a floor", async () => {
+    const mac = makeReceipt("mac");
+    mac.branch = SPEC_BRANCH;
+    mac.coverage = coverageObject();
+    const x64 = makeReceipt("x64");
+    x64.branch = SPEC_BRANCH;
+    x64.coverage = coverageObject([nodeInventory(), productInventory(), denoInventory()]);
+    const accepted = await runScenario(
+      retirementScenario({ receipts: { "gates-darwin-arm64": mac, "gates-linux-x64": x64 } }),
+    );
+    expect(accepted.stderr).toBe("");
+    expect(accepted.code).toBe(0);
+
+    const belowFloorTotals: Json = {
+      lines: { total: 10, covered: 8, skipped: 0, pct: 80 },
+      statements: { total: 10, covered: 10, skipped: 0, pct: 100 },
+      branches: { total: 10, covered: 10, skipped: 0, pct: 100 },
+      functions: { total: 10, covered: 10, skipped: 0, pct: 100 },
+    };
+    const belowMac = makeReceipt("mac");
+    belowMac.branch = SPEC_BRANCH;
+    belowMac.coverage = coverageObject();
+    const belowX64 = makeReceipt("x64");
+    belowX64.branch = SPEC_BRANCH;
+    belowX64.coverage = coverageObject([nodeInventory(), productInventory(), denoInventory(belowFloorTotals)]);
+    const below = await runScenario(
+      retirementScenario({ receipts: { "gates-darwin-arm64": belowMac, "gates-linux-x64": belowX64 } }),
+    );
+    expect(below.code).toBe(1);
+    expect(below.stderr).not.toContain("coverage omitted declared inventory deno");
+    expect(below.stderr).toContain("coverage (deno) lines 8/10 is below 90%");
+  });
+
+  test("keeps base floors for every remaining inventory when the head policy lowers them", async () => {
+    const basePolicy95: Json = {
+      ...basePolicy(),
+      minimum: { lines: 95, statements: 90, branches: 90, functions: 90 },
+    };
+    const headPolicy90: Json = {
+      ...retiredHeadPolicy(),
+      minimum: { lines: 90, statements: 90, branches: 90, functions: 90 },
+    };
+    const productAt94: Json = {
+      lines: { total: 100, covered: 94, skipped: 0, pct: 94 },
+      statements: { total: 100, covered: 100, skipped: 0, pct: 100 },
+      branches: { total: 100, covered: 100, skipped: 0, pct: 100 },
+      functions: { total: 100, covered: 100, skipped: 0, pct: 100 },
+    };
+    const res = await runScenario(
+      retirementScenario({
+        coveragePolicy: basePolicy95,
+        receipts: receiptsFor(coverageObject([nodeInventory(), productInventory(productAt94)])),
+        contentsOverrides: {
+          [`${H}:.superman/ci/coverage.json`]: encodedPolicy(headPolicy90),
+        },
+      }),
+    );
+    expect(res.code).toBe(1);
+    expect(res.stderr).toContain("coverage (product) lines 94/100 is below 95%");
+    expect(res.stderr).not.toContain("below 90%");
+  });
+
+  test("makes no extra forge call when no declared inventory is missing", async () => {
+    const callLog: string[] = [];
+    const res = await runScenario(
+      retirementScenario({
+        callLog,
+        receipts: receiptsFor(coverageObject([nodeInventory(), productInventory(), denoInventory()])),
+      }),
+    );
+    expect(res.stderr).toBe("");
+    expect(res.code).toBe(0);
+    expect(callLog.filter((entry) => entry.includes("/compare/"))).toEqual([]);
+    expect(callLog.filter((entry) => entry.includes(`contents/.superman/ci/coverage.json?ref=${H}`))).toEqual([]);
+    expect(callLog.filter((entry) => entry.includes(`git/trees/${H}`))).toHaveLength(1);
+  });
+
+  test("treats failed merge-base, head policy, and head tree forge calls as tool failures", async () => {
+    const compareFail = await runScenario(retirementScenario({ mergeBaseFailure: true }));
+    expect(compareFail.code).toBe(2);
+    expect(compareFail.stderr).toContain("cannot read the PR merge-base");
+
+    const badCompare = await runScenario(
+      retirementScenario({ compareRaw: { merge_base_commit: { sha: "not-a-sha" } } }),
+    );
+    expect(badCompare.code).toBe(2);
+    expect(badCompare.stderr).toContain("cannot parse the PR merge-base");
+
+    const noCompareFields = await runScenario(retirementScenario({ compareRaw: {} }));
+    expect(noCompareFields.code).toBe(2);
+    expect(noCompareFields.stderr).toContain("cannot parse the PR merge-base");
+
+    const nullCompare = await runScenario(retirementScenario({ compareRaw: null as unknown as Json }));
+    expect(nullCompare.code).toBe(2);
+    expect(nullCompare.stderr).toContain("cannot parse the PR merge-base");
+
+    const nullMergeBase = await runScenario(
+      retirementScenario({ compareRaw: { merge_base_commit: null } as unknown as Json }),
+    );
+    expect(nullMergeBase.code).toBe(2);
+    expect(nullMergeBase.stderr).toContain("cannot parse the PR merge-base");
+
+    const policyFail = await runScenario(
+      retirementScenario({
+        contentFailures: {
+          [`${H}:.superman/ci/coverage.json`]: { stdout: "", stderr: "gh: HTTP 500\n", code: 1 },
+        },
+      }),
+    );
+    expect(policyFail.code).toBe(2);
+    expect(policyFail.stderr).toContain(`cannot read .superman/ci/coverage.json at ${H}`);
+
+    const treeFail = await runScenario(retirementScenario({ headTreeFailOnCall: 2 }));
+    expect(treeFail.code).toBe(2);
+    expect(treeFail.stderr).toContain(`cannot read head ${H}'s Git tree`);
   });
 });
