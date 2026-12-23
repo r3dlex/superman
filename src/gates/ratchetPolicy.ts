@@ -1,5 +1,5 @@
 import { canonicalJson } from "../canonicalJson.ts";
-import { asObject } from "../core/json.ts";
+import { asObject, parseJsonObject } from "../core/json.ts";
 import {
   computeSourceDigest,
   type QualityProfileRecord,
@@ -27,14 +27,6 @@ const MUTABLE_PROFILE_KEYS = new Set(["mutationScore", "jscpdPct", "counts", "in
 const METRIC_KEYS = ["mutationScore", "jscpdPct"] as const;
 const NARROWED_LANES = new Set(["pr", "pull-request"]);
 const NARROWED_SCOPES = new Set(["changed-hunks", "changed-lines", "pr"]);
-
-function parseJsonObject(text: string): JsonObject | null {
-  try {
-    return asObject(JSON.parse(text)) ?? null;
-  } catch {
-    return null;
-  }
-}
 
 function isPercentage(value: unknown): value is number {
   return Number.isFinite(value) && (value as number) >= 0 && (value as number) <= 100;
@@ -443,7 +435,7 @@ function validateM05VersionedRatchet(beforeText: string, afterText: string): str
 function validateSpecRatchetChange(afterText: string | undefined): RatchetValidationResult {
   if (afterText === undefined) return { ok: true, errors: [] };
   const afterSpec = parseJsonObject(afterText);
-  if (afterSpec === null) return { ok: false, errors: ["Ratchet file is not a valid JSON object"] };
+  if (afterSpec === undefined) return { ok: false, errors: ["Ratchet file is not a valid JSON object"] };
   return isM05VersionedDoc(afterSpec) ? validateSpecM05Doc(afterText) : { ok: true, errors: [] };
 }
 
@@ -457,7 +449,7 @@ export function validateRatchetChange(options: RatchetValidationOptions): Ratche
   }
   const before = parseJsonObject(options.beforeText);
   const after = parseJsonObject(options.afterText);
-  if (before === null || after === null) {
+  if (before === undefined || after === undefined) {
     return { ok: false, errors: ["Ratchet file is not a valid JSON object"] };
   }
   const beforeVersioned = isVersionedShape(before);
