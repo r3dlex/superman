@@ -160,6 +160,26 @@ test("a shell interpreter anywhere in an argv array is refused", async () => {
   });
 });
 
+test("a reviewer that is one of the approvers is accepted", async () => {
+  const cwd = fixture((config) => {
+    const identity = config.identity as Record<string, unknown>;
+    identity.approvers = ["br4vesirrobin", "glenn-the-frog"];
+    identity.reviewer = "glenn-the-frog";
+  });
+  expect(await doctor(cwd)).toEqual({ code: 0, stdout: "doctor: ok\n", stderr: "" });
+});
+
+test("a reviewer outside the approvers is refused as an invalid config", async () => {
+  const cwd = fixture((config) => {
+    (config.identity as Record<string, unknown>).reviewer = "glenn-the-frog";
+  });
+  expect(await doctor(cwd)).toEqual({
+    code: 2,
+    stdout: "",
+    stderr: "superman.config.json: /identity/reviewer: expected a login in identity.approvers\n",
+  });
+});
+
 test("an empty argv item is refused", async () => {
   const cwd = fixture((config) => {
     (config.gates as Record<string, unknown>).typecheck = ["pnpm", ""];
