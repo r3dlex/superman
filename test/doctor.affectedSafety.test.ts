@@ -13,6 +13,7 @@ import { run as cliRun } from "../src/cli.ts";
 import type { SupermanConfig } from "../src/config.ts";
 import { runDoctor } from "../src/doctor.ts";
 import {
+  detectInitProviders,
   inspectAffectedGraphDoctor,
   inspectCacheQuarantineDoctor,
   inspectMutationAuditDoctor,
@@ -21,6 +22,7 @@ import {
 } from "../src/doctorAffected.ts";
 import type { ExecHost } from "../src/exec.ts";
 import type { Http, HttpRequest } from "../src/identity.ts";
+import { evaluateMutationAudit } from "../src/mergeReady/mutationAudit.ts";
 import { DENO_VERSION, denoConfigTemplate, runtimeTemplate } from "../src/templates/runtime.ts";
 import { affectedTestConfig, inMemoryDiff, writeValidSafetyLedger } from "./support/affectedEnv.ts";
 import {
@@ -723,17 +725,13 @@ test("inspectAffectedGraphDoctor enforces localPackageRefusal, workspaceLinkRefu
       } as SupermanConfig)
     ).warning;
 
-  writeFileSync(
-    join(repo.root, "packages", "a", "tsconfig.json"),
-    JSON.stringify({ compilerOptions: { composite: true, outDir: "../../../outside" }, include: ["src/**"] }),
-  );
-  expect(await check()).toContain("escapes repository root");
-
-  writeFileSync(
-    join(repo.root, "packages", "a", "tsconfig.json"),
-    JSON.stringify({ compilerOptions: { composite: true, outDir: "/abs/out" }, include: ["src/**"] }),
-  );
-  expect(await check()).toContain("escapes repository root");
+  for (const outDir of ["../../../outside", "../../..", "/abs/out"]) {
+    writeFileSync(
+      join(repo.root, "packages", "a", "tsconfig.json"),
+      JSON.stringify({ compilerOptions: { composite: true, outDir }, include: ["src/**"] }),
+    );
+    expect(await check(), outDir).toContain("escapes repository root");
+  }
 
   writeFileSync(
     join(repo.root, "packages", "a", "tsconfig.json"),
@@ -753,42 +751,37 @@ test("inspectAffectedGraphDoctor falls back to full typecheck on structural grap
   const repo = makeDoctorRepo();
   mkdirSync(join(repo.root, "packages", "a"), { recursive: true });
   mkdirSync(join(repo.root, "packages", "b"), { recursive: true });
-  writeFileSync(
-    join(repo.root, "packages", "a", "tsconfig.json"),
-    JSON.stringify({ compilerOptions: { composite: true } }),
-  );
-  writeFileSync(
-    join(repo.root, "packages", "b", "tsconfig.json"),
-    JSON.stringify({ compilerOptions: { composite: true } }),
-  );
+  for (const name of ["a", "b"]) {
+    writeFileSync(
+      join(repo.root, "packages", name, "tsconfig.json"),
+      JSON.stringify({ compilerOptions: { composite: true } }),
+    );
+  }
   const aCmd = ["pnpm", "exec", "tsrs", "--noEmit", "-p", "packages/a/tsconfig.json"];
   const bCmd = ["pnpm", "exec", "tsrs", "--noEmit", "-p", "packages/b/tsconfig.json"];
-  const cases: [string, unknown[], unknown][] = [
-    [
-      "duplicate id",
-      [
-        { id: "a", root: "packages/a", match: ["packages/a/**"], command: aCmd },
-        { id: "a", root: "packages/a", match: ["packages/a/**"], command: aCmd },
-      ],
-      [aCmd],
-    ],
-    [
-      "unknown ref",
-      [{ id: "a", root: "packages/a", match: ["packages/a/**"], references: ["missing"], command: aCmd }],
-      [aCmd],
-    ],
+  const aProj = { id: "a", root: "packages/a", match: ["packages/a/**"], command: aCmd };
+  const bProj = { id: "b", root: "packages/b", match: ["packages/b/**"], command: bCmd };
+  const cases: [string, unknown[], unknown, string][] = [
+    ["duplicate id", [aProj, { ...bProj, id: "a" }], [aCmd, bCmd], "duplicate verified typecheck project id: a"],
+    ["unknown ref", [{ ...aProj, references: ["missing"] }], [aCmd], "unknown project reference missing in a"],
     [
       "cycle",
       [
-        { id: "a", root: "packages/a", match: ["packages/a/**"], references: ["b"], command: aCmd },
-        { id: "b", root: "packages/b", match: ["packages/b/**"], references: ["a"], command: bCmd },
+        { ...aProj, references: ["b"] },
+        { ...bProj, references: ["a"] },
       ],
       [aCmd, bCmd],
+      "cyclic references in affected.typecheck.projects",
     ],
-    ["unsafe root", [{ id: "a", root: "../outside", match: ["src/**"], command: aCmd }], [aCmd]],
-    ["non-tsrs command", [{ id: "a", root: "packages/a", match: ["packages/a/**"], command: ["tsc"] }], [["tsc"]]],
+    [
+      "unsafe root",
+      [{ ...aProj, root: "../outside", match: ["src/**"] }],
+      [aCmd],
+      "unsafe typecheck project root for a",
+    ],
+    ["non-tsrs command", [{ ...aProj, command: ["tsc"] }], [["tsc"]], "tsrs --noEmit"],
   ];
-  for (const [label, projects, typecheck] of cases) {
+  for (const [label, projects, typecheck, expected] of cases) {
     const status = await inspectAffectedGraphDoctor(repo.root, {
       ...repo.config,
       gates: { ...repo.config.gates, typecheck },
@@ -801,6 +794,7 @@ test("inspectAffectedGraphDoctor falls back to full typecheck on structural grap
     } as SupermanConfig);
     expect(status.typecheckMode, label).toBe("full-typecheck-fallback");
     expect(status.warning, label).toContain("verified compiler project graph invalid");
+    expect(status.warning, label).toContain(expected);
   }
 });
 
@@ -1201,7 +1195,10 @@ test("mutation-audit warns on overdue weekly audit and fails closed on corrupt p
   });
   const weekly = inspectMutationAuditDoctor({ cwd: repo.root, config: repo.config, nowMs: AUDIT_NOW_MS });
   expect(weekly.status).toBe("degraded");
-  expect(weekly.warning).toContain("mutation audit overdue");
+  expect(weekly.reasons).toEqual(["mutation audit: broad audit exceeded 7-calendar-day weekly deadline"]);
+  expect(weekly.warning).toContain(
+    "mutation audit overdue: mutation audit: broad audit exceeded 7-calendar-day weekly deadline",
+  );
 
   writeFileSync(
     join(repo.root, ".superman", "ci", "broad-audit-state.json"),
@@ -1303,13 +1300,15 @@ test("inspectRuntimeConfigDoctor forbids -A/--allow-all/permissions.all, checks 
   expect(danger.issues.join("\n")).toContain("must include --no-prompt");
   expect(danger.issues.join("\n")).toContain("permissions.all is forbidden");
   expect(danger.issues.join("\n")).toContain("deno pin is missing");
-  expect(danger.issues.join("\n")).toContain("safe repo-relative path");
+  expect(danger.issues.join("\n")).toContain("config must be a safe repo-relative path");
 
   const linkRoot = makeTempDir("superman-runtime-parent-link-");
   const outside = makeTempDir("superman-runtime-outside-");
   writeFileSync(join(outside, "runtime.json"), runtimeTemplate());
   symlinkSync(outside, join(linkRoot, ".superman"));
-  expect(inspectRuntimeConfigDoctor({ cwd: linkRoot, lock: undefined }).issues.join("\n")).toContain("symlink");
+  expect(inspectRuntimeConfigDoctor({ cwd: linkRoot, lock: undefined }).issues.join("\n")).toContain(
+    ".superman/runtime.json contains a symlink (.superman)",
+  );
 });
 
 test("inspectRuntimeConfigDoctor validates version, deno pin/channel/executable, launch, permissions, config file, and inputs", () => {
@@ -1664,4 +1663,389 @@ test("doctorAffected covers empty providers array, non-glob provider with globs,
       env: { SUPERMAN_LOCKOUTS_PATH: "bad.json" },
     }).quarantined,
   ).toBe(true);
+});
+
+test("detectInitProviders detects canonical order, cabal-only repos, and ignores non-file markers", () => {
+  const empty = makeTempDir("superman-det-empty-");
+  expect(detectInitProviders(empty)).toBe("auto");
+  expect(detectInitProviders(join(empty, "missing"))).toBe("auto");
+
+  const all = makeTempDir("superman-det-all-");
+  mkdirSync(join(all, ".moon"), { recursive: true });
+  for (const rel of [
+    ".moon/workspace.yml",
+    "nx.json",
+    "turbo.json",
+    "tsconfig.json",
+    "package.json",
+    "Cargo.toml",
+    "mix.exs",
+    "Demo.slnx",
+    "pyproject.toml",
+    "cabal.project",
+    "demo.cabal",
+  ]) {
+    writeFileSync(join(all, rel), "");
+  }
+  expect(detectInitProviders(all)).toEqual([
+    "moon",
+    "nx",
+    "turbo",
+    "ts",
+    "rust",
+    "elixir",
+    "csharp",
+    "python",
+    "haskell",
+  ]);
+
+  const cabalOnly = makeTempDir("superman-det-cabal-");
+  writeFileSync(join(cabalOnly, "demo.cabal"), "");
+  expect(detectInitProviders(cabalOnly)).toEqual(["haskell"]);
+
+  const dirsOnly = makeTempDir("superman-det-dirs-");
+  mkdirSync(join(dirsOnly, "Cargo.toml"), { recursive: true });
+  mkdirSync(join(dirsOnly, "dir.cabal"), { recursive: true });
+  mkdirSync(join(dirsOnly, "Demo.sln"), { recursive: true });
+  writeFileSync(join(dirsOnly, ".cabal-ignored"), "");
+  writeFileSync(join(dirsOnly, "Demo.sln.bak"), "");
+  expect(detectInitProviders(dirsOnly)).toBe("auto");
+});
+
+test("detectInitProviders orders nested TS before rust/elixir and enforces depth and unreadable subdir limits", () => {
+  const nxRust = makeTempDir("superman-det-nx-rust-");
+  writeFileSync(join(nxRust, "nx.json"), "{}");
+  writeFileSync(join(nxRust, "Cargo.toml"), "");
+  mkdirSync(join(nxRust, "apps", "web"), { recursive: true });
+  writeFileSync(join(nxRust, "apps", "web", "package.json"), "{}");
+  expect(detectInitProviders(nxRust)).toEqual(["nx", "ts", "rust"]);
+
+  const nxElixir = makeTempDir("superman-det-nx-ex-");
+  writeFileSync(join(nxElixir, "nx.json"), "{}");
+  writeFileSync(join(nxElixir, "mix.exs"), "");
+  mkdirSync(join(nxElixir, "web"), { recursive: true });
+  writeFileSync(join(nxElixir, "web", "tsconfig.json"), "{}");
+  expect(detectInitProviders(nxElixir)).toEqual(["nx", "ts", "elixir"]);
+
+  const rustNested = makeTempDir("superman-det-rust-only-");
+  writeFileSync(join(rustNested, "Cargo.toml"), "");
+  mkdirSync(join(rustNested, "web"), { recursive: true });
+  writeFileSync(join(rustNested, "web", "package.json"), "{}");
+  expect(detectInitProviders(rustNested)).toEqual(["ts", "rust"]);
+
+  const nxNested = makeTempDir("superman-det-nx-only-");
+  writeFileSync(join(nxNested, "nx.json"), "{}");
+  mkdirSync(join(nxNested, "web"), { recursive: true });
+  writeFileSync(join(nxNested, "web", "package.json"), "{}");
+  expect(detectInitProviders(nxNested)).toEqual(["nx", "ts"]);
+
+  const depth4 = makeTempDir("superman-det-d4-");
+  mkdirSync(join(depth4, "a", "b", "c", "d"), { recursive: true });
+  writeFileSync(join(depth4, "a", "b", "c", "d", "package.json"), "{}");
+  expect(detectInitProviders(depth4)).toEqual(["ts"]);
+
+  const depth5 = makeTempDir("superman-det-d5-");
+  mkdirSync(join(depth5, "a", "b", "c", "d", "e"), { recursive: true });
+  writeFileSync(join(depth5, "a", "b", "c", "d", "e", "package.json"), "{}");
+  mkdirSync(join(depth5, "node_modules", "pkg"), { recursive: true });
+  writeFileSync(join(depth5, "node_modules", "pkg", "package.json"), "{}");
+  const locked = join(depth5, "locked");
+  mkdirSync(locked, { recursive: true });
+  chmodSync(locked, 0o000);
+  try {
+    expect(detectInitProviders(depth5)).toBe("auto");
+  } finally {
+    chmodSync(locked, 0o755);
+  }
+});
+
+test("inspectAffectedGraphDoctor checks root tsconfig beside outputs and skips unreadable sibling directories", async () => {
+  const repo = makeDoctorRepo();
+  const rootCmd = ["tsrs", "--noEmit", "-p", "tsconfig.json"];
+  writeFileSync(
+    join(repo.root, "tsconfig.json"),
+    JSON.stringify({ compilerOptions: { composite: true }, include: ["src/**"] }),
+  );
+  const cfg = {
+    ...repo.config,
+    gates: { ...repo.config.gates, typecheck: [rootCmd] },
+    affected: {
+      ...repo.config.affected,
+      enabled: false,
+      providers: ["ts"],
+      typecheck: {
+        mode: "verified-projects",
+        projects: [{ id: "root", root: "src", match: ["src/**"], inputs: ["tsconfig.json"], command: rootCmd }],
+      },
+    },
+  } as SupermanConfig;
+
+  writeFileSync(join(repo.root, "src", "main.d.ts"), "export {};\n");
+  expect((await inspectAffectedGraphDoctor(repo.root, cfg)).warning).toContain("beside its sources");
+  rmSync(join(repo.root, "src", "main.d.ts"));
+
+  writeFileSync(join(repo.root, "tsconfig.tsbuildinfo"), "{}");
+  expect((await inspectAffectedGraphDoctor(repo.root, cfg)).warning).toContain("beside its sources");
+  rmSync(join(repo.root, "tsconfig.tsbuildinfo"));
+
+  const locked = join(repo.root, "locked-sibling");
+  mkdirSync(locked, { recursive: true });
+  chmodSync(locked, 0o000);
+  try {
+    expect((await inspectAffectedGraphDoctor(repo.root, cfg)).warning).toBeUndefined();
+  } finally {
+    chmodSync(locked, 0o755);
+  }
+});
+
+test("readConfinedTextFile blocks outside extends, symlinked extends, and enforces 1 MiB tsconfig size boundary", async () => {
+  const outer = makeTempDir("superman-confined-outer-");
+  const inner = join(outer, "repo");
+  mkdirSync(join(inner, "packages", "a", "src"), { recursive: true });
+  writeFileSync(join(outer, "outside.json"), JSON.stringify({ compilerOptions: { composite: true } }));
+  const baseCfg = makeDoctorRepo().config;
+  const aCmd = ["tsrs", "--noEmit", "-p", "packages/a/tsconfig.json"];
+  const runCheck = async (inputs?: string[]) =>
+    (
+      await inspectAffectedGraphDoctor(inner, {
+        ...baseCfg,
+        gates: { ...baseCfg.gates, typecheck: [aCmd] },
+        affected: {
+          ...baseCfg.affected,
+          enabled: false,
+          providers: ["ts"],
+          typecheck: {
+            mode: "verified-projects",
+            projects: [{ id: "a", root: "packages/a", match: ["packages/a/**"], inputs, command: aCmd }],
+          },
+        },
+      } as SupermanConfig)
+    ).warning;
+
+  writeFileSync(join(inner, "packages", "a", "tsconfig.json"), JSON.stringify({ extends: "../../../outside.json" }));
+  expect(await runCheck(["../outside.json"])).toContain("cannot read ../outside.json");
+
+  const symTarget = makeTempDir("superman-confined-sym-");
+  writeFileSync(join(symTarget, "base.json"), JSON.stringify({ compilerOptions: { composite: true } }));
+  symlinkSync(symTarget, join(inner, "sym-dir"));
+  writeFileSync(join(inner, "packages", "a", "tsconfig.json"), JSON.stringify({ extends: "../../sym-dir/base.json" }));
+  expect(await runCheck(["sym-dir/base.json"])).toContain("cannot read sym-dir/base.json");
+
+  const baseJson = JSON.stringify({ compilerOptions: { composite: true }, include: ["src/**"] });
+  writeFileSync(join(inner, "packages", "a", "tsconfig.json"), baseJson.padEnd(1_048_576, " "));
+  expect(await runCheck()).toBeUndefined();
+  writeFileSync(join(inner, "packages", "a", "tsconfig.json"), baseJson.padEnd(1_048_577, " "));
+  expect(await runCheck()).toContain("cannot read packages/a/tsconfig.json");
+});
+
+test("loadDiskPolicyJson enforces regular file, object JSON, 1 MiB boundary, control chars, and unreadable parent", () => {
+  const root = makeTempDir("superman-policy-edges-");
+  mkdirSync(join(root, ".superman", "runtime.json"), { recursive: true });
+  expect(inspectRuntimeConfigDoctor({ cwd: root, lock: undefined }).issues.join("\n")).toContain(
+    "must be a regular file",
+  );
+  rmSync(join(root, ".superman", "runtime.json"), { recursive: true });
+
+  writeFileSync(join(root, ".superman", "runtime.json"), "[]");
+  expect(inspectRuntimeConfigDoctor({ cwd: root, lock: undefined }).issues.join("\n")).toContain(
+    "must be a JSON object",
+  );
+
+  writeFileSync(join(root, ".superman", "deno.json"), denoConfigTemplate());
+  const validRuntime = runtimeTemplate();
+  writeFileSync(join(root, ".superman", "runtime.json"), validRuntime.padEnd(1_048_576, " "));
+  expect(inspectRuntimeConfigDoctor({ cwd: root, lock: undefined }).ok).toBe(true);
+  writeFileSync(join(root, ".superman", "runtime.json"), validRuntime.padEnd(1_048_577, " "));
+  expect(inspectRuntimeConfigDoctor({ cwd: root, lock: undefined }).issues.join("\n")).toContain(
+    "exceeds maximum size limit",
+  );
+
+  const parsed = JSON.parse(validRuntime) as Record<string, unknown>;
+  (parsed.deno as Record<string, unknown>).version = `${DENO_VERSION}\n`;
+  writeFileSync(join(root, ".superman", "runtime.json"), JSON.stringify(parsed));
+  expect(inspectRuntimeConfigDoctor({ cwd: root, lock: undefined }).issues.join("\n")).toContain(
+    "deno.version must be",
+  );
+
+  const lockedCfg = join(root, "locked-cfg");
+  mkdirSync(lockedCfg, { recursive: true });
+  const parsed2 = JSON.parse(validRuntime) as Record<string, unknown>;
+  parsed2.config = "locked-cfg/deno.json";
+  writeFileSync(join(root, ".superman", "runtime.json"), JSON.stringify(parsed2));
+  chmodSync(lockedCfg, 0o000);
+  try {
+    expect(inspectRuntimeConfigDoctor({ cwd: root, lock: undefined }).issues.join("\n")).toContain(
+      "config cannot be inspected: locked-cfg/deno.json",
+    );
+  } finally {
+    chmodSync(lockedCfg, 0o755);
+  }
+
+  chmodSync(join(root, ".superman"), 0o000);
+  try {
+    expect(inspectRuntimeConfigDoctor({ cwd: root, lock: undefined }).issues.join("\n")).toContain(
+      ".superman/runtime.json is unreadable",
+    );
+  } finally {
+    chmodSync(join(root, ".superman"), 0o755);
+  }
+});
+
+test("inspectAffectedGraphDoctor distinguishes auto with detected provider, explicit providers, and empty globs", async () => {
+  const repo = makeDoctorRepo((cfg) => {
+    (cfg.affected as Record<string, unknown>).providers = "auto";
+    (cfg.affected as Record<string, unknown>).globs = [{ match: "src/**", target: "all", test: ["t"] }];
+  });
+  writeFileSync(join(repo.root, "tsconfig.json"), "{}");
+  const autoDetected = await inspectAffectedGraphDoctor(repo.root, repo.config);
+  expect(autoDetected).toMatchObject({ globOnly: false, activeProviders: ["ts"] });
+  expect(autoDetected.detail).toContain("providers=ts");
+  expect(autoDetected.detail).toContain("no verified compiler projects declared");
+
+  rmSync(join(repo.root, "tsconfig.json"));
+  const explicitTs = await inspectAffectedGraphDoctor(repo.root, {
+    ...repo.config,
+    affected: { ...repo.config.affected, providers: ["ts"] },
+  } as SupermanConfig);
+  expect(explicitTs).toMatchObject({ globOnly: false, activeProviders: ["ts"] });
+  expect(explicitTs.detail).toContain("providers=ts");
+
+  const emptyWithGlobs = await inspectAffectedGraphDoctor(repo.root, {
+    ...repo.config,
+    affected: { ...repo.config.affected, providers: [] },
+  } as unknown as SupermanConfig);
+  expect(emptyWithGlobs).toMatchObject({ globOnly: false, activeProviders: [] });
+  expect(emptyWithGlobs.detail).toContain("auto (none detected)");
+
+  const undefGlobs = await inspectAffectedGraphDoctor(repo.root, {
+    ...repo.config,
+    affected: { ...repo.config.affected, providers: "auto", globs: undefined, links: undefined },
+  } as SupermanConfig);
+  expect(undefGlobs.globOnly).toBe(false);
+});
+
+test("optimization safety and quarantine cover present-when-off and unreadable directories", () => {
+  const repo = makeDoctorRepo();
+  mkdirSync(join(repo.root, ".superman-ci"), { recursive: true });
+  writeFileSync(join(repo.root, ".superman-ci", "safety-ledger.json"), "{}");
+  const presentWhenOff = inspectOptimizationSafetyDoctor({
+    cwd: repo.root,
+    config: repo.config,
+    env: {},
+    now: AUDIT_NOW,
+    activeProviders: [],
+  });
+  expect(presentWhenOff.configured).toBe(true);
+  expect(presentWhenOff.state).toBe("untrustworthy");
+
+  chmodSync(join(repo.root, ".superman-ci"), 0o000);
+  try {
+    const unreadableLedger = inspectOptimizationSafetyDoctor({
+      cwd: repo.root,
+      config: repo.config,
+      env: {},
+      now: AUDIT_NOW,
+      activeProviders: [],
+    });
+    expect(unreadableLedger.state).toBe("untrustworthy");
+    expect(unreadableLedger.detail).toContain("unreadable");
+  } finally {
+    chmodSync(join(repo.root, ".superman-ci"), 0o755);
+  }
+
+  const lockedLockout = join(repo.root, "locked-lockout");
+  mkdirSync(lockedLockout, { recursive: true });
+  chmodSync(lockedLockout, 0o000);
+  try {
+    const unreadableLockout = inspectCacheQuarantineDoctor({
+      cwd: repo.root,
+      env: { SUPERMAN_LOCKOUTS_PATH: "locked-lockout/lockouts.json" },
+    });
+    expect(unreadableLockout.quarantined).toBe(true);
+    expect(unreadableLockout.unreadable).toBe("cannot inspect stale-pass lockout path");
+  } finally {
+    chmodSync(lockedLockout, 0o755);
+  }
+});
+
+test("doctor receipt preserves non-zero selectionMissRate from signed safety ledger", async () => {
+  const keys = makeEd25519Keys();
+  const missRepo = makeDoctorRepo((cfg) => {
+    (cfg.affected as Record<string, unknown>).enabled = true;
+    ((cfg.affected as Record<string, unknown>).cache as Record<string, unknown>).remote = {
+      url: "https://r2.example.test/bucket",
+      bucketPrefix: "superman",
+      publicKey: keys.publicKeyPem,
+    };
+  });
+  writeSignedLedger(missRepo.root, missRepo.config, keys, { selectionMissRate: 0.04 });
+  const missOptions = {
+    cwd: missRepo.root,
+    host: makeFakeDoctorHost(missRepo.denoBin),
+    env: missRepo.env,
+    http: fakeDoctorHttp,
+    now: () => AUDIT_NOW_MS,
+    latestTrustedAudit: makeLatestTrustedAudit(),
+  };
+  const missRes = await runDoctor(missOptions);
+  expect(missRes.code, missRes.stderr).toBe(0);
+  const missRec = JSON.parse(readFileSync(missRes.receipt as string, "utf8")) as {
+    results: { gate: string; evidence?: Record<string, unknown> }[];
+  };
+  expect(missRec.results).toContainEqual(
+    expect.objectContaining({
+      gate: "optimization-safety",
+      evidence: expect.objectContaining({ selectionMissRate: 0.04 }),
+    }),
+  );
+});
+
+test("evaluateMutationAudit omits warnings on fresh pass and emits exact warning text when weekly overdue", () => {
+  const baseBundle = (completedAt: string, activatedAt: string) => ({
+    bootstrap: {
+      status: "ok" as const,
+      source: "forge" as const,
+      data: { version: 1, policyInputs: [], tools: { stryker: "10.1.1" }, stages: {}, delegations: {} },
+    },
+    toolAssets: { status: "absent" as const },
+    executionProfiles: {
+      status: "ok" as const,
+      source: "forge" as const,
+      data: { version: 1, profiles: [{ id: "linux-x64-primary", platform: "linux-x64" }] },
+    },
+    coverage: { status: "absent" as const },
+    broadAuditState: {
+      status: "ok" as const,
+      source: "forge" as const,
+      data: {
+        version: 1,
+        activatedAt,
+        expectedQualityInputsHash: QUALITY_HASH,
+        attempts: [acceptedAttempt(completedAt)],
+        findings: [],
+      },
+    },
+  });
+  const fresh = evaluateMutationAudit({
+    bundle: baseBundle(AUDIT_NOW_ISO, new Date(AUDIT_NOW_MS - 10 * DAY_MS).toISOString()),
+    approvers: ["br4vesirrobin"],
+    nowMs: AUDIT_NOW_MS,
+    changedFiles: [],
+  });
+  expect(fresh).toStrictEqual({ status: "pass", reasons: [] });
+
+  const overdue = evaluateMutationAudit({
+    bundle: baseBundle(
+      new Date(AUDIT_NOW_MS - 10 * DAY_MS).toISOString(),
+      new Date(AUDIT_NOW_MS - 12 * DAY_MS).toISOString(),
+    ),
+    approvers: ["br4vesirrobin"],
+    nowMs: AUDIT_NOW_MS,
+    changedFiles: [],
+  });
+  expect(overdue).toStrictEqual({
+    status: "pass",
+    reasons: [],
+    warnings: ["mutation audit: broad audit exceeded 7-calendar-day weekly deadline"],
+  });
 });

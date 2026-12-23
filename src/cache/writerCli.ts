@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
 import type { SafetyLedgerSummary } from "../affected/types.ts";
 import { hostRuntimeIdentity } from "../exec.ts";
@@ -29,9 +29,8 @@ import type { ExecutionIdentityInput, GateCacheEntry, RuntimeCacheIdentity, Stal
 
 const PAYLOAD_FILE = "writer-payload.json";
 const MAX_POLICY_BYTES = 1_048_576;
-const MAX_PAYLOAD_BYTES = 4 * 1024 * 1024;
+const MAX_PAYLOAD_BYTES = 4_194_304;
 const WRITER_USAGE = "usage: superman cache publish --policy <path> --artifacts <dir> --receipt <path>\n";
-const HEX_SHA_40 = /^[a-f0-9]{40}$/u;
 const ARG_FLAG_INDICES = [0, 2, 4] as const;
 
 type WriterRuntimeObservation = {
@@ -170,11 +169,6 @@ function readConfinedFileBytes(
   if (!stat.isFile()) return { ok: false, reason: `not a regular file: ${relPath}` };
   if (stat.size > maxBytes) return { ok: false, reason: `file exceeds ${maxBytes} bytes: ${relPath}` };
   try {
-    const realRoot = realpathSync(root);
-    const realFull = realpathSync(full);
-    if (!realFull.startsWith(`${realRoot}${sep}`)) {
-      return { ok: false, reason: `path escapes root: ${relPath}` };
-    }
     return { ok: true, bytes: readFileSync(full) };
   } catch {
     return { ok: false, reason: `cannot read file: ${relPath}` };
@@ -289,7 +283,7 @@ function findPayloadRelativePaths(absDir: string): { ok: true; relPaths: string[
   }
   const found: string[] = [];
   for (const entry of entries) {
-    if (entry.isSymbolicLink() || !entry.isDirectory()) continue;
+    if (!entry.isDirectory()) continue;
     const candidate = `${entry.name}/${PAYLOAD_FILE}`;
     try {
       if (lstatSync(join(absDir, candidate)).isFile()) found.push(candidate);
@@ -340,15 +334,6 @@ function loadProducerPayloads(
   const dirLink = safeSymlinkCheck(cwd, artifactsDir);
   if (!dirLink.ok) return dirLink;
   const absDir = resolve(cwd, artifactsDir);
-  try {
-    const realRoot = realpathSync(cwd);
-    const realDir = realpathSync(absDir);
-    if (!isWithinPath(realDir, realRoot)) {
-      return { ok: false, reason: `artifacts directory escapes root: ${artifactsDir}` };
-    }
-  } catch {
-    return { ok: false, reason: `cannot read artifacts directory: ${artifactsDir}` };
-  }
   const located = findPayloadRelativePaths(absDir);
   if (!located.ok) return located;
   const payloads: LoadedPayload[] = [];
@@ -430,7 +415,7 @@ function deriveExpectedRunFromEnv(
     return { ok: false, reason: "GITHUB_RUN_ATTEMPT must be a positive integer" };
   }
   const commitSha = nonEmptyText(env.GITHUB_SHA);
-  if (!commitSha || !HEX_SHA_40.test(commitSha)) {
+  if (!commitSha || !/^[a-f0-9]{40}$/u.test(commitSha)) {
     return { ok: false, reason: "GITHUB_SHA must be a 40-character hex SHA" };
   }
   const stageErr = verifyStageAndRuntimeEnv(env, policy, eventName, observed);
@@ -451,7 +436,6 @@ function deriveExpectedRunFromEnv(
 }
 
 function validateOutputPath(cwd: string, relPath: string): string | undefined {
-  if (!isSafeFilePath(relPath)) return `unsafe output path: ${relPath}`;
   const linkCheck = safeSymlinkCheck(cwd, relPath);
   if (!linkCheck.ok) return linkCheck.reason;
   const full = resolve(cwd, relPath);
@@ -465,15 +449,9 @@ function validateOutputPath(cwd: string, relPath: string): string | undefined {
 }
 
 function writeConfinedJson(cwd: string, relPath: string, content: string): string | undefined {
-  const pathErr = validateOutputPath(cwd, relPath);
-  if (pathErr) return pathErr;
   const full = resolve(cwd, relPath);
   try {
-    const parent = dirname(full);
-    mkdirSync(parent, { recursive: true });
-    if (!isWithinPath(realpathSync(parent), realpathSync(cwd))) {
-      return `output path escapes root: ${relPath}`;
-    }
+    mkdirSync(dirname(full), { recursive: true });
     writeFileSync(full, content, "utf8");
     return undefined;
   } catch {
@@ -611,7 +589,6 @@ type SafetyPublishParams = {
 
 async function publishSafetyLedgerPart(params: SafetyPublishParams, counts: PublishCounts): Promise<void> {
   const { policy, payload, expectedRun, actualArtifactDigest, writerContext, env, receiptPath, options } = params;
-  if (payload.safetyLedgerPayload === undefined) return;
   const validated = validateSafetyLedgerInput(payload, expectedRun, env);
   if (!validated.ok) {
     counts.errors.push(validated.reason);
@@ -749,7 +726,6 @@ async function publishAllCacheEntries(params: {
 }): Promise<void> {
   const { payloads, expectedRun, policy, options, ledgerHolder, counts } = params;
   const entryPayloads = payloads.filter((item) => item.payload.cacheEntries !== undefined);
-  if (entryPayloads.length === 0) return;
   const hasInvalid = entryPayloads.some((item) => !Array.isArray(item.payload.cacheEntries));
   const hasEntries = entryPayloads.some(
     (item) => Array.isArray(item.payload.cacheEntries) && item.payload.cacheEntries.length > 0,

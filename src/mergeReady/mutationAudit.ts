@@ -300,8 +300,7 @@ export function evaluateMutationAudit(input: MutationAuditInput): MutationAuditO
   const unique = [...new Set(reasons)];
   if (unique.length > 0) return { status: "fail", reasons: unique };
   if (clock.weeklyOverdue || clock.firstAuditOverdue) {
-    const warnings = [...new Set(clock.reasons.map((reason) => `mutation audit: ${reason}`))];
-    if (warnings.length > 0) return { status: "pass", reasons: [], warnings };
+    return { status: "pass", reasons: [], warnings: [...new Set(clock.reasons.map((r) => `mutation audit: ${r}`))] };
   }
   return { status: "pass", reasons: [] };
 }

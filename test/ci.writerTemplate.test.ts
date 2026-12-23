@@ -1,5 +1,14 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, expect, test } from "vitest";
@@ -168,7 +177,7 @@ test("rendered workflow with mutation engines, cacheWriter, and wikiLint passes 
 });
 
 test.each<[string, (p: Record<string, unknown>) => void, string]>([
-  ["non-object cacheWriter", (p) => (p.cacheWriter = "bad"), "cacheWriter must be an object"],
+  ["non-object cacheWriter", (p) => (p.cacheWriter = null), "cacheWriter must be an object"],
   [
     "bad actions.downloadArtifact",
     (p) => ((p.actions as Record<string, unknown>).downloadArtifact = "v4"),
@@ -248,7 +257,7 @@ test.each<[string, (p: Record<string, unknown>) => void, string]>([
   [
     "mismatched deno pin on cacheWriter",
     (p) => ((p.cacheWriter as Record<string, unknown>).tools = { deno: "1.0.0" }),
-    "cacheWriter: deno 1.0.0 is not the reviewed",
+    `cacheWriter: deno 1.0.0 is not the reviewed ${DENO_VERSION}`,
   ],
   [
     "invalid runtimeForm on cacheWriter",
@@ -287,7 +296,7 @@ test.each<[string, (p: Record<string, unknown>) => void, string]>([
   [
     "cacheWriter using default runnerGroup",
     (p) => {
-      (p.cacheWriter as Record<string, unknown>).runnerGroup = "acme-org/default";
+      (p.cacheWriter as Record<string, unknown>).runnerGroup = " acme-org/default ";
       (p.cacheWriter as Record<string, unknown>).runsOn = ["self-hosted", "Linux", "X64", "acme-writer"];
     },
     "cacheWriter: default runnerGroup does not prove restricted access",
@@ -377,6 +386,11 @@ test.each<[string, (p: Record<string, unknown>) => void, string]>([
     "dedicated non-cache-writer environment name",
   ],
   [
+    "wikiLint trailing bang env",
+    (p) => ((p.wikiLint as Record<string, unknown>).environment = "bad-env!"),
+    "dedicated non-cache-writer environment name",
+  ],
+  [
     "wikiLint bad scheduleCron",
     (p) => ((p.wikiLint as Record<string, unknown>).scheduleCron = "hourly"),
     "wikiLint: scheduleCron must be a valid daily or weekly cron",
@@ -396,7 +410,9 @@ test("ciProfileErrors accepts macos arm64 writer and daily wikiLint cron, and re
 
   const lockWithoutDeno = { ...LOCK_TOOLS };
   delete lockWithoutDeno.deno;
-  expect(ciProfileErrors(validMacWriter, lockWithoutDeno).join("\n")).toContain("is not the reviewed pin");
+  expect(ciProfileErrors(validMacWriter, lockWithoutDeno).join("\n")).toContain(
+    `cacheWriter: deno ${DENO_VERSION} is not the reviewed pin`,
+  );
 });
 
 test("ciTemplate isolates project, broad-mutation, and g6-slow jobs from writer authority", () => {
@@ -446,6 +462,9 @@ test("ciTemplate schedules distinct data-only cache-writer and wiki-lint jobs wi
   expect(cacheWriter).not.toContain("pull_request");
 
   expect(cacheWriter).toContain("pattern: superman-writer-payload-*");
+  const payloadPrefix = `name: superman-writer-payload-${expr("github.run_id")}-${expr("github.run_attempt")}-${expr("github.sha")}`;
+  expect(rendered).toContain(`${payloadPrefix}-${expr("matrix.platform")}`);
+  expect(rendered).toContain(`${payloadPrefix}-nightly-${expr("matrix.platform")}`);
   expect(rendered).toContain(".superman-ci/writer-payload.json");
   expect(wikiLint).toContain('environment: "superman-wiki-lint"');
   expect(wikiLint).toContain("SUPERMAN_WIKI_LINT_DENO_VERSION");
@@ -532,6 +551,13 @@ const TEMPLATE_GUARD_CASES: [string, (p: Record<string, unknown>) => void, strin
     "macos runner must use arm64",
   ],
   ["cacheWriter non-object", (p) => (p.cacheWriter = "bad"), "cacheWriter must be an object"],
+  ["cacheWriter invalid os", (p) => ((p.cacheWriter as Record<string, unknown>).os = "windows"), "requires os"],
+  ["cacheWriter invalid arch", (p) => ((p.cacheWriter as Record<string, unknown>).arch = "riscv64"), "requires arch"],
+  [
+    "cacheWriter bad downloadArtifact",
+    (p) => ((p.cacheWriter as Record<string, unknown>).downloadArtifact = "v4"),
+    "downloadArtifact",
+  ],
   [
     "cacheWriter env",
     (p) => ((p.cacheWriter as Record<string, unknown>).environment = "prod"),
@@ -561,6 +587,17 @@ const TEMPLATE_GUARD_CASES: [string, (p: Record<string, unknown>) => void, strin
   [
     "wikiLint env",
     (p) => ((p.wikiLint as Record<string, unknown>).environment = "superman-cache-write"),
+    "wikiLint environment",
+  ],
+  ["wikiLint empty env", (p) => ((p.wikiLint as Record<string, unknown>).environment = ""), "wikiLint environment"],
+  [
+    "wikiLint bad env",
+    (p) => ((p.wikiLint as Record<string, unknown>).environment = "-bad-env"),
+    "wikiLint environment",
+  ],
+  [
+    "wikiLint trailing bang env",
+    (p) => ((p.wikiLint as Record<string, unknown>).environment = "bad-env!"),
     "wikiLint environment",
   ],
   [
@@ -1057,9 +1094,9 @@ test("superman cache publish refuses failed nightly state on, missing producerRe
     }),
   );
   writeFileSync(payloadFile, '{"audit":"tampered"}\n');
-  expect((await runCachePublishCommand(baseArgs, { cwd: dir, env: writerEnv, now: AUDIT_NOW })).stderr).toContain(
-    "mismatches expected producing audit run",
-  );
+  const tamperedRes = await runCachePublishCommand(baseArgs, { cwd: dir, env: writerEnv, now: AUDIT_NOW });
+  expect(tamperedRes.code).toBe(1);
+  expect(tamperedRes.stderr).toContain("mismatches expected producing audit run");
 
   symlinkSync(payloadFile, join(artifactsDir, "link.json"));
   writeFileSync(join(payloadDir, "writer-payload.json"), JSON.stringify({ artifactFile: "link.json" }));
@@ -1073,9 +1110,13 @@ test("CLI rejects unknown cache/wiki subcommands and malformed cache publish fla
   expect((await runCli(["cache", "publish", "--bogus"], { cwd: dir })).stderr).toContain(
     "usage: superman cache publish",
   );
-  expect((await runCli(["cache", "unknown"], { cwd: dir })).stderr).toContain("usage: superman");
+  const cacheUnknown = await runCli(["cache", "unknown"], { cwd: dir });
+  expect(cacheUnknown.stderr).toContain("usage: superman --version");
+  expect(cacheUnknown.stderr).not.toContain("usage: superman cache publish");
   expect((await runCli(["wiki", "unknown"], { cwd: dir })).stderr).toContain("usage: superman");
-  expect((await runCli(["other", "publish"], { cwd: dir })).stderr).toContain("usage: superman");
+  const otherPublish = await runCli(["other", "publish"], { cwd: dir });
+  expect(otherPublish.stderr).toContain("usage: superman --version");
+  expect(otherPublish.stderr).not.toContain("usage: superman cache publish");
   expect((await runCli(["other", "check"], { cwd: dir })).stderr).toContain("usage: superman");
 });
 
@@ -1108,16 +1149,22 @@ test("superman cache publish validates flag syntax and policy file integrity", a
       { cwd: dir, env: writerEnv, now: AUDIT_NOW },
     );
 
-  expect(
-    (await runCachePublishCommand(["--policy", "a", "--policy", "b", "--receipt", "c"], { cwd: dir, env: writerEnv }))
-      .code,
-  ).toBe(2);
-  expect(
-    (await runCachePublishCommand(["--policy", "-bad", "--artifacts", "b", "--receipt", "c"], { cwd: dir })).code,
-  ).toBe(2);
-  expect(
-    (await runCachePublishCommand(["--policy", "a", "--artifacts", "../esc", "--receipt", "c"], { cwd: dir })).code,
-  ).toBe(2);
+  const dupFlag = await runCachePublishCommand(["--policy", "a", "--policy", "b", "--receipt", "c"], {
+    cwd: dir,
+    env: writerEnv,
+  });
+  expect(dupFlag.code).toBe(2);
+  expect(dupFlag.stderr).toContain("usage: superman cache publish");
+  for (const badSyntax of [
+    ["--policy", "-bad", "--artifacts", "b", "--receipt", "c"],
+    ["--policy", "", "--artifacts", "b", "--receipt", "c"],
+    ["--policy", "a", "--artifacts", "../esc", "--receipt", "c"],
+    ["--policy", "a", "--artifacts", "b", "--receipt", "c", "--extra", "d"],
+  ]) {
+    const res = await runCachePublishCommand(badSyntax, { cwd: dir });
+    expect(res.code).toBe(2);
+    expect(res.stderr).toContain("usage: superman cache publish");
+  }
   expect((await runPol(".superman-writer/missing.json")).stderr).toContain("missing file");
   expect((await runPol(".superman-writer")).stderr).toContain("not a regular file");
 
@@ -1250,7 +1297,10 @@ test("superman cache publish fails closed when receipt or signed-ledger output p
   mkdirSync(join(dir, ".superman-ci/dir-receipt.json"), { recursive: true });
   expect((await runAt(".superman-ci/dir-receipt.json")).code).toBe(2);
   mkdirSync(join(dir, ".superman-ci/blocked.json.signed-ledger.json"), { recursive: true });
-  expect((await runAt(".superman-ci/blocked.json")).code).toBe(2);
+  const blockedRes = await runAt(".superman-ci/blocked.json");
+  expect(blockedRes.code).toBe(2);
+  expect(blockedRes.receipt).toBeUndefined();
+  expect(existsSync(join(dir, ".superman-ci/blocked.json"))).toBe(false);
 });
 
 test("superman cache publish rejects bad SHA anchors, records unknown env fallbacks, and validates cacheEntries", async () => {
@@ -1295,6 +1345,7 @@ test("superman cache publish rejects bad SHA anchors, records unknown env fallba
   ).toContain("unset");
   expect((await runPub({ ...pushEnv, SUPERMAN_PROJECT_HOOKS_DISABLED: "0" })).code).toBe(1);
   expect((await runPub({ ...pushEnv, SUPERMAN_SOURCE_EXECUTION: "1" })).code).toBe(1);
+  expect((await runPub({ ...pushEnv, SUPERMAN_SOURCE_EXECUTION: undefined })).code).toBe(1);
   writeFileSync(payloadPath, JSON.stringify({ safetyLedgerPayload: "not-obj", cacheEntries: "not-array" }));
   const badTypes = await runPub();
   expect(badTypes.stderr).toContain("safetyLedgerPayload must be a JSON object");
@@ -1513,13 +1564,15 @@ test("superman cache publish validates optional policy trust-anchor field types 
       { cwd: dir, env: pushEnv, fetchFn: async () => new Response("", { status: 200 }), now: AUDIT_NOW },
     );
   for (const [patch, expected] of [
-    [{ policyHash: "" }, "policyHash"],
+    [{ policyHash: "" }, "writer policy policyHash must be a non-empty string"],
     [{ latestTrustedAudit: "bad" }, "latestTrustedAudit"],
     [{ globalLockoutReason: 42 }, "globalLockoutReason"],
     [{ lockoutsPath: ".superman-ci/artifacts/lockouts.json" }, "lockoutsPath"],
   ] as [Record<string, unknown>, string][]) {
     writeFileSync(policyPath, JSON.stringify({ ...basePolicy, ...patch }));
-    expect((await runPub()).stderr, expected).toContain(expected);
+    const res = await runPub();
+    expect(res.code, expected).toBe(2);
+    expect(res.stderr, expected).toContain(expected);
   }
   mkdirSync(join(dir, ".superman-writer/lockouts-dir"), { recursive: true });
   writeFileSync(policyPath, JSON.stringify({ ...basePolicy, lockoutsPath: ".superman-writer/lockouts-dir" }));
@@ -1595,7 +1648,9 @@ test("superman cache publish rejects dot and trailing-slash args and pre-validat
     ["--policy", ".superman-writer/policy.json", "--artifacts", ".superman-ci/artifacts", "--receipt", "."],
     ["--policy", ".superman-writer/policy.json", "--artifacts", ".superman-ci/artifacts", "--receipt", "out/"],
   ]) {
-    expect((await runCachePublishCommand(badArgs, { cwd: dir, env: pushEnv, now: AUDIT_NOW })).code).toBe(2);
+    const res = await runCachePublishCommand(badArgs, { cwd: dir, env: pushEnv, now: AUDIT_NOW });
+    expect(res.code).toBe(2);
+    expect(res.stderr).toContain("usage: superman cache publish");
   }
 
   let putCalls = 0;
@@ -1826,4 +1881,461 @@ test("superman cache publish rejects mismatched runtime, missing policyHash, and
   expect((await runCachePublishCommand(args, { cwd: dir, env: pushEnv, now: AUDIT_NOW })).stderr).toContain(
     "provider ts is not active",
   );
+});
+
+test("ciProfileErrors and ciTemplate handle case-folding, label trimming, macos writer, single restricted runner, and jobLocalTools errors", () => {
+  const caseFold = fullWriterProfile();
+  caseFold.profiles = (caseFold.profiles as Record<string, unknown>[]).map((row) => ({
+    ...row,
+    runnerGroup: "acme-org/ss",
+    runsOn: ["self-hosted", "ss"],
+  }));
+  (caseFold.cacheWriter as Record<string, unknown>).runnerGroup = "acme-org/ß";
+  (caseFold.cacheWriter as Record<string, unknown>).runsOn = ["self-hosted", "ß"];
+  expect(ciProfileErrors(caseFold, LOCK_TOOLS)).toEqual([]);
+
+  const trimmedLabel = fullWriterProfile();
+  (trimmedLabel.cacheWriter as Record<string, unknown>).runsOn = ["self-hosted", " Linux ", "X64", "acme-org"];
+  expect(ciProfileErrors(trimmedLabel, LOCK_TOOLS).join("\n")).toContain("cacheWriter: route must be isolated");
+
+  const undefRoutes = fullWriterProfile();
+  delete (undefRoutes.profiles as Record<string, unknown>[])[0].runnerGroup;
+  delete (undefRoutes.cacheWriter as Record<string, unknown>).runnerGroup;
+  delete undefRoutes.wikiLint;
+  expect(ciProfileErrors(undefRoutes, LOCK_TOOLS).join("\n")).not.toContain("route must be isolated");
+
+  const macWriter = fullWriterProfile();
+  (macWriter.cacheWriter as Record<string, unknown>).os = "macos";
+  (macWriter.cacheWriter as Record<string, unknown>).arch = "arm64";
+  expect(ciTemplate(macWriter as unknown as CiProfile)).toContain("  cache-writer:");
+
+  const writerOnly = fullWriterProfile();
+  delete writerOnly.wikiLint;
+  delete (writerOnly.profiles as Record<string, unknown>[])[0].runnerGroup;
+  expect(() => ciTemplate(writerOnly as unknown as CiProfile)).toThrow("runnerGroup");
+
+  const wikiOnly = fullWriterProfile();
+  delete wikiOnly.cacheWriter;
+  delete (wikiOnly.profiles as Record<string, unknown>[])[0].runnerGroup;
+  expect(() => ciTemplate(wikiOnly as unknown as CiProfile)).toThrow("runnerGroup");
+
+  const noRestricted = fullWriterProfile();
+  delete noRestricted.cacheWriter;
+  delete noRestricted.wikiLint;
+  (noRestricted.profiles as Record<string, unknown>[])[0].runnerGroup = expr("github.ref");
+  expect(() => ciTemplate(noRestricted as unknown as CiProfile)).toThrow("invalid runnerGroup");
+
+  const badTools = fullWriterProfile();
+  badTools.jobLocalTools = [
+    { name: "trivy", version: "", sha256: "e".repeat(64), destDir: `${expr("runner.temp")}/tools/trivy` },
+    { name: "biome", version: "1.0;evil", sha256: "e".repeat(64), destDir: `${expr("runner.temp")}/tools/biome` },
+    { version: "1.0.0", sha256: "e".repeat(64), destDir: `${expr("runner.temp")}/tools/other` },
+  ];
+  const toolErrs = ciProfileErrors(badTools, LOCK_TOOLS).join("\n");
+  expect(toolErrs).toContain("trivy: version is required");
+  expect(toolErrs).toContain("biome: version contains disallowed characters");
+  expect(toolErrs).toContain("tool name is required");
+  expect(toolErrs).not.toContain("is not the reviewed");
+  expect(toolErrs).not.toContain("has no reviewed pin");
+});
+
+test("superman cache publish probes ambient Deno runtime form and rejects observed deno version mismatch", async () => {
+  const { dir, pushEnv } = makePushWriterWorkspace();
+  const args = [
+    "--policy",
+    ".superman-writer/policy.json",
+    "--artifacts",
+    ".superman-ci/artifacts",
+    "--receipt",
+    ".superman-ci/probe.json",
+  ];
+  const previous = Reflect.get(globalThis, "Deno");
+  try {
+    Reflect.set(globalThis, "Deno", { version: { deno: DENO_VERSION }, build: { standalone: true } });
+    const compiledRes = await runCachePublishCommand(args, {
+      cwd: dir,
+      env: pushEnv,
+      fetchFn: async (_url: string) => new Response("", { status: 200 }),
+      now: AUDIT_NOW,
+    });
+    expect(compiledRes.code, compiledRes.stderr).toBe(0);
+    expect(JSON.parse(readFileSync(compiledRes.receipt as string, "utf8")).writerRuntime).toMatchObject({
+      engine: "deno",
+      version: DENO_VERSION,
+      form: "compiled",
+    });
+
+    Reflect.set(globalThis, "Deno", { version: { deno: DENO_VERSION }, build: { standalone: false } });
+    const sourceRes = await runCachePublishCommand(args, {
+      cwd: dir,
+      env: pushEnv,
+      fetchFn: async (_url: string) => new Response("", { status: 200 }),
+      now: AUDIT_NOW,
+    });
+    expect(sourceRes.code).toBe(1);
+    expect(sourceRes.stderr).toContain("observed deno runtimeForm mismatch: expected compiled, got source");
+  } finally {
+    if (previous === undefined) Reflect.deleteProperty(globalThis, "Deno");
+    else Reflect.set(globalThis, "Deno", previous);
+  }
+
+  const versionMismatch = await runCachePublishCommand(args, {
+    cwd: dir,
+    env: pushEnv,
+    now: AUDIT_NOW,
+    runtimeProbe: () => ({ engine: "deno", version: "1.0.0", form: "compiled" }),
+  });
+  expect(versionMismatch.code).toBe(1);
+  expect(versionMismatch.stderr).toContain("observed deno version mismatch");
+});
+
+const OPTIONAL_LEDGER_POLICY_INVALID_CASES: [Record<string, unknown>, string][] = [
+  [{ missResetAt: "" }, "missResetAt must be a non-empty string or null"],
+  [{ cacheResetAt: 123 }, "cacheResetAt must be a non-empty string or null"],
+  [{ activeProviders: "ts" }, "activeProviders must be an array of non-empty strings"],
+  [{ activeProviders: ["ts", ""] }, "activeProviders must be an array of non-empty strings"],
+  [{ expectedRuntime: "bad" }, "expectedRuntime must be an object"],
+  [{ expectedExecution: "bad" }, "expectedExecution must be an object"],
+  [{ maxAgeHours: "24" }, "maxAgeHours must be a positive number"],
+  [{ maxAgeHours: 0 }, "maxAgeHours must be a positive number"],
+  [{ maxAgeHours: -1 }, "maxAgeHours must be a positive number"],
+];
+
+function writerArgs(receipt: string, policy = ".superman-writer/policy.json", artifacts = ".superman-ci/artifacts") {
+  return ["--policy", policy, "--artifacts", artifacts, "--receipt", receipt];
+}
+
+test("superman cache publish validates optional ledger binding fields, mixed approved arrays, equal policy/artifacts path, and missing ledger file", async () => {
+  const { dir, pushEnv, basePolicy } = makePushWriterWorkspace();
+  const policyPath = join(dir, ".superman-writer/policy.json");
+  const runPub = () =>
+    runCachePublishCommand(writerArgs(".superman-ci/opt.json"), {
+      cwd: dir,
+      env: pushEnv,
+      fetchFn: async (_url: string) => new Response("", { status: 200 }),
+      now: AUDIT_NOW,
+    });
+
+  for (const [patch, expected] of OPTIONAL_LEDGER_POLICY_INVALID_CASES) {
+    writeFileSync(policyPath, JSON.stringify({ ...basePolicy, ...patch }));
+    const res = await runPub();
+    expect(res.code, expected).toBe(2);
+    expect(res.stderr, expected).toContain(expected);
+  }
+  for (const field of ["approvedProfiles", "approvedRuntimes"] as const) {
+    writeFileSync(policyPath, JSON.stringify({ ...basePolicy, [field]: [basePolicy[field][0], null] }));
+    expect((await runPub()).code, field).toBe(2);
+  }
+  writeFileSync(
+    policyPath,
+    JSON.stringify({
+      ...basePolicy,
+      missResetAt: null,
+      cacheResetAt: "2026-12-01T00:00:00.000Z",
+      expectedRuntime: {},
+      expectedExecution: {},
+      maxAgeHours: 24,
+    }),
+  );
+  expect((await runPub()).code).not.toBe(2);
+
+  writeFileSync(
+    policyPath,
+    JSON.stringify({ ...basePolicy, safetyLedgerEnvelopePath: ".superman-writer/absent.json" }),
+  );
+  const missingLedger = await runPub();
+  expect(missingLedger.code).toBe(1);
+  expect(missingLedger.stderr).toContain("missing file");
+
+  const samePath = await runCachePublishCommand(
+    writerArgs(".superman-ci/eq.json", ".superman-ci/artifacts", ".superman-ci/artifacts"),
+    { cwd: dir, env: pushEnv, now: AUDIT_NOW },
+  );
+  expect(samePath.code).toBe(2);
+  expect(samePath.stderr).toContain("outside the untrusted artifacts directory");
+});
+
+test("superman cache publish handles ENOTDIR, ENAMETOOLONG, non-dir artifacts, and empty lockouts", async () => {
+  const { dir, pushEnv, basePolicy } = makePushWriterWorkspace();
+  const policyPath = join(dir, ".superman-writer/policy.json");
+  const runWith = (policy: string, artifacts: string, receipt: string) =>
+    runCachePublishCommand(writerArgs(receipt, policy, artifacts), {
+      cwd: dir,
+      env: pushEnv,
+      fetchFn: async (_url: string) => new Response("", { status: 200 }),
+      now: AUDIT_NOW,
+    });
+
+  expect((await runWith(`${"a".repeat(300)}.json`, ".superman-ci/artifacts", ".superman-ci/o.json")).stderr).toContain(
+    "cannot inspect path",
+  );
+  expect(
+    (await runWith(".superman-writer/policy.json", ".superman-ci/artifacts", ".superman-writer/policy.json/out.json"))
+      .stderr,
+  ).toContain("cannot inspect output path");
+
+  writeFileSync(join(dir, ".superman-ci/not-a-dir.txt"), "x");
+  expect(
+    (await runWith(".superman-writer/policy.json", ".superman-ci/not-a-dir.txt", ".superman-ci/o.json")).stderr,
+  ).toContain("cannot read artifacts directory");
+
+  writeFileSync(
+    policyPath,
+    JSON.stringify({ ...basePolicy, lockoutsPath: ".superman-writer/policy.json/lockouts.json" }),
+  );
+  expect(
+    (await runWith(".superman-writer/policy.json", ".superman-ci/artifacts", ".superman-ci/o.json")).stderr,
+  ).toContain("cannot inspect lockoutsPath");
+  writeFileSync(join(dir, ".superman-writer/empty-lockouts.json"), JSON.stringify({ version: 1, lockouts: [] }));
+  writeFileSync(policyPath, JSON.stringify({ ...basePolicy, lockoutsPath: ".superman-writer/empty-lockouts.json" }));
+  expect((await runWith(".superman-writer/policy.json", ".superman-ci/artifacts", ".superman-ci/o.json")).code).toBe(0);
+});
+
+test("superman cache publish handles unreadable policy and read-only receipt files", async () => {
+  const { dir, pushEnv, basePolicy } = makePushWriterWorkspace();
+  const runWith = (policy: string, receipt: string) =>
+    runCachePublishCommand(writerArgs(receipt, policy), {
+      cwd: dir,
+      env: pushEnv,
+      fetchFn: async (_url: string) => new Response("", { status: 200 }),
+      now: AUDIT_NOW,
+    });
+
+  const unreadablePol = join(dir, ".superman-writer/unreadable.json");
+  writeFileSync(unreadablePol, JSON.stringify(basePolicy));
+  chmodSync(unreadablePol, 0o000);
+  try {
+    expect((await runWith(".superman-writer/unreadable.json", ".superman-ci/o.json")).stderr).toContain(
+      "cannot read file",
+    );
+  } finally {
+    chmodSync(unreadablePol, 0o644);
+  }
+
+  const roReceipt = join(dir, ".superman-ci/ro-receipt.json");
+  writeFileSync(roReceipt, "{}");
+  chmodSync(roReceipt, 0o444);
+  try {
+    const roRes = await runWith(".superman-writer/policy.json", ".superman-ci/ro-receipt.json");
+    expect(roRes.code).toBe(2);
+    expect(roRes.stderr).toContain("cannot write output file");
+  } finally {
+    chmodSync(roReceipt, 0o644);
+  }
+});
+
+test("superman cache publish handles read-only signed-ledger output without reporting ledger published", async () => {
+  const { dir, policyObj, okNightlyEnv } = setupSourceNightlyFixture();
+  policyObj.publishSafetyLedgerRemote = false;
+  writeFileSync(join(dir, ".superman-writer/policy.json"), JSON.stringify(policyObj));
+  const roLedger = join(dir, ".superman-ci/ro-led.json.signed-ledger.json");
+  writeFileSync(roLedger, "{}");
+  chmodSync(roLedger, 0o444);
+  try {
+    const res = await runCachePublishCommand(writerArgs(".superman-ci/ro-led.json"), {
+      cwd: dir,
+      env: okNightlyEnv,
+      now: AUDIT_NOW,
+    });
+    expect(res.code).toBe(2);
+    expect(res.stderr).toContain("cannot write output file");
+    const rec = JSON.parse(readFileSync(res.receipt as string, "utf8")) as Record<string, unknown>;
+    expect(rec.safetyLedgerPublished).toBe(false);
+    expect(rec.signedLedgerPath).toBeUndefined();
+  } finally {
+    chmodSync(roLedger, 0o644);
+  }
+});
+
+test("superman cache publish skips dir-named payload files, sorts subdir digests deterministically, and rejects unsafe subdir names", async () => {
+  const pushFx = makePushWriterWorkspace();
+  const artifactsRoot = join(pushFx.dir, ".superman-ci/artifacts");
+  rmSync(join(artifactsRoot, "gates-linux-x64"), { recursive: true, force: true });
+  mkdirSync(join(artifactsRoot, "dir-payload", "writer-payload.json"), { recursive: true });
+  const subHi = join(artifactsRoot, "sub-\uFF21");
+  const subLo = join(artifactsRoot, "sub-\u{10400}");
+  mkdirSync(subHi, { recursive: true });
+  mkdirSync(subLo, { recursive: true });
+  const entryLo = makePushCacheEntryPayload(pushFx.commitSha).cacheEntries[0];
+  const entryHi = { ...makePushCacheEntryPayload(pushFx.commitSha).cacheEntries[0] };
+  entryHi.entry = { ...entryHi.entry, key: sha("2"), innerKeyDigest: sha("2") };
+  const bytesLo = Buffer.from('{"gate":"G3","sub":"lo"}\n', "utf8");
+  const bytesHi = Buffer.from('{"gate":"G3","sub":"hi"}\n', "utf8");
+  writeFileSync(join(subLo, "g3-knip.json"), bytesLo);
+  writeFileSync(join(subHi, "g3-knip.json"), bytesHi);
+  writeFileSync(
+    join(subLo, "writer-payload.json"),
+    JSON.stringify({ artifactFile: "g3-knip.json", cacheEntries: [entryLo] }),
+  );
+  writeFileSync(
+    join(subHi, "writer-payload.json"),
+    JSON.stringify({ artifactFile: "g3-knip.json", cacheEntries: [entryHi] }),
+  );
+  const sortedRes = await runCachePublishCommand(writerArgs(".superman-ci/sorted.json"), {
+    cwd: pushFx.dir,
+    env: pushFx.pushEnv,
+    fetchFn: async (_url: string) => new Response("", { status: 200 }),
+    now: AUDIT_NOW,
+  });
+  expect(sortedRes.code, sortedRes.stderr).toBe(0);
+  const digestLo = `sha256-${createHash("sha256").update(bytesLo).digest("hex")}`;
+  const digestHi = `sha256-${createHash("sha256").update(bytesHi).digest("hex")}`;
+  const expectedCombined = `sha256-${createHash("sha256").update(`${digestLo}\n${digestHi}`, "utf8").digest("hex")}`;
+  const sortedRec = JSON.parse(readFileSync(sortedRes.receipt as string, "utf8")) as {
+    artifactDigest: string;
+    artifactDigests: string[];
+  };
+  expect(sortedRec.artifactDigests).toEqual([digestLo, digestHi]);
+  expect(sortedRec.artifactDigest).toBe(expectedCombined);
+
+  mkdirSync(join(artifactsRoot, " bad "), { recursive: true });
+  writeFileSync(join(artifactsRoot, " bad ", "writer-payload.json"), "{}");
+  const unsafeSub = await runCachePublishCommand(writerArgs(".superman-ci/unsafe.json"), {
+    cwd: pushFx.dir,
+    env: pushFx.pushEnv,
+    now: AUDIT_NOW,
+  });
+  expect(unsafeSub.code).toBe(2);
+  expect(unsafeSub.stderr).toContain("unsafe path");
+});
+
+function makePushInlineLedger(commitSha: string, artifactDigest: string, state: "on" | "quarantined") {
+  const base = makeSafetyLedgerPayload(sha("a"));
+  return makeSafetyLedgerPayload(sha("a"), {
+    repo: "acme/widgets",
+    baseBranch: "main",
+    state,
+    providers: {},
+    providerQuarantines: state === "on" ? [] : ["ts"],
+    cacheQuarantines: [],
+    audit: {
+      workflow: ".github/workflows/superman.yml",
+      runId: "900",
+      attempt: 1,
+      runNumber: 50,
+      commitSha,
+      completedAt: "2026-12-16T10:00:00.000Z",
+      artifactDigest,
+    },
+    executionBinding: { ...base.executionBinding, profileId: "linux-x64-ci", profilePolicyHash: sha("b") },
+    runtimeIdentity: { ...base.runtimeIdentity, hostExecutableDigest: sha("d") },
+  });
+}
+
+test("superman cache publish publishes cacheEntries with inline push on-ledger and rejects inline quarantined-ledger", async () => {
+  const { dir, pushEnv, commitSha } = makePushWriterWorkspace();
+  const payloadDir = join(dir, ".superman-ci/artifacts/gates-linux-x64");
+  const payloadPath = join(payloadDir, "writer-payload.json");
+  const entry = makePushCacheEntryPayload(commitSha).cacheEntries[0];
+  const artifactDigest = `sha256-${createHash("sha256")
+    .update(readFileSync(join(payloadDir, "g3-knip.json")))
+    .digest("hex")}`;
+  const writeInline = (state: "on" | "quarantined") =>
+    writeFileSync(
+      payloadPath,
+      JSON.stringify({
+        artifactFile: "g3-knip.json",
+        producerReceipt: makePushProducerReceipt(commitSha),
+        safetyLedgerPayload: makePushInlineLedger(commitSha, artifactDigest, state),
+        cacheEntries: [entry],
+      }),
+    );
+
+  writeInline("on");
+  const onRes = await runCachePublishCommand(writerArgs(".superman-ci/inline.json"), {
+    cwd: dir,
+    env: { ...pushEnv, SUPERMAN_PRODUCER_NIGHTLY_RESULT: "failure" },
+    fetchFn: async (_url: string) => new Response("", { status: 200 }),
+    now: AUDIT_NOW,
+  });
+  expect(onRes.code, onRes.stderr).toBe(0);
+  const onRec = JSON.parse(readFileSync(onRes.receipt as string, "utf8")) as Record<string, unknown>;
+  expect(onRec).toMatchObject({ safetyLedgerPublished: true, cacheEntriesPublished: 1, artifactDigest });
+  expect(onRec.artifactDigests).toBeUndefined();
+
+  writeInline("quarantined");
+  const quarRes = await runCachePublishCommand(writerArgs(".superman-ci/inline.json"), {
+    cwd: dir,
+    env: pushEnv,
+    fetchFn: async (_url: string) => new Response("", { status: 200 }),
+    now: AUDIT_NOW,
+  });
+  expect(quarRes.code).toBe(1);
+  expect(quarRes.stderr).toContain("non-on or unpublished safetyLedgerPayload");
+  expect(JSON.parse(readFileSync(quarRes.receipt as string, "utf8"))).toMatchObject({
+    safetyLedgerPublished: true,
+    cacheEntriesPublished: 0,
+  });
+});
+
+test("superman cache publish handles null cacheEntries items with default clock and empty schedule cacheEntries", async () => {
+  const { dir, pushEnv } = makePushWriterWorkspace();
+  const payloadPath = join(dir, ".superman-ci/artifacts/gates-linux-x64/writer-payload.json");
+  writeFileSync(payloadPath, JSON.stringify({ cacheEntries: [null] }));
+  const nullItemRes = await runCachePublishCommand(writerArgs(".superman-ci/null-item.json"), {
+    cwd: dir,
+    env: pushEnv,
+    fetchFn: async (_url: string) => new Response("", { status: 200 }),
+  });
+  expect(nullItemRes.stderr).toContain("invalid cacheEntries item");
+
+  const sched = makeWriterFixture();
+  const schedPayload = JSON.parse(readFileSync(join(sched.payloadDir, "writer-payload.json"), "utf8")) as Record<
+    string,
+    unknown
+  >;
+  writeFileSync(join(sched.payloadDir, "writer-payload.json"), JSON.stringify({ ...schedPayload, cacheEntries: [] }));
+  const schedOk = await runCachePublishCommand(writerArgs(".superman-ci/s.json"), {
+    cwd: sched.dir,
+    env: sched.writerEnv,
+    now: AUDIT_NOW,
+  });
+  expect(schedOk.code, schedOk.stderr).toBe(0);
+});
+
+test("superman cache publish handles mixed multi-payload cacheEntries and local ledger pre-validation", async () => {
+  const { dir, pushEnv, commitSha, basePolicy } = makePushWriterWorkspace();
+  const leg1 = join(dir, ".superman-ci/artifacts/gates-linux-x64");
+  const leg2 = join(dir, ".superman-ci/artifacts/gates-macos-arm64");
+  const entry = makePushCacheEntryPayload(commitSha).cacheEntries[0];
+  const runPub = (r: string) =>
+    runCachePublishCommand(writerArgs(r), {
+      cwd: dir,
+      env: pushEnv,
+      fetchFn: async (_url: string) => new Response("", { status: 200 }),
+      now: AUDIT_NOW,
+    });
+
+  writeFileSync(join(leg1, "writer-payload.json"), "{}");
+  expect((await runPub(".superman-ci/e1.json")).stderr).toContain("no safetyLedgerPayload or cacheEntries");
+
+  mkdirSync(leg2, { recursive: true });
+  writeFileSync(join(leg2, "writer-payload.json"), JSON.stringify({ cacheEntries: "not-array" }));
+  const mixedInvalid = await runPub(".superman-ci/e2.json");
+  expect(mixedInvalid.stderr).toContain("cacheEntries must be an array");
+  expect(mixedInvalid.stderr).not.toContain("no safetyLedgerPayload");
+
+  writeFileSync(join(leg1, "writer-payload.json"), JSON.stringify({ cacheEntries: [entry] }));
+  const mixedValidAndBad = await runPub(".superman-ci/e3.json");
+  expect(mixedValidAndBad.code).toBe(1);
+  expect(JSON.parse(readFileSync(mixedValidAndBad.receipt as string, "utf8"))).toMatchObject({
+    cacheEntriesPublished: 1,
+    errors: ["cacheEntries must be an array"],
+  });
+
+  writeFileSync(join(leg1, "writer-payload.json"), "{}");
+  writeFileSync(join(leg2, "g3-knip.json"), '{"gate":"G3"}\n');
+  writeFileSync(join(leg2, "writer-payload.json"), JSON.stringify({ cacheEntries: [entry] }));
+  writeFileSync(
+    join(dir, ".superman-writer/policy.json"),
+    JSON.stringify({ ...basePolicy, publishSafetyLedgerRemote: false }),
+  );
+  mkdirSync(join(dir, ".superman-ci/e4.json.signed-ledger.json"), { recursive: true });
+  expect((await runPub(".superman-ci/e4.json")).code).toBe(0);
+
+  writeFileSync(join(leg1, "writer-payload.json"), JSON.stringify({ safetyLedgerPayload: {} }));
+  mkdirSync(join(dir, ".superman-ci/e5.json.signed-ledger.json"), { recursive: true });
+  const preBlocked = await runPub(".superman-ci/e5.json");
+  expect(preBlocked.code).toBe(2);
+  expect(preBlocked.receipt).toBeUndefined();
 });

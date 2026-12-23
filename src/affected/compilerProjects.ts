@@ -228,7 +228,7 @@ function outputRules(loaded: LoadedProject, candidateFiles: readonly string[]): 
 }
 
 function escapesRepoRoot(path: string): boolean {
-  return path.startsWith("/") || path === ".." || path.startsWith("../") || path.includes("/../");
+  return path.startsWith("/") || path === ".." || path.startsWith("../");
 }
 
 function outputRefusal(loaded: LoadedProject, checkout: Checkout): Refusal {

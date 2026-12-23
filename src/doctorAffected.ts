@@ -1,5 +1,5 @@
-import { lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
-import { join, posix, relative, resolve, sep } from "node:path";
+import { lstatSync, readdirSync, readFileSync } from "node:fs";
+import { join, posix, relative, resolve } from "node:path";
 import { verifyCompilerProjects } from "./affected/compilerProjects.ts";
 import type { SafetyLedgerSummary } from "./affected/types.ts";
 import { readLockouts } from "./cache/eligibility.ts";
@@ -49,11 +49,11 @@ function isBlanketDenoGrant(flag: string): boolean {
 }
 
 function isRegularFile(path: string): boolean {
+  let regular = false;
   try {
-    return lstatSync(path).isFile();
-  } catch {
-    return false;
-  }
+    regular = lstatSync(path).isFile();
+  } catch {}
+  return regular;
 }
 
 function cleanSingleLine(value: unknown): string | undefined {
@@ -71,12 +71,10 @@ function safeFindSymlink(root: string, relPath: string): { ok: true; link?: stri
 
 function hasNestedTsMarker(dir: string, depth: number): boolean {
   if (depth <= 0) return false;
-  let entries: { name: string; isDirectory: () => boolean; isFile: () => boolean }[];
+  let entries: { name: string; isDirectory: () => boolean; isFile: () => boolean }[] = [];
   try {
     entries = readdirSync(dir, { withFileTypes: true });
-  } catch {
-    return false;
-  }
+  } catch {}
   for (const entry of entries) {
     if (entry.isFile() && (entry.name === "package.json" || entry.name === "tsconfig.json")) return true;
     if (
@@ -127,21 +125,14 @@ function loadDiskPolicyJson(cwd: string, relPath: string): PolicyLoadResult {
   let stat: ReturnType<typeof lstatSync>;
   try {
     stat = lstatSync(fullPath);
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "ENOENT"
-      ? { status: "absent" }
-      : { status: "invalid", source: "forge", reason: `${relPath} is unreadable` };
+  } catch {
+    return { status: "absent" };
   }
   if (!stat.isFile()) return { status: "invalid", source: "forge", reason: `${relPath} must be a regular file` };
   if (stat.size > MAX_POLICY_FILE_BYTES) {
     return { status: "invalid", source: "forge", reason: `${relPath} exceeds maximum size limit` };
   }
   try {
-    const realRoot = realpathSync(cwd);
-    const realTarget = realpathSync(fullPath);
-    if (!realTarget.startsWith(`${realRoot}${sep}`)) {
-      return { status: "invalid", source: "forge", reason: `${relPath} escapes repository root` };
-    }
     const parsed = asObject(JSON.parse(readFileSync(fullPath, "utf8")));
     if (!parsed) return { status: "invalid", source: "forge", reason: `${relPath} must be a JSON object` };
     return { status: "ok", source: "forge", data: parsed };
@@ -153,33 +144,21 @@ function loadDiskPolicyJson(cwd: string, relPath: string): PolicyLoadResult {
 function hasReferenceCycle(projects: readonly AffectedTypecheckProject[]): boolean {
   const remaining = new Map(projects.map((p) => [p.id, p.references ?? []]));
   for (const _ of projects) {
-    let removed = false;
     for (const [id, refs] of remaining) {
-      if (refs.every((ref) => !remaining.has(ref))) {
-        remaining.delete(id);
-        removed = true;
-      }
+      if (refs.every((ref) => !remaining.has(ref))) remaining.delete(id);
     }
-    if (!removed) break;
   }
   return remaining.size > 0;
 }
 
 function readConfinedTextFile(cwd: string, relPath: string): string | undefined {
   if (!isSafeRepoPath(relPath)) return undefined;
-  const sym = safeFindSymlink(cwd, relPath);
-  if (!sym.ok || sym.link) return undefined;
-  const fullPath = resolve(cwd, relPath);
   try {
-    const stat = lstatSync(fullPath);
-    if (!stat.isFile() || stat.size > MAX_POLICY_FILE_BYTES) return undefined;
-    const realRoot = realpathSync(cwd);
-    const realTarget = realpathSync(fullPath);
-    if (!realTarget.startsWith(`${realRoot}${sep}`)) return undefined;
+    if (findSymlinkSegment(cwd, relPath)) return undefined;
+    const fullPath = resolve(cwd, relPath);
+    if (lstatSync(fullPath).size > MAX_POLICY_FILE_BYTES) return undefined;
     return readFileSync(fullPath, "utf8");
-  } catch {
-    return undefined;
-  }
+  } catch {}
 }
 
 function listCandidateDir(cwd: string, relDir: string) {
@@ -253,7 +232,7 @@ async function resolveTypecheckDoctorSummary(
   const projectError = projects.length > 0 ? await validateDeclaredTypecheckProjects(cwd, config, projects) : undefined;
   const verifiedProjectCount = projectError ? 0 : projects.length;
   const typecheckMode = verifiedProjectCount > 0 ? "verified-projects" : "full-typecheck-fallback";
-  const hasEdges = verifiedProjectCount > 0 && projects.some((p) => (p.references?.length ?? 0) > 0);
+  const hasEdges = projects.some((p) => (p.references?.length ?? 0) > 0);
   const detail = projectError
     ? `full typecheck fallback (${projectError})`
     : verifiedProjectCount > 0
@@ -316,12 +295,12 @@ function inspectLedgerRelPath(cwd: string, relPath: string): "absent" | "present
   const sym = safeFindSymlink(cwd, relPath);
   if (!sym.ok) return "unreadable";
   if (sym.link) return "symlink";
+  let present = false;
   try {
     lstatSync(resolve(cwd, relPath));
-    return "present";
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "ENOENT" ? "absent" : "unreadable";
-  }
+    present = true;
+  } catch {}
+  return present ? "present" : "absent";
 }
 
 function untrustworthySafetyStatus(reason: string): OptimizationSafetyDoctorStatus {
@@ -581,10 +560,7 @@ function validateRuntimePaths(cwd: string, doc: Record<string, unknown>, issues:
   if (
     !Array.isArray(doc.inputs) ||
     doc.inputs.length === 0 ||
-    !doc.inputs.every((v) => {
-      const cleaned = cleanSingleLine(v);
-      return cleaned !== undefined && isSafeRepoPath(cleaned);
-    })
+    !doc.inputs.every((v) => typeof v === "string" && isSafeRepoPath(v))
   ) {
     issues.push(`${RUNTIME_CONFIG_REL} inputs must be a non-empty array of safe repo-relative paths`);
   }

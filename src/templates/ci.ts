@@ -107,7 +107,6 @@ const SHA = /^[a-f0-9]{40}$/u;
 const SHA256 = /^[a-f0-9]{64}$/u;
 const DEFAULT_UPLOAD_ARTIFACT_SHA = "cf430e030ddbb5b0abf93d22962f4752f3646cd9";
 const SAFE_TOOL_NAME = /^[a-z0-9][a-z0-9._-]*$/u;
-const SAFE_ENV_NAME = /^[a-z0-9][a-z0-9._-]*$/u;
 const CACHE_WRITER_ENV = "superman-cache-write";
 const SAFE_TOOL_VERSION = /^[0-9A-Za-z._+-]+$/u;
 const SAFE_DEST_SUBPATH = /^[A-Za-z0-9._/-]+$/u;
@@ -128,6 +127,10 @@ function text(value: unknown): value is string {
 
 function plainSingleLine(value: unknown): value is string {
   return text(value) && !value.includes(EXPR_PREFIX) && !value.includes("}}");
+}
+
+function isSafeEnvName(value: string): boolean {
+  return /^[a-z0-9][a-z0-9._-]*$/u.test(value);
 }
 
 function isValidCron(value: unknown, weekly: boolean): boolean {
@@ -291,7 +294,10 @@ function isSafeJobLocalDest(value: unknown): boolean {
   return !sub.split("/").includes("..");
 }
 
-function jobLocalToolShapeErrors(entry: unknown, seen: Set<string>): { name?: string; errors: string[] } {
+function jobLocalToolShapeErrors(
+  entry: unknown,
+  seen: Set<string>,
+): { name?: string; version?: string; errors: string[] } {
   if (!isRecord(entry)) return { errors: ["ci profile: jobLocalTools entry must be an object"] };
   if (!text(entry.name)) return { errors: ["ci profile: jobLocalTools: tool name is required"] };
   const name = entry.name;
@@ -300,21 +306,21 @@ function jobLocalToolShapeErrors(entry: unknown, seen: Set<string>): { name?: st
   const errors: string[] = [];
   if (seen.has(name)) errors.push(`ci profile: duplicate jobLocalTools entry ${name}`);
   seen.add(name);
+  let validVersion: string | undefined;
   if (!text(entry.version)) errors.push(`ci profile: jobLocalTools: ${name}: version is required`);
   else if (!SAFE_TOOL_VERSION.test(entry.version)) {
     errors.push(`ci profile: jobLocalTools: ${name}: version contains disallowed characters`);
-  }
+  } else validVersion = entry.version;
   if (!text(entry.sha256) || !SHA256.test(entry.sha256)) {
     errors.push(`ci profile: jobLocalTools: ${name}: sha256 must be a 64-character lowercase hex digest`);
   }
   if (!isSafeJobLocalDest(entry.destDir)) {
     errors.push(`ci profile: jobLocalTools: ${name}: destDir must be a safe job-local path under runner.temp`);
   }
-  return { name, errors };
+  return { name, version: validVersion, errors };
 }
 
-function jobLocalToolPinError(name: string, version: unknown, lockTools: Record<string, string>): string | undefined {
-  if (!text(version) || !SAFE_TOOL_VERSION.test(version)) return undefined;
+function jobLocalToolPinError(name: string, version: string, lockTools: Record<string, string>): string | undefined {
   if (!text(lockTools[name])) return `ci profile: jobLocalTools: ${name} has no reviewed pin in lock`;
   if (lockTools[name] !== version) {
     return `ci profile: jobLocalTools: ${name} ${version} is not the reviewed ${lockTools[name]}`;
@@ -323,9 +329,9 @@ function jobLocalToolPinError(name: string, version: unknown, lockTools: Record<
 }
 
 function jobLocalToolEntryErrors(entry: unknown, seen: Set<string>, lockTools: Record<string, string>): string[] {
-  const { name, errors } = jobLocalToolShapeErrors(entry, seen);
-  if (name && isRecord(entry)) {
-    const pinErr = jobLocalToolPinError(name, entry.version, lockTools);
+  const { name, version, errors } = jobLocalToolShapeErrors(entry, seen);
+  if (name && version) {
+    const pinErr = jobLocalToolPinError(name, version, lockTools);
     if (pinErr) errors.push(pinErr);
   }
   return errors;
@@ -443,7 +449,7 @@ function normalizedGroup(runnerGroup: unknown): string | undefined {
 }
 
 function normalizedLabelsKey(runsOn: unknown): string | undefined {
-  if (!Array.isArray(runsOn) || runsOn.length === 0 || !runsOn.every(plainSingleLine)) return undefined;
+  if (!Array.isArray(runsOn) || !runsOn.every(plainSingleLine)) return undefined;
   return [...new Set(runsOn.map((label) => label.trim().toLowerCase()))].sort().join(",");
 }
 
@@ -454,22 +460,26 @@ function readNormalizedRoute(raw: unknown): NormalizedRoute {
   return { group: normalizedGroup(raw.runnerGroup), labels: normalizedLabelsKey(raw.runsOn) };
 }
 
-function overlapsRouteSet(route: NormalizedRoute, groups: ReadonlySet<string>, labels: ReadonlySet<string>): boolean {
+function overlapsRouteSet(
+  route: NormalizedRoute,
+  groups: ReadonlySet<string | undefined>,
+  labels: ReadonlySet<string | undefined>,
+): boolean {
   return Boolean((route.group && groups.has(route.group)) || (route.labels && labels.has(route.labels)));
 }
 
 function routesConflict(a: NormalizedRoute, b: NormalizedRoute): boolean {
-  return Boolean((a.group && b.group && a.group === b.group) || (a.labels && b.labels && a.labels === b.labels));
+  return Boolean((a.group && a.group === b.group) || (a.labels && a.labels === b.labels));
 }
 
 function restrictedRouteSeparationErrors(value: Partial<CiProfile>): string[] {
   const errors: string[] = [];
-  const projectGroups = new Set<string>();
-  const projectLabels = new Set<string>();
+  const projectGroups = new Set<string | undefined>();
+  const projectLabels = new Set<string | undefined>();
   for (const platform of Array.isArray(value.profiles) ? value.profiles : []) {
     const route = readNormalizedRoute(platform);
-    if (route.group) projectGroups.add(route.group);
-    if (route.labels) projectLabels.add(route.labels);
+    projectGroups.add(route.group);
+    projectLabels.add(route.labels);
   }
   const writer = readNormalizedRoute(value.cacheWriter);
   const wiki = readNormalizedRoute(value.wikiLint);
@@ -501,7 +511,7 @@ function cacheWriterErrors(raw: unknown, actionsDownloadSha: unknown, lockTools:
 function wikiLintErrors(raw: unknown, lockTools: Record<string, string>): string[] {
   const errors = restrictedRunnerErrors("wikiLint", raw, lockTools);
   if (!isRecord(raw)) return errors;
-  if (!text(raw.environment) || !SAFE_ENV_NAME.test(raw.environment) || raw.environment === CACHE_WRITER_ENV) {
+  if (!text(raw.environment) || !isSafeEnvName(raw.environment) || raw.environment === CACHE_WRITER_ENV) {
     errors.push("ci profile: wikiLint: environment must be a dedicated non-cache-writer environment name");
   }
   if (!isValidCron(raw.scheduleCron, false) && !isValidCron(raw.scheduleCron, true)) {
@@ -1083,7 +1093,7 @@ function wikiLintJob(profile: CiProfile, actions: { checkout: string; uploadArti
   const wiki = profile.wikiLint;
   if (!wiki) return [];
   assertRenderableRestrictedRunner("wikiLint", wiki);
-  if (!text(wiki.environment) || !SAFE_ENV_NAME.test(wiki.environment) || wiki.environment === CACHE_WRITER_ENV) {
+  if (!text(wiki.environment) || !isSafeEnvName(wiki.environment) || wiki.environment === CACHE_WRITER_ENV) {
     throw new Error(`invalid wikiLint environment: ${singleLine(wiki.environment)}`);
   }
   if (!isValidCron(wiki.scheduleCron, false) && !isValidCron(wiki.scheduleCron, true)) {

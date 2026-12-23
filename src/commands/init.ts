@@ -84,7 +84,6 @@ type Generated = {
   text: string;
   mode?: number;
   userOwnedGates?: boolean;
-  preserveAdoptedConfig?: boolean;
   exact?: boolean;
 };
 
@@ -153,63 +152,48 @@ const FORBIDDEN_TRIVY_FLAGS = new Set(["--ignorefile", "--ignore-policy", "--ski
 
 function hasValidTrivyExitCode(args: readonly string[]): boolean {
   let exitCodeOne = false;
-  for (let i = 0; i < args.length; i += 1) {
-    const token = args[i] as string;
-    if (FORBIDDEN_TRIVY_FLAGS.has(token.split("=")[0] as string)) return false;
-    if (token === "--exit-code=1") {
+  let expectExitCodeValue = false;
+  for (const token of args) {
+    if (expectExitCodeValue) {
+      if (token !== "1") return false;
+      exitCodeOne = true;
+      expectExitCodeValue = false;
+    } else if (FORBIDDEN_TRIVY_FLAGS.has(token.split("=")[0] as string)) {
+      return false;
+    } else if (token === "--exit-code=1") {
       exitCodeOne = true;
     } else if (token.startsWith("--exit-code=")) {
       return false;
     } else if (token === "--exit-code") {
-      if (args[i + 1] !== "1") return false;
-      exitCodeOne = true;
-      i += 1;
+      expectExitCodeValue = true;
     }
   }
-  return exitCodeOne;
+  return exitCodeOne && !expectExitCodeValue;
 }
 
-function isValidAdoptedTrivy(value: unknown): boolean {
-  if (!Array.isArray(value) || value.length < 3) return false;
-  if (!value.every((token): token is string => typeof token === "string" && token.length > 0)) return false;
-  const exe = value[0] as string;
-  if ((exe !== "trivy" && !exe.endsWith("/trivy")) || value[1] !== "fs") return false;
-  return hasValidTrivyExitCode(value.slice(2));
+function isValidAdoptedTrivy(argv: readonly string[]): boolean {
+  const exe = argv[0] as string;
+  if ((exe !== "trivy" && !exe.endsWith("/trivy")) || argv[1] !== "fs") return false;
+  return hasValidTrivyExitCode(argv);
 }
 
-function isValidAdoptedMutation(value: unknown): boolean {
-  if (!isRecord(value) || value.enabled !== true) return false;
-  const engines = Array.isArray(value.engines) ? (value.engines as MutationEngineConfigEntry[]) : undefined;
-  return validateMutationEnginesConfig(engines).length === 0;
+function isValidAdoptedMutation(value: Record<string, unknown>): boolean {
+  return value.enabled === true && validateMutationEnginesConfig(value.engines).length === 0;
 }
 
 function isValidAdoptedCandidate(candidate: Record<string, unknown>): boolean {
+  if (hasDangerousKeys(candidate)) return false;
   const gates = { ...(candidate.gates as Record<string, unknown>) };
   for (const key of ["typecheck", "lint", "test"] as const) {
     if (Array.isArray(gates[key]) && gates[key].length === 0) gates[key] = ["true"];
   }
   if (validateSchema({ ...candidate, gates }, readSchema("config")).length > 0) return false;
-  const affected = isRecord(candidate.affected) ? candidate.affected : undefined;
-  const ignore = Array.isArray(affected?.ignore) ? (affected.ignore as string[]) : undefined;
-  if (validateAffectedIgnore(ignore).length > 0) return false;
-  const mutation = isRecord(gates.mutation) ? gates.mutation : undefined;
-  const engines = Array.isArray(mutation?.engines) ? (mutation.engines as MutationEngineConfigEntry[]) : undefined;
-  return validateMutationEnginesConfig(engines).length === 0;
-}
-
-function isValidPolyglotGates(gates: unknown, target: Record<string, unknown>): boolean {
-  if (!isRecord(gates) || hasDangerousKeys(gates)) return false;
-  const archgate = isRecord(gates.archgate) ? gates.archgate : undefined;
+  const affected = candidate.affected as { ignore?: string[] };
+  if (validateAffectedIgnore(affected.ignore).length > 0) return false;
+  const archgate = gates.archgate as { strict?: boolean } | undefined;
   if (archgate?.strict !== true) return false;
-  if (Object.hasOwn(gates, "trivy") && !isValidAdoptedTrivy(gates.trivy)) return false;
-  if (Object.hasOwn(gates, "mutation") && !isValidAdoptedMutation(gates.mutation)) return false;
-  return isValidAdoptedCandidate({ ...target, gates });
-}
-
-function isValidAdoptedGateValue(gateKey: (typeof ADOPTED_TS_GATES)[number], value: unknown): boolean {
-  if (gateKey === "trivy") return isValidAdoptedTrivy(value);
-  if (gateKey === "mutation") return isValidAdoptedMutation(value);
-  return true;
+  if (gates.trivy !== undefined && !isValidAdoptedTrivy(gates.trivy as readonly string[])) return false;
+  return gates.mutation === undefined || isValidAdoptedMutation(gates.mutation as Record<string, unknown>);
 }
 
 function preserveAdoptedGates(current: Record<string, unknown>, target: Record<string, unknown>): void {
@@ -217,9 +201,7 @@ function preserveAdoptedGates(current: Record<string, unknown>, target: Record<s
   const currentGates = current.gates as Record<string, unknown>;
   const targetGates = target.gates as Record<string, unknown>;
   for (const gateKey of ADOPTED_TS_GATES) {
-    if (!Object.hasOwn(currentGates, gateKey) || hasDangerousKeys(currentGates[gateKey])) continue;
     const candidateValue = currentGates[gateKey];
-    if (!isValidAdoptedGateValue(gateKey, candidateValue)) continue;
     const trial = { ...target, gates: { ...targetGates, [gateKey]: candidateValue } };
     if (isValidAdoptedCandidate(trial)) targetGates[gateKey] = candidateValue;
   }
@@ -227,11 +209,19 @@ function preserveAdoptedGates(current: Record<string, unknown>, target: Record<s
 
 function preserveAdoptedConfigFields(current: Record<string, unknown>, target: Record<string, unknown>): void {
   for (const key of ADOPTED_CONFIG_KEYS) {
-    if (!Object.hasOwn(current, key) || !isRecord(current[key]) || hasDangerousKeys(current[key])) continue;
     const trial = { ...target, [key]: current[key] };
     if (isValidAdoptedCandidate(trial)) target[key] = current[key];
   }
   preserveAdoptedGates(current, target);
+}
+
+function mergeAdoptedJson(current: Record<string, unknown>, generated: Generated): Record<string, unknown> {
+  const next = JSON.parse(generated.text) as Record<string, unknown>;
+  if (generated.userOwnedGates && isValidAdoptedCandidate({ ...next, gates: current.gates })) {
+    next.gates = current.gates;
+  }
+  preserveAdoptedConfigFields(current, next);
+  return next;
 }
 
 function sameText(file: string, existing: string | undefined, generated: Generated): boolean {
@@ -239,29 +229,17 @@ function sameText(file: string, existing: string | undefined, generated: Generat
   if (generated.exact || !file.endsWith(".json")) return existing === generated.text;
   try {
     const left: unknown = JSON.parse(existing);
-    const right = JSON.parse(generated.text) as Record<string, unknown>;
     if (!isRecord(left)) return false;
-    if (generated.userOwnedGates && hasUserGates(left) && isValidPolyglotGates(left.gates, right)) {
-      left.gates = right.gates;
-    }
-    if (generated.preserveAdoptedConfig) preserveAdoptedConfigFields(left, right);
-    return canonicalJson(left) === canonicalJson(right);
+    return canonicalJson(left) === canonicalJson(mergeAdoptedJson(left, generated));
   } catch {
     return false;
   }
 }
 
 function forceText(existing: string | undefined, generated: Generated): string {
-  if ((!generated.userOwnedGates && !generated.preserveAdoptedConfig) || existing === undefined) return generated.text;
   try {
-    const current: unknown = JSON.parse(existing);
-    if (!isRecord(current)) return generated.text;
-    const next = JSON.parse(generated.text) as Record<string, unknown>;
-    if (generated.userOwnedGates && hasUserGates(current) && isValidPolyglotGates(current.gates, next)) {
-      next.gates = current.gates;
-    }
-    if (generated.preserveAdoptedConfig) preserveAdoptedConfigFields(current, next);
-    return `${JSON.stringify(next, null, 2)}\n`;
+    const current: unknown = JSON.parse(existing as string);
+    return `${JSON.stringify(mergeAdoptedJson(current as Record<string, unknown>, generated), null, 2)}\n`;
   } catch {
     return generated.text;
   }
@@ -272,9 +250,8 @@ type Identity = { appId: number; approver: string; appSlug: string };
 const ALLOWED_ENGINE_KEYS = new Set(["language", "tool", "scope", "options", "leg", "normalLane"]);
 const ALLOWED_ENGINE_NA_KEYS = new Set(["language", "status", "reason"]);
 
-function hasAllowedEngineKeys(entry: unknown): boolean {
-  if (!isRecord(entry)) return false;
-  const allowed = entry.status === "n/a" ? ALLOWED_ENGINE_NA_KEYS : ALLOWED_ENGINE_KEYS;
+function hasAllowedEngineKeys(entry: MutationEngineConfigEntry): boolean {
+  const allowed = isEngineDeclaration(entry) ? ALLOWED_ENGINE_KEYS : ALLOWED_ENGINE_NA_KEYS;
   return Object.keys(entry).every((key) => allowed.has(key));
 }
 
@@ -288,7 +265,7 @@ function readPolyglotMutationEngines(root: string, profile: CiProfile): Mutation
   const mutation = gates && isRecord(gates.mutation) ? gates.mutation : undefined;
   const entries =
     mutation && Array.isArray(mutation.engines) ? (mutation.engines as MutationEngineConfigEntry[]) : undefined;
-  if (!entries?.every(hasAllowedEngineKeys) || validateMutationEnginesConfig(entries).length > 0) {
+  if (!entries || validateMutationEnginesConfig(entries).length > 0 || !entries.every(hasAllowedEngineKeys)) {
     return undefined;
   }
   const hasInvalidNonStrykerLeg = entries.some(
@@ -343,13 +320,11 @@ function generatedFiles(input: GeneratedFilesInput): Generated[] {
     affectedProviders,
   };
   const whyAdrs = normalizeAdrsDir(flags.whyAdrs);
-  const glossary = flags.glossary ?? "GLOSSARY.md";
   const files: Generated[] = [
     {
       file: "superman.config.json",
       text: configTemplate(configOptions),
       userOwnedGates: flags.repoKind === "polyglot",
-      preserveAdoptedConfig: true,
     },
     {
       file: "superman.lock.json",
@@ -358,10 +333,10 @@ function generatedFiles(input: GeneratedFilesInput): Generated[] {
         cargoMutantsVersion: cargoMutantsPin,
       }),
     },
-    { file: gen002WhyAdrPath(whyAdrs), text: gen002WhyAdrTemplate(whyAdrs, glossary) },
+    { file: gen002WhyAdrPath(whyAdrs), text: gen002WhyAdrTemplate(whyAdrs, flags.glossary) },
     { file: ".archgate/adrs/GEN-001-adr-source.md", text: gen001AdrTemplate(whyAdrs) },
     { file: ".archgate/adrs/GEN-001-adr-source.rules.ts", text: gen001RulesTemplate(whyAdrs) },
-    { file: ".archgate/adrs/GEN-002-tests-through-superman.md", text: gen002AdrTemplate(whyAdrs, glossary) },
+    { file: ".archgate/adrs/GEN-002-tests-through-superman.md", text: gen002AdrTemplate(whyAdrs, flags.glossary) },
     { file: ".archgate/adrs/GEN-002-tests-through-superman.rules.ts", text: gen002RulesTemplate(whyAdrs) },
     { file: DEFAULT_COMMENT_BASELINE_PATH, text: commentBaselineTemplate() },
     { file: "lefthook.yml", text: lefthookTemplate() },
