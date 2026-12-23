@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { join, posix, sep } from "node:path";
-import { asObject } from "../json.ts";
+import { asObject } from "../core/json.ts";
 import { type EngineReviewedDisposition, validateEngineDispositions } from "./mutationEngine.ts";
 
 export type InventoryValidationOptions = {

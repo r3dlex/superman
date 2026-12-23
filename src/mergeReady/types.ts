@@ -1,5 +1,5 @@
+import { asObject, nonEmptyText } from "../core/json.ts";
 import { SHA_PATTERN } from "../forge.ts";
-import { asObject, nonEmptyText } from "../json.ts";
 
 export const SLOW_JOB = "g6-slow";
 
