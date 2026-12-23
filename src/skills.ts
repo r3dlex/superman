@@ -2,6 +2,8 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { loadConfigOrFail, type SkillsConfig, type SupermanConfig } from "./config.ts";
+import { sortedRecord } from "./core/canonicalJson.ts";
+import { asObject } from "./core/json.ts";
 import { type ExecHost, exec, hostRuntimeIdentity } from "./exec.ts";
 import { parseLsTreeZ, type TreeEntry } from "./git.ts";
 import {
@@ -11,7 +13,6 @@ import {
   type Harness,
   resolveOnDiskSkillsDir,
 } from "./harness.ts";
-import { asObject } from "./json.ts";
 import type { Lock } from "./lock.ts";
 import {
   collectCanonicalOverlayIssues,
@@ -36,7 +37,6 @@ import {
   SkillsFailure,
   scanCanonicalOverlayTree,
   sha256Bytes,
-  sortedRecord,
   validateSkillsConfig,
   walkRegularFiles,
 } from "./skills-policy.ts";

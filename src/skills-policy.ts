@@ -3,7 +3,8 @@ import { type Dirent, existsSync, lstatSync, readdirSync, readFileSync } from "n
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import type { SkillsConfig } from "./config.ts";
-import { asObject, text } from "./json.ts";
+import { sortedRecord } from "./core/canonicalJson.ts";
+import { asObject, text } from "./core/json.ts";
 import { formatLockError, type Lock, loadLock } from "./lock.ts";
 
 export type { SkillsConfig };
@@ -54,14 +55,6 @@ function sha256RegularFile(path: string): string | undefined {
     return sha256Bytes(readFileSync(path));
   } catch {}
   return undefined;
-}
-
-export function sortedRecord(entries: Record<string, string>): Record<string, string> {
-  const result: Record<string, string> = {};
-  for (const key of Object.keys(entries).sort()) {
-    result[key] = entries[key] as string;
-  }
-  return result;
 }
 
 export function homeDir(env: Record<string, string | undefined>, getHome: () => string = homedir): string {

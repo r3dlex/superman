@@ -1,4 +1,4 @@
-import { sortedRecord } from "../skills-policy.ts";
+import { sortedRecord } from "../core/canonicalJson.ts";
 import {
   failPolicy,
   requireBool,

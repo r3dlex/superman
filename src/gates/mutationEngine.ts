@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto";
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { join, sep } from "node:path";
+import { asObject, nonEmptyText } from "../core/json.ts";
 import type { ExecHost } from "../exec.ts";
 import { matchesAny } from "../glob.ts";
-import { asObject, nonEmptyText } from "../json.ts";
 import type { SchemaError } from "../schema.ts";
 import { type GateStatusDeclaration, normalizePlatformLeg, type PolicyStage } from "./qualityPolicy.ts";
 

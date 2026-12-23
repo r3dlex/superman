@@ -1,10 +1,10 @@
 import { lstatSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { loadConfigOrFail, type SupermanConfig } from "./config.ts";
+import { asObject, text } from "./core/json.ts";
 import { type ExecHost, type ExecResult, exec } from "./exec.ts";
 import { compileTicketBranch, parseTicketBranch } from "./glob.ts";
 import { createIdentity, defaultHttp, type Http } from "./identity.ts";
-import { asObject, text } from "./json.ts";
 import { validatePrBody } from "./prBody.ts";
 import { normalizeRemote, parseHttpsRemoteUrl } from "./remote.ts";
 import {

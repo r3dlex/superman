@@ -3,7 +3,7 @@ import { readFileSync, realpathSync } from "node:fs";
 import { isAbsolute, resolve, sep } from "node:path";
 import { compareText } from "../affected/forceFull.ts";
 import { canonicalJson } from "../canonicalJson.ts";
-import { nonEmptyText } from "../json.ts";
+import { nonEmptyText } from "../core/json.ts";
 import { hashCheckerBinaryImplementation } from "./checker.ts";
 import type {
   CheckerIdentity,
