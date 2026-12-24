@@ -495,6 +495,49 @@ describe("Stryker report validation, discovery/activation/attribution, and timeo
     expect(badCalls).toBe(2);
     if (!failed.ok) expect(failed.kind).toBe("incomplete-report");
   });
+
+  it.each([
+    { outcome: "survives", replay: { status: "Survived" as const } },
+    { outcome: "times out without the hit limit", replay: { status: "Timeout" as const, statusReason: "Timed out" } },
+  ])("refuses a static mutant's timeout with what its author can do when its replay $outcome", async ({ replay }) => {
+    const mutant = { file: "src/loop.ts", identity: "loop-id", static: true as const, killedBy: undefined };
+    const refused = await confirmTimeouts({
+      mutants: [makeMutant({ ...mutant, status: "Timeout" })],
+      budget: createMutationBudgetTracker("normal", () => 0),
+      healthyControls: true,
+      now: () => 0,
+      replayMutant: async () => makeMeasurement([makeMutant({ ...mutant, ...replay })]),
+    });
+    expect(refused).toEqual({
+      ok: false,
+      kind: "incomplete-report",
+      reason:
+        "G6: unexplained mutant timeout for src/loop.ts (loop-id) after 2 replay(s); static mutant: its code runs outside a test, usually while the module loads, where Stryker counts no hits; move the call out of the module's top level and let a test run into the loop",
+    });
+  });
+
+  it("confirms a static mutant's timeout by the hit limit and marks each of its replays static", async () => {
+    const mutant = { identity: "loop-id", static: true as const, killedBy: undefined };
+    const hitLimit = { status: "Timeout" as const, statusReason: "Hit limit reached (801/800)" };
+    const replays = [
+      { ...mutant, status: "Survived" as const },
+      { ...mutant, ...hitLimit },
+    ];
+    const timeout = makeMutant({ ...mutant, status: "Timeout" });
+    const confirmed = await confirmTimeouts({
+      mutants: [timeout],
+      budget: createMutationBudgetTracker("normal", () => 0),
+      healthyControls: true,
+      now: () => 0,
+      replayMutant: async () => makeMeasurement([makeMutant(replays.shift())]),
+    });
+    expect(confirmed).toEqual({ ok: true });
+    expect(timeout.nontermination).toBe("confirmed");
+    expect(timeout.replays).toEqual([
+      { attempt: 1, durationMs: 0, status: "Survived", static: true },
+      { attempt: 2, durationMs: 0, ...hitLimit, static: true },
+    ]);
+  });
 });
 
 describe("aggregate deadlines (5/60/60 min), job caps (15/120/120 min), slow-lane entry, and fresh critical cases", () => {

@@ -4505,6 +4505,29 @@ test.each([
   expect(calls.filter(isFaultReplay)).toHaveLength(fault.static ? 0 : 1);
 });
 
+test.each([
+  {
+    static: true,
+    advice:
+      "; static mutant: its code runs outside a test, usually while the module loads, where Stryker counts no hits; move the call out of the module's top level and let a test run into the loop",
+  },
+  { static: false, advice: "" },
+  { static: undefined, advice: "" },
+])(
+  "G6 says what the author of an unconfirmed timeout can do exactly when Stryker marks the mutant static: $static",
+  async (timeout) => {
+    const dir = setupRepo();
+    const { host } = makeHost(dir, {
+      onRun: () => ({ mutantsByFile: { "src/a.ts": [makeMutant(1, { status: "Timeout", static: timeout.static })] } }),
+    });
+    const outcome = await executeStageG6(makeCtx(dir, host));
+    expect(outcome.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
+    expect(outcome.result.reason?.replace(/ArithmeticOperator:.*->a - b/u, "identity")).toBe(
+      `G6: unexplained mutant timeout for src/a.ts (identity) after 2 replay(s)${timeout.advice}`,
+    );
+  },
+);
+
 test("G6 accepts a static named fault that its own critical test killed in the primary run", async () => {
   const dir = setupRepo();
   writeFaultCampaign(dir);
