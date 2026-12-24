@@ -2937,3 +2937,243 @@ describe("G1 checks that every Archgate rule ran", () => {
     });
   });
 });
+
+describe("G1 names a rule that broke off", () => {
+  function archgateReporting(root: string, report: Record<string, unknown>, status = 2) {
+    return responderHost(
+      [
+        [({ args }) => args.includes("--version"), { stdout: "0.63.0\n" }],
+        [({ args }) => args.includes("check"), { status, stdout: JSON.stringify(report) }],
+      ],
+      root,
+    );
+  }
+
+  function ctxFor(root: string, host: DirectGateContext["host"]): DirectGateContext {
+    return baseCtx(root, host, { tools: { archgate: "0.63.0" } });
+  }
+
+  function archgateReport(overrides: Record<string, unknown>): Record<string, unknown> {
+    return {
+      pass: false,
+      total: 1,
+      passed: 0,
+      failed: 0,
+      warnings: 0,
+      errors: 0,
+      infos: 0,
+      ruleErrors: 1,
+      warningsExceeded: false,
+      strictAdvisoryExceeded: false,
+      truncated: false,
+      suppressed: 0,
+      briefingWarnings: [],
+      unparsedAdrs: [],
+      suppressionWarnings: [],
+      results: [],
+      durationMs: 30005.87,
+      ...overrides,
+    };
+  }
+
+  test("one rule that timed out fails as an incomplete report with Archgate's exact error", async () => {
+    const root = makeRepo({});
+    const { host } = archgateReporting(
+      root,
+      archgateReport({
+        results: [
+          {
+            adrId: "SUP-005",
+            ruleId: "no-inline-suppression",
+            description: "No inline suppression",
+            status: "error",
+            totalViolations: 0,
+            shownViolations: 0,
+            violations: [],
+            error: "Rule no-inline-suppression timed out after 30000ms",
+            durationMs: 30005.87,
+          },
+        ],
+      }),
+    );
+
+    expect(await runG1Archgate(ctxFor(root, host))).toEqual({
+      gate: "G1",
+      status: "fail",
+      kind: "incomplete-report",
+      reason:
+        "G1: archgate did not finish SUP-005/no-inline-suppression: Rule no-inline-suppression timed out after 30000ms",
+      toolVersion: "0.63.0",
+    });
+  });
+
+  test("two rules that broke off are named in report order separated by a semicolon", async () => {
+    const root = makeRepo({});
+    const { host } = archgateReporting(
+      root,
+      archgateReport({
+        total: 3,
+        passed: 1,
+        ruleErrors: 2,
+        results: [
+          {
+            adrId: "SUP-005",
+            ruleId: "no-inline-suppression",
+            description: "No inline suppression",
+            status: "error",
+            totalViolations: 0,
+            shownViolations: 0,
+            violations: [],
+            error: "Rule no-inline-suppression timed out after 30000ms",
+            durationMs: 30005.1,
+          },
+          {
+            adrId: "SUP-001",
+            ruleId: "zero-runtime-deps",
+            description: "Zero runtime deps",
+            status: "pass",
+            totalViolations: 0,
+            shownViolations: 0,
+            violations: [],
+            durationMs: 1.2,
+          },
+          {
+            adrId: "SUP-002",
+            ruleId: "no-shell-true",
+            description: "No shell true",
+            status: "error",
+            totalViolations: 0,
+            shownViolations: 0,
+            violations: [],
+            error: "unexpected token",
+            durationMs: 0.4,
+          },
+        ],
+      }),
+    );
+
+    expect(await runG1Archgate(ctxFor(root, host))).toEqual({
+      gate: "G1",
+      status: "fail",
+      kind: "incomplete-report",
+      reason:
+        "G1: archgate did not finish SUP-005/no-inline-suppression: Rule no-inline-suppression timed out after 30000ms; SUP-002/no-shell-true: unexpected token",
+      toolVersion: "0.63.0",
+    });
+  });
+
+  test("a rule that broke off beside a rule with a violation keeps failed-command and excludes ruleErrors from the count", async () => {
+    const root = makeRepo({});
+    const { host } = archgateReporting(
+      root,
+      archgateReport({
+        total: 2,
+        failed: 1,
+        errors: 1,
+        ruleErrors: 1,
+        results: [
+          {
+            adrId: "FIX-001",
+            ruleId: "viol-rule",
+            description: "Violation rule",
+            status: "fail",
+            totalViolations: 1,
+            shownViolations: 1,
+            violations: [{ message: "bad", file: "docs.txt", line: 1, severity: "error" }],
+            durationMs: 0.2,
+          },
+          {
+            adrId: "SUP-005",
+            ruleId: "no-inline-suppression",
+            description: "No inline suppression",
+            status: "error",
+            totalViolations: 0,
+            shownViolations: 0,
+            violations: [],
+            error: "Rule no-inline-suppression timed out after 30000ms",
+            durationMs: 30005.1,
+          },
+        ],
+      }),
+    );
+
+    expect(await runG1Archgate(ctxFor(root, host))).toEqual({
+      gate: "G1",
+      status: "fail",
+      kind: "failed-command",
+      reason:
+        "G1: archgate check --strict reported pass=false, totalViolations=2; archgate did not finish SUP-005/no-inline-suppression: Rule no-inline-suppression timed out after 30000ms",
+      toolVersion: "0.63.0",
+    });
+  });
+
+  test("a rule that reported a violation before breaking off keeps failed-command with the violation count and rule error", async () => {
+    const root = makeRepo({});
+    const { host } = archgateReporting(
+      root,
+      archgateReport({
+        total: 1,
+        failed: 0,
+        errors: 1,
+        ruleErrors: 1,
+        results: [
+          {
+            adrId: "FIX-001",
+            ruleId: "both-rule",
+            description: "Both",
+            status: "error",
+            totalViolations: 1,
+            shownViolations: 1,
+            violations: [{ message: "bad", file: "docs.txt", line: 1, severity: "error" }],
+            error: "crashed after violation",
+            durationMs: 0.2,
+          },
+        ],
+      }),
+    );
+
+    expect(await runG1Archgate(ctxFor(root, host))).toEqual({
+      gate: "G1",
+      status: "fail",
+      kind: "failed-command",
+      reason:
+        "G1: archgate check --strict reported pass=false, totalViolations=1; archgate did not finish FIX-001/both-rule: crashed after violation",
+      toolVersion: "0.63.0",
+    });
+  });
+
+  test.each([
+    ["no results array", { results: undefined }],
+    ["empty results", { results: [] }],
+    ["a non-object entry in results", { results: [null] }],
+    ["an empty error text", { results: [{ adrId: "SUP-005", ruleId: "r", status: "error", error: "" }] }],
+    ["a whitespace-only error text", { results: [{ adrId: "SUP-005", ruleId: "r", status: "error", error: "   " }] }],
+    ["a non-string error", { results: [{ adrId: "SUP-005", ruleId: "r", status: "error", error: 42 }] }],
+    ["a missing adrId", { results: [{ ruleId: "r", status: "error", error: "boom" }] }],
+    ["a missing ruleId", { results: [{ adrId: "SUP-005", status: "error", error: "boom" }] }],
+  ])("a report counting ruleErrors with %s keeps today's reason and kind", async (_label, fields) => {
+    const root = makeRepo({});
+    const { host } = archgateReporting(root, archgateReport(fields));
+
+    expect(await runG1Archgate(ctxFor(root, host))).toEqual({
+      gate: "G1",
+      status: "fail",
+      kind: "failed-command",
+      reason: "G1: archgate check --strict reported pass=false, totalViolations=1",
+      toolVersion: "0.63.0",
+    });
+  });
+
+  test("a pass=true report counting ruleErrors without naming a rule still fails with totalViolations=1", async () => {
+    const root = makeRepo({});
+    const { host } = archgateReporting(root, { pass: true, failed: 0, errors: 0, ruleErrors: 1 }, 0);
+
+    expect(await runG1Archgate(ctxFor(root, host))).toEqual({
+      gate: "G1",
+      status: "fail",
+      kind: "failed-command",
+      reason: "G1: archgate check --strict reported pass=true, totalViolations=1",
+      toolVersion: "0.63.0",
+    });
+  });
+});

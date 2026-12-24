@@ -172,6 +172,33 @@ describe("G1 with the real Archgate", () => {
 
     expect(await runG1(root, { scanRoot: copy, env })).toMatchObject(ONE_VIOLATION);
   });
+
+  test("a rule that throws fails G1 as an incomplete report naming the rule and Archgate's error", async () => {
+    const root = repoWithTwoRules();
+    commitFiles(root, {
+      ".archgate/adrs/FIX-002-fixture.rules.ts": `/// <reference path="../rules.d.ts" />
+
+export default {
+  rules: {
+    "no-breach": {
+      description: "No file says breach",
+      async check() {
+        throw new Error("rule exploded");
+      },
+    },
+  },
+} satisfies RuleSet;
+`,
+    });
+
+    expect(await runG1(root)).toEqual({
+      gate: "G1",
+      status: "fail",
+      kind: "incomplete-report",
+      reason: "G1: archgate did not finish FIX-002/no-breach: rule exploded",
+      toolVersion: PINNED_ARCHGATE,
+    });
+  });
 });
 
 describe("a whole stage with the real Archgate", () => {
