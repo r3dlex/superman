@@ -43,7 +43,7 @@ function parsePullFiles(
   rawPages: unknown,
   prNumber: string,
   expectedChangedFiles: number | undefined,
-): { changedFiles: string[]; truncationReasons: string[] } {
+): { changedFiles: string[]; renamedPaths: Map<string, string>; truncationReasons: string[] } {
   if (!Array.isArray(rawPages) || !rawPages.every(Array.isArray)) {
     throw new ToolFailure(`cannot parse PR #${prNumber}'s files`);
   }
@@ -64,6 +64,7 @@ function parsePullFiles(
     );
   }
   const paths = new Set<string>();
+  const renamedPaths = new Map<string, string>();
   for (const item of flat) {
     const entry = asObject(item);
     if (!entry || !isSafeRepoPath(entry.filename)) {
@@ -75,9 +76,10 @@ function parsePullFiles(
         throw new ToolFailure(`cannot parse PR #${prNumber}'s files`);
       }
       paths.add(entry.previous_filename);
+      if (entry.status === "renamed") renamedPaths.set(entry.previous_filename, entry.filename);
     }
   }
-  return { changedFiles: [...paths].sort(), truncationReasons };
+  return { changedFiles: [...paths].sort(), renamedPaths, truncationReasons };
 }
 
 async function fetchForgeTree(context: ForgeContext, sha: string, label: string): Promise<TreeFetchResult> {
@@ -149,6 +151,7 @@ export type ForgeGitState = {
   trees: Map<string, Map<string, ForgeTreeEntry>>;
   blobs: Map<string, Promise<string | undefined>>;
   changedFiles: readonly string[];
+  renamedPaths: ReadonlyMap<string, string>;
   fatalError?: unknown;
   truncationReason?: string;
 };
@@ -215,20 +218,87 @@ async function handleLsTree(state: ForgeGitState, args: readonly string[]): Prom
   return { code: 0, stdout: entry ? formatLsTreeZ([entry]) : "" };
 }
 
-async function handleDiff(state: ForgeGitState, args: readonly string[]): Promise<{ code: number; stdout: string }> {
-  const dashIdx = args.indexOf("--");
-  const filterPath = dashIdx === -1 ? undefined : args[dashIdx + 1];
-  if (args.includes("--name-only")) {
-    const files = filterPath
-      ? state.changedFiles.filter((file) => file === filterPath || file.startsWith(`${filterPath}/`))
-      : state.changedFiles;
-    return { code: 0, stdout: files.join("\0") };
+function formatNameStatusZ(renamedPaths: ReadonlyMap<string, string>): string {
+  let out = "";
+  for (const from of [...renamedPaths.keys()].sort()) out += `R100\0${from}\0${renamedPaths.get(from) as string}\0`;
+  return out;
+}
+
+function unsupportedDiff(state: ForgeGitState, args: readonly string[]): { code: number; stdout: string } {
+  state.fatalError ??= new ToolFailure(`unsupported forge git diff arguments ${args.join(" ")}`);
+  return { code: 1, stdout: "" };
+}
+
+function parseDiffRange(value: string): [string, string] | undefined {
+  const parts = value.split("...");
+  if (parts.length !== 2) return undefined;
+  const left = parts[0] as string;
+  const right = parts[1] as string;
+  if (!isCommitSha(left) || !isCommitSha(right)) return undefined;
+  return [left, right];
+}
+
+function filterChangedFiles(state: ForgeGitState, filterPath: string | undefined): string {
+  const files = filterPath
+    ? state.changedFiles.filter((file) => file === filterPath || file.startsWith(`${filterPath}/`))
+    : state.changedFiles;
+  return files.join("\0");
+}
+
+function nameOnlyDiff(state: ForgeGitState, args: readonly string[]): { code: number; stdout: string } {
+  if (args.length === 5) {
+    if (args[2] !== "-z") return unsupportedDiff(state, args);
+    if (args[3] !== "--no-renames") return unsupportedDiff(state, args);
+    if (parseDiffRange(args[4] as string) === undefined) return unsupportedDiff(state, args);
+    return { code: 0, stdout: filterChangedFiles(state, undefined) };
   }
-  const range = args.find((arg) => arg.includes("...")) as string;
-  const [leftRev, rightRev] = range.split("...");
+  if (args.length === 8) {
+    if (args[2] !== "-z") return unsupportedDiff(state, args);
+    if (args[3] !== "--no-renames") return unsupportedDiff(state, args);
+    if (args[4] !== "--no-ext-diff") return unsupportedDiff(state, args);
+    if (parseDiffRange(args[5] as string) === undefined) return unsupportedDiff(state, args);
+    if (args[6] !== "--") return unsupportedDiff(state, args);
+    if (!isSafeRepoPath(args[7])) return unsupportedDiff(state, args);
+    return { code: 0, stdout: filterChangedFiles(state, args[7]) };
+  }
+  if (args.length === 6) {
+    if (!isCommitSha(args[2])) return unsupportedDiff(state, args);
+    if (!isCommitSha(args[3])) return unsupportedDiff(state, args);
+    if (args[4] !== "--") return unsupportedDiff(state, args);
+    if (!isSafeRepoPath(args[5])) return unsupportedDiff(state, args);
+    return { code: 0, stdout: filterChangedFiles(state, args[5]) };
+  }
+  return unsupportedDiff(state, args);
+}
+
+function parseUnifiedArgs(args: readonly string[]): { leftRev: string; rightRev: string; path: string } | undefined {
+  if (args.length !== 5 && args.length !== 6) return undefined;
+  if (args[1] !== "-U0" && args[1] !== "--unified=0") return undefined;
+  if (args.length === 6) {
+    if (args[2] !== "--no-renames" && args[2] !== "--no-ext-diff") return undefined;
+  }
+  const offset = args.length === 5 ? 2 : 3;
+  const range = parseDiffRange(args[offset] as string);
+  if (range === undefined) return undefined;
+  if (args[offset + 1] !== "--") return undefined;
+  if (!isSafeRepoPath(args[offset + 2])) return undefined;
+  return { leftRev: range[0], rightRev: range[1], path: args[offset + 2] as string };
+}
+
+async function handleDiff(state: ForgeGitState, args: readonly string[]): Promise<{ code: number; stdout: string }> {
+  if (args[1] === "--name-only") return nameOnlyDiff(state, args);
+  if (args[1] === "--name-status") {
+    if (args.length !== 5) return unsupportedDiff(state, args);
+    if (args[2] !== "-z") return unsupportedDiff(state, args);
+    if (args[3] !== "-M") return unsupportedDiff(state, args);
+    if (parseDiffRange(args[4] as string) === undefined) return unsupportedDiff(state, args);
+    return { code: 0, stdout: formatNameStatusZ(state.renamedPaths) };
+  }
+  const unified = parseUnifiedArgs(args);
+  if (unified === undefined) return unsupportedDiff(state, args);
   const [before, after] = await Promise.all([
-    readForgeBlob(state, leftRev, filterPath as string),
-    readForgeBlob(state, rightRev, filterPath as string),
+    readForgeBlob(state, unified.leftRev, unified.path),
+    readForgeBlob(state, unified.rightRev, unified.path),
   ]);
   return { code: 0, stdout: formatChangedSpan(before, after) };
 }
@@ -308,7 +378,7 @@ async function fetchPullChangedFiles(
   context: ForgeContext,
   prNumber: string,
   expectedChangedFiles: number | undefined,
-): Promise<{ changedFiles: string[]; truncationReasons: string[] }> {
+): Promise<{ changedFiles: string[]; renamedPaths: Map<string, string>; truncationReasons: string[] }> {
   const rawPages = await gh<unknown>(
     context,
     ["api", "--paginate", "--slurp", `repos/${context.repo}/pulls/${prNumber}/files?per_page=100`],
@@ -319,7 +389,7 @@ async function fetchPullChangedFiles(
 }
 
 export async function evaluateForgePathPolicy(input: ForgePathPolicyInput): Promise<ForgePathPolicyOutcome> {
-  const { changedFiles, truncationReasons } = await fetchPullChangedFiles(
+  const { changedFiles, renamedPaths, truncationReasons } = await fetchPullChangedFiles(
     input.context,
     input.prNumber,
     input.expectedChangedFiles,
@@ -344,6 +414,7 @@ export async function evaluateForgePathPolicy(input: ForgePathPolicyInput): Prom
     ]),
     blobs: new Map(),
     changedFiles,
+    renamedPaths,
   };
   const forgeHost = createForgeGitHost(state);
   const target = { host: forgeHost, env: input.context.env };

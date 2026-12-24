@@ -12,7 +12,7 @@ The forge's file list, which `merge-ready` already reads, names the old path of 
 
 **Blocked by:** None
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 **Kind:** behavior
 
