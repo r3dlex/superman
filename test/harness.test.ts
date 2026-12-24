@@ -483,7 +483,7 @@ test("resolveReleaseRoot resolves independently of cwd and rejects virtual FS, d
   expect(() => resolveReleaseRoot({ releaseRoot: symRelease })).toThrow("symlink");
 });
 
-test("resolveOnDiskSkillsDir checks skill-dir and SKILL.md symlinks, rejects traversal/implement-spec, and rejects missing trees", () => {
+test("resolveOnDiskSkillsDir resolves canonical skills and rejects missing skills, path traversal, and implement-spec", () => {
   const release = makeTempDir("superman-skills-rel-");
   mkdirSync(join(release, "skills", "ship"), { recursive: true });
   mkdirSync(join(release, "skills", "adr-rule"), { recursive: true });
@@ -508,8 +508,13 @@ test("resolveOnDiskSkillsDir checks skill-dir and SKILL.md symlinks, rejects tra
   expect(() => resolveOnDiskSkillsDir({ releaseRoot: release, requiredSkills: ["Implement-Spec"] })).toThrow(
     "implement-spec is forbidden",
   );
+});
 
-  // Symlinked skill directory AND symlinked SKILL.md both fail closed.
+test("resolveOnDiskSkillsDir fails closed on symlinked skill directories and symlinked SKILL.md files", () => {
+  const release = makeTempDir("superman-skills-rel-");
+  mkdirSync(join(release, "skills", "ship"), { recursive: true });
+  writeFileSync(join(release, "skills", "ship", "SKILL.md"), "---\nname: ship\n---\n");
+
   const outsideSkill = makeTempDir("superman-outside-skill-");
   writeFileSync(join(outsideSkill, "SKILL.md"), "# evil\n");
   symlinkSync(outsideSkill, join(release, "skills", "sym-dir"));
@@ -518,8 +523,13 @@ test("resolveOnDiskSkillsDir checks skill-dir and SKILL.md symlinks, rejects tra
   mkdirSync(join(release, "skills", "wiki-ingest"), { recursive: true });
   symlinkSync(join(release, "skills", "ship", "SKILL.md"), join(release, "skills", "wiki-ingest", "SKILL.md"));
   expect(() => resolveOnDiskSkillsDir({ releaseRoot: release, requiredSkills: ["wiki-ingest"] })).toThrow("symlink");
+});
 
-  // Missing or symlinked skills/ dir fails closed.
+test("resolveOnDiskSkillsDir fails closed on missing or symlinked skills directories", () => {
+  const release = makeTempDir("superman-skills-rel-");
+  mkdirSync(join(release, "skills", "ship"), { recursive: true });
+  writeFileSync(join(release, "skills", "ship", "SKILL.md"), "---\nname: ship\n---\n");
+
   const emptyRel = makeTempDir("superman-no-skills-");
   expect(() => resolveOnDiskSkillsDir({ releaseRoot: emptyRel })).toThrow("on-disk skills/ directory is missing");
   const symSkillsRel = makeTempDir("superman-sym-skills-");
@@ -527,7 +537,7 @@ test("resolveOnDiskSkillsDir checks skill-dir and SKILL.md symlinks, rejects tra
   expect(() => resolveOnDiskSkillsDir({ releaseRoot: symSkillsRel })).toThrow("symlink");
 });
 
-test("buildCodexConfigToml strips BOM, handles strings/arrays/escapes, preserves unrelated tables byte-identically, and canonicalizes managed headers", () => {
+test("buildCodexConfigToml strips BOM, preserves unrelated tables byte-identically, and canonicalizes managed headers", () => {
   const mcpBlock = [
     "[mcp_servers.codegraph]",
     'command = "npx"',
@@ -691,8 +701,9 @@ test("buildCodexConfigToml strips BOM, handles strings/arrays/escapes, preserves
       "",
     ].join("\n"),
   );
+});
 
-  // EOF without trailing newline (string, bare scalar with comment, and 1-char leading comment) is preserved verbatim.
+test("buildCodexConfigToml keeps a last line without a trailing newline and drops a managed table that runs to the end of the file", () => {
   expect(
     buildCodexConfigToml('model = "gpt-5.4"', { marketplaceName: "superman", catalogRepo: "r3dlex/superman" }),
   ).toMatch(/^model = "gpt-5\.4"\n\n\[marketplaces\.superman\]/u);
@@ -721,7 +732,9 @@ test("buildCodexConfigToml strips BOM, handles strings/arrays/escapes, preserves
       "",
     ].join("\n"),
   );
+});
 
+test("buildCodexConfigToml rejects invalid marketplace names and control characters and escapes quotes and backslashes in the catalog repo", () => {
   expect(() =>
     buildCodexConfigToml(undefined, { marketplaceName: "bad name!", catalogRepo: "r3dlex/superman" }),
   ).toThrow("invalid marketplace name");
@@ -895,7 +908,7 @@ test("buildCodexConfigToml fails closed with exit code 2 on malformed TOML and c
   }
 });
 
-test("buildOpenCodeConfig writes v2 array without JS plugin, preserves v1 { paths } shape, guards $schema, and rejects malformed config", () => {
+test("buildOpenCodeConfig writes a v2 skills array without JS plugins and rejects malformed shapes", () => {
   const created = buildOpenCodeConfig({}, "/opt/superman-0.1.0/skills");
   expect(created).toEqual({
     $schema: "https://opencode.ai/config.json",
@@ -904,45 +917,6 @@ test("buildOpenCodeConfig writes v2 array without JS plugin, preserves v1 { path
   expect(created.plugin).toBeUndefined();
   expect(created.plugins).toBeUndefined();
   expect(buildOpenCodeConfig(created, "/opt/superman-0.1.0/skills")).toEqual(created);
-
-  // Empty or non-string existing $schema is replaced cleanly rather than clobbering the default.
-  expect(buildOpenCodeConfig({ $schema: "", model: "claude" }, "/opt/superman-0.1.0/skills")).toEqual({
-    $schema: "https://opencode.ai/config.json",
-    model: "claude",
-    skills: ["/opt/superman-0.1.0/skills"],
-  });
-
-  // Existing v2 skills array preserves order and custom $schema.
-  expect(
-    buildOpenCodeConfig(
-      { $schema: "https://custom.example/config.json", skills: ["/team/skills"] },
-      "/opt/superman-0.1.0/skills",
-    ),
-  ).toEqual({
-    $schema: "https://custom.example/config.json",
-    skills: ["/team/skills", "/opt/superman-0.1.0/skills"],
-  });
-
-  // Existing v1 { paths } and { urls } shapes are preserved rather than silently rewritten.
-  const preservedV1 = buildOpenCodeConfig(
-    { skills: { paths: ["/team/skills"], extra: true } },
-    "/opt/superman-0.1.0/skills",
-  );
-  expect(preservedV1).toEqual({
-    $schema: "https://opencode.ai/config.json",
-    skills: { paths: ["/team/skills", "/opt/superman-0.1.0/skills"], extra: true },
-  });
-  expect(buildOpenCodeConfig(preservedV1, "/opt/superman-0.1.0/skills")).toEqual(preservedV1);
-
-  const preservedUrlsOnly = buildOpenCodeConfig(
-    { skills: { urls: ["https://example.test/skills.json"] } },
-    "/opt/superman-0.1.0/skills",
-  );
-  expect(preservedUrlsOnly).toEqual({
-    $schema: "https://opencode.ai/config.json",
-    skills: { urls: ["https://example.test/skills.json"], paths: ["/opt/superman-0.1.0/skills"] },
-  });
-  expect(buildOpenCodeConfig(preservedUrlsOnly, "/opt/superman-0.1.0/skills")).toEqual(preservedUrlsOnly);
 
   for (const malformed of [
     { skills: "bad" },
@@ -966,6 +940,48 @@ test("buildOpenCodeConfig writes v2 array without JS plugin, preserves v1 { path
   }
   expect(() => buildOpenCodeConfig({}, "./relative/skills")).toThrow("absolute");
   expect(() => buildOpenCodeConfig({}, "/opt/bad\n/skills")).toThrow("control characters");
+});
+
+test("buildOpenCodeConfig replaces an empty existing $schema with the default URL", () => {
+  expect(buildOpenCodeConfig({ $schema: "", model: "claude" }, "/opt/superman-0.1.0/skills")).toEqual({
+    $schema: "https://opencode.ai/config.json",
+    model: "claude",
+    skills: ["/opt/superman-0.1.0/skills"],
+  });
+});
+
+test("buildOpenCodeConfig preserves existing v2 skills order and custom $schema", () => {
+  expect(
+    buildOpenCodeConfig(
+      { $schema: "https://custom.example/config.json", skills: ["/team/skills"] },
+      "/opt/superman-0.1.0/skills",
+    ),
+  ).toEqual({
+    $schema: "https://custom.example/config.json",
+    skills: ["/team/skills", "/opt/superman-0.1.0/skills"],
+  });
+});
+
+test("buildOpenCodeConfig preserves existing v1 paths and urls shapes without rewriting them", () => {
+  const preservedV1 = buildOpenCodeConfig(
+    { skills: { paths: ["/team/skills"], extra: true } },
+    "/opt/superman-0.1.0/skills",
+  );
+  expect(preservedV1).toEqual({
+    $schema: "https://opencode.ai/config.json",
+    skills: { paths: ["/team/skills", "/opt/superman-0.1.0/skills"], extra: true },
+  });
+  expect(buildOpenCodeConfig(preservedV1, "/opt/superman-0.1.0/skills")).toEqual(preservedV1);
+
+  const preservedUrlsOnly = buildOpenCodeConfig(
+    { skills: { urls: ["https://example.test/skills.json"] } },
+    "/opt/superman-0.1.0/skills",
+  );
+  expect(preservedUrlsOnly).toEqual({
+    $schema: "https://opencode.ai/config.json",
+    skills: { urls: ["https://example.test/skills.json"], paths: ["/opt/superman-0.1.0/skills"] },
+  });
+  expect(buildOpenCodeConfig(preservedUrlsOnly, "/opt/superman-0.1.0/skills")).toEqual(preservedUrlsOnly);
 });
 
 test("buildClaudeSettings rejects invalid marketplace names and non-object managed fields", () => {
@@ -1002,8 +1018,8 @@ test("skills sync --harness claude writes only .claude/settings.json and is byte
   expect(Math.trunc(statSync(settingsPath).mtimeMs)).toBe(1_000_000_000);
 });
 
-test("skills sync --harness codex writes only .codex/config.toml, preserves existing TOML, is byte-stable, and rejects symlinks", async () => {
-  const { root, releaseRoot, host } = makeAdopterRepo();
+test("skills sync --harness codex updates .codex/config.toml byte-stably while preserving existing TOML", async () => {
+  const { root, host } = makeAdopterRepo();
   mkdirSync(join(root, ".codex"), { recursive: true });
   const codexToml = join(root, ".codex", "config.toml");
   writeFileSync(codexToml, 'model = "gpt-5.4"\n');
@@ -1023,9 +1039,9 @@ test("skills sync --harness codex writes only .codex/config.toml, preserves exis
     0,
   );
   expect(Math.trunc(statSync(codexToml).mtimeMs)).toBe(1_000_000_000);
+});
 
-  // `--harness codex --copy` writes .codex/config.toml (superman@superman only) and copies lock-verified Pocock skills
-  // into .agents/skills/ (never implement-spec), purging any pre-existing forbidden skill directory.
+test("skills sync --harness codex --copy writes superman overlay config, copies locked Pocock skills, and purges implement-spec", async () => {
   const codexCopy = makeAdopterRepo();
   mkdirSync(join(codexCopy.root, ".agents", "skills", "implement-spec"), { recursive: true });
   writeFileSync(join(codexCopy.root, ".agents", "skills", "implement-spec", "SKILL.md"), "# forbidden\n");
@@ -1042,8 +1058,9 @@ test("skills sync --harness codex writes only .codex/config.toml, preserves exis
   expect(existsSync(join(codexCopy.root, ".agents", "skills", "implement-spec"))).toBe(false);
   expect(existsSync(join(codexCopy.root, ".claude", "settings.json"))).toBe(false);
   expect(existsSync(join(codexCopy.root, "opencode.json"))).toBe(false);
+});
 
-  // Fresh .codex/config.toml creation when .codex/ does not yet exist.
+test("skills sync --harness codex creates .codex/config.toml when .codex does not exist", async () => {
   const freshCodex = makeAdopterRepo();
   const freshRes = await run(["skills", "sync", "--harness", "codex"], {
     cwd: freshCodex.root,
@@ -1052,10 +1069,11 @@ test("skills sync --harness codex writes only .codex/config.toml, preserves exis
   });
   expect(freshRes.code, freshRes.stderr).toBe(0);
   expect(readFileSync(join(freshCodex.root, ".codex", "config.toml"), "utf8")).toMatch(/^\[marketplaces\.superman\]/u);
+});
 
-  // Symlinked .codex or .codex/config.toml fails closed.
+test("skills sync --harness codex fails closed on symlinked .codex or .codex/config.toml", async () => {
   const symCase = makeAdopterRepo();
-  symlinkSync(releaseRoot, join(symCase.root, ".codex"));
+  symlinkSync(symCase.releaseRoot, join(symCase.root, ".codex"));
   const symRes = await run(["skills", "sync", "--harness", "codex"], {
     cwd: symCase.root,
     host: symCase.host,
@@ -1066,7 +1084,10 @@ test("skills sync --harness codex writes only .codex/config.toml, preserves exis
 
   const symFileCase = makeAdopterRepo();
   mkdirSync(join(symFileCase.root, ".codex"), { recursive: true });
-  symlinkSync(join(releaseRoot, "skills", "ship", "SKILL.md"), join(symFileCase.root, ".codex", "config.toml"));
+  symlinkSync(
+    join(symFileCase.releaseRoot, "skills", "ship", "SKILL.md"),
+    join(symFileCase.root, ".codex", "config.toml"),
+  );
   const symFileRes = await run(["skills", "sync", "--harness", "codex"], {
     cwd: symFileCase.root,
     host: symFileCase.host,
@@ -1076,7 +1097,7 @@ test("skills sync --harness codex writes only .codex/config.toml, preserves exis
   expect(symFileRes.stderr).toContain("symlink is not allowed at .codex/config.toml");
 });
 
-test("skills sync --harness opencode writes only opencode.json independently of cwd, is byte-stable, and guards opencode.jsonc/symlinks", async () => {
+test("skills sync --harness opencode writes only opencode.json byte-stably", async () => {
   const { root, releaseRoot, host } = makeAdopterRepo();
   const ocConfig = join(root, "opencode.json");
   writeJson(ocConfig, { model: "claude" });
@@ -1104,8 +1125,9 @@ test("skills sync --harness opencode writes only opencode.json independently of 
       .code,
   ).toBe(0);
   expect(Math.trunc(statSync(ocConfig).mtimeMs)).toBe(1_000_000_000);
+});
 
-  // Default CLI invocation resolves on-disk skills independently of cwd.
+test("skills sync --harness opencode resolves on-disk skills independently of cwd via CLI", async () => {
   const autoOc = makeAdopterRepo({ overlay: ["ship", "adr-rule"] });
   const autoRes = await run(["skills", "sync", "--harness", "opencode"], {
     cwd: autoOc.root,
@@ -1116,8 +1138,9 @@ test("skills sync --harness opencode writes only opencode.json independently of 
   const autoParsed = JSON.parse(readFileSync(join(autoOc.root, "opencode.json"), "utf8")) as { skills: string[] };
   expect(autoParsed.skills[0]).toMatch(/\/skills$/u);
   expect(autoParsed.skills[0]).not.toContain(autoOc.root);
+});
 
-  // Existing opencode.jsonc ALWAYS fails closed — even alongside opencode.json or as a dangling symlink.
+test("skills sync --harness opencode fails closed whenever opencode.jsonc exists including dangling symlinks", async () => {
   const jsoncCase = makeAdopterRepo();
   writeFileSync(join(jsoncCase.root, "opencode.jsonc"), "{ /* jsonc */ }\n");
   const jsoncRes = await run(["skills", "sync", "--harness", "opencode"], {
@@ -1145,8 +1168,9 @@ test("skills sync --harness opencode writes only opencode.json independently of 
   });
   expect(danglingRes.code).toBe(1);
   expect(danglingRes.stderr).toContain("symlink is not allowed at opencode.jsonc");
+});
 
-  // Malformed opencode.json skills field exits with code 2 (matching .claude/settings.json and .codex/config.toml).
+test("skills sync --harness opencode exits 2 on malformed opencode.json skills field", async () => {
   const malformedOc = makeAdopterRepo();
   writeJson(join(malformedOc.root, "opencode.json"), { skills: "bad" });
   const malformedOcRes = await runHarnessSync({
@@ -1161,7 +1185,7 @@ test("skills sync --harness opencode writes only opencode.json independently of 
   expect(malformedOcRes.stderr).toContain("opencode.json");
 });
 
-test("skills sync --harness opencode --copy writes .agents/skills without opencode.json and rejects symlinks or standalone virtual FS", async () => {
+test("skills sync --harness opencode --copy copies skills into .agents/skills without writing opencode.json", async () => {
   const { root, releaseRoot, host } = makeAdopterRepo();
   mkdirSync(join(releaseRoot, "skills", "ship", "references", "sub"), { recursive: true });
   writeFileSync(join(releaseRoot, "skills", "ship", "references", "sub", "checklist.md"), "# checklist\n");
@@ -1186,8 +1210,9 @@ test("skills sync --harness opencode --copy writes .agents/skills without openco
     "# checklist\n",
   );
   expect(readFileSync(join(root, ".agents", "skills", "adr-rule", "SKILL.md"), "utf8")).toContain("name: adr-rule");
+});
 
-  // CLI flag combination `--harness opencode --copy` works end-to-end.
+test("CLI skills sync --harness opencode --copy runs end-to-end", async () => {
   const cliCopy = makeAdopterRepo();
   const cliCopyRes = await run(["skills", "sync", "--harness", "opencode", "--copy"], {
     cwd: cliCopy.root,
@@ -1197,8 +1222,10 @@ test("skills sync --harness opencode --copy writes .agents/skills without openco
   expect(cliCopyRes.code, cliCopyRes.stderr).toBe(0);
   expect(existsSync(join(cliCopy.root, "opencode.json"))).toBe(false);
   expect(existsSync(join(cliCopy.root, ".agents", "skills", "ship", "SKILL.md"))).toBe(true);
+});
 
-  // Symlinked file inside overlay source skill fails closed during --copy.
+test("skills sync --harness opencode --copy fails closed on a symlinked file inside an overlay source skill", async () => {
+  const { root, releaseRoot, host } = makeAdopterRepo();
   symlinkSync(join(releaseRoot, "skills", "adr-rule", "SKILL.md"), join(releaseRoot, "skills", "ship", "link.md"));
   const symCopy = await runHarnessSync({
     cwd: root,
@@ -1210,23 +1237,24 @@ test("skills sync --harness opencode --copy writes .agents/skills without openco
   });
   expect(symCopy.code).toBe(1);
   expect(symCopy.stderr).toContain("symlink");
-  rmSync(join(releaseRoot, "skills", "ship", "link.md"));
+});
 
-  // Symlinked opencode.json fails closed.
+test("skills sync --harness opencode fails closed on a symlinked opencode.json", async () => {
   const symOc = makeAdopterRepo();
-  symlinkSync(join(releaseRoot, "skills", "ship", "SKILL.md"), join(symOc.root, "opencode.json"));
+  symlinkSync(join(symOc.releaseRoot, "skills", "ship", "SKILL.md"), join(symOc.root, "opencode.json"));
   const symRes = await runHarnessSync({
     cwd: symOc.root,
     host: symOc.host,
     env: { PATH: "/bin" },
     copy: false,
     harness: "opencode",
-    releaseRoot,
+    releaseRoot: symOc.releaseRoot,
   });
   expect(symRes.code).toBe(1);
   expect(symRes.stderr).toContain("symlink is not allowed at opencode.json");
+});
 
-  // Standalone compiled binary without on-disk skills fails closed, and missing adr-rule fails closed.
+test("skills sync --harness opencode fails closed on a standalone binary without on-disk skills", async () => {
   const standaloneBinDir = makeTempDir("superman-standalone-bin-");
   const fakeBin = join(standaloneBinDir, "superman");
   writeFileSync(fakeBin, "bin");
@@ -1240,43 +1268,46 @@ test("skills sync --harness opencode --copy writes .agents/skills without openco
   });
   expect(standaloneRes.code).toBe(1);
   expect(standaloneRes.stderr).toContain("on-disk skills/ directory is missing");
+});
 
-  // Non-core overlay skills MUST be verified and copied (no CORE_OVERLAY_SKILLS truncation).
-  const fullOverlay = ["ship", "adr-rule", "wiki-ingest", "wiki-lint", "plan-critic"];
-  const missingNonCore = makeAdopterRepo({ overlay: fullOverlay });
+const OVERLAY_WITH_NON_CORE_SKILLS = ["ship", "adr-rule", "wiki-ingest", "wiki-lint", "plan-critic"];
+
+test("skills sync --harness opencode fails when the release lacks a configured non-core overlay skill", async () => {
+  const missingNonCore = makeAdopterRepo({ overlay: OVERLAY_WITH_NON_CORE_SKILLS });
   const missingNonCoreRes = await runHarnessSync({
     cwd: missingNonCore.root,
     host: missingNonCore.host,
     env: { PATH: "/bin" },
     copy: false,
     harness: "opencode",
-    releaseRoot,
+    releaseRoot: missingNonCore.releaseRoot,
   });
   expect(missingNonCoreRes.code).toBe(1);
   expect(missingNonCoreRes.stderr).toContain("skills/wiki-ingest/SKILL.md is missing");
+});
 
+test("skills sync --harness opencode --copy copies every configured overlay skill, core and non-core", async () => {
+  const { root, host } = makeAdopterRepo({ overlay: OVERLAY_WITH_NON_CORE_SKILLS });
   const fullRelease = makeTempDir("superman-full-overlay-release-");
-  for (const name of fullOverlay) {
+  for (const name of OVERLAY_WITH_NON_CORE_SKILLS) {
     mkdirSync(join(fullRelease, "skills", name), { recursive: true });
     writeFileSync(join(fullRelease, "skills", name, "SKILL.md"), `---\nname: ${name}\n---\n`);
   }
   const fullSync = await runHarnessSync({
-    cwd: missingNonCore.root,
-    host: missingNonCore.host,
+    cwd: root,
+    host: host,
     env: { PATH: "/bin" },
     copy: true,
     harness: "opencode",
     releaseRoot: fullRelease,
   });
   expect(fullSync.code, fullSync.stderr).toBe(0);
-  for (const name of fullOverlay) {
-    expect(readFileSync(join(missingNonCore.root, ".agents", "skills", name, "SKILL.md"), "utf8")).toContain(
-      `name: ${name}`,
-    );
+  for (const name of OVERLAY_WITH_NON_CORE_SKILLS) {
+    expect(readFileSync(join(root, ".agents", "skills", name, "SKILL.md"), "utf8")).toContain(`name: ${name}`);
   }
 });
 
-test("skills sync --harness opencode --copy is atomic before write, locks overlay hashes, and skills verify catches overlay copy drift", async () => {
+async function setupSyncedOpencodeCopyRepo() {
   const { root, releaseRoot, host } = makeAdopterRepo();
   const cfgPath = join(root, "superman.config.json");
   const cfg = JSON.parse(readFileSync(cfgPath, "utf8")) as { skills: { onDrift: string } };
@@ -1286,7 +1317,6 @@ test("skills sync --harness opencode --copy is atomic before write, locks overla
   mkdirSync(join(releaseRoot, "skills", "ship", "references"), { recursive: true });
   writeFileSync(join(releaseRoot, "skills", "ship", "references", "guide.md"), "# guide\n");
 
-  // Clean sync copies overlays AND records release-tree overlay hashes in superman.lock.json.
   const synced = await runHarnessSync({
     cwd: root,
     host,
@@ -1295,9 +1325,14 @@ test("skills sync --harness opencode --copy is atomic before write, locks overla
     harness: "opencode",
     releaseRoot,
   });
-  expect(synced.code, synced.stderr).toBe(0);
   const lockPath = join(root, "superman.lock.json");
   const lockBefore = readFileSync(lockPath, "utf8");
+  return { root, releaseRoot, host, synced, lockPath, lockBefore };
+}
+
+test("skills sync --harness opencode --copy copies overlays and records release-tree overlay hashes in superman.lock.json", async () => {
+  const { root, releaseRoot, host, synced, lockBefore } = await setupSyncedOpencodeCopyRepo();
+  expect(synced.code, synced.stderr).toBe(0);
   const parsedLock = JSON.parse(lockBefore) as { overlay: { files: Record<string, string> } };
   expect(parsedLock.overlay.files).toEqual({
     "skills/adr-rule/SKILL.md": sha256Bytes(readFileSync(join(releaseRoot, "skills", "adr-rule", "SKILL.md"))),
@@ -1311,8 +1346,11 @@ test("skills sync --harness opencode --copy is atomic before write, locks overla
     env: { PATH: "/bin", CLAUDE_CONFIG_DIR: join(root, "absent") },
   });
   expect(verifyClean).toEqual({ code: 0, stdout: "skills verify: ok\n", stderr: "" });
+});
 
-  // 1-byte tamper, missing file, extra file, symlink, and deleted overlay dir are all caught by skills verify.
+test("skills verify catches tampered, missing, extra, symlinked, and deleted copied overlay files", async () => {
+  const { root, host } = await setupSyncedOpencodeCopyRepo();
+
   const copiedShip = join(root, ".agents", "skills", "ship", "SKILL.md");
   const shipOriginal = readFileSync(copiedShip, "utf8");
   writeFileSync(copiedShip, `${shipOriginal}!`);
@@ -1366,8 +1404,10 @@ test("skills sync --harness opencode --copy is atomic before write, locks overla
   });
   expect(missingOverlayDoc.code).toBe(1);
   expect(missingOverlayDoc.stderr).toContain(".agents/skills is missing locked file: adr-rule/SKILL.md");
+});
 
-  // Deleting an entire copied overlay directory while another overlay remains is also caught as drift.
+test("skills verify flags deletion of an entire copied overlay directory while another overlay remains", async () => {
+  const { root, host } = await setupSyncedOpencodeCopyRepo();
   rmSync(join(root, ".agents", "skills", "adr-rule"), { recursive: true });
   const deletedOverlayDir = await run(["skills", "verify"], {
     cwd: root,
@@ -1376,9 +1416,11 @@ test("skills sync --harness opencode --copy is atomic before write, locks overla
   });
   expect(deletedOverlayDir.code).toBe(1);
   expect(deletedOverlayDir.stderr).toContain(".agents/skills is missing locked file: adr-rule/SKILL.md");
+});
 
-  // Atomic-before-write: when overlayCopySource fails (symlink OR non-regular socket),
-  // superman.lock.json and .agents/skills/ remain byte-identical to before the failed sync.
+test("skills sync --harness opencode --copy leaves lock and .agents/skills unchanged when overlay source contains a symlink", async () => {
+  const { root, releaseRoot, lockPath, lockBefore } = await setupSyncedOpencodeCopyRepo();
+
   const sentinelShip = join(root, ".agents", "skills", "ship", "SKILL.md");
   writeFileSync(sentinelShip, "sentinel-before-fail\n");
   const changedUpstreamHost = makeFakeGitHost({
@@ -1398,9 +1440,17 @@ test("skills sync --harness opencode --copy is atomic before write, locks overla
   expect(readFileSync(lockPath, "utf8")).toBe(lockBefore);
   expect(readFileSync(sentinelShip, "utf8")).toBe("sentinel-before-fail\n");
   expect(readFileSync(join(root, ".agents", "skills", "tdd", "SKILL.md"), "utf8")).toBe("# tdd\n");
-  rmSync(join(releaseRoot, "skills", "ship", "bad-link.md"));
+});
 
-  // Non-regular Unix socket inside overlay source also fails atomically before any write.
+test("skills sync --harness opencode --copy fails atomically before write when overlay source contains a Unix socket", async () => {
+  const { root, lockPath, lockBefore } = await setupSyncedOpencodeCopyRepo();
+
+  const sentinelShip = join(root, ".agents", "skills", "ship", "SKILL.md");
+  writeFileSync(sentinelShip, "sentinel-before-fail\n");
+  const changedUpstreamHost = makeFakeGitHost({
+    [POCOCK_SHA]: { "skills/engineering/tdd/SKILL.md": "# new-tdd-content\n" },
+  });
+
   const shortBase = mkdtempSync(join("/tmp", "sm-sock-"));
   tempDirs.push(shortBase);
   mkdirSync(join(shortBase, "skills", "ship"), { recursive: true });

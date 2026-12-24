@@ -1,4 +1,5 @@
 import {
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -10,7 +11,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, test } from "vitest";
 import { run as rawRun } from "../src/cli.ts";
 import type { SupermanConfig } from "../src/config.ts";
 import type { ExecHost } from "../src/exec.ts";
@@ -43,6 +44,7 @@ import { nodeHost, responderHost } from "./support/execHost.ts";
 import { git, initRepo } from "./support/git.ts";
 
 const directories: string[] = [];
+const suiteDirectories: string[] = [];
 let savedArchgateBin: string | undefined;
 
 beforeEach(() => {
@@ -80,6 +82,9 @@ afterEach(() => {
   else process.env.ARCHGATE_BIN = savedArchgateBin;
   for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true });
 });
+afterAll(() => {
+  for (const directory of suiteDirectories.splice(0)) rmSync(directory, { recursive: true, force: true });
+});
 
 const ADOPTED_VAULT_JSON = `${JSON.stringify(
   {
@@ -108,9 +113,9 @@ const ADOPTED_VAULT_JSON = `${JSON.stringify(
   2,
 )}\n`;
 
-function createFixture(): string {
+function createFixture(owner: string[] = directories): string {
   const directory = initRepo("superman-vault-");
-  directories.push(directory);
+  owner.push(directory);
   writeFileSync(join(directory, ".gitignore"), "node_modules\n");
   mkdirSync(join(directory, "node_modules", ".bin"), { recursive: true });
   writeFileSync(join(directory, "node_modules", ".bin", "superman"), "#!/usr/bin/env node\nprocess.exit(0);\n", {
@@ -163,8 +168,47 @@ async function runInit(cwd: string, args: string[] = []) {
   );
 }
 
-describe("Ticket 27 — governed vault and wiki scaffold (starting slice)", () => {
-  test("twice-run init writes exact governed vault/wiki templates with zero diff and refuses modified policy/raw/AGENTS", async () => {
+async function createInitializedRepoTemplate() {
+  const cwd = createFixture(suiteDirectories);
+  return { cwd, initRes: await runInit(cwd) };
+}
+
+let initializedRepoTemplate: ReturnType<typeof createInitializedRepoTemplate> | undefined;
+
+async function cloneInitializedRepo() {
+  initializedRepoTemplate ??= createInitializedRepoTemplate();
+  const template = await initializedRepoTemplate;
+  const cwd = mkdtempSync(join(tmpdir(), "superman-vault-"));
+  directories.push(cwd);
+  cpSync(template.cwd, cwd, { recursive: true, verbatimSymlinks: true });
+  return { cwd, initRes: template.initRes };
+}
+
+async function createInitializedVaultTicketRepo({ commentsGateEnabled = true } = {}) {
+  const { cwd, initRes } = await cloneInitializedRepo();
+  const host = realGitWithStubbedToolsHost();
+  if (!commentsGateEnabled) {
+    const configPath = join(cwd, "superman.config.json");
+    const config = JSON.parse(readFileSync(configPath, "utf8")) as { gates: { comments?: unknown } };
+    config.gates.comments = { enabled: false };
+    writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`);
+  }
+  writeFileSync(join(cwd, ".superman/vault/raw/source.md"), "Reviewed source\n");
+  mkdirSync(join(cwd, ".scratch/demo/issues"), { recursive: true });
+  writeFileSync(join(cwd, ".scratch/demo/spec.md"), "# Demo\n");
+  writeFileSync(
+    join(cwd, ".scratch/demo/issues/01-task.md"),
+    "# 01: Task\n\n**Blocked by:** None\n\n**Status:** ready-for-agent\n\n**Kind:** behavior\n",
+  );
+  git(cwd, "add", "-A");
+  git(cwd, "commit", "-qm", "base");
+  const baseSha = git(cwd, "rev-parse", "HEAD");
+  git(cwd, "checkout", "-qb", "ticket/demo-01");
+  return { cwd, host, initRes, baseSha };
+}
+
+describe("governed vault and wiki scaffold", () => {
+  test("init writes exact governed vault policy, raw/candidates placeholders, and wiki index/log templates", async () => {
     const cwd = createFixture();
     expect(await runInit(cwd)).toEqual({ code: 0, stdout: "init: ok\n", stderr: "" });
 
@@ -181,19 +225,25 @@ describe("Ticket 27 — governed vault and wiki scaffold (starting slice)", () =
     const log = readFileSync(join(cwd, "wiki/log.md"), "utf8");
     expect(log.startsWith("---")).toBe(false);
     expect(log).toContain("# ");
+  });
 
+  test("re-running init produces zero diff on an unmodified governed vault scaffold", async () => {
+    const cwd = createFixture();
+    await runInit(cwd);
     git(cwd, "add", "-A");
     git(cwd, "commit", "-qm", "init vault scaffold");
 
-    // Second run produces zero diff.
     expect(await runInit(cwd)).toEqual({ code: 0, stdout: "init: ok\n", stderr: "" });
     expect(git(cwd, "status", "--porcelain")).toBe("");
+  });
 
-    // Imported raw source is preserved untouched even across --force.
+  test("init diffs and refuses modified vault.json, raw/.gitkeep, wiki/index.md, wiki/log.md, and AGENTS.md while --force restores them and preserves imported raw sources", async () => {
+    const cwd = createFixture();
+    await runInit(cwd);
+
     const importedRaw = join(cwd, ".superman/vault/raw/source.md");
     writeFileSync(importedRaw, "Reviewed architectural source.\n");
 
-    // Modified vault.json (including key reorder), raw/.gitkeep, wiki/index.md, wiki/log.md, and AGENTS.md are diffed & refused.
     for (const [rel, modified] of [
       [".superman/vault/vault.json", `${JSON.stringify({ ...JSON.parse(ADOPTED_VAULT_JSON), profile: 2 }, null, 2)}\n`],
       [".superman/vault/raw/.gitkeep", "tampered raw placeholder\n"],
@@ -215,17 +265,26 @@ describe("Ticket 27 — governed vault and wiki scaffold (starting slice)", () =
     }
 
     expect(readFileSync(importedRaw, "utf8")).toBe("Reviewed architectural source.\n");
+  });
 
-    // Key-reordered vault.json is also refused byte-for-byte.
+  test("init refuses key-reordered vault.json byte-for-byte without --force", async () => {
+    const cwd = createFixture();
+    await runInit(cwd);
+
     const parsedVault = JSON.parse(ADOPTED_VAULT_JSON) as Record<string, unknown>;
     const reorderedVault = `${JSON.stringify(Object.fromEntries(Object.entries(parsedVault).reverse()), null, 2)}\n`;
     writeFileSync(join(cwd, ".superman/vault/vault.json"), reorderedVault);
     const reorderedRefusal = await runInit(cwd);
     expect(reorderedRefusal.code).toBe(1);
     expect(reorderedRefusal.stderr).toContain("init: .superman/vault/vault.json differs; rerun with --force\n");
-    writeFileSync(join(cwd, ".superman/vault/vault.json"), ADOPTED_VAULT_JSON);
+  });
 
-    // Symlink at a generated vault path is refused even with --force.
+  test("init refuses a symlink at a generated vault path even with --force without modifying imported raw sources", async () => {
+    const cwd = createFixture();
+    await runInit(cwd);
+    const importedRaw = join(cwd, ".superman/vault/raw/source.md");
+    writeFileSync(importedRaw, "Reviewed architectural source.\n");
+
     rmSync(join(cwd, ".superman/vault/vault.json"));
     symlinkSync("raw/source.md", join(cwd, ".superman/vault/vault.json"));
     const symRefusal = await runInit(cwd, ["--force"]);
@@ -233,9 +292,9 @@ describe("Ticket 27 — governed vault and wiki scaffold (starting slice)", () =
     expect(symRefusal.stderr).toContain("symlink");
     expect(existsSync(importedRaw)).toBe(true);
     expect(readFileSync(importedRaw, "utf8")).toBe("Reviewed architectural source.\n");
+  });
 
-    // Symlink at early-read files (.npmrc and AGENTS.md) is refused BEFORE reading them
-    // (pointing at content that would otherwise trigger provisioning/marker errors proves early refusal).
+  test("init refuses symlinks at .npmrc and AGENTS.md before reading their contents", async () => {
     const earlySymCwd = createFixture();
     const unsafeNpmrcTarget = join(createFixture(), "unsafe.npmrc");
     writeFileSync(unsafeNpmrcTarget, "ignore-scripts=false\n");
@@ -253,23 +312,10 @@ describe("Ticket 27 — governed vault and wiki scaffold (starting slice)", () =
     expect(agentsSym.stderr).toContain("AGENTS.md is a symlink");
   });
 
-  test("ticket write to vault.json and candidate symlink into raw both fail closed in G4 and pre-commit", async () => {
-    const cwd = createFixture();
-    const host = gitOnlyHost();
-    expect((await runInit(cwd)).code).toBe(0);
-    writeFileSync(join(cwd, ".superman/vault/raw/source.md"), "Reviewed source\n");
-    mkdirSync(join(cwd, ".scratch/demo/issues"), { recursive: true });
-    writeFileSync(join(cwd, ".scratch/demo/spec.md"), "# Demo\n");
-    writeFileSync(
-      join(cwd, ".scratch/demo/issues/01-task.md"),
-      "# 01: Task\n\n**Blocked by:** None\n\n**Status:** ready-for-agent\n\n**Kind:** behavior\n",
-    );
-    git(cwd, "add", "-A");
-    git(cwd, "commit", "-qm", "base");
-    const baseSha = git(cwd, "rev-parse", "HEAD");
-    git(cwd, "checkout", "-qb", "ticket/demo-01");
+  test("ticket branch write to .superman/vault/vault.json fails closed in fallback pre-commit and G4", async () => {
+    const { cwd, host, initRes, baseSha } = await createInitializedVaultTicketRepo();
+    expect(initRes.code).toBe(0);
 
-    // 1. Attempted ticket write to .superman/vault/vault.json fails closed in fallback pre-commit and G4.
     writeFileSync(join(cwd, ".superman/vault/vault.json"), '{"profile":99}\n');
     git(cwd, "add", ".superman/vault/vault.json");
     const preCommitVault = await preCommit(cwd, { host });
@@ -289,9 +335,11 @@ describe("Ticket 27 — governed vault and wiki scaffold (starting slice)", () =
     });
     expect(g4Vault.status).toBe("fail");
     expect(g4Vault.findings.some((f) => f.file === ".superman/vault/vault.json")).toBe(true);
+  });
 
-    // 2. Candidate symlink into raw fails closed in fallback pre-commit AND G4!
-    git(cwd, "reset", "--hard", "-q", baseSha);
+  test("ticket branch candidate symlink into .superman/vault/raw fails closed in fallback pre-commit and G4", async () => {
+    const { cwd, host, baseSha } = await createInitializedVaultTicketRepo();
+
     symlinkSync("../raw/source.md", join(cwd, ".superman/vault/candidates/leak.md"));
     git(cwd, "add", ".superman/vault/candidates/leak.md");
     const preCommitSymlink = await preCommit(cwd, { host });
@@ -337,8 +385,7 @@ function adoptedPolicy(): VaultPolicy {
   };
 }
 
-/** Runs real `git` commands while answering external gate tools in-memory with exit 0. */
-function gitOnlyHost(): ExecHost {
+function realGitWithStubbedToolsHost(): ExecHost {
   const real = nodeHost();
   const stub = responderHost([[() => true, { status: 0 }]]).host;
   const realPids = new Set<number>();
@@ -410,7 +457,7 @@ function createVirtualTreeRepo(
   return host;
 }
 
-describe("Ticket 27 — vault policy schema and validator", () => {
+describe("vault policy schema and validator", () => {
   test("accepts the exact adopted policy and valid Gate 1 budget overrides", () => {
     expect(validateVaultPolicy(adoptedPolicy())).toEqual([]);
     const equalRawBudgets = adoptedPolicy();
@@ -504,11 +551,13 @@ describe("Ticket 27 — vault policy schema and validator", () => {
     const loaded = loadVaultPolicy(cwd);
     expect(loaded.errors).toEqual([]);
     expect(loaded.policy).toEqual(adoptedPolicy());
+  });
 
-    // Symlinked vault.json or symlinked parent directory is rejected rather than followed.
+  test("loadVaultPolicy rejects a symlinked vault.json or symlinked parent directory without following it", () => {
+    const cwd = createFixture();
+    mkdirSync(join(cwd, ".superman/vault"), { recursive: true });
     const outside = join(createFixture(), "evil-vault.json");
     writeFileSync(outside, ADOPTED_VAULT_JSON);
-    rmSync(join(cwd, ".superman/vault/vault.json"));
     symlinkSync(outside, join(cwd, ".superman/vault/vault.json"));
     expect(loadVaultPolicy(cwd).errors).toEqual([
       { pointer: "", message: "symlink is not allowed: .superman/vault/vault.json" },
@@ -521,28 +570,20 @@ describe("Ticket 27 — vault policy schema and validator", () => {
   });
 });
 
-describe("Ticket 27 — governed write model and escape enforcement", () => {
-  test("regular candidate and wiki Markdown writes succeed on ticket and chore/wiki branches while policy/raw writes fail", async () => {
-    const cwd = createFixture();
-    const host = gitOnlyHost();
-    expect((await runInit(cwd)).code).toBe(0);
-    const configPath = join(cwd, "superman.config.json");
-    const config = JSON.parse(readFileSync(configPath, "utf8")) as { gates: { comments?: unknown } };
-    config.gates.comments = { enabled: false };
-    writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`);
-    writeFileSync(join(cwd, ".superman/vault/raw/source.md"), "Reviewed source\n");
-    mkdirSync(join(cwd, ".scratch/demo/issues"), { recursive: true });
-    writeFileSync(join(cwd, ".scratch/demo/spec.md"), "# Demo\n");
-    writeFileSync(
-      join(cwd, ".scratch/demo/issues/01-task.md"),
-      "# 01: Task\n\n**Blocked by:** None\n\n**Status:** ready-for-agent\n\n**Kind:** behavior\n",
-    );
-    git(cwd, "add", "-A");
-    git(cwd, "commit", "-qm", "base");
-    const baseSha = git(cwd, "rev-parse", "HEAD");
-    git(cwd, "checkout", "-qb", "ticket/demo-01");
+const GOVERNED_VIRTUAL_BASE_FILES: Record<string, { text: string; mode?: string }> = {
+  ".scratch/demo/spec.md": { text: "# Demo\n" },
+  ".scratch/demo/issues/01-task.md": { text: "# 01: Task\n\n**Status:** ready-for-agent\n\n**Kind:** behavior\n" },
+  ".superman/vault/vault.json": { text: ADOPTED_VAULT_JSON },
+  ".superman/vault/raw/source.md": { text: "Reviewed source\n" },
+  "wiki/index.md": { text: '---\nokf_version: "0.2"\n---\n' },
+  "wiki/log.md": { text: "# Wiki Update Log\n" },
+};
 
-    // Regular candidate + wiki Markdown writes pass fallback pre-commit (no origin/main) AND G4.
+describe("governed write model and escape enforcement", () => {
+  test("regular candidate and wiki Markdown writes pass fallback pre-commit and G4 on a ticket branch", async () => {
+    const { cwd, host, initRes, baseSha } = await createInitializedVaultTicketRepo({ commentsGateEnabled: false });
+    expect(initRes.code).toBe(0);
+
     writeFileSync(join(cwd, ".superman/vault/candidates/proposal.md"), "---\ntype: note\n---\nDraft memory.\n");
     writeFileSync(join(cwd, "wiki/note.md"), "---\ntype: note\n---\nPromoted memory.\n");
     git(cwd, "add", ".superman/vault/candidates/proposal.md", "wiki/note.md");
@@ -561,35 +602,37 @@ describe("Ticket 27 — governed write model and escape enforcement", () => {
       target: nodeHost(),
     });
     expect(g4Ok.status, JSON.stringify(g4Ok.findings)).toBe("pass");
+  });
 
-    // Candidate symlink into raw fails in fallback pre-commit even when regular candidates are allowed!
+  test("candidate symlink into raw fails fallback pre-commit on a ticket branch", async () => {
+    const { cwd, host } = await createInitializedVaultTicketRepo({ commentsGateEnabled: false });
     symlinkSync("../raw/source.md", join(cwd, ".superman/vault/candidates/escape.md"));
     git(cwd, "add", ".superman/vault/candidates/escape.md");
     const symFallback = await preCommit(cwd, { host });
     expect(symFallback.code).toBe(1);
     expect(symFallback.stderr).toContain(".superman/vault/candidates/escape.md");
-    git(cwd, "reset", "-q", "HEAD", "--", ".superman/vault/candidates/escape.md");
-    rmSync(join(cwd, ".superman/vault/candidates/escape.md"));
+  });
 
-    // Wiki symlink into vault.json also fails in fallback pre-commit!
+  test("wiki symlink into vault.json fails fallback pre-commit on a ticket branch", async () => {
+    const { cwd, host } = await createInitializedVaultTicketRepo({ commentsGateEnabled: false });
     symlinkSync("../.superman/vault/vault.json", join(cwd, "wiki/escape.md"));
     git(cwd, "add", "wiki/escape.md");
     const wikiSymFallback = await preCommit(cwd, { host });
     expect(wikiSymFallback.code).toBe(1);
     expect(wikiSymFallback.stderr).toContain("wiki/escape.md");
-    git(cwd, "reset", "-q", "HEAD", "--", "wiki/escape.md");
-    rmSync(join(cwd, "wiki/escape.md"));
+  });
 
-    // Raw write on ticket branch fails in fallback pre-commit AND G4.
+  test("raw write on a ticket branch fails fallback pre-commit", async () => {
+    const { cwd, host } = await createInitializedVaultTicketRepo({ commentsGateEnabled: false });
     writeFileSync(join(cwd, ".superman/vault/raw/source.md"), "Unauthorized raw edit\n");
     git(cwd, "add", ".superman/vault/raw/source.md");
     const rawFallback = await preCommit(cwd, { host });
     expect(rawFallback.code).toBe(1);
     expect(rawFallback.stderr).toContain(".superman/vault/raw/source.md");
-    git(cwd, "reset", "-q", "HEAD", "--", ".superman/vault/raw/source.md");
-    git(cwd, "checkout", "--", ".superman/vault/raw/source.md");
+  });
 
-    // Explicit Gate 1 source import on spec/demo passes G4.
+  test("explicit source import under raw on a spec branch passes G4", async () => {
+    const { cwd, baseSha } = await createInitializedVaultTicketRepo({ commentsGateEnabled: false });
     git(cwd, "checkout", "-qb", "spec/demo", baseSha);
     writeFileSync(join(cwd, ".superman/vault/raw/imported.md"), "Human-reviewed source import.\n");
     git(cwd, "add", ".superman/vault/raw/imported.md");
@@ -603,8 +646,10 @@ describe("Ticket 27 — governed write model and escape enforcement", () => {
       target: nodeHost(),
     });
     expect(g4Import.status, JSON.stringify(g4Import.findings)).toBe("pass");
+  });
 
-    // chore/wiki-* fallback pre-commit allows regular wiki/candidates and blocks raw/policy/code.
+  test("chore/wiki branch fallback pre-commit allows a regular wiki Markdown file and blocks a raw edit", async () => {
+    const { cwd, host, baseSha } = await createInitializedVaultTicketRepo({ commentsGateEnabled: false });
     git(cwd, "checkout", "-qb", "chore/wiki-lint", baseSha);
     writeFileSync(join(cwd, "wiki/refreshed.md"), "---\ntype: note\n---\nRefreshed.\n");
     git(cwd, "add", "wiki/refreshed.md");
@@ -616,35 +661,47 @@ describe("Ticket 27 — governed write model and escape enforcement", () => {
     const wikiChoreBad = await preCommit(cwd, { host });
     expect(wikiChoreBad.code).toBe(1);
     expect(wikiChoreBad.stderr).toContain(".superman/vault/raw/source.md");
+  });
 
-    // Fallback pre-commit on spec/* ALSO rejects governed symlinks, aliases, and NFC-lowercase collisions.
-    git(cwd, "checkout", "-q", "spec/demo");
+  test("spec branch fallback pre-commit rejects governed symlinks", async () => {
+    const { cwd, host, baseSha } = await createInitializedVaultTicketRepo({ commentsGateEnabled: false });
+    git(cwd, "checkout", "-qb", "spec/demo", baseSha);
     symlinkSync("../.superman/vault/vault.json", join(cwd, "wiki/spec-link.md"));
     git(cwd, "add", "wiki/spec-link.md");
     const specSymFail = await preCommit(cwd, { host });
     expect(specSymFail.code).toBe(1);
     expect(specSymFail.stderr).toContain("wiki/spec-link.md");
-    git(cwd, "reset", "-q", "HEAD", "--", "wiki/spec-link.md");
-    rmSync(join(cwd, "wiki/spec-link.md"));
+  });
 
-    // Case-alias staged in index on spec/* fails closed in fallback pre-commit.
+  test("spec branch fallback pre-commit rejects staged case-alias paths", async () => {
+    const { cwd, host, baseSha } = await createInitializedVaultTicketRepo({ commentsGateEnabled: false });
+    git(cwd, "checkout", "-qb", "spec/demo", baseSha);
     const rawOid = git(cwd, "hash-object", "-w", ".superman/vault/raw/source.md");
     git(cwd, "update-index", "--add", "--cacheinfo", `100644,${rawOid},.superman/vault/RAW/alias.md`);
     const specAliasFail = await preCommit(cwd, { host });
     expect(specAliasFail.code).toBe(1);
     expect(specAliasFail.stderr).toContain(".superman/vault/RAW/alias.md");
-    git(cwd, "rm", "--cached", "-q", ".superman/vault/RAW/alias.md");
+  });
 
-    // NFC-lowercase collision staged in index (wiki/Topic.md beside wiki/topic.md) fails closed in fallback pre-commit.
+  test("spec branch fallback pre-commit rejects staged wiki paths that differ only in case", async () => {
+    const { cwd, host, baseSha } = await createInitializedVaultTicketRepo({ commentsGateEnabled: false });
+    git(cwd, "checkout", "-qb", "spec/demo", baseSha);
     const idxOid = git(cwd, "hash-object", "-w", "wiki/index.md");
     git(cwd, "update-index", "--add", "--cacheinfo", `100644,${idxOid},wiki/topic.md`);
     git(cwd, "update-index", "--add", "--cacheinfo", `100644,${idxOid},wiki/Topic.md`);
     const specCollisionFail = await preCommit(cwd, { host });
     expect(specCollisionFail.code).toBe(1);
     expect(specCollisionFail.stderr).toContain("collision");
-    git(cwd, "rm", "--cached", "-q", "wiki/topic.md", "wiki/Topic.md");
+  });
 
-    // Refusal receipt ALSO explicitly records G12 as n/a (not installed).
+  test("fallback pre-commit refusal receipt records G12 as n/a (not installed)", async () => {
+    const { cwd, host, baseSha } = await createInitializedVaultTicketRepo({ commentsGateEnabled: false });
+    git(cwd, "checkout", "-qb", "spec/demo", baseSha);
+    const idxOid = git(cwd, "hash-object", "-w", "wiki/index.md");
+    git(cwd, "update-index", "--add", "--cacheinfo", `100644,${idxOid},wiki/topic.md`);
+    git(cwd, "update-index", "--add", "--cacheinfo", `100644,${idxOid},wiki/Topic.md`);
+    await preCommit(cwd, { host });
+
     const refuseDir = join(cwd, ".git", "superman", "receipts");
     const latestRefusal = readdirSync(refuseDir)
       .filter((name) => name.startsWith("gate.pre-commit-"))
@@ -660,18 +717,21 @@ describe("Ticket 27 — governed write model and escape enforcement", () => {
       status: "n/a",
       reason: "not installed",
     });
+  });
 
-    // Deleting a regular wiki file on chore/wiki-* passes fallback pre-commit without calling stagedMode on deleted paths.
-    git(cwd, "checkout", "-q", "chore/wiki-lint");
-    git(cwd, "reset", "-q", "HEAD", "--", ".superman/vault/raw/source.md");
-    git(cwd, "checkout", "--", ".superman/vault/raw/source.md");
+  test("deleting a regular wiki file on a chore/wiki branch passes fallback pre-commit although the path has no staged mode", async () => {
+    const { cwd, host, baseSha } = await createInitializedVaultTicketRepo({ commentsGateEnabled: false });
+    git(cwd, "checkout", "-qb", "chore/wiki-lint", baseSha);
+    writeFileSync(join(cwd, "wiki/refreshed.md"), "---\ntype: note\n---\nRefreshed.\n");
+    git(cwd, "add", "wiki/refreshed.md");
     git(cwd, "commit", "-qm", "add refreshed");
     git(cwd, "rm", "-q", "wiki/refreshed.md");
     const deleteWikiOk = await preCommit(cwd, { host });
     expect(deleteWikiOk.code, deleteWikiOk.stderr).toBe(0);
+  });
 
-    // Fallback pre-commit fails closed when stagedMode is missing or lsFiles fails, ignores non-governed collisions,
-    // uses lowercase folding (ß != ss), and skips index inspection when only deletions are staged.
+  test("fallback pre-commit fails closed on missing stagedMode or lsFiles error, ignores non-governed collisions, uses lowercase folding, and skips index inspection on pure deletions", async () => {
+    const { cwd } = await createInitializedVaultTicketRepo({ commentsGateEnabled: false });
     const virtualPreCommit = (opts: {
       diffOut?: string;
       modeOut?: string;
@@ -730,7 +790,7 @@ describe("Ticket 27 — governed write model and escape enforcement", () => {
     expect(deletedOnly.code, deletedOnly.stderr).toBe(0);
   });
 
-  test("rejects traversal, backslash, case, Unicode NFD aliases, and unchanged vault symlinks in G4", async () => {
+  test("G4 rejects traversal, backslash, case, and Unicode NFD aliases targeting governed vault paths", async () => {
     expect(hasUnsafePathSyntax("wiki/note.md")).toBe(false);
     expect(hasUnsafePathSyntax("")).toBe(true);
     expect(hasUnsafePathSyntax("/wiki/note.md")).toBe(true);
@@ -745,15 +805,6 @@ describe("Ticket 27 — governed write model and escape enforcement", () => {
     expect(isWritableKnowledgePath("WIKI/note.md")).toBe(false);
     expect(isWritableKnowledgePath("wiki/cafe\u0301.md")).toBe(false);
     expect(isWritableKnowledgePath("wiki/note.MD")).toBe(false);
-
-    const baseFiles: Record<string, { text: string; mode?: string }> = {
-      ".scratch/demo/spec.md": { text: "# Demo\n" },
-      ".scratch/demo/issues/01-task.md": { text: "# 01: Task\n\n**Status:** ready-for-agent\n\n**Kind:** behavior\n" },
-      ".superman/vault/vault.json": { text: ADOPTED_VAULT_JSON },
-      ".superman/vault/raw/source.md": { text: "Reviewed source\n" },
-      "wiki/index.md": { text: '---\nokf_version: "0.2"\n---\n' },
-      "wiki/log.md": { text: "# Wiki Update Log\n" },
-    };
 
     const escapePaths = [
       ".superman/vault/candidates/..\\raw\\evil.md",
@@ -771,7 +822,11 @@ describe("Ticket 27 — governed write model and escape enforcement", () => {
       ".superman/VAULT/other.txt",
     ];
     for (const escapePath of escapePaths) {
-      const host = createVirtualTreeRepo(baseFiles, { ...baseFiles, [escapePath]: { text: "evil\n" } }, [escapePath]);
+      const host = createVirtualTreeRepo(
+        GOVERNED_VIRTUAL_BASE_FILES,
+        { ...GOVERNED_VIRTUAL_BASE_FILES, [escapePath]: { text: "evil\n" } },
+        [escapePath],
+      );
       for (const branch of ["ticket/demo-01", "spec/demo"] as const) {
         const result = await evaluatePathPolicy({
           cwd: "/virtual",
@@ -789,8 +844,9 @@ describe("Ticket 27 — governed write model and escape enforcement", () => {
         ).toBe(true);
       }
     }
+  });
 
-    // Verify governed path predicates directly across canonical, alias, non-root, and traversal shapes.
+  test("governed path predicates classify canonical, alias, non-root, and traversal shapes accurately", () => {
     expect(isGovernedCaseOrUnicodeAlias("wiki", "wiki")).toBe(false);
     expect(isGovernedCaseOrUnicodeAlias("WIKI", "wiki")).toBe(true);
     expect(isGovernedCaseOrUnicodeAlias("wiki/note.md", "wiki/note.md")).toBe(false);
@@ -826,11 +882,12 @@ describe("Ticket 27 — governed write model and escape enforcement", () => {
     expect(isDisallowedGovernedWrite("a/../.superman/vault/vault.json")).toBe(true);
     expect(isDisallowedGovernedWrite(".superman/vault/CANDIDATES/x.md")).toBe(true);
     expect(isDisallowedGovernedWrite(".superman/vault/candidates/script.sh")).toBe(true);
+  });
 
-    // Non-governed paths with backslashes do not trigger governed-knowledge escape findings.
+  test("G4 does not flag non-governed paths containing backslashes as governed-knowledge escapes", async () => {
     const nonGovHost = createVirtualTreeRepo(
-      baseFiles,
-      { ...baseFiles, "src/a\\b.ts": { text: "export const x = 1;\n" } },
+      GOVERNED_VIRTUAL_BASE_FILES,
+      { ...GOVERNED_VIRTUAL_BASE_FILES, "src/a\\b.ts": { text: "export const x = 1;\n" } },
       ["src/a\\b.ts"],
     );
     const nonGovRes = await evaluatePathPolicy({
@@ -843,10 +900,11 @@ describe("Ticket 27 — governed write model and escape enforcement", () => {
       target: nonGovHost,
     });
     expect(nonGovRes.status, JSON.stringify(nonGovRes.findings)).toBe("pass");
+  });
 
-    // Unchanged symlink inside .superman/vault/raw fails closed even when untouched in the diff.
+  test("G4 fails closed on an unchanged symlink inside .superman/vault/raw even when untouched in the diff", async () => {
     const unchangedRawLink = {
-      ...baseFiles,
+      ...GOVERNED_VIRTUAL_BASE_FILES,
       ".superman/vault/raw/link.md": { text: "../../../etc/passwd", mode: "120000" },
     };
     const rawLinkHost = createVirtualTreeRepo(unchangedRawLink, unchangedRawLink, []);
@@ -865,8 +923,9 @@ describe("Ticket 27 — governed write model and escape enforcement", () => {
         (f) => f.file === ".superman/vault/raw/link.md" && /Protected paths must be regular files/u.test(f.message),
       ),
     ).toBe(true);
+  });
 
-    // Built-in vault protection in computeScope holds even if config.paths.protected is empty.
+  test("computeScope enforces built-in vault protection even when config.paths.protected is empty", () => {
     const emptyProtectedConfig: SupermanConfig = {
       forge: { kind: "github", repo: "acme/widgets", baseBranch: "main", requiredChecks: [] },
       identity: { approvers: ["alice"], agent: { mode: "machine-user", login: "bot" } },
@@ -905,8 +964,8 @@ describe("Ticket 27 — governed write model and escape enforcement", () => {
   });
 });
 
-describe("Ticket 27 — AGENTS budget, privacy, and G12 n/a (not installed)", () => {
-  test("generated AGENTS block is <=25 lines with precedence first and all adopted §5.8 directives", async () => {
+describe("AGENTS budget, privacy, and G12 n/a (not installed)", () => {
+  test("generated AGENTS block is <=25 lines with precedence first and all governed vault directives", async () => {
     const cwd = createFixture();
     expect((await runInit(cwd)).code).toBe(0);
     const agents = readFileSync(join(cwd, "AGENTS.md"), "utf8");
@@ -930,7 +989,7 @@ describe("Ticket 27 — AGENTS budget, privacy, and G12 n/a (not installed)", ()
     expect(bodyLines.slice(0, adoptedDirectives.length)).toEqual(adoptedDirectives);
   });
 
-  test("scaffold copies no secrets or personal data and installs no G12 parser or overlay skills", async () => {
+  test("init vault scaffold contains no secrets or personal data", async () => {
     const cwd = createFixture();
     expect((await runInit(cwd)).code).toBe(0);
     const scaffoldFiles = [
@@ -947,27 +1006,41 @@ describe("Ticket 27 — AGENTS budget, privacy, and G12 n/a (not installed)", ()
       const content = readFileSync(join(cwd, rel), "utf8");
       expect(sensitivePattern.test(content), rel).toBe(false);
     }
+  });
 
-    // No overlay skills or wiki-check command are silently installed in ticket 27.
+  test("init vault scaffold installs no wiki overlay skills, and wiki check exits 2 in a repository without commits", async () => {
+    const cwd = createFixture();
+    expect((await runInit(cwd)).code).toBe(0);
     expect(existsSync(join(cwd, "skills/wiki-ingest"))).toBe(false);
     expect(existsSync(join(cwd, "skills/wiki-lint"))).toBe(false);
     const wikiCheck = await run(["wiki", "check"], { cwd, host: nodeHost() });
     expect(wikiCheck.code).toBe(2);
   });
 
-  test("G12 never passes before protected activation (n/a locally, unarmed in CI, fail-closed while undeclared)", async () => {
-    const cwd = createFixture();
-    const host = gitOnlyHost();
-    expect((await runInit(cwd)).code).toBe(0);
+  async function createG12SpecBranchRepo() {
+    const { cwd, initRes } = await cloneInitializedRepo();
+    const host = realGitWithStubbedToolsHost();
     git(cwd, "add", "-A");
     git(cwd, "commit", "-qm", "base");
     const baseSha = git(cwd, "rev-parse", "HEAD");
     git(cwd, "update-ref", "refs/remotes/origin/main", baseSha);
-
-    // 1. Pre-commit receipt records G12 as n/a (not installed) on pass AND on refusal.
     git(cwd, "checkout", "-qb", "spec/demo");
     writeFileSync(join(cwd, "wiki/note.md"), "---\ntype: note\n---\nNote.\n");
     git(cwd, "add", "wiki/note.md");
+    return { cwd, host, initRes, baseSha };
+  }
+
+  function mergeSpecNoteIntoBase(cwd: string, baseSha: string) {
+    git(cwd, "commit", "-qm", "spec wiki note");
+    const headSha = git(cwd, "rev-parse", "HEAD");
+    git(cwd, "checkout", "-q", baseSha);
+    git(cwd, "merge", "--no-ff", "--no-edit", "-q", headSha);
+    return { headSha, mergeSha: git(cwd, "rev-parse", "HEAD") };
+  }
+
+  test("pre-commit receipt records G12 as n/a (not installed) before protected activation", async () => {
+    const { cwd, host, initRes } = await createG12SpecBranchRepo();
+    expect(initRes.code).toBe(0);
     const preCommitOk = await preCommit(cwd, {
       host,
       now: () => new Date("2026-12-07T12:00:00.000Z"),
@@ -986,8 +1059,10 @@ describe("Ticket 27 — AGENTS budget, privacy, and G12 n/a (not installed)", ()
       status: "n/a",
       reason: "not installed",
     });
+  });
 
-    // 2. Local gate pre-pr --gate G12 explicitly reports n/a (not installed) and never verdict: pass.
+  test("runStageGate pre-pr --gate G12 fails closed and never passes while G12 is undeclared in bootstrap.json", async () => {
+    const { cwd, host } = await createG12SpecBranchRepo();
     const prePrG12 = await runStageGate({
       cwd,
       stage: "pre-pr",
@@ -997,9 +1072,6 @@ describe("Ticket 27 — AGENTS budget, privacy, and G12 n/a (not installed)", ()
     });
     expect(prePrG12.code).toBe(1);
     expect(prePrG12.stdout).toBe("");
-    // Ticket 06 (GC01) owns the gate-status declarations: G12 satisfies nothing until
-    // bootstrap.json declares it unarmed per stage and leg, and an undeclared one fails
-    // closed. Either way G12 is never a passing gate before protected activation.
     expect(prePrG12.stderr).toMatch(/^G12: /mu);
     const prePrReceipt = JSON.parse(readFileSync(prePrG12.receipt as string, "utf8")) as {
       verdict: string;
@@ -1010,13 +1082,11 @@ describe("Ticket 27 — AGENTS budget, privacy, and G12 n/a (not installed)", ()
     expect(prePrG12Result?.status).not.toBe("pass");
     expect(prePrG12Result?.status).toBe("fail");
     expect(prePrG12Result?.reason).toMatch(/^G12: /u);
+  });
 
-    // 3. CI gate ci --gate G12 reports unarmed (not installed) and never verdict: pass.
-    git(cwd, "commit", "-qm", "spec wiki note");
-    const headSha = git(cwd, "rev-parse", "HEAD");
-    git(cwd, "checkout", "-q", baseSha);
-    git(cwd, "merge", "--no-ff", "--no-edit", "-q", headSha);
-    const mergeSha = git(cwd, "rev-parse", "HEAD");
+  test("runStageGate ci --gate G12 fails closed before activation on missing policy inputs or undeclared G12", async () => {
+    const { cwd, host, baseSha } = await createG12SpecBranchRepo();
+    const { headSha, mergeSha } = mergeSpecNoteIntoBase(cwd, baseSha);
     const eventDir = mkdtempSync(join(tmpdir(), "superman-g12-event-"));
     directories.push(eventDir);
     const eventPath = join(eventDir, "event.json");
@@ -1046,9 +1116,6 @@ describe("Ticket 27 — AGENTS budget, privacy, and G12 n/a (not installed)", ()
     });
     expect(ciG12.code).toBe(1);
     expect(ciG12.stdout).toBe("");
-    // A required CI stage now refuses before G12 when its policy inputs are absent
-    // (GC05 tool-assets) and again at G12 while bootstrap.json leaves it undeclared.
-    // Both are refusals: G12 never becomes a passing gate before protected activation.
     expect(ciG12.stderr).toMatch(/^(?:G12|GC05): /mu);
     const ciReceipt = JSON.parse(readFileSync(ciG12.receipt as string, "utf8")) as {
       verdict: string;
@@ -1056,7 +1123,11 @@ describe("Ticket 27 — AGENTS budget, privacy, and G12 n/a (not installed)", ()
     };
     expect(ciReceipt.verdict).toBe("fail");
     expect(ciReceipt.results.some((r) => r.gate === "G12" && r.status === "pass")).toBe(false);
+  });
 
+  test("runStageGate pre-pr --gate G12 fails closed on the merge commit under a poisoned ambient environment", async () => {
+    const { cwd, host, baseSha } = await createG12SpecBranchRepo();
+    const { mergeSha } = mergeSpecNoteIntoBase(cwd, baseSha);
     const poisonedPrePrG12 = await withAmbientProcessEnv(POISONED_AMBIENT_ENV, () => {
       expect(git(cwd, "rev-parse", "HEAD")).toBe(mergeSha);
       return runStageGate({
@@ -1072,7 +1143,7 @@ describe("Ticket 27 — AGENTS budget, privacy, and G12 n/a (not installed)", ()
   });
 });
 
-describe("Ticket 27 — security and spec hardening", () => {
+describe("governed vault file-mode, symlink, and alias enforcement", () => {
   const REPO_CONFIG_JSON = readFileSync(join(import.meta.dirname, "../superman.config.json"), "utf8");
 
   function createVirtualPreCommitDir(): string {
@@ -1149,7 +1220,7 @@ describe("Ticket 27 — security and spec hardening", () => {
     gates: { typecheck: [], lint: [], test: [] },
   };
 
-  test("1. rejects non-.md files under wiki/** and candidates/** on ticket/* and chore/wiki-* while keeping spec/* .gitkeep valid", async () => {
+  test("G4 rejects non-.md governed knowledge files on ticket and chore/wiki branches", async () => {
     for (const badPath of [
       "wiki/evil.sh",
       "wiki/data.json",
@@ -1173,7 +1244,6 @@ describe("Ticket 27 — security and spec hardening", () => {
     );
     expect(scope.protectedPaths).toEqual(["wiki/evil.sh", "wiki/data.json", "wiki/note.MD"]);
 
-    // G4 rejects non-.md governed knowledge files on behavior/refactor ticket branches and chore/wiki-*.
     for (const badPath of [
       "wiki/evil.sh",
       "wiki/data.json",
@@ -1200,8 +1270,9 @@ describe("Ticket 27 — security and spec hardening", () => {
         expect(res.findings.some((f) => f.file === badPath)).toBe(true);
       }
     }
+  });
 
-    // Gate 1 spec/* may still add scaffold .gitkeep files under .superman/vault/**.
+  test("G4 allows spec branches to add .gitkeep placeholders under .superman/vault", async () => {
     const specKeepHost = createVirtualTreeRepo(
       BASE_TREE,
       {
@@ -1219,8 +1290,9 @@ describe("Ticket 27 — security and spec hardening", () => {
       target: specKeepHost,
     });
     expect(specKeepRes.status, JSON.stringify(specKeepRes.findings)).toBe("pass");
+  });
 
-    // Fallback pre-commit on ticket/* rejects staged non-.md wiki files.
+  test("fallback pre-commit on ticket branches rejects staged non-.md wiki files", async () => {
     const cwd = createVirtualPreCommitDir();
     for (const badPath of ["wiki/evil.sh", "wiki/data.json", "wiki/note.MD"]) {
       const res = await runVirtualPreCommit(cwd, { branch: "ticket/demo-01", staged: [{ path: badPath }] });
@@ -1229,7 +1301,7 @@ describe("Ticket 27 — security and spec hardening", () => {
     }
   });
 
-  test("2. rejects executable (100755) governed vault/wiki files in G4 and pre-commit while allowing 100755 hooks", async () => {
+  test("G4 rejects executable 100755 governed vault and wiki files", async () => {
     for (const execPath of [
       "wiki/note.md",
       ".superman/vault/candidates/proposal.md",
@@ -1258,8 +1330,9 @@ describe("Ticket 27 — security and spec hardening", () => {
         ).toBe(true);
       }
     }
+  });
 
-    // 100755 .superman/hooks/pre-commit stays valid on spec/demo and main.
+  test("G4 allows an executable 100755 .superman/hooks/pre-commit on a spec branch", async () => {
     const hookHost = createVirtualTreeRepo(BASE_TREE, BASE_TREE, []);
     const hookRes = await evaluatePathPolicy({
       cwd: "/virtual",
@@ -1269,8 +1342,9 @@ describe("Ticket 27 — security and spec hardening", () => {
       target: hookHost,
     });
     expect(hookRes.status, JSON.stringify(hookRes.findings)).toBe("pass");
+  });
 
-    // Fallback pre-commit rejects staged 100755 executable files under wiki/** and .superman/vault/**.
+  test("fallback pre-commit rejects staged executable 100755 files under wiki and .superman/vault", async () => {
     const cwd = createVirtualPreCommitDir();
     for (const execPath of ["wiki/exec.md", ".superman/vault/candidates/exec.md"]) {
       const res = await runVirtualPreCommit(cwd, {
@@ -1289,7 +1363,7 @@ describe("Ticket 27 — security and spec hardening", () => {
     expect(specExec.stderr).toContain(".superman/vault/raw/exec.md");
   });
 
-  test("3. rejects .superman root symlink or non-directory replacement (and case/traversal aliases) everywhere", async () => {
+  test("G4 rejects .superman root symlink, non-directory replacement, and case or traversal aliases", async () => {
     for (const rootPath of [".superman", ".SUPERMAN", "/.superman", "a/../.superman"]) {
       expect(targetsGovernedRoot(rootPath), rootPath).toBe(true);
       expect(isDisallowedGovernedWrite(rootPath), rootPath).toBe(true);
@@ -1336,8 +1410,9 @@ describe("Ticket 27 — security and spec hardening", () => {
         expect(res.findings.some((f) => f.file === entryPath)).toBe(true);
       }
     }
+  });
 
-    // Fallback pre-commit rejects .superman symlink/file on ticket/*, chore/wiki-*, and spec/*.
+  test("fallback pre-commit rejects .superman symlink or regular-file replacement on ticket, chore/wiki, and spec branches", async () => {
     const cwd = createVirtualPreCommitDir();
     for (const branch of ["ticket/demo-01", "chore/wiki-lint", "spec/demo"] as const) {
       const symRes = await runVirtualPreCommit(cwd, { branch, staged: [{ path: ".superman", mode: "120000" }] });
@@ -1348,8 +1423,10 @@ describe("Ticket 27 — security and spec hardening", () => {
       expect(fileRes.code, `${branch} file`).toBe(1);
       expect(fileRes.stderr, `${branch} file`).toContain(".superman");
     }
+  });
 
-    // Case-alias .SUPERMAN staged alongside .superman/ on spec/* is also rejected.
+  test("fallback pre-commit on a spec branch rejects a staged .SUPERMAN symlink, a case alias of .superman", async () => {
+    const cwd = createVirtualPreCommitDir();
     const upperRes = await runVirtualPreCommit(cwd, {
       branch: "spec/demo",
       staged: [{ path: ".SUPERMAN", mode: "120000" }],
@@ -1358,7 +1435,7 @@ describe("Ticket 27 — security and spec hardening", () => {
     expect(upperRes.stderr).toContain(".SUPERMAN");
   });
 
-  test("4. catches reserved wiki case aliases (wiki/INDEX.md, wiki/Log.md) even when replacing canonical files in one commit", async () => {
+  test("governed path checks detect reserved wiki case aliases wiki/INDEX.md and wiki/Log.md", () => {
     expect(isGovernedCaseOrUnicodeAlias("wiki/INDEX.md", "wiki/index.md")).toBe(true);
     expect(isGovernedCaseOrUnicodeAlias("wiki/Log.md", "wiki/log.md")).toBe(true);
     expect(isGovernedCaseOrUnicodeAlias("WIKI/index.md", "wiki/index.md")).toBe(true);
@@ -1375,8 +1452,9 @@ describe("Ticket 27 — security and spec hardening", () => {
     expect(isDisallowedGovernedWrite("wiki/INDEX.md")).toBe(true);
     expect(isDisallowedGovernedWrite("wiki/Log.md")).toBe(true);
     expect(isDisallowedGovernedWrite("wiki/Note.md")).toBe(false);
+  });
 
-    // Replacing wiki/index.md -> wiki/INDEX.md or wiki/log.md -> wiki/Log.md in one commit fails G4 everywhere.
+  test("G4 rejects replacing wiki/index.md or wiki/log.md with a case alias in one commit", async () => {
     for (const [canonical, alias] of [
       ["wiki/index.md", "wiki/INDEX.md"],
       ["wiki/log.md", "wiki/Log.md"],
@@ -1399,8 +1477,9 @@ describe("Ticket 27 — security and spec hardening", () => {
         expect(res.findings.some((f) => f.file === alias)).toBe(true);
       }
     }
+  });
 
-    // Fallback pre-commit rejects single-commit replacement wiki/index.md -> wiki/INDEX.md on ticket/*, chore/wiki-*, spec/*.
+  test("fallback pre-commit rejects replacing wiki/index.md or wiki/log.md with a case alias in one commit across branch kinds", async () => {
     const cwd = createVirtualPreCommitDir();
     for (const branch of ["ticket/demo-01", "chore/wiki-lint", "spec/demo"] as const) {
       const idxRes = await runVirtualPreCommit(cwd, {
@@ -1425,7 +1504,7 @@ describe("Ticket 27 — security and spec hardening", () => {
     }
   });
 
-  test("5. normalizes leading slashes, backslashes, and NFC in governed identity checks and pre-commit collisions", async () => {
+  test("governed path predicates normalize leading slashes and backslashes", () => {
     expect(normalizeGovernedPath("///.superman/vault/vault.json")).toBe(".superman/vault/vault.json");
     expect(foldedGovernedIdentity("///.superman/vault/vault.json")).toEqual({
       raw: ".superman/vault/vault.json",
@@ -1447,7 +1526,9 @@ describe("Ticket 27 — security and spec hardening", () => {
       expect(targetsGovernedRoot(leadingPath), leadingPath).toBe(true);
       expect(isDisallowedGovernedWrite(leadingPath), leadingPath).toBe(true);
     }
+  });
 
+  test("G4 rejects leading-slash and traversal paths that touch a governed root on ticket, spec, and main branches", async () => {
     for (const escapePath of [
       "/.superman/vault/vault.json",
       "/wiki/note.md",
@@ -1473,8 +1554,9 @@ describe("Ticket 27 — security and spec hardening", () => {
         ).toBe(true);
       }
     }
+  });
 
-    // Fallback pre-commit governedCollision catches backslash, leading-slash, and NFC collisions.
+  test("fallback pre-commit governedCollision catches backslash, leading-slash, and NFC collisions", async () => {
     const cwd = createVirtualPreCommitDir();
     for (const [label, tracked] of [
       ["backslash", ["wiki/clean.md", "wiki/note.md", "wiki\\note.md"]],
@@ -1491,25 +1573,32 @@ describe("Ticket 27 — security and spec hardening", () => {
     }
   });
 
-  test("6. findSymlinkSegment fails closed on non-ENOENT/ENOTDIR lstat errors in loadVaultPolicy and init", async () => {
+  test("findSymlinkSegment returns undefined on ENOENT", () => {
     const tmp = mkdtempSync(join(tmpdir(), "superman-lstat-"));
     directories.push(tmp);
-
-    // ENOENT -> undefined
     expect(findSymlinkSegment(tmp, ".superman/vault/vault.json")).toBeUndefined();
+  });
 
-    // ENOTDIR (regular file at parent segment) -> undefined
+  test("findSymlinkSegment returns undefined on ENOTDIR when a parent segment is a regular file", () => {
+    const tmp = mkdtempSync(join(tmpdir(), "superman-lstat-"));
+    directories.push(tmp);
     const notDirRoot = join(tmp, "notdir");
     mkdirSync(notDirRoot);
     writeFileSync(join(notDirRoot, ".superman"), "plain file\n");
     expect(findSymlinkSegment(notDirRoot, ".superman/vault/vault.json")).toBeUndefined();
+  });
 
-    // ELOOP (self-referential symlink root) -> throws instead of silently returning undefined.
+  test("findSymlinkSegment throws on ELOOP for a self-referential symlink root", () => {
+    const tmp = mkdtempSync(join(tmpdir(), "superman-lstat-"));
+    directories.push(tmp);
     const loopRoot = join(tmp, "loop");
     symlinkSync("loop", loopRoot);
     expect(() => findSymlinkSegment(loopRoot, ".superman/vault/vault.json")).toThrow(/ELOOP/u);
+  });
 
-    // EACCES / EIO via injected lstat -> also fail closed instead of returning undefined.
+  test("findSymlinkSegment throws on EACCES and EIO from lstat", () => {
+    const tmp = mkdtempSync(join(tmpdir(), "superman-lstat-"));
+    directories.push(tmp);
     for (const code of ["EACCES", "EIO"] as const) {
       const err = Object.assign(new Error(`${code}: cannot stat`), { code });
       expect(() =>
@@ -1518,14 +1607,24 @@ describe("Ticket 27 — security and spec hardening", () => {
         }),
       ).toThrow(new RegExp(code, "u"));
     }
+  });
 
-    // loadVaultPolicy surfaces the lstat error as a fail-closed refusal instead of falling through.
+  test("loadVaultPolicy surfaces lstat errors as a fail-closed refusal", () => {
+    const tmp = mkdtempSync(join(tmpdir(), "superman-lstat-"));
+    directories.push(tmp);
+    const loopRoot = join(tmp, "loop");
+    symlinkSync("loop", loopRoot);
     const loaded = loadVaultPolicy(loopRoot);
     expect(loaded.policy).toBeUndefined();
     expect(loaded.errors).toHaveLength(1);
     expect(loaded.errors[0]?.message).toMatch(/cannot inspect path:.*ELOOP/u);
+  });
 
-    // init surfaces the lstat error as a refusal before reading or writing any files.
+  test("init refuses with the lstat error when it cannot inspect .npmrc", async () => {
+    const tmp = mkdtempSync(join(tmpdir(), "superman-lstat-"));
+    directories.push(tmp);
+    const loopRoot = join(tmp, "loop");
+    symlinkSync("loop", loopRoot);
     const { host } = responderHost([
       [({ program, args }) => program === "git" && args[1] === "--show-toplevel", { stdout: `${loopRoot}\n` }],
     ]);

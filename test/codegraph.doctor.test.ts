@@ -299,7 +299,7 @@ function baseRoutes(root: string, denoBin: string, extra: Route[] = []): Route[]
   ];
 }
 
-describe("Ticket 31 — warning-only superman doctor CodeGraph diagnostics", () => {
+describe("warning-only superman doctor CodeGraph diagnostics", () => {
   test("passes cleanly with exit 0 when CodeGraph pin, config, ignores, index, version, and MCP probe are healthy", async () => {
     const fx = createDoctorFixture();
     const { host, calls } = makeFakeHost(
@@ -353,8 +353,7 @@ describe("Ticket 31 — warning-only superman doctor CodeGraph diagnostics", () 
     expect(calls.some((c) => c.program === "npx" || c.program === "npm" || c.program === "pnpm")).toBe(false);
   });
 
-  test("warns without failing on wrong executable version, failed MCP connection, missing/stale index, and daemon/cross-project conflicts", async () => {
-    // 1a. Wrong version + missing index: warns and refuses to launch serve --mcp on an unverified binary (NB1).
+  test("doctor warns on a codegraph version other than the pin and on a missing index, and never launches serve --mcp on the unverified binary", async () => {
     const fx1 = createDoctorFixture({ freshIndex: false });
     const { host: host1, calls: calls1 } = makeFakeHost(
       baseRoutes(fx1.root, fx1.denoBin, [{ program: "codegraph", args: ["--version"], stdout: "codegraph 1.5.0\n" }]),
@@ -372,8 +371,9 @@ describe("Ticket 31 — warning-only superman doctor CodeGraph diagnostics", () 
     expect(res1.stdout).toContain("local index missing");
     expect(calls1.find((c) => c.program === "codegraph" && c.args[0] === "--version")?.detached).toBe(true);
     expect(calls1.some((c) => c.program === "codegraph" && c.args[0] === "serve")).toBe(false);
+  });
 
-    // 1b. Pinned version + failed MCP stdio probe warns without failing doctor.
+  test("doctor warns with exit 0 when pinned codegraph fails the MCP stdio probe", async () => {
     const fx1b = createDoctorFixture({ freshIndex: false });
     const { host: host1b } = makeFakeHost(
       baseRoutes(fx1b.root, fx1b.denoBin, [
@@ -391,8 +391,9 @@ describe("Ticket 31 — warning-only superman doctor CodeGraph diagnostics", () 
     });
     expect(res1b.code).toBe(0);
     expect(res1b.stdout).toContain("MCP stdio connection failed");
+  });
 
-    // 2. Stale index (old mtime & old commit in meta.json) + existing daemon artifact + ambient env conflict.
+  test("doctor warns on an index with an old commit and mtime, an existing daemon artifact, and a conflicting ambient CODEGRAPH_NO_DAEMON", async () => {
     const fx2 = createDoctorFixture({ freshIndex: true });
     writeFileSync(join(fx2.root, ".codegraph", "meta.json"), JSON.stringify({ headSha: "b".repeat(40) }));
     const oldDate = new Date(NOW - 10 * 86_400_000);
@@ -421,7 +422,29 @@ describe("Ticket 31 — warning-only superman doctor CodeGraph diagnostics", () 
     expect(res2.stdout).toContain("CODEGRAPH_NO_DAEMON");
   });
 
-  test("warns on misconfigured MCP config (npx/cross-project/missing opt-outs/missing ignores) without ever spawning npx or repairing files", async () => {
+  test("doctor warns on an npx installer in the MCP config, a DO_NOT_TRACK value other than the opt-out, and missing .gitignore entries", async () => {
+    const tampered = JSON.stringify({
+      mcpServers: {
+        codegraph: {
+          type: "stdio",
+          command: "npx",
+          args: ["-y", "@colbymchenry/codegraph", "install"],
+          env: { DO_NOT_TRACK: "0" },
+        },
+      },
+    });
+    const fx = createDoctorFixture({ mcpText: tampered });
+    writeFileSync(join(fx.root, ".gitignore"), "node_modules\n");
+    const { host } = makeFakeHost(baseRoutes(fx.root, fx.denoBin), fx.denoBin);
+
+    const res = await run(["doctor"], { cwd: fx.root, host, env: fx.env, http: makeFakeHttp(), now: () => NOW });
+    expect(res.code).toBe(0);
+    expect(res.stdout).toContain("forbidden launch-time installer");
+    expect(res.stdout).toContain("DO_NOT_TRACK");
+    expect(res.stdout).toContain(".gitignore");
+  });
+
+  test("doctor never spawns tampered npx commands or mutates MCP config and gitignore on misconfigured repos", async () => {
     const tampered = JSON.stringify({
       mcpServers: {
         codegraph: {
@@ -438,16 +461,12 @@ describe("Ticket 31 — warning-only superman doctor CodeGraph diagnostics", () 
 
     const res = await run(["doctor"], { cwd: fx.root, host, env: fx.env, http: makeFakeHttp(), now: () => NOW });
     expect(res.code).toBe(0);
-    expect(res.stdout).toContain("forbidden launch-time installer");
-    expect(res.stdout).toContain("DO_NOT_TRACK");
-    expect(res.stdout).toContain(".gitignore");
-    // Doctor NEVER spawns the tampered npx command and NEVER repairs the config or .gitignore!
     expect(calls.some((c) => c.program === "npx" || c.program === "codegraph")).toBe(false);
     expect(readFileSync(join(fx.root, ".mcp.json"), "utf8")).toBe(tampered);
     expect(readFileSync(join(fx.root, ".gitignore"), "utf8")).toBe("node_modules\n");
   });
 
-  test("warns on symlinked index/config, multiple host configs, wrong lock pin, and JSON-RPC probe errors", async () => {
+  test("doctor warns on a symlinked index, multiple host MCP configs, a mismatched lock pin, and a JSON-RPC probe error", async () => {
     const fx = createDoctorFixture({ lockPin: "1.9.9", freshIndex: false });
     const outside = mkdtempSync(join(tmpdir(), "superman-cg-outside-"));
     directories.push(outside);
@@ -475,8 +494,10 @@ describe("Ticket 31 — warning-only superman doctor CodeGraph diagnostics", () 
     expect(res.stdout).toContain("symlink");
     expect(res.stdout).toContain("db locked");
     expect(existsSync(join(fx.root, ".codegraph"))).toBe(true);
+  });
 
-    // Direct probe rejects invalid JSON-RPC or non-zero exit cleanly.
+  test("probeCodegraphMcpSession returns not ok when a clean exit leaves no valid JSON-RPC initialize response", async () => {
+    const fx = createDoctorFixture({ freshIndex: false });
     const { host: badProbeHost } = makeFakeHost(
       [{ program: "codegraph", startsWith: "serve --mcp --no-watch --path ", stdout: "{broken\nnot-json\n", code: 0 }],
       fx.denoBin,
@@ -509,8 +530,7 @@ describe("Ticket 31 — warning-only superman doctor CodeGraph diagnostics", () 
     expect(probe.instructionsIgnored).toBe(false);
   });
 
-  test("covers missing lock pin, missing host config, symlinked config/.gitignore, daemon env override, age/.git/index staleness, nested .codegraph-wsl, and unclean shutdown", async () => {
-    // 1. Missing lock pin + symlinked .gitignore + CODEGRAPH_DAEMON_SOCKET + age-stale nested .codegraph-wsl index + --version failure.
+  test("doctor warns on a missing lock pin, a symlinked .gitignore, a CODEGRAPH_DAEMON_SOCKET override, an age-stale nested .codegraph-wsl index, and a failed --version, and skips serve --mcp", async () => {
     const fx1 = createDoctorFixture({ lockPin: null, freshIndex: false });
     rmSync(join(fx1.root, ".gitignore"));
     writeFileSync(join(fx1.root, "outside-ignore"), "/.codegraph/\n/.codegraph-wsl/\n");
@@ -541,8 +561,10 @@ describe("Ticket 31 — warning-only superman doctor CodeGraph diagnostics", () 
     expect(res1.stdout).toContain("older than 7 days");
     expect(res1.stdout).toContain("--version");
     expect(calls1.some((c) => c.program === "codegraph" && c.args[0] === "serve")).toBe(false);
+  });
 
-    // 1b. Pinned version + unclean shutdown reports warning cleanly.
+  test("doctor warns cleanly when pinned codegraph exits uncleanly on MCP probe shutdown", async () => {
+    const fx1 = createDoctorFixture({ lockPin: null, freshIndex: false });
     const { host: host1b } = makeFakeHost(
       baseRoutes(fx1.root, fx1.denoBin, [
         { program: "codegraph", args: ["--version"], stdout: "codegraph 1.6.7\n" },
@@ -559,8 +581,9 @@ describe("Ticket 31 — warning-only superman doctor CodeGraph diagnostics", () 
     });
     expect(res1b.code).toBe(0);
     expect(res1b.stdout).toContain("did not shut down cleanly");
+  });
 
-    // 2. Lock pin present without any host MCP config + symlinked .mcp.json + .git/index newer than .codegraph/graph.db + unparseable --version.
+  test("doctor warns on a lock pin without a host MCP config, a symlinked .mcp.json, an index older than .git/index, and an unparseable --version, and skips serve --mcp", async () => {
     const fx2 = createDoctorFixture({ freshIndex: true });
     rmSync(join(fx2.root, ".mcp.json"));
     writeFileSync(join(fx2.root, "outside-mcp.json"), "{}\n");
@@ -588,8 +611,10 @@ describe("Ticket 31 — warning-only superman doctor CodeGraph diagnostics", () 
     expect(res2.stdout).toContain("older than .git/index");
     expect(res2.stdout).toContain("unable to parse version");
     expect(calls2.some((c) => c.program === "codegraph" && c.args[0] === "serve")).toBe(false);
+  });
 
-    // 3. Direct probe edge cases: ENOBUFS overflow, non-string JSON-RPC error object, non-matching JSON-RPC id, and `commit` field in meta.json.
+  test("probeCodegraphMcpSession returns not ok on output above maxBytes (ENOBUFS) and on a JSON-RPC error without a message after a reply with another id", async () => {
+    const fx2 = createDoctorFixture({ freshIndex: true });
     const { host: overflowHost } = makeFakeHost(
       [{ program: "codegraph", startsWith: "serve --mcp --no-watch --path ", stdout: "x".repeat(512) }],
       fx2.denoBin,
@@ -616,8 +641,9 @@ describe("Ticket 31 — warning-only superman doctor CodeGraph diagnostics", () 
     const rpcErr = await probeCodegraphMcpSession({ repoPath: fx2.root, env: fx2.env, host: rawRpcErrHost });
     expect(rpcErr.ok).toBe(false);
     expect(rpcErr.reason).toContain("-32603");
+  });
 
-    // `commit` field in meta.json + symlink inside .codegraph/ ignored safely + deep nested dir bounded.
+  test("doctor reports the commit in meta.json as the indexed commit when .codegraph also holds a symlink and deeply nested directories", async () => {
     const fx3 = createDoctorFixture({ freshIndex: true });
     writeFileSync(join(fx3.root, ".codegraph", "meta.json"), JSON.stringify({ commit: "c".repeat(40) }));
     symlinkSync(join(fx3.root, "superman.config.json"), join(fx3.root, ".codegraph", "link.db"));
@@ -644,7 +670,7 @@ describe("Ticket 31 — warning-only superman doctor CodeGraph diagnostics", () 
     expect(res3.stdout).toContain(`indexed ${"c".repeat(40)}`);
   });
 
-  test("Finding 1: doctor stays warning-only (exit 0) on EACCES spawn errors, directories at config/.gitignore, unreadable configs, and relative cwd", async () => {
+  test("doctor stays warning-only (exit 0) on EACCES spawn errors, directories at config/.gitignore, unreadable configs, and relative cwd", async () => {
     const fx1 = createDoctorFixture();
     const eacces = Object.assign(new Error("spawn EACCES"), { code: "EACCES" });
     const { host: host1 } = makeFakeHost(
@@ -760,7 +786,7 @@ describe("Ticket 31 — warning-only superman doctor CodeGraph diagnostics", () 
     expect(relReport.warnings).toEqual([]);
   });
 
-  test("Finding 2: refuses to spawn untrusted or misconfigured host executables and conflicting multi-host commands", async () => {
+  test("doctor refuses to spawn untrusted or misconfigured host executables and conflicting multi-host commands", async () => {
     const fx1 = createDoctorFixture({
       mcpText: JSON.stringify({
         mcpServers: {
@@ -826,7 +852,7 @@ describe("Ticket 31 — warning-only superman doctor CodeGraph diagnostics", () 
     expect(calls3.some((c) => c.program.includes("codegraph"))).toBe(false);
   });
 
-  test("Finding 3 & nit: detects real Unix daemon.sock socket, ignores .codegraph/.gitignore for index count, scrubs CODEGRAPH_DAEMON_INTERNAL/FORCE_WATCH, and rejects dirty version suffixes", async () => {
+  test("doctor detects real Unix daemon.sock socket, ignores .codegraph/.gitignore for index count, scrubs CODEGRAPH_DAEMON_INTERNAL/FORCE_WATCH, and rejects dirty version suffixes", async () => {
     const fx = createDoctorFixture({ freshIndex: false, shortUnixPath: true });
     mkdirSync(join(fx.root, ".codegraph"), { recursive: true });
     writeFileSync(join(fx.root, ".codegraph", ".gitignore"), "*\n");
@@ -887,7 +913,7 @@ describe("Ticket 31 — warning-only superman doctor CodeGraph diagnostics", () 
     }
   });
 
-  test("Finding 6: doctor surfaces symlinked or malformed host MCP configs even when lock.tools.codegraph is absent", async () => {
+  test("doctor surfaces symlinked or malformed host MCP configs even when lock.tools.codegraph is absent", async () => {
     const fx1 = createDoctorFixture({ lockPin: null, mcpText: "{not valid json\n", freshIndex: false });
     const { host: host1, calls: calls1 } = makeFakeHost(baseRoutes(fx1.root, fx1.denoBin), fx1.denoBin);
     const res1 = await run(["doctor"], {
@@ -921,15 +947,19 @@ describe("Ticket 31 — warning-only superman doctor CodeGraph diagnostics", () 
     expect(calls2.some((c) => c.program.includes("codegraph"))).toBe(false);
   });
 
-  test("covers exact probe, version, index depth/mtime/boundary, and doctor return-field contracts", async () => {
-    const baseLock = {
-      version: 1 as const,
-      pocock: { repo: "mattpocock/skills", sha: "0".repeat(40), files: {} },
-      overlay: { repo: "r3dlex/superman", version: "0.1.0", files: {} },
-      tools: { codegraph: CODEGRAPH_PIN.version },
-    };
+  const DOCTOR_BASE_LOCK = {
+    version: 1 as const,
+    pocock: { repo: "mattpocock/skills", sha: "0".repeat(40), files: {} },
+    overlay: { repo: "r3dlex/superman", version: "0.1.0", files: {} },
+    tools: { codegraph: CODEGRAPH_PIN.version },
+  };
 
-    // 1. Direct inspectCodegraphDoctor on clean unconfigured repo returns exact { configured: false, warnings: [] }.
+  const HEALTHY_CODEGRAPH_ROUTES: Route[] = [
+    { program: "codegraph", args: ["--version"], stdout: "codegraph 1.6.7\n" },
+    { program: "codegraph", startsWith: "serve --mcp --no-watch --path ", stdout: mcpInitResponse() },
+  ];
+
+  test("inspectCodegraphDoctor returns configured false and empty warnings on a clean unconfigured repo", async () => {
     const cleanDir = mkdtempSync(join(tmpdir(), "superman-cg-clean-"));
     directories.push(cleanDir);
     const { host: unusedHost, calls: unusedCalls } = makeFakeHost([], "/bin/deno");
@@ -943,8 +973,9 @@ describe("Ticket 31 — warning-only superman doctor CodeGraph diagnostics", () 
       }),
     ).toEqual({ configured: false, warnings: [] });
     expect(unusedCalls).toEqual([]);
+  });
 
-    // 2. Direct inspectCodegraphDoctor on anomaly-only repo without lock pin (unreadable .mcp.json + symlink) returns probeOk: false and zero calls.
+  test("inspectCodegraphDoctor returns configured true with one warning and spawns nothing when .mcp.json is unreadable without a lock pin", async () => {
     const anomalyDir = mkdtempSync(join(tmpdir(), "superman-cg-anomaly-"));
     directories.push(anomalyDir);
     const badFile = join(anomalyDir, ".mcp.json");
@@ -967,8 +998,9 @@ describe("Ticket 31 — warning-only superman doctor CodeGraph diagnostics", () 
     } finally {
       chmodSync(badFile, 0o644);
     }
+  });
 
-    // 3. Two configured hosts with the SAME command ("codegraph") where one is valid and the other has issues MUST refuse to spawn (probeOk: false, zero calls, no --version warning).
+  test("inspectCodegraphDoctor refuses to spawn codegraph, with probeOk false and no --version warning, when two host configs share one command and one of them is invalid", async () => {
     const fxMixed = createDoctorFixture();
     mkdirSync(join(fxMixed.root, ".codex"), { recursive: true });
     writeFileSync(
@@ -979,7 +1011,7 @@ describe("Ticket 31 — warning-only superman doctor CodeGraph diagnostics", () 
     const mixedReport = await inspectCodegraphDoctor({
       cwd: fxMixed.root,
       headSha: HEAD_SHA,
-      lock: baseLock,
+      lock: DOCTOR_BASE_LOCK,
       env: fxMixed.env,
       host: mixedHost,
       now: () => NOW,
@@ -988,8 +1020,9 @@ describe("Ticket 31 — warning-only superman doctor CodeGraph diagnostics", () 
     expect(mixedReport.warnings.join("\n")).toContain(".mcp.json, .codex/config.toml");
     expect(mixedReport.warnings.join("\n")).not.toContain("--version");
     expect(mixedCalls).toEqual([]);
+  });
 
-    // 4. Sibling opencode.json WITHOUT codegraph must not trigger multiple-host warning; lock: undefined skips lock check; missing .gitignore warns; matching/undefined opt-out env does not warn; Version:1.6.7 parses cleanly.
+  test("inspectCodegraphDoctor without a lock probes codegraph, warns on a missing .gitignore, and raises no warning for an opencode.json without codegraph or for unset or matching opt-out env", async () => {
     const fxSibling = createDoctorFixture();
     writeFileSync(join(fxSibling.root, "opencode.json"), JSON.stringify({ mcp: { other: {} } }));
     rmSync(join(fxSibling.root, ".gitignore"));
@@ -1019,8 +1052,9 @@ describe("Ticket 31 — warning-only superman doctor CodeGraph diagnostics", () 
     expect(siblingReport.warnings.join("\n")).not.toContain("CODEGRAPH_NO_DAEMON");
     expect(siblingReport.warnings.join("\n")).not.toContain("DO_NOT_TRACK");
     expect(siblingReport.warnings.join("\n")).toContain(".gitignore is missing required ignore entries");
+  });
 
-    // 5. Version parsing regex boundaries + NB1 (never spawns serve on wrong/unparseable/failed/timed-out --version).
+  test("inspectCodegraphDoctor enforces version regex boundaries and skips serve --mcp on mismatched, unparseable, failed, or timed-out --version", async () => {
     const fxVer = createDoctorFixture();
     const { host: verMultiHost, calls: verMultiCalls } = makeFakeHost(
       [{ program: "codegraph", args: ["--version"], stdout: "Version:  12.34.56-rc.10\n" }],
@@ -1029,7 +1063,7 @@ describe("Ticket 31 — warning-only superman doctor CodeGraph diagnostics", () 
     const verMulti = await inspectCodegraphDoctor({
       cwd: fxVer.root,
       headSha: HEAD_SHA,
-      lock: baseLock,
+      lock: DOCTOR_BASE_LOCK,
       env: fxVer.env,
       host: verMultiHost,
       now: () => NOW,
@@ -1049,7 +1083,7 @@ describe("Ticket 31 — warning-only superman doctor CodeGraph diagnostics", () 
         await inspectCodegraphDoctor({
           cwd: fxVer.root,
           headSha: HEAD_SHA,
-          lock: baseLock,
+          lock: DOCTOR_BASE_LOCK,
           env: fxVer.env,
           host: enoentHost,
           now: () => NOW,
@@ -1072,7 +1106,7 @@ describe("Ticket 31 — warning-only superman doctor CodeGraph diagnostics", () 
         await inspectCodegraphDoctor({
           cwd: fxVer.root,
           headSha: HEAD_SHA,
-          lock: baseLock,
+          lock: DOCTOR_BASE_LOCK,
           env: fxVer.env,
           host: eaccesHost,
           now: () => NOW,
@@ -1087,7 +1121,7 @@ describe("Ticket 31 — warning-only superman doctor CodeGraph diagnostics", () 
     const verErrReport = await inspectCodegraphDoctor({
       cwd: fxVer.root,
       headSha: HEAD_SHA,
-      lock: baseLock,
+      lock: DOCTOR_BASE_LOCK,
       env: fxVer.env,
       host: verErrHost,
       now: () => NOW,
@@ -1104,7 +1138,7 @@ describe("Ticket 31 — warning-only superman doctor CodeGraph diagnostics", () 
     const verStatus1 = await inspectCodegraphDoctor({
       cwd: fxVer.root,
       headSha: HEAD_SHA,
-      lock: baseLock,
+      lock: DOCTOR_BASE_LOCK,
       env: fxVer.env,
       host: verStatus1Host,
       now: () => NOW,
@@ -1121,7 +1155,7 @@ describe("Ticket 31 — warning-only superman doctor CodeGraph diagnostics", () 
     const verUnparseable = await inspectCodegraphDoctor({
       cwd: fxVer.root,
       headSha: HEAD_SHA,
-      lock: baseLock,
+      lock: DOCTOR_BASE_LOCK,
       env: fxVer.env,
       host: verUnparseableHost,
       now: () => NOW,
@@ -1129,8 +1163,10 @@ describe("Ticket 31 — warning-only superman doctor CodeGraph diagnostics", () 
     expect(verUnparseable.probeOk).toBe(false);
     expect(verUnparseable.warnings.join("\n")).toContain("unable to parse version");
     expect(verUnparseableCalls).toHaveLength(1);
+  });
 
-    // NB1: --version stdout exceeding DEFAULT_PROBE_MAX_BYTES triggers ENOBUFS and skips serve --mcp.
+  test("inspectCodegraphDoctor treats --version stdout above DEFAULT_PROBE_MAX_BYTES as a failed --version and skips serve --mcp", async () => {
+    const fxVer = createDoctorFixture();
     const { host: verOverflowHost, calls: verOverflowCalls } = makeFakeHost(
       [{ program: "codegraph", args: ["--version"], stdout: "x".repeat(300_000) }],
       fxVer.denoBin,
@@ -1138,7 +1174,7 @@ describe("Ticket 31 — warning-only superman doctor CodeGraph diagnostics", () 
     const verOverflow = await inspectCodegraphDoctor({
       cwd: fxVer.root,
       headSha: HEAD_SHA,
-      lock: baseLock,
+      lock: DOCTOR_BASE_LOCK,
       env: fxVer.env,
       host: verOverflowHost,
       now: () => NOW,
@@ -1146,7 +1182,10 @@ describe("Ticket 31 — warning-only superman doctor CodeGraph diagnostics", () 
     expect(verOverflow.probeOk).toBe(false);
     expect(verOverflow.warnings.join("\n")).toContain('"codegraph --version" failed');
     expect(verOverflowCalls).toHaveLength(1);
+  });
 
+  test("probeCodegraphMcpSession returns not ok with timedOut true when codegraph outlives timeoutMs", async () => {
+    const fxVer = createDoctorFixture();
     const { host: probeTimeoutHost } = makeFakeHost(
       [{ program: "codegraph", startsWith: "serve --mcp --no-watch --path ", afterMs: 80, stdout: mcpInitResponse() }],
       fxVer.denoBin,
@@ -1159,8 +1198,10 @@ describe("Ticket 31 — warning-only superman doctor CodeGraph diagnostics", () 
     });
     expect(timedOutProbe.ok).toBe(false);
     expect(timedOutProbe.timedOut).toBe(true);
+  });
 
-    // 6. Direct probeCodegraphMcpSession edge cases: default env/timeoutMs, owned vs non-owned detached flag, non-object result, signal shutdown, EACCES fields, non-zero exit with no reply, RPC error string message.
+  test("probeCodegraphMcpSession succeeds without an env or timeout option, drops a non-string protocolVersion, and detaches the child unless owned is false", async () => {
+    const fxVer = createDoctorFixture();
     const { host: defaultHost, calls: defaultCalls } = makeFakeHost(
       [
         {
@@ -1183,7 +1224,10 @@ describe("Ticket 31 — warning-only superman doctor CodeGraph diagnostics", () 
     );
     await probeCodegraphMcpSession({ repoPath: fxVer.root, env: {}, host: nonOwnedHost, owned: false });
     expect(nonOwnedCalls[0].detached).toBe(false);
+  });
 
+  test("probeCodegraphMcpSession returns not ok on a non-object result with exit 1, a signal exit, a JSON-RPC error, a missing executable, and a spawn error", async () => {
+    const fxVer = createDoctorFixture();
     const { host: badResultHost } = makeFakeHost(
       [
         {
@@ -1254,25 +1298,20 @@ describe("Ticket 31 — warning-only superman doctor CodeGraph diagnostics", () 
     expect(thrownProbe.ok).toBe(false);
     expect(thrownProbe.instructionsIgnored).toBe(false);
     expect(thrownProbe.instructionsSubordinate).toBe(true);
+  });
 
-    // 7. Index walk boundaries: depth 4 found, depth 5 excluded, directory named daemon.pid ignored as daemon marker, regular file at .codegraph,
-    // newest mtime wins over older later-sorted file, non-meta JSON ignored, matching headSha & exact 7d / +1000ms boundaries not stale, symlink-only dir is missing, non-file .git/index ignored.
-    const healthyRoutes = [
-      { program: "codegraph", args: ["--version"], stdout: "codegraph 1.6.7\n" },
-      { program: "codegraph", startsWith: "serve --mcp --no-watch --path ", stdout: mcpInitResponse() },
-    ];
-
+  test("inspectCodegraphDoctor finds an index file at depth 4 but not at depth 5, ignores a daemon.pid directory and unrelated JSON files, calls an index fresh when its newest file is exactly 7 days old or .git/index is 1000 ms newer, and calls a directory with only a symlink missing", async () => {
     const fxDepth4 = createDoctorFixture({ freshIndex: false });
     mkdirSync(join(fxDepth4.root, ".codegraph", "a", "b", "c", "d"), { recursive: true });
     const d4File = join(fxDepth4.root, ".codegraph", "a", "b", "c", "d", "ok.db");
     writeFileSync(d4File, "ok\n");
     const exactBoundary = new Date(NOW - 7 * 86_400_000);
     utimesSync(d4File, exactBoundary, exactBoundary);
-    const { host: d4Host } = makeFakeHost(healthyRoutes, fxDepth4.denoBin);
+    const { host: d4Host } = makeFakeHost(HEALTHY_CODEGRAPH_ROUTES, fxDepth4.denoBin);
     const d4Report = await inspectCodegraphDoctor({
       cwd: fxDepth4.root,
       headSha: HEAD_SHA,
-      lock: baseLock,
+      lock: DOCTOR_BASE_LOCK,
       env: fxDepth4.env,
       host: d4Host,
       now: () => NOW,
@@ -1297,11 +1336,11 @@ describe("Ticket 31 — warning-only superman doctor CodeGraph diagnostics", () 
     writeFileSync(gitIdx, "idx\n");
     const exactGitIdxTime = new Date(exactBoundary.getTime() + 1000);
     utimesSync(gitIdx, exactGitIdxTime, exactGitIdxTime);
-    const { host: mtimeHost } = makeFakeHost(healthyRoutes, fxMtime.denoBin);
+    const { host: mtimeHost } = makeFakeHost(HEALTHY_CODEGRAPH_ROUTES, fxMtime.denoBin);
     const mtimeReport = await inspectCodegraphDoctor({
       cwd: fxMtime.root,
       headSha: HEAD_SHA,
-      lock: baseLock,
+      lock: DOCTOR_BASE_LOCK,
       env: fxMtime.env,
       host: mtimeHost,
       now: () => NOW,
@@ -1312,30 +1351,34 @@ describe("Ticket 31 — warning-only superman doctor CodeGraph diagnostics", () 
     mkdirSync(join(fxDepth5.root, ".codegraph", "a", "b", "c", "d", "e"), { recursive: true });
     writeFileSync(join(fxDepth5.root, ".codegraph", "a", "b", "c", "d", "e", "too-deep.db"), "deep\n");
     symlinkSync(join(fxDepth5.root, "superman.config.json"), join(fxDepth5.root, ".codegraph", "only-link.db"));
-    const { host: d5Host } = makeFakeHost(healthyRoutes, fxDepth5.denoBin);
+    const { host: d5Host } = makeFakeHost(HEALTHY_CODEGRAPH_ROUTES, fxDepth5.denoBin);
     const d5Report = await inspectCodegraphDoctor({
       cwd: fxDepth5.root,
       headSha: HEAD_SHA,
-      lock: baseLock,
+      lock: DOCTOR_BASE_LOCK,
       env: fxDepth5.env,
       host: d5Host,
       now: () => NOW,
     });
     expect(d5Report.warnings.join("\n")).toContain("local index missing");
+  });
 
+  test("inspectCodegraphDoctor warns when .codegraph is a regular file", async () => {
     const fxFileDir = createDoctorFixture({ freshIndex: false });
     writeFileSync(join(fxFileDir.root, ".codegraph"), "not-a-dir\n");
-    const { host: fileDirHost } = makeFakeHost(healthyRoutes, fxFileDir.denoBin);
+    const { host: fileDirHost } = makeFakeHost(HEALTHY_CODEGRAPH_ROUTES, fxFileDir.denoBin);
     const fileDirReport = await inspectCodegraphDoctor({
       cwd: fxFileDir.root,
       headSha: HEAD_SHA,
-      lock: baseLock,
+      lock: DOCTOR_BASE_LOCK,
       env: fxFileDir.env,
       host: fileDirHost,
       now: () => NOW,
     });
     expect(fileDirReport.warnings.join("\n")).toContain(".codegraph is not a directory");
+  });
 
+  test("inspectCodegraphDoctor raises no warning for index metadata without a usable commit, a .git/index directory, or an unsearchable directory in .codegraph", async () => {
     const fxMetaEdge = createDoctorFixture({ freshIndex: true });
     writeFileSync(join(fxMetaEdge.root, ".codegraph", "meta.json"), "null\n");
     writeFileSync(join(fxMetaEdge.root, ".codegraph", "metadata.json"), JSON.stringify({ commit: 123 }));
@@ -1346,11 +1389,11 @@ describe("Ticket 31 — warning-only superman doctor CodeGraph diagnostics", () 
     writeFileSync(join(unsearchable, "hidden.db"), "x\n");
     chmodSync(unsearchable, 0o400);
     try {
-      const { host: metaHost } = makeFakeHost(healthyRoutes, fxMetaEdge.denoBin);
+      const { host: metaHost } = makeFakeHost(HEALTHY_CODEGRAPH_ROUTES, fxMetaEdge.denoBin);
       const metaReport = await inspectCodegraphDoctor({
         cwd: fxMetaEdge.root,
         headSha: HEAD_SHA,
-        lock: baseLock,
+        lock: DOCTOR_BASE_LOCK,
         env: fxMetaEdge.env,
         host: metaHost,
         now: () => NOW,
@@ -1359,49 +1402,52 @@ describe("Ticket 31 — warning-only superman doctor CodeGraph diagnostics", () 
     } finally {
       chmodSync(unsearchable, 0o755);
     }
+  });
 
-    // Fresh-mtime meta.json with mismatched headSha (not masked by age staleness) + empty commit metadata must not clobber headSha.
+  test("inspectCodegraphDoctor keeps the headSha of meta.json as the indexed commit when metadata.json holds an empty commit", async () => {
     const fxHeadShaOnly = createDoctorFixture({ freshIndex: true });
     writeFileSync(join(fxHeadShaOnly.root, ".codegraph", "meta.json"), JSON.stringify({ headSha: "b".repeat(40) }));
     writeFileSync(join(fxHeadShaOnly.root, ".codegraph", "metadata.json"), JSON.stringify({ commit: "" }));
-    const { host: headShaHost } = makeFakeHost(healthyRoutes, fxHeadShaOnly.denoBin);
+    const { host: headShaHost } = makeFakeHost(HEALTHY_CODEGRAPH_ROUTES, fxHeadShaOnly.denoBin);
     const headShaReport = await inspectCodegraphDoctor({
       cwd: fxHeadShaOnly.root,
       headSha: HEAD_SHA,
-      lock: baseLock,
+      lock: DOCTOR_BASE_LOCK,
       env: fxHeadShaOnly.env,
       host: headShaHost,
       now: () => NOW,
     });
     expect(headShaReport.warnings.join("\n")).toContain(`indexed ${"b".repeat(40)}`);
+  });
 
-    // NB3: Deterministic sorted index metadata walk (meta.json wins over index.json even when readdir returns reverse order) and 65_536-byte metadata size guard.
+  test("inspectCodegraphDoctor takes the indexed commit from meta.json over index.json even when readDir returns reverse order", async () => {
     const fxDeterministic = createDoctorFixture({ freshIndex: true });
     writeFileSync(join(fxDeterministic.root, ".codegraph", "index.json"), JSON.stringify({ headSha: "1".repeat(40) }));
     writeFileSync(join(fxDeterministic.root, ".codegraph", "meta.json"), JSON.stringify({ headSha: "2".repeat(40) }));
-    const { host: detHost } = makeFakeHost(healthyRoutes, fxDeterministic.denoBin);
+    const { host: detHost } = makeFakeHost(HEALTHY_CODEGRAPH_ROUTES, fxDeterministic.denoBin);
     const detReport = await inspectCodegraphDoctor({
       cwd: fxDeterministic.root,
       headSha: HEAD_SHA,
-      lock: baseLock,
+      lock: DOCTOR_BASE_LOCK,
       env: fxDeterministic.env,
       host: detHost,
       now: () => NOW,
       readDir: (dir: string) => readdirSync(dir).sort().reverse(),
     });
     expect(detReport.warnings.join("\n")).toContain(`indexed ${"2".repeat(40)}`);
+  });
 
-    // Metadata file at exact 65_536-byte limit is parsed; 65_537-byte metadata file is skipped.
+  test("inspectCodegraphDoctor parses metadata files up to 65,536 bytes and skips 65,537-byte files", async () => {
     const fxMetaLimit = createDoctorFixture({ freshIndex: true });
     const baseJson = JSON.stringify({ headSha: "3".repeat(40) });
     const exactLimitJson = `${baseJson}${" ".repeat(65_536 - baseJson.length)}`;
     expect(Buffer.byteLength(exactLimitJson, "utf8")).toBe(65_536);
     writeFileSync(join(fxMetaLimit.root, ".codegraph", "meta.json"), exactLimitJson);
-    const { host: exactLimitHost } = makeFakeHost(healthyRoutes, fxMetaLimit.denoBin);
+    const { host: exactLimitHost } = makeFakeHost(HEALTHY_CODEGRAPH_ROUTES, fxMetaLimit.denoBin);
     const exactLimitReport = await inspectCodegraphDoctor({
       cwd: fxMetaLimit.root,
       headSha: HEAD_SHA,
-      lock: baseLock,
+      lock: DOCTOR_BASE_LOCK,
       env: fxMetaLimit.env,
       host: exactLimitHost,
       now: () => NOW,
@@ -1412,18 +1458,19 @@ describe("Ticket 31 — warning-only superman doctor CodeGraph diagnostics", () 
     const overLimitJson = `${baseJson}${" ".repeat(65_537 - baseJson.length)}`;
     expect(Buffer.byteLength(overLimitJson, "utf8")).toBe(65_537);
     writeFileSync(join(fxMetaOversized.root, ".codegraph", "meta.json"), overLimitJson);
-    const { host: overLimitHost } = makeFakeHost(healthyRoutes, fxMetaOversized.denoBin);
+    const { host: overLimitHost } = makeFakeHost(HEALTHY_CODEGRAPH_ROUTES, fxMetaOversized.denoBin);
     const overLimitReport = await inspectCodegraphDoctor({
       cwd: fxMetaOversized.root,
       headSha: HEAD_SHA,
-      lock: baseLock,
+      lock: DOCTOR_BASE_LOCK,
       env: fxMetaOversized.env,
       host: overLimitHost,
       now: () => NOW,
     });
     expect(overLimitReport.warnings).toEqual([]);
+  });
 
-    // 8. Doctor receipt & git-rev-parse boundary coverage: unconfigured repo omits codegraph gate from receipt; git HEAD / git-path errors fail receipt cleanly.
+  test("doctor omits the codegraph gate from the receipt on an unconfigured repo", async () => {
     const fxUnconfigured = createDoctorFixture({ lockPin: null, freshIndex: false });
     rmSync(join(fxUnconfigured.root, ".mcp.json"));
     const { host: unconfHost } = makeFakeHost(
@@ -1442,7 +1489,11 @@ describe("Ticket 31 — warning-only superman doctor CodeGraph diagnostics", () 
       results: Array<{ gate: string; status: string }>;
     };
     expect(unconfReceipt.results.some((r) => r.gate === "codegraph")).toBe(false);
+  });
 
+  test("doctor exits 2 when git cannot resolve HEAD or the receipts path", async () => {
+    const fxUnconfigured = createDoctorFixture({ lockPin: null, freshIndex: false });
+    rmSync(join(fxUnconfigured.root, ".mcp.json"));
     for (const override of [
       { program: "git", args: ["rev-parse", "HEAD"], missing: true },
       { program: "git", args: ["rev-parse", "HEAD"], code: 1, stdout: `${HEAD_SHA}\n` },
@@ -1465,7 +1516,7 @@ describe("Ticket 31 — warning-only superman doctor CodeGraph diagnostics", () 
     }
   });
 
-  test("B-1: doctor probes codegraph with clearEnv=true and strict allowlisted env while still warning on ambient conflicts", async () => {
+  function createDirtyAmbientProbeContext() {
     const fx = createDoctorFixture();
     const dirtyEnv = {
       ...fx.env,
@@ -1490,6 +1541,11 @@ describe("Ticket 31 — warning-only superman doctor CodeGraph diagnostics", () 
       ],
       fx.denoBin,
     );
+    return { fx, dirtyEnv, host, calls };
+  }
+
+  test("inspectCodegraphDoctor still warns on ambient daemon and watch overrides when the MCP probe succeeds despite them", async () => {
+    const { fx, dirtyEnv, host } = createDirtyAmbientProbeContext();
     const report = await inspectCodegraphDoctor({
       cwd: fx.root,
       headSha: HEAD_SHA,
@@ -1500,15 +1556,24 @@ describe("Ticket 31 — warning-only superman doctor CodeGraph diagnostics", () 
     });
     expect(report.configured).toBe(true);
     expect(report.probeOk).toBe(true);
-    // Ambient daemon/watch conflicts are still reported to the user.
     const joinedWarnings = report.warnings.join("\n");
     expect(joinedWarnings).toContain("CODEGRAPH_DAEMON_SOCKET");
     expect(joinedWarnings).toContain("CODEGRAPH_DAEMON_HOST");
     expect(joinedWarnings).toContain("CODEGRAPH_DAEMON_INTERNAL");
     expect(joinedWarnings).toContain("CODEGRAPH_FORCE_WATCH");
     expect(joinedWarnings).toContain("CODEGRAPH_NO_DAEMON");
+  });
 
-    // Both `--version` and `serve --mcp` invocations receive clearEnv=true and ONLY allowlisted + opt-out env.
+  test("doctor passes clearEnv true and strictly allowlisted plus opt-out env to both --version and serve --mcp probes", async () => {
+    const { fx, dirtyEnv, host, calls } = createDirtyAmbientProbeContext();
+    await inspectCodegraphDoctor({
+      cwd: fx.root,
+      headSha: HEAD_SHA,
+      lock: JSON.parse(readFileSync(join(fx.root, "superman.lock.json"), "utf8")),
+      env: dirtyEnv,
+      host,
+      now: () => NOW,
+    });
     const versionCall = calls.find((c) => c.program === "codegraph" && c.args[0] === "--version");
     const serveCall = calls.find((c) => c.program === "codegraph" && c.args[0] === "serve");
     expect(versionCall).toBeDefined();

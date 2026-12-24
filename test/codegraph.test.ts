@@ -16,7 +16,14 @@ import {
 } from "../src/codegraph.ts";
 import * as harness from "../src/harness.ts";
 
-describe("Ticket 31 — pinned CodeGraph launcher, license metadata, and host MCP dialects", () => {
+function codexConfigWithSkills(): string {
+  return harness.buildCodexConfigToml(
+    'model = "gpt-5"\n\n[mcp_servers.other]\ncommand = "other-mcp"\nargs = ["--flag"]\n',
+    { marketplaceName: "superman", catalogRepo: "r3dlex/superman" },
+  );
+}
+
+describe("pinned CodeGraph launcher, license metadata, and host MCP dialects", () => {
   test("records exact pinned MIT license, tarball notice omission, residual limits, and zero runtime redistribution", () => {
     expect(CODEGRAPH_PIN.package).toBe("@colbymchenry/codegraph");
     expect(CODEGRAPH_PIN.version).toBe("1.6.7");
@@ -170,7 +177,7 @@ describe("Ticket 31 — pinned CodeGraph launcher, license metadata, and host MC
     }
   });
 
-  test("renders, merges, preserves sibling servers, and validates Claude .mcp.json dialect", () => {
+  test("mergeClaudeMcpConfig creates a Claude .mcp.json that inspectClaudeMcpConfig accepts", () => {
     expect(CODEGRAPH_HOST_CONFIG_PATHS).toEqual({
       claude: ".mcp.json",
       codex: ".codex/config.toml",
@@ -198,8 +205,10 @@ describe("Ticket 31 — pinned CodeGraph launcher, license metadata, and host MC
       command: "codegraph",
       issues: [],
     });
+  });
 
-    // Preserves sibling user MCP servers and stays byte-stable on re-merge.
+  test("mergeClaudeMcpConfig preserves sibling MCP servers and stays byte-stable on re-merge", () => {
+    const spec = buildCodegraphLaunchSpec("/workspace/demo");
     const existing = `${JSON.stringify(
       { mcpServers: { docs: { type: "stdio", command: "docs-mcp", args: [] } } },
       null,
@@ -217,12 +226,15 @@ describe("Ticket 31 — pinned CodeGraph launcher, license metadata, and host MC
     });
     const stable = mergeHostMcpConfig("claude", merged.text, spec);
     expect(stable).toEqual({ ok: true, text: merged.text, alreadyMatched: true });
+  });
 
-    // Refuses malformed JSON or wrong mcpServers shape.
+  test("mergeClaudeMcpConfig refuses malformed JSON or non-object mcpServers", () => {
+    const spec = buildCodegraphLaunchSpec("/workspace/demo");
     expect(mergeHostMcpConfig("claude", "{bad", spec).ok).toBe(false);
     expect(mergeHostMcpConfig("claude", '{"mcpServers": []}', spec).ok).toBe(false);
+  });
 
-    // Rejects wrong Claude dialect fields (e.g. OpenCode-style array command or missing stdio type).
+  test("inspectClaudeMcpConfig rejects a codegraph entry whose type is local instead of stdio", () => {
     const wrongDialect = JSON.stringify({
       mcpServers: {
         codegraph: {
@@ -238,13 +250,9 @@ describe("Ticket 31 — pinned CodeGraph launcher, license metadata, and host MC
     );
   });
 
-  test("renders, merges alongside Codex skills sections, and validates .codex/config.toml dialect", () => {
+  test("mergeCodexMcpConfig adds codegraph beside skills and sibling MCP sections, and inspectCodexMcpConfig accepts the result", () => {
     const spec = buildCodegraphLaunchSpec("/workspace/demo");
-    const existingSkills = harness.buildCodexConfigToml(
-      'model = "gpt-5"\n\n[mcp_servers.other]\ncommand = "other-mcp"\nargs = ["--flag"]\n',
-      { marketplaceName: "superman", catalogRepo: "r3dlex/superman" },
-    );
-    const merged = mergeHostMcpConfig("codex", existingSkills, spec);
+    const merged = mergeHostMcpConfig("codex", codexConfigWithSkills(), spec);
     expect(merged.ok).toBe(true);
     if (!merged.ok) return;
     expect(merged.alreadyMatched).toBe(false);
@@ -261,12 +269,17 @@ describe("Ticket 31 — pinned CodeGraph launcher, license metadata, and host MC
       command: "codegraph",
       issues: [],
     });
+  });
 
-    // Byte-stable when re-merged, preserving comments/formatting.
+  test("mergeCodexMcpConfig stays byte-stable on re-merge into a config with skills and sibling MCP sections", () => {
+    const spec = buildCodegraphLaunchSpec("/workspace/demo");
+    const merged = mergeHostMcpConfig("codex", codexConfigWithSkills(), spec);
+    if (!merged.ok) throw new Error("expected merge to succeed");
     const stable = mergeHostMcpConfig("codex", merged.text, spec);
     expect(stable).toEqual({ ok: true, text: merged.text, alreadyMatched: true });
+  });
 
-    // Inline table env syntax in hand-written Codex TOML is also parsed accurately.
+  test("inspectCodexMcpConfig parses inline table env syntax accurately in hand-written Codex TOML", () => {
     const inlineEnvToml = [
       "[mcp_servers.codegraph]",
       'command = "codegraph"',
@@ -275,15 +288,19 @@ describe("Ticket 31 — pinned CodeGraph launcher, license metadata, and host MC
       "",
     ].join("\n");
     expect(inspectHostMcpConfig("codex", ".codex/config.toml", inlineEnvToml, "/workspace/demo").issues).toEqual([]);
+  });
 
-    // Detects tampered Codex config (missing opt-out or npx command).
+  test("inspectCodexMcpConfig reports DO_NOT_TRACK changed to 0 in a config with skills and sibling MCP sections", () => {
+    const spec = buildCodegraphLaunchSpec("/workspace/demo");
+    const merged = mergeHostMcpConfig("codex", codexConfigWithSkills(), spec);
+    if (!merged.ok) throw new Error("expected merge to succeed");
     const tamperedToml = merged.text.replace('DO_NOT_TRACK = "1"', 'DO_NOT_TRACK = "0"');
     expect(
       inspectHostMcpConfig("codex", ".codex/config.toml", tamperedToml, "/workspace/demo").issues.join("\n"),
     ).toContain("DO_NOT_TRACK");
   });
 
-  test("renders, merges alongside OpenCode skills config, and validates opencode.json / opencode.jsonc dialect", () => {
+  test("mergeOpenCodeMcpConfig adds codegraph beside the skills array, and inspectOpenCodeMcpConfig accepts the result", () => {
     const spec = buildCodegraphLaunchSpec("/workspace/demo");
     const withSkills = harness.buildOpenCodeConfig({}, "/opt/superman/skills");
     const merged = mergeHostMcpConfig("opencode", `${JSON.stringify(withSkills, null, 2)}\n`, spec);
@@ -309,15 +326,21 @@ describe("Ticket 31 — pinned CodeGraph launcher, license metadata, and host MC
       command: "codegraph",
       issues: [],
     });
+  });
 
-    // Byte-stable on re-merge.
+  test("mergeOpenCodeMcpConfig stays byte-stable on re-merge", () => {
+    const spec = buildCodegraphLaunchSpec("/workspace/demo");
+    const withSkills = harness.buildOpenCodeConfig({}, "/opt/superman/skills");
+    const merged = mergeHostMcpConfig("opencode", `${JSON.stringify(withSkills, null, 2)}\n`, spec);
+    if (!merged.ok) throw new Error("expected merge to succeed");
     expect(mergeHostMcpConfig("opencode", merged.text, spec)).toEqual({
       ok: true,
       text: merged.text,
       alreadyMatched: true,
     });
+  });
 
-    // Supports inspecting JSONC opencode.jsonc with comments and trailing commas.
+  test("inspectOpenCodeMcpConfig validates JSONC opencode.jsonc with comments and trailing commas", () => {
     const jsonc = [
       "{",
       "  // project opencode config",
@@ -344,8 +367,9 @@ describe("Ticket 31 — pinned CodeGraph launcher, license metadata, and host MC
       command: "codegraph",
       issues: [],
     });
+  });
 
-    // Rejects wrong OpenCode dialect (e.g. Claude-style env instead of environment or enabled: false).
+  test("inspectOpenCodeMcpConfig rejects a Claude-style entry with type stdio, a string command, and enabled false", () => {
     const wrongOpenCode = JSON.stringify({
       mcp: {
         codegraph: {
@@ -362,7 +386,7 @@ describe("Ticket 31 — pinned CodeGraph launcher, license metadata, and host MC
     expect(issues.join("\n")).toContain("enabled must be true");
   });
 
-  test("merges and validates root .gitignore entries byte-stably including CRLF and negations", () => {
+  test("mergeCodegraphGitignore appends required root ignores and stays byte-stable on re-merge", () => {
     expect(CODEGRAPH_IGNORE_ENTRIES).toEqual(["/.codegraph/", "/.codegraph-wsl/"]);
 
     const fresh = mergeCodegraphGitignore(undefined);
@@ -370,23 +394,27 @@ describe("Ticket 31 — pinned CodeGraph launcher, license metadata, and host MC
     expect(fresh.text).toBe("# optional external agent context; never gate evidence\n/.codegraph/\n/.codegraph-wsl/\n");
     expect(inspectCodegraphGitignore(fresh.text)).toEqual([]);
     expect(mergeCodegraphGitignore(fresh.text)).toEqual({ text: fresh.text, missing: [] });
+  });
 
-    // Preserves CRLF and existing user lines.
+  test("mergeCodegraphGitignore preserves CRLF line endings and existing user lines", () => {
     const crlf = mergeCodegraphGitignore("node_modules\r\n");
     expect(crlf.text).toBe(
       "node_modules\r\n\r\n# optional external agent context; never gate evidence\r\n/.codegraph/\r\n/.codegraph-wsl/\r\n",
     );
     expect(mergeCodegraphGitignore(crlf.text)).toEqual({ text: crlf.text, missing: [] });
+  });
 
-    // Appends only missing entry when one is already present.
+  test("mergeCodegraphGitignore appends only the missing entry when one ignore is already present", () => {
     const partial = mergeCodegraphGitignore("node_modules\n/.codegraph/\n");
     expect(partial.missing).toEqual(["/.codegraph-wsl/"]);
     expect(partial.text).toBe("node_modules\n/.codegraph/\n/.codegraph-wsl/\n");
+  });
 
-    // Detects negation that un-ignores .codegraph/.
+  test("inspectCodegraphGitignore detects negation rules that un-ignore .codegraph", () => {
     expect(inspectCodegraphGitignore("/.codegraph/\n/.codegraph-wsl/\n!/.codegraph/\n")).toEqual(["/.codegraph/"]);
+  });
 
-    // Handles empty .gitignore, missing trailing newline, and unanchored entries.
+  test("mergeCodegraphGitignore handles an empty file, a missing trailing newline, and unanchored entries", () => {
     expect(mergeCodegraphGitignore("").text).toBe(
       "# optional external agent context; never gate evidence\n/.codegraph/\n/.codegraph-wsl/\n",
     );
@@ -397,10 +425,7 @@ describe("Ticket 31 — pinned CodeGraph launcher, license metadata, and host MC
     expect(mergeCodegraphGitignore(".codegraph").text).toBe(".codegraph\n/.codegraph-wsl/\n");
   });
 
-  test("handles malformed and edge-case Claude, OpenCode, and Codex MCP configs deterministically", () => {
-    const spec = buildCodegraphLaunchSpec("/workspace/demo");
-
-    // Claude edge cases: non-object mcpServers, non-object codegraph entry, invalid command/args/env/extra fields.
+  test("inspectClaudeMcpConfig rejects non-object containers, invalid command/args/env, and extra fields", () => {
     expect(inspectHostMcpConfig("claude", ".mcp.json", "{bad", "/workspace/demo").issues).toContain(
       ".mcp.json is not a valid JSON object",
     );
@@ -424,8 +449,10 @@ describe("Ticket 31 — pinned CodeGraph launcher, license metadata, and host MC
     expect(claudeIssues).toContain("command must be a string");
     expect(claudeIssues).toContain("args must be a string array");
     expect(claudeIssues).toContain("env.A must be a string");
+  });
 
-    // OpenCode edge cases: malformed, non-object mcp, non-object codegraph, missing $schema default, block comments.
+  test("inspectOpenCodeMcpConfig and mergeOpenCodeMcpConfig handle malformed JSONC, non-object containers, a missing $schema, block comments, and an npx command", () => {
+    const spec = buildCodegraphLaunchSpec("/workspace/demo");
     expect(mergeHostMcpConfig("opencode", "{bad", spec).ok).toBe(false);
     expect(mergeHostMcpConfig("opencode", '{"mcp":[]}', spec).ok).toBe(false);
     expect(
@@ -465,8 +492,10 @@ describe("Ticket 31 — pinned CodeGraph launcher, license metadata, and host MC
     expect(
       inspectHostMcpConfig("opencode", "opencode.json", openCodeNpx, "/workspace/demo").issues.join("\n"),
     ).toContain("forbidden launch-time installer");
+  });
 
-    // Codex TOML edge cases: single quotes, escaped strings, multi-line args, dotted env keys, [[array_table]], CRLF, syntax errors.
+  test("inspectCodexMcpConfig and mergeCodexMcpConfig accept single quotes, multiline args, dotted env keys, and array tables in a CRLF config", () => {
+    const spec = buildCodegraphLaunchSpec("/workspace/demo");
     const complexToml = [
       "[[profiles]]",
       'name = "ignored"',
@@ -492,8 +521,10 @@ describe("Ticket 31 — pinned CodeGraph launcher, license metadata, and host MC
       text: complexToml,
       alreadyMatched: true,
     });
+  });
 
-    // Codex syntax & validation errors.
+  test("inspectCodexMcpConfig rejects invalid Codex TOML syntax and malformed fields", () => {
+    const spec = buildCodegraphLaunchSpec("/workspace/demo");
     const invalidTomlCases: Array<[string, RegExp]> = [
       ["[mcp_servers.codegraph]\ncommand = 123\nargs = []\n", /command must be a string/u],
       ['[mcp_servers.codegraph]\ncommand = "a"\ncommand = "b"\n', /duplicate.*command/u],
@@ -522,8 +553,7 @@ describe("Ticket 31 — pinned CodeGraph launcher, license metadata, and host MC
     });
   });
 
-  test("hardens executable validation, probe env scrubbing, JSONC literals, OpenCode $schema, and Codex TOML edge cases", () => {
-    // Finding 2: Rejects dot-segments, trailing slashes, expanded launchers/interpreters, and arbitrary non-codegraph binaries.
+  test("validateCodegraphExecutable rejects dot-segments, trailing slashes, expanded launchers, and non-codegraph paths", () => {
     for (const bad of [
       "/usr/bin/npx/.",
       "/usr/bin/npx/../codegraph",
@@ -553,8 +583,9 @@ describe("Ticket 31 — pinned CodeGraph launcher, license metadata, and host MC
     }
     expect(validateCodegraphExecutable("/opt/tools/codegraph-1.6.2")).toBeUndefined();
     expect(validateCodegraphExecutable("/opt/tools/codegraph.exe")).toBeUndefined();
+  });
 
-    // Finding 3: buildCodegraphProbeEnv scrubs CODEGRAPH_DAEMON_INTERNAL and CODEGRAPH_FORCE_WATCH.
+  test("buildCodegraphProbeEnv scrubs CODEGRAPH_DAEMON_INTERNAL and CODEGRAPH_FORCE_WATCH", () => {
     const probeEnv = buildCodegraphProbeEnv({
       PATH: "/usr/bin",
       CODEGRAPH_NO_DAEMON: "0",
@@ -565,10 +596,10 @@ describe("Ticket 31 — pinned CodeGraph launcher, license metadata, and host MC
     expect(probeEnv).toEqual({ PATH: "/usr/bin", ...CODEGRAPH_OPT_OUT_ENV });
     expect(Object.hasOwn(probeEnv, "CODEGRAPH_DAEMON_INTERNAL")).toBe(false);
     expect(Object.hasOwn(probeEnv, "CODEGRAPH_FORCE_WATCH")).toBe(false);
+  });
 
+  test("inspectCodexMcpConfig and mergeCodexMcpConfig tell real table headers from headers in multiline strings and brackets in nested arrays, and refuse unbalanced brackets", () => {
     const spec = buildCodegraphLaunchSpec("/workspace/demo");
-
-    // Finding 4: Hardened TOML header and multiline delimiter handling tested via Codex parser/merger.
     const arrayAndMultilineToml = [
       'note = """',
       "[mcp_servers.codegraph]",
@@ -638,8 +669,10 @@ describe("Ticket 31 — pinned CodeGraph launcher, license metadata, and host MC
       inspectHostMcpConfig("codex", ".codex/config.toml", invalidNestedBrackets, "/workspace/demo").issues.join("\n"),
     ).toMatch(/unbalanced brackets/iu);
     expect(mergeHostMcpConfig("codex", invalidNestedBrackets, spec).ok).toBe(false);
+  });
 
-    // Finding 4: Fail closed on root/parent dotted keys, inline tables, duplicate headers, duplicate env keys, interior ', and empty array slots.
+  test("inspectCodexMcpConfig and mergeCodexMcpConfig fail closed on root dotted keys, inline tables, duplicate headers, and duplicate env keys", () => {
+    const spec = buildCodegraphLaunchSpec("/workspace/demo");
     const hardenedTomlRejects: Array<[string, RegExp]> = [
       ['mcp_servers.codegraph.command = "npx"\n', /inline\/dotted|unsupported/iu],
       ['mcp_servers = { codegraph = { command = "npx" } }\n', /inline\/dotted|unsupported/iu],
@@ -679,8 +712,10 @@ describe("Ticket 31 — pinned CodeGraph launcher, license metadata, and host MC
       expect(inspected.issues.join("\n"), toml).toMatch(pattern);
       expect(mergeHostMcpConfig("codex", toml, spec).ok, toml).toBe(false);
     }
+  });
 
-    // B1: Structured inline mcp_servers scanning — catches Unicode escapes and dotted/quoted keys, avoids false positives on sibling values, fails closed on unscannable inline tables.
+  test("inspectCodexMcpConfig finds Unicode-escaped and dotted codegraph keys in an inline mcp_servers table, ignores codegraph in sibling values, and fails closed on unscannable tables", () => {
+    const spec = buildCodegraphLaunchSpec("/workspace/demo");
     const unicodeInlineMcp = 'mcp_servers = { "\\u0063odegraph" = { command = "npx", args = ["install"] } }\n';
     const unicodeInlineInspected = inspectHostMcpConfig(
       "codex",
@@ -732,8 +767,10 @@ describe("Ticket 31 — pinned CodeGraph launcher, license metadata, and host MC
       expect(res.issues.join("\n"), unscannableMcp).toMatch(/inline\/dotted|unsupported/iu);
       expect(mergeHostMcpConfig("codex", unscannableMcp, spec).ok, unscannableMcp).toBe(false);
     }
+  });
 
-    // B2: Duplicate or reopened mcp_servers.codegraph.env definitions are rejected in inspect and merge.
+  test("inspectCodexMcpConfig and mergeCodexMcpConfig reject duplicate or reopened mcp_servers.codegraph.env tables", () => {
+    const spec = buildCodegraphLaunchSpec("/workspace/demo");
     const duplicateOrReopenedEnvCases: Array<[string, RegExp]> = [
       [
         '[mcp_servers.codegraph]\ncommand = "codegraph"\nargs = ["serve", "--mcp", "--no-watch", "--path", "/workspace/demo"]\nenv = { CODEGRAPH_NO_DAEMON = "1" }\nenv = { DO_NOT_TRACK = "1" }\n',
@@ -770,8 +807,10 @@ describe("Ticket 31 — pinned CodeGraph launcher, license metadata, and host MC
       expect(inspected.issues.join("\n"), toml).toMatch(pattern);
       expect(mergeHostMcpConfig("codex", toml, spec).ok, toml).toBe(false);
     }
+  });
 
-    // Unicode-escaped [mcp_servers."\u0063odegraph"] header is decoded and inspected/replaced cleanly.
+  test("inspectCodexMcpConfig and mergeCodexMcpConfig decode and replace Unicode-escaped codegraph table headers", () => {
+    const spec = buildCodegraphLaunchSpec("/workspace/demo");
     const unicodeEscapedCodex =
       '[mcp_servers."\\u0063odegraph"]\ncommand = "npx"\nargs = ["install"]\n[mcp_servers.codegraph.env]\nDO_NOT_TRACK = "1"\n';
     const unicodeInspected = inspectHostMcpConfig(
@@ -791,8 +830,9 @@ describe("Ticket 31 — pinned CodeGraph launcher, license metadata, and host MC
         [],
       );
     }
+  });
 
-    // Multiline string containing fake header & single-line string containing """ before [mcp_servers.codegraph] stay safe.
+  test("inspectCodexMcpConfig ignores fake table headers inside multiline strings and triple quotes inside single-line strings", () => {
     const multilineSafe = [
       'note = """',
       "[mcp_servers.codegraph]",
@@ -815,8 +855,9 @@ describe("Ticket 31 — pinned CodeGraph launcher, license metadata, and host MC
       "",
     ].join("\n");
     expect(inspectHostMcpConfig("codex", ".codex/config.toml", multilineSafe, "/workspace/demo").issues).toEqual([]);
+  });
 
-    // Finding 5: JSONC preserves ",}" / ",]" / "//" / "/*" inside strings and separates tokens around block comments.
+  test("stripJsonc preserves comment and comma sequences inside string literals and separates tokens around block comments", () => {
     const trickyJsonc = [
       "{",
       '  "note": "keep ,} and ,] and // and /* inside strings",',
@@ -836,8 +877,10 @@ describe("Ticket 31 — pinned CodeGraph launcher, license metadata, and host MC
       "}",
     ].join("\n");
     expect(inspectHostMcpConfig("opencode", "opencode.jsonc", trickyJsonc, "/workspace/demo").issues).toEqual([]);
+  });
 
-    // Finding 5: mergeOpenCodeMcpConfig replaces empty or non-string $schema with the default URL.
+  test("mergeOpenCodeMcpConfig replaces empty or non-string $schema with the default schema URL", () => {
+    const spec = buildCodegraphLaunchSpec("/workspace/demo");
     const emptySchema = mergeHostMcpConfig("opencode", '{"$schema": ""}\n', spec);
     expect(emptySchema.ok).toBe(true);
     if (emptySchema.ok) {
@@ -850,10 +893,7 @@ describe("Ticket 31 — pinned CodeGraph launcher, license metadata, and host MC
     }
   });
 
-  test("covers exact boundary contracts for launcher validation, JSONC/host merging, Codex TOML parsing, and gitignore normalization", () => {
-    const spec = buildCodegraphLaunchSpec("/workspace/demo");
-
-    // 1. Executable validation specific error classes & relative codegraph-variant path.
+  test("validateCodegraphExecutable names the reason for each refusal class, including a relative codegraph-1.6.2 path", () => {
     expect(validateCodegraphExecutable("")).toContain("non-empty path without whitespace or control characters");
     expect(validateCodegraphExecutable("/opt/codegraph ")).toContain(
       "non-empty path without whitespace or control characters",
@@ -871,13 +911,15 @@ describe("Ticket 31 — pinned CodeGraph launcher, license metadata, and host MC
     expect(validateCodegraphExecutable("/opt/codegraph_evil")).toContain("must name an independently provisioned");
     expect(validateCodegraphExecutable("/opt/evil-codegraph")).toContain("must name an independently provisioned");
     expect(validateCodegraphExecutable("codegraph-1.6.2")).toContain('must be "codegraph" or an absolute path');
+  });
 
-    // 2. buildCodegraphProbeEnv omits undefined keys (not merely equal under toEqual).
+  test("buildCodegraphProbeEnv omits undefined keys from the returned env object", () => {
     const probeEnv = buildCodegraphProbeEnv({ PATH: "/usr/bin", UNSET: undefined });
     expect(Object.hasOwn(probeEnv, "UNSET")).toBe(false);
     expect(probeEnv.PATH).toBe("/usr/bin");
+  });
 
-    // 3. Individual argv slot validation & missing vs mismatched opt-out env wording.
+  test("validateCodegraphLaunch validates each argv slot and distinguishes missing vs mismatched opt-out env vars", () => {
     for (const badArgs of [
       ["run", "--mcp", "--no-watch", "--path", "/workspace/demo"],
       ["serve", "--stdio", "--no-watch", "--path", "/workspace/demo"],
@@ -903,8 +945,10 @@ describe("Ticket 31 — pinned CodeGraph launcher, license metadata, and host MC
     );
     expect(envIssues).toContain('required opt-out CODEGRAPH_NO_DOWNLOAD must be "1" (got missing)');
     expect(envIssues).toContain('required opt-out DO_NOT_TRACK must be "1" (got "0")');
+  });
 
-    // 4. Claude and OpenCode merge mismatch/edge paths (alreadyMatched, non-object containers, comments rejected, custom $schema).
+  test("mergeClaudeMcpConfig and mergeOpenCodeMcpConfig refuse comments and a non-object mcpServers, report alreadyMatched false for entries that differ from the launch spec, and keep a custom $schema", () => {
+    const spec = buildCodegraphLaunchSpec("/workspace/demo");
     expect(mergeHostMcpConfig("claude", "// comment\n{}\n", spec).ok).toBe(false);
     expect(mergeHostMcpConfig("claude", '{"mcpServers": 123}\n', spec).ok).toBe(false);
     const claudeNoServers = mergeHostMcpConfig("claude", '{"other": true}\n', spec);
@@ -998,8 +1042,9 @@ describe("Ticket 31 — pinned CodeGraph launcher, license metadata, and host MC
         if (idx === 0) expect(JSON.parse(merged.text).$schema).toBe("https://custom.example/schema.json");
       }
     }
+  });
 
-    // 5. JSONC edge cases: `,}` inside path literal, comments ending with `"` or `/*`, escaped quotes, unclosed string, compact trailing comma.
+  test("stripJsonc handles trailing commas inside path literals, edge-case comment endings, escaped quotes, and unclosed strings", () => {
     const commaRepo = "/workspace/a,]b,}";
     const jsoncEdge = [
       '// comment ending with "',
@@ -1029,8 +1074,10 @@ describe("Ticket 31 — pinned CodeGraph launcher, license metadata, and host MC
     expect(inspectHostMcpConfig("opencode", "opencode.jsonc", '{"a": "unclosed', "/workspace/demo").issues).toContain(
       "opencode.jsonc is not a valid JSON object",
     );
+  });
 
-    // 6. Inspect edge cases for Claude and OpenCode (missing root key, bad env, mixed-type arrays, partial invalid combos).
+  test("inspectClaudeMcpConfig and inspectOpenCodeMcpConfig handle missing root keys, invalid env values, and mixed-type arrays", () => {
+    const spec = buildCodegraphLaunchSpec("/workspace/demo");
     expect(inspectHostMcpConfig("claude", ".mcp.json", "{}", "/workspace/demo")).toEqual({
       harness: "claude",
       file: ".mcp.json",
@@ -1109,8 +1156,10 @@ describe("Ticket 31 — pinned CodeGraph launcher, license metadata, and host MC
         "/workspace/demo",
       ).issues,
     ).toEqual(["opencode.json mcp.codegraph.environment must be an object of string values"]);
+  });
 
-    // 7. Codex TOML thorough boundary coverage: escapes, single quotes, empty tokens, multiline inline env, unsorted env render, section isolation, missing fields.
+  test("mergeCodexMcpConfig renders env keys in sorted order", () => {
+    const spec = buildCodegraphLaunchSpec("/workspace/demo");
     const freshCodex = mergeHostMcpConfig("codex", undefined, {
       ...spec,
       env: {
@@ -1131,7 +1180,9 @@ describe("Ticket 31 — pinned CodeGraph launcher, license metadata, and host MC
       );
       expect(freshCodex.text.indexOf("CODEGRAPH_NO_WATCHDOG")).toBeLessThan(freshCodex.text.indexOf("DO_NOT_TRACK"));
     }
+  });
 
+  test("inspectCodexMcpConfig accepts a leading BOM, comments, escapes, single quotes, and a multiline inline env, and ignores codegraph mentions in other tables", () => {
     const codexValidRich = [
       "\uFEFF# leading comment",
       'model = "gpt-5" # trailing comment',
@@ -1170,7 +1221,9 @@ describe("Ticket 31 — pinned CodeGraph launcher, license metadata, and host MC
     expect(
       inspectHostMcpConfig("codex", ".codex/config.toml", codexValidRich, '/workspace/a"b\\c,d=e#keep').issues,
     ).toEqual([]);
-    // Literal single-quoted string containing commas, equals, and hash inside multiline args & inline env.
+  });
+
+  test("inspectCodexMcpConfig preserves commas, equals, and hashes inside single-quoted multiline args and inline env", () => {
     const singleQuotedSpecials = [
       "[mcp_servers.codegraph]",
       "command = 'codegraph'",
@@ -1186,7 +1239,9 @@ describe("Ticket 31 — pinned CodeGraph launcher, license metadata, and host MC
     expect(
       inspectHostMcpConfig("codex", ".codex/config.toml", singleQuotedSpecials, "/workspace/a,b=c#keep").issues,
     ).toEqual([]);
-    // Interior U+FEFF inside a path value must be preserved (only leading BOM is stripped).
+  });
+
+  test("inspectCodexMcpConfig preserves an interior U+FEFF inside a path value", () => {
     const interiorBomPath = "/workspace/\uFEFFdemo";
     const interiorBomToml = [
       "[mcp_servers.codegraph]",
@@ -1199,6 +1254,9 @@ describe("Ticket 31 — pinned CodeGraph launcher, license metadata, and host MC
       'DO_NOT_TRACK = "1"',
     ].join("\n");
     expect(inspectHostMcpConfig("codex", ".codex/config.toml", interiorBomToml, interiorBomPath).issues).toEqual([]);
+  });
+
+  test("parseTomlStatements drops a trailing comment after a bare scalar", () => {
     const parseToml = (
       harness as Record<string, unknown> & {
         parseTomlStatements?: (text: string) => { statements: unknown[]; error?: string };
@@ -1207,7 +1265,10 @@ describe("Ticket 31 — pinned CodeGraph launcher, license metadata, and host MC
     expect(parseToml?.("count = 42 # trailing comment\n")).toEqual({
       statements: [{ kind: "assignment", segments: ["count"], rawValue: "42" }],
     });
-    // Malformed TOML outside [mcp_servers.codegraph] fails closed in inspect and merge.
+  });
+
+  test("inspectCodexMcpConfig and mergeCodexMcpConfig fail closed on malformed TOML outside mcp_servers.codegraph", () => {
+    const spec = buildCodegraphLaunchSpec("/workspace/demo");
     const malformedRootToml = "not an assignment line\n";
     expect(inspectHostMcpConfig("codex", ".codex/config.toml", malformedRootToml, "/workspace/demo")).toEqual({
       harness: "codex",
@@ -1216,8 +1277,9 @@ describe("Ticket 31 — pinned CodeGraph launcher, license metadata, and host MC
       issues: [".codex/config.toml: malformed Codex config.toml: expected '=' after key"],
     });
     expect(mergeHostMcpConfig("codex", malformedRootToml, spec).ok).toBe(false);
+  });
 
-    // Escaped quotes/backslashes inside double-quoted strings and empty basic string in args (kills escaped=true).
+  test("inspectCodexMcpConfig handles escaped quotes, escaped backslashes, and empty basic strings in args", () => {
     const escapedPath = '/workspace/a"b\\c,d=e';
     const codexEscaped = [
       "[mcp_servers.codegraph]",
@@ -1237,7 +1299,9 @@ describe("Ticket 31 — pinned CodeGraph launcher, license metadata, and host MC
     expect(emptyArgStringIssues.some((m: string) => m.includes("env must be a string table"))).toBe(false);
     expect(emptyArgStringIssues.some((m: string) => m.includes("non-empty path"))).toBe(true);
     expect(emptyArgStringIssues.some((m: string) => m.includes("serve --mcp --no-watch --path"))).toBe(true);
-    // Rejects subtables under [mcp_servers.codegraph.sub] and [mcp_servers.codegraph.env.nested] without treating them as env.
+  });
+
+  test("inspectCodexMcpConfig rejects subtables under mcp_servers.codegraph and mcp_servers.codegraph.env", () => {
     for (const badSubtable of [
       '[mcp_servers.codegraph]\ncommand = "codegraph"\nargs = ["serve", "--mcp", "--no-watch", "--path", "/workspace/demo"]\n[mcp_servers.codegraph.sub]\na = "b"\n',
       '[mcp_servers.codegraph]\ncommand = "codegraph"\nargs = ["serve", "--mcp", "--no-watch", "--path", "/workspace/demo"]\n[mcp_servers.codegraph.env.nested]\nDO_NOT_TRACK = "1"\n',
@@ -1252,8 +1316,9 @@ describe("Ticket 31 — pinned CodeGraph launcher, license metadata, and host MC
         badSubtable,
       ).toBe(true);
     }
+  });
 
-    // Single-char key with eqIndex === 1 (`a=""`), whitespace-padded empty array (`[   ]`), extra subtable, dotted non-env keys.
+  test("inspectCodexMcpConfig handles single-character keys, whitespace-padded empty arrays, extra subtables, and dotted keys", () => {
     const codexEmptyValues = [
       "[mcp_servers.codegraph]",
       'command = ""',
@@ -1278,8 +1343,9 @@ describe("Ticket 31 — pinned CodeGraph launcher, license metadata, and host MC
     expect(emptyValIssues.some((m: string) => m.includes('unexpected field "env.a.b"'))).toBe(true);
     expect(emptyValIssues.some((m: string) => m.includes('unexpected field "extra.nested"'))).toBe(true);
     expect(emptyValIssues.some((m: string) => m.includes("env is missing"))).toBe(false);
+  });
 
-    // Missing single required field (only command or only args missing) suppresses validateCodegraphLaunch cascade.
+  test("inspectCodexMcpConfig suppresses launch validation cascade when only command or only args is missing", () => {
     expect(
       inspectHostMcpConfig(
         "codex",
@@ -1296,7 +1362,9 @@ describe("Ticket 31 — pinned CodeGraph launcher, license metadata, and host MC
         "/workspace/demo",
       ).issues,
     ).toEqual([".codex/config.toml mcp_servers.codegraph.args is missing"]);
+  });
 
+  test("inspectCodexMcpConfig treats an empty mcp_servers.codegraph.env table as present and still reports the missing DO_NOT_TRACK", () => {
     const codexEmptyEnvTable = [
       "[mcp_servers.codegraph]",
       'command = "codegraph"',
@@ -1311,8 +1379,9 @@ describe("Ticket 31 — pinned CodeGraph launcher, license metadata, and host MC
     ).issues;
     expect(emptyEnvTableIssues.some((m: string) => m.includes("env is missing"))).toBe(false);
     expect(emptyEnvTableIssues.some((m: string) => m.includes("DO_NOT_TRACK"))).toBe(true);
+  });
 
-    // Missing all required fields vs syntax error suppressing missing-field cascade.
+  test("inspectCodexMcpConfig lists every missing field of an empty codegraph table but only the type error when command is a number", () => {
     expect(
       inspectHostMcpConfig("codex", ".codex/config.toml", "[mcp_servers.codegraph]\n", "/workspace/demo").issues,
     ).toEqual([
@@ -1324,8 +1393,9 @@ describe("Ticket 31 — pinned CodeGraph launcher, license metadata, and host MC
       inspectHostMcpConfig("codex", ".codex/config.toml", "[mcp_servers.codegraph]\ncommand = 123\n", "/workspace/demo")
         .issues,
     ).toEqual([".codex/config.toml mcp_servers.codegraph.command must be a string"]);
+  });
 
-    // Malformed TOML tokens & assignments.
+  test("inspectCodexMcpConfig rejects malformed TOML tokens and assignments", () => {
     const malformedCodexCases: Array<[string, string]> = [
       ["[mcp_servers.codegraph]\ncommand = '\n", "unterminated string"],
       ['[mcp_servers.codegraph]\ncommand = "\n', "unterminated string"],
@@ -1367,8 +1437,10 @@ describe("Ticket 31 — pinned CodeGraph launcher, license metadata, and host MC
         toml,
       ).toContain(expected);
     }
+  });
 
-    // Codex merge when existing config has ONLY [mcp_servers.codegraph] with a different command (kept.length === 0).
+  test("mergeCodexMcpConfig replaces the sole mcp_servers.codegraph section when no other sections exist", () => {
+    const spec = buildCodegraphLaunchSpec("/workspace/demo");
     const replaceOnlyCodex = mergeHostMcpConfig(
       "codex",
       [
@@ -1388,7 +1460,10 @@ describe("Ticket 31 — pinned CodeGraph launcher, license metadata, and host MC
       expect(replaceOnlyCodex.alreadyMatched).toBe(false);
       expect(replaceOnlyCodex.text.startsWith("[mcp_servers.codegraph]\n")).toBe(true);
     }
-    // Merging into a CRLF Codex config preserves CRLF line endings.
+  });
+
+  test("mergeCodexMcpConfig preserves CRLF line endings when merging into a CRLF Codex config", () => {
+    const spec = buildCodegraphLaunchSpec("/workspace/demo");
     const crlfMerged = mergeHostMcpConfig("codex", 'model = "gpt-5"\r\n', spec);
     expect(crlfMerged.ok).toBe(true);
     if (crlfMerged.ok) {
@@ -1396,8 +1471,9 @@ describe("Ticket 31 — pinned CodeGraph launcher, license metadata, and host MC
       expect(crlfMerged.text).toContain('model = "gpt-5"\r\n\r\n[mcp_servers.codegraph]\r\n');
       expect(crlfMerged.text.replaceAll("\r\n", "")).not.toContain("\n");
     }
+  });
 
-    // 8. B4: Strict Gitignore normalization — leading spaces and repeated slashes do NOT count as valid ignores; trailing unescaped spaces are ignored; `!` negates conservatively.
+  test("inspectCodegraphGitignore accepts trailing unescaped spaces, refuses leading spaces, escaped trailing spaces, and repeated slashes, and counts a leading ! as a negation", () => {
     expect(inspectCodegraphGitignore("  /.codegraph/  \n# /.codegraph-wsl/\n.codegraph-wsl/sub\n")).toEqual([
       "/.codegraph/",
       "/.codegraph-wsl/",
@@ -1413,7 +1489,7 @@ describe("Ticket 31 — pinned CodeGraph launcher, license metadata, and host MC
     expect(inspectCodegraphGitignore("/.codegraph/\n/.codegraph-wsl/\n  !/.codegraph/\n")).toEqual([]);
   });
 
-  test("B-1: buildCodegraphProbeEnv enforces a strict OS/runtime allowlist and strips daemon overrides, secrets, and runtime-hijack env vars", () => {
+  test("buildCodegraphProbeEnv forwards only allowlisted OS/runtime variables and strips daemon overrides, secrets, and hijack vars", () => {
     const allowlisted: Record<string, string> = {
       PATH: "/usr/local/bin:/usr/bin:/bin",
       HOME: "/home/dev",
@@ -1482,8 +1558,9 @@ describe("Ticket 31 — pinned CodeGraph launcher, license metadata, and host MC
     for (const key of Object.keys(forbidden)) {
       expect(Object.hasOwn(result, key), `leaked env var ${key}`).toBe(false);
     }
+  });
 
-    // Undefined and empty-string allowlisted values are omitted rather than forwarded.
+  test("buildCodegraphProbeEnv omits undefined and empty-string allowlisted variables", () => {
     const emptyAndUnset = buildCodegraphProbeEnv({
       PATH: undefined,
       HOME: "",
