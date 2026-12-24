@@ -48,6 +48,7 @@ function makeState(host: ExecHost, changedFiles: string[] = ["src/app.ts", "docs
   return {
     context,
     changedFiles,
+    renamedPaths: new Map(),
     trees: new Map([
       [B, new Map([["src/app.ts", { path: "src/app.ts", mode: "100644", type: "blob", sha: "2".repeat(40) }]])],
       [H, new Map([["src/app.ts", { path: "src/app.ts", mode: "100644", type: "blob", sha: "3".repeat(40) }]])],
@@ -135,6 +136,75 @@ describe("createForgeGitHost tree caching, diff, and error handling", () => {
     expect((state.fatalError as Error).message).toContain("unsupported forge git subcommand status");
   });
 
+  test("answers diff --name-status -z -M from forge rename pairs and fails closed on unknown diff forms", async () => {
+    const host = fakeApiHost(() => ({ code: 1, stdout: "", stderr: "gh: HTTP 404\n" }));
+    const state = makeState(host, ["src/new.ts", "src/old.ts", "test/old.test.ts", "test/new.test.ts"]);
+    state.renamedPaths = new Map([
+      ["test/old.test.ts", "test/new.test.ts"],
+      ["src/old.ts", "src/new.ts"],
+    ]);
+    const gitHost = createForgeGitHost(state);
+
+    const nameStatus = await runGit(gitHost, ["diff", "--name-status", "-z", "-M", `${B}...${H}`]);
+    expect(nameStatus.code).toBe(0);
+    expect(nameStatus.stdout).toBe("R100\0src/old.ts\0src/new.ts\0R100\0test/old.test.ts\0test/new.test.ts\0");
+
+    for (const badArgs of [
+      ["diff", "--stat", `${B}...${H}`],
+      ["diff", "--stat", `${B}...${H}`, "--", "src/app.ts"],
+      ["diff", "--bogus", "--name-only", B, H, "--", "src/app.ts"],
+      ["diff", "--name-only", "--stat", `${B}...${H}`],
+      ["diff", "--name-only", "-z", "--no-renames", B],
+      ["diff", "--name-only", "-z", "--no-renames", `${B}...${H}...${B}`],
+      ["diff", "--name-only", "-x", "--no-renames", `${B}...${H}`],
+      ["diff", "--name-only", "-z", "-x", `${B}...${H}`],
+      ["diff", "--name-only", "-x", "--no-renames", "--no-ext-diff", `${B}...${H}`, "--", "src/app.ts"],
+      ["diff", "--name-only", "-z", "-x", "--no-ext-diff", `${B}...${H}`, "--", "src/app.ts"],
+      ["diff", "--name-only", "-z", "--no-renames", "-x", `${B}...${H}`, "--", "src/app.ts"],
+      ["diff", "--name-only", "-z", "--no-renames", "--no-ext-diff", B, "--", "src/app.ts"],
+      ["diff", "--name-only", "-z", "--no-renames", "--no-ext-diff", `${B}...${H}`, "-x", "src/app.ts"],
+      ["diff", "--name-only", "-z", "--no-renames", "--no-ext-diff", `${B}...${H}`, "--", "../x"],
+      ["diff", "--name-only", "bad", H, "--", "src/app.ts"],
+      ["diff", "--name-only", B, "bad", "--", "src/app.ts"],
+      ["diff", "--name-only", B, H, "-x", "src/app.ts"],
+      ["diff", "--name-only", B, H, "--", "../x"],
+      ["diff", "--name-only", B, H, "--", "src/app.ts", "extra"],
+      ["diff", "-U0", `${B}...${H}`],
+      ["diff", "-U0", "--", "src/app.ts"],
+      ["diff", "-U0", "--stat", `${B}...${H}`, "--", "src/app.ts"],
+      ["diff", "-U0", "--no-renames", "--no-ext-diff", "--stat", `${B}...${H}`, "--", "src/app.ts"],
+      ["diff", "-U0", `bad...${H}`, "--", "src/app.ts"],
+      ["diff", "-U0", `${B}...bad`, "--", "src/app.ts"],
+      ["diff", "-U0", `${B}...${H}...${B}`, "--", "src/app.ts"],
+      ["diff", "-U0", `${B}...${H}`, "-x", "src/app.ts"],
+      ["diff", "-U0", `${B}...${H}`, "--", "../x"],
+      ["diff", "--stat", "-U0", `${B}...${H}`, "--", "src/app.ts"],
+      ["diff", "--name-status", `${B}...${H}`],
+      ["diff", "--name-status", "-z", "-M", `${B}...${H}`, "extra"],
+      ["diff", "-z", "--name-status", "-M", `${B}...${H}`],
+      ["diff", "--name-status", "-x", "-M", `${B}...${H}`],
+      ["diff", "--name-status", "-M", "-z", `${B}...${H}`],
+      ["diff", "--name-status", "-z", "-x", `${B}...${H}`],
+      ["diff", "--name-status", "-z", "-M", B],
+      ["diff", "--name-status", "-z", "-M", `${B}...${H}...${B}`],
+      ["diff", "--name-status", "-z", "-M", `bad...${H}`],
+    ]) {
+      const badState = makeState(host);
+      const badHost = createForgeGitHost(badState);
+      const failed = await runGit(badHost, badArgs);
+      expect(failed.code, badArgs.join(" ")).toBe(1);
+      expect(failed.stdout).toBe("");
+      expect(badState.fatalError).toBeInstanceOf(Error);
+      expect((badState.fatalError as Error).message).toContain("unsupported forge git diff");
+    }
+
+    const keptState = makeState(host);
+    const prior = new Error("first failure");
+    keptState.fatalError = prior;
+    await runGit(createForgeGitHost(keptState), ["diff", "--stat", `${B}...${H}`]);
+    expect(keptState.fatalError).toBe(prior);
+  });
+
   test("builds unified diff cleanly when file is absent on base (before === undefined)", async () => {
     const host = fakeApiHost((args: string[]) => {
       const target = args.find((a: string) => a.startsWith("repos/")) ?? "";
@@ -159,6 +229,21 @@ describe("createForgeGitHost tree caching, diff, and error handling", () => {
     const diff = await runGit(gitHost, ["diff", "-U0", `${B}...${H}`, "--", "src/added.ts"]);
     expect(diff.code).toBe(0);
     expect(diff.stdout).toBe("+export const added = 1;");
+    expect(state.fatalError).toBeUndefined();
+
+    const longUnified = await runGit(gitHost, ["diff", "--unified=0", `${B}...${H}`, "--", "src/added.ts"]);
+    expect(longUnified.code).toBe(0);
+    expect(longUnified.stdout).toBe("+export const added = 1;");
+    expect(state.fatalError).toBeUndefined();
+
+    const noRenames = await runGit(gitHost, ["diff", "-U0", "--no-renames", `${B}...${H}`, "--", "src/added.ts"]);
+    expect(noRenames.code).toBe(0);
+    expect(noRenames.stdout).toBe("+export const added = 1;");
+    expect(state.fatalError).toBeUndefined();
+
+    const noExtDiff = await runGit(gitHost, ["diff", "-U0", "--no-ext-diff", `${B}...${H}`, "--", "src/added.ts"]);
+    expect(noExtDiff.code).toBe(0);
+    expect(noExtDiff.stdout).toBe("+export const added = 1;");
     expect(state.fatalError).toBeUndefined();
   });
 
