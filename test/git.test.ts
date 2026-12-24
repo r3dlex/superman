@@ -37,21 +37,22 @@ function tmp(): string {
   return directory;
 }
 
-/** One reply for every command, or one computed from its arguments. */
 function fakeHost(reply: Reply | ((args: string[]) => Reply)): { host: ExecHost; calls: Call[] } {
   return responderHost([[() => true, typeof reply === "function" ? (call: Call) => reply(call.args) : reply]]);
 }
 
 describe("git facts", () => {
-  test("repoRoot returns the trimmed toplevel or undefined on failure", async () => {
+  test("repoRoot returns the trimmed toplevel or undefined on failure with an explicit host", async () => {
     const ok = fakeHost({ stdout: "/repo\n" });
     expect(await repoRoot("x", ok.host)).toBe("/repo");
     expect(ok.calls[0]?.args).toEqual(["rev-parse", "--show-toplevel"]);
 
     const fail = fakeHost({ status: 1 });
     expect(await repoRoot("x", fail.host)).toBeUndefined();
+  });
 
-    // Omitting `target` unpacks to `{}` and delegates to the default runtime host.
+  test("repoRoot delegates to the default runtime host when target is omitted", async () => {
+    const ok = fakeHost({ stdout: "/repo\n" });
     const previous = Reflect.get(globalThis, "Deno");
     Reflect.set(globalThis, "Deno", ok.host);
     try {

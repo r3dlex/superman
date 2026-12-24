@@ -85,11 +85,6 @@ export async function withCleanAmbientProcessEnv<T>(fn: () => Promise<T> | T): P
   }
 }
 
-/**
- * Builds an isolated child environment scrubbed of host CI, GitHub Actions,
- * Git override, and `TSRS_FAST` variables so tests behave identically locally
- * and inside GitHub Actions.
- */
 export function cleanAffectedEnv(extra: Record<string, string | undefined> = {}): Record<string, string | undefined> {
   const env: Record<string, string | undefined> = {
     GIT_CONFIG_GLOBAL: "/dev/null",
@@ -131,7 +126,6 @@ export function writeValidSafetyLedger(root: string, config: SupermanConfig, upd
   );
 }
 
-/** Runs git with a scrubbed environment and deterministic test commit identity. */
 export function gitIn(cwd: string, ...args: string[]): string {
   return execFileSync("git", args, {
     cwd,

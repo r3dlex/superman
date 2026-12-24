@@ -8,8 +8,6 @@ import type { ExecHost } from "../src/exec.ts";
 import type { Http, HttpRequest } from "../src/identity.ts";
 import { hangingChild } from "./helpers/hangingChild.ts";
 
-// The base's run() carries the ticket 02 options/result. The cast keeps G9's
-// base compile to missing modules instead of properties this ticket adds.
 type OpenResult = { code: 0 | 1 | 2; stdout: string; stderr: string };
 type OpenOptions = { cwd: string; host?: ExecHost; env?: NodeJS.ProcessEnv; http?: Http; now?: () => number };
 const run = cliRun as unknown as (args: string[], options: OpenOptions) => Promise<OpenResult>;
@@ -248,7 +246,6 @@ function prRoutes(options: RouteOptions = {}): Route[] {
   return [
     { program: "git", args: ["rev-parse", "--abbrev-ref", "HEAD"], stdout: `${branch}\n` },
     { program: "git", args: ["rev-parse", "--verify", "origin/main"], stdout: `${"a".repeat(40)}\n` },
-    // Retained for G9 base replay (d37ff73): base `pr open` calls --push without --all.
     { program: "git", args: ["remote", "get-url", "--push", "origin"], stdout: `${pushRemote}\n` },
     { program: "git", args: ["remote", "get-url", "--push", "--all", "origin"], stdout: `${pushRemote}\n` },
     { program: "git", args: ["ls-tree", "-r", "--name-only", "origin/main"], stdout: `${baseFiles.join("\n")}\n` },
@@ -265,11 +262,9 @@ function prRoutes(options: RouteOptions = {}): Route[] {
       args: ["ls-tree", "HEAD", "--", ticketPath],
       stdout: options.lsTree ?? `100644 blob ${"c".repeat(40)}\t${ticketPath}\n`,
     },
-    // Retained for G9 base replay (d37ff73): base `pr open` runs bare `git push`.
     { program: "git", startsWith: "push", stdout: "" },
     { program: "git", startsWith: "-c core.askPass=", stdout: "" },
     { program: "gh", args: ["api", "/user"], stdout: '{"login":"r3dlex-bot"}\n' },
-    // Retained for G9 base replay (d37ff73): base `pr open` lists PRs via `gh pr list`.
     { program: "gh", startsWith: "pr list", stdout: `${JSON.stringify(prs)}\n` },
     {
       program: "gh",
@@ -867,7 +862,6 @@ test("a push remote read failure is a tool error", async () => {
   const { result } = await open(
     data,
     prRoutes().concat([
-      // Retained for G9 base replay (d37ff73): base `pr open` calls --push without --all.
       { program: "git", args: ["remote", "get-url", "--push", "origin"], code: 1 },
       { program: "git", args: ["remote", "get-url", "--push", "--all", "origin"], code: 1 },
     ]),

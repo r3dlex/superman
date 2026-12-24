@@ -17,8 +17,6 @@ const HEAD = "2".repeat(40);
 const MERGE = "3".repeat(40);
 const dirs: string[] = [];
 
-// Base's createReceipt/writeReceipt types predate gate.nightly, deferred verdicts,
-// inputIntegrity, and evidence; casting + expectNoThrow keeps G9 base replay clean.
 type AnyReceipt = {
   kind: string;
   verdict: string;

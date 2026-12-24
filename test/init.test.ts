@@ -25,8 +25,7 @@ function fixture(): string {
   return directory;
 }
 
-/** A resolved profile for the adopting repository, outside the fixture's tree. */
-function profilePath(): string {
+function writeExternalCiProfilePath(): string {
   const directory = mkdtempSync(join(tmpdir(), "superman-init-profile-"));
   directories.push(directory);
   const tools = { ...(JSON.parse(lockTemplate()) as { tools: Record<string, string> }).tools, deno: DENO_VERSION };
@@ -60,7 +59,14 @@ function profilePath(): string {
 async function init(cwd: string, args: string[] = []) {
   const previous = process.env.SUPERMAN_APP_ID;
   process.env.SUPERMAN_APP_ID = "123456";
-  const inputs = ["--ci-profile", profilePath(), "--approver", "octo-approver", "--app-slug", "acme-agent"];
+  const inputs = [
+    "--ci-profile",
+    writeExternalCiProfilePath(),
+    "--approver",
+    "octo-approver",
+    "--app-slug",
+    "acme-agent",
+  ];
   try {
     return await run(["init", ...args, ...inputs], { cwd, host: nodeHost() });
   } finally {

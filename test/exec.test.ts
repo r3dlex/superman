@@ -219,19 +219,13 @@ function sources(directory: string): string[] {
   });
 }
 
-/**
- * The one allowance: src/templates/runtime.ts renders the hook body, whose
- * text names the runtime's spawn API. Inside that file only, string literals
- * are generated text, so they are blanked before the runtime-name checks; its
- * code, comments and imports are still checked like every other file's.
- */
-const GENERATED_TEXT = "templates/runtime.ts";
+const RUNTIME_HOOK_TEMPLATE_ALLOWANCE = "templates/runtime.ts";
 const STRING_LITERAL = /"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`(?:[^`\\]|\\.)*`/gu;
 
 function spawnHostFindings(name: string, source: string): string[] {
   const findings: string[] = [];
   if (/node:child_process|child_process/u.test(source)) findings.push(`${name} imports node:child_process`);
-  const text = name === GENERATED_TEXT ? source.replace(STRING_LITERAL, '""') : source;
+  const text = name === RUNTIME_HOOK_TEMPLATE_ALLOWANCE ? source.replace(STRING_LITERAL, '""') : source;
   if (name === "exec.ts") return findings;
   if (/\bDeno\.(?:Command|run|spawn)\b/u.test(text)) findings.push(`${name} names a Deno spawn API`);
   if (name === "main.ts") return findings;
@@ -437,7 +431,7 @@ test("options.input switches stdin to piped, writes UTF-8 bytes, and closes stdi
   expect(result).toMatchObject({ status: 0, stdout: '{"jsonrpc":"2.0","id":1,"result":{}}\n' });
 });
 
-test("options.input tolerates broken stdin writes and mock hosts without stdin", async () => {
+test("exec tolerates broken stdin writes, mock hosts without stdin, and a throwing stdin getter, and closes stdin unwritten on empty input", async () => {
   const brokenHost: ExecHost = {
     Command: class {
       spawn() {
@@ -518,8 +512,9 @@ test("options.input tolerates broken stdin writes and mock hosts without stdin",
     cwd: () => "/fake/cwd",
   };
   await expect(exec(["git", "status"], {}, throwingGetterHost)).resolves.toMatchObject({ status: 0, stdout: "ok\n" });
+});
 
-  // B3: detached timeout/overflow signals the process group immediately inside kill() (ignoring ESRCH and pid <= 0).
+test("runOwned detached timeout signals the process group immediately on kill", async () => {
   const groupKills: Array<{ pid: number; signal: string }> = [];
   const childKills: string[] = [];
   let finishHang!: (signal: string | null) => void;
@@ -569,8 +564,9 @@ test("options.input tolerates broken stdin writes and mock hosts without stdin",
     { pid: -654, signal: "SIGKILL" },
   ]);
   expect(childKills).toEqual(["SIGTERM"]);
+});
 
-  // Group kill inside kill() tolerates errors and skips pid <= 0, while non-detached exec never calls host.kill.
+test("runOwned group kill tolerates ESRCH and PermissionDenied and skips non-positive pids while non-detached exec never calls host.kill", async () => {
   const esrchTimeout = fakeHost(() => ({ afterMs: 40, pid: 655 }), {
     killError: Object.assign(new Error("gone"), { code: "ESRCH" }),
   });
@@ -588,8 +584,9 @@ test("options.input tolerates broken stdin writes and mock hosts without stdin",
     killError: Object.assign(new Error("EPERM: Operation not permitted"), { name: "PermissionDenied" }),
   });
   await expect(runOwned(["tool"], {}, denoPermissionDenied.host)).resolves.toMatchObject({ status: 0 });
+});
 
-  // NB2: options.input enforces maxBytes on UTF-8 byte length before spawning.
+test("exec options.input enforces maxBytes on UTF-8 byte length before spawning", async () => {
   const exactInput = fakeHost(() => ({ stdout: "ok\n" }));
   await expect(exec(["tool"], { input: "éa", maxBytes: 3 } as ExecOptions, exactInput.host)).resolves.toMatchObject({
     status: 0,
@@ -659,18 +656,29 @@ test("sanitizeChildToolEnv strips outer CI, runner, git, and superman identity v
   });
 });
 
-test("hostRuntimeAllowAll probes all seven Deno permission classes safely", () => {
+function withRestoredDeno(check: (runtime: { Deno?: unknown }) => void): void {
   const runtime = globalThis as { Deno?: unknown };
   const before = runtime.Deno;
   try {
+    check(runtime);
+  } finally {
+    runtime.Deno = before;
+  }
+}
+
+test("hostRuntimeAllowAll returns undefined when Deno is absent or permissions.querySync is not a function", () => {
+  withRestoredDeno((runtime) => {
     runtime.Deno = undefined;
     expect(hostRuntimeAllowAll()).toBeUndefined();
     runtime.Deno = {};
     expect(hostRuntimeAllowAll()).toBeUndefined();
     runtime.Deno = { permissions: { querySync: "not-a-fn" } };
     expect(hostRuntimeAllowAll()).toBeUndefined();
+  });
+});
 
-    // Receiver binding and all-7-granted check
+test("hostRuntimeAllowAll preserves receiver binding on permissions.querySync and returns true when all seven classes are granted", () => {
+  withRestoredDeno((runtime) => {
     const permsObj = {
       tag: "receiver-ok",
       querySync(this: { tag?: string }, desc: { name: string }) {
@@ -680,8 +688,11 @@ test("hostRuntimeAllowAll probes all seven Deno permission classes safely", () =
     };
     runtime.Deno = { permissions: permsObj };
     expect(hostRuntimeAllowAll()).toBe(true);
+  });
+});
 
-    // Every single one of the 7 permission names being non-granted returns false
+test("hostRuntimeAllowAll returns false when any of the seven Deno permission classes is not granted", () => {
+  withRestoredDeno((runtime) => {
     for (const denied of ["read", "write", "env", "run", "net", "ffi", "sys"]) {
       runtime.Deno = {
         permissions: {
@@ -690,8 +701,11 @@ test("hostRuntimeAllowAll probes all seven Deno permission classes safely", () =
       };
       expect(hostRuntimeAllowAll(), denied).toBe(false);
     }
+  });
+});
 
-    // Nullish descriptor result returns false; thrown error returns undefined
+test("hostRuntimeAllowAll returns false on a nullish descriptor result and undefined when querySync throws", () => {
+  withRestoredDeno((runtime) => {
     runtime.Deno = { permissions: { querySync: () => undefined } };
     expect(hostRuntimeAllowAll()).toBe(false);
     runtime.Deno = {
@@ -702,9 +716,7 @@ test("hostRuntimeAllowAll probes all seven Deno permission classes safely", () =
       },
     };
     expect(hostRuntimeAllowAll()).toBeUndefined();
-  } finally {
-    runtime.Deno = before;
-  }
+  });
 });
 
 function chunkedHost(

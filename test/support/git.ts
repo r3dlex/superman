@@ -4,10 +4,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cleanAffectedEnv } from "./affectedEnv.ts";
 
-/**
- * Git without the host's system config, with the fixture's own `node_modules/.bin`
- * first on PATH so an installed hook finds the fixture's `superman` binary.
- */
 export function git(cwd: string, ...args: string[]): string {
   const globalConfig = process.env.GIT_CONFIG_GLOBAL;
   return execFileSync("git", args, {
@@ -22,7 +18,6 @@ export function git(cwd: string, ...args: string[]): string {
   }).trim();
 }
 
-/** A fresh repository whose commits need no host Git identity or signing. */
 export function initRepo(prefix: string, options: { parent?: string } = {}): string {
   const directory = mkdtempSync(join(options.parent ?? tmpdir(), prefix));
   git(directory, "init", "-q", "-b", "main");

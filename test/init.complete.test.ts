@@ -32,11 +32,7 @@ function fixture(): string {
   return directory;
 }
 
-/**
- * The adopting repository's own inputs. The profile lives outside the
- * fixture so the byte-stability checks see only what init wrote.
- */
-function inputs(args: string[]): string[] {
+function withExternalProfileInputs(args: string[]): string[] {
   const added: string[] = [];
   if (!args.includes("--ci-profile")) {
     const directory = mkdtempSync(join(tmpdir(), "superman-init-profile-"));
@@ -53,7 +49,7 @@ async function init(cwd: string, args: string[] = [], record?: string[]) {
   const previous = process.env.SUPERMAN_APP_ID;
   process.env.SUPERMAN_APP_ID = "123456";
   try {
-    return await run(["init", ...inputs(args)], { cwd, host: nodeHost(record) });
+    return await run(["init", ...withExternalProfileInputs(args)], { cwd, host: nodeHost(record) });
   } finally {
     if (previous === undefined) delete process.env.SUPERMAN_APP_ID;
     else process.env.SUPERMAN_APP_ID = previous;
@@ -105,7 +101,7 @@ test("init refuses a missing or invalid SUPERMAN_APP_ID before writing", async (
     for (const value of [undefined, "", "abc", "0", "-1", "1.5", "1e3", " 12x "]) {
       if (value === undefined) delete process.env.SUPERMAN_APP_ID;
       else process.env.SUPERMAN_APP_ID = value;
-      const result = await run(["init", ...inputs([])], { cwd, host: nodeHost() });
+      const result = await run(["init", ...withExternalProfileInputs([])], { cwd, host: nodeHost() });
       expect(result, String(value)).toEqual({
         code: 2,
         stdout: "",
@@ -154,7 +150,6 @@ test("forge.requiredChecks are exactly the checks the generated workflow produce
   const workflows = new Set(config.forge.requiredChecks.map((check) => check.workflow));
   expect([...workflows]).toEqual([".github/workflows/superman.yml"]);
   const workflow = readFileSync(join(cwd, ".github/workflows/superman.yml"), "utf8");
-  // The gates job is named by its matrix entry, so its checks are the matrix's check values.
   expect(workflow).toContain("  gates:\n    name: ${{ matrix.check }}\n");
   const gatesJob = workflow.slice(workflow.indexOf("  gates:"), workflow.indexOf("  nightly:"));
   const produced = [...gatesJob.matchAll(/^ {10}- check: (".*")$/gmu)].map((match) => JSON.parse(match[1]) as string);
@@ -211,7 +206,7 @@ test.each<[string, string[]]>([
   const previous = process.env.SUPERMAN_APP_ID;
   process.env.SUPERMAN_APP_ID = "123456";
   try {
-    const result = await run(["init", ...inputs([]), ...args], { cwd, host: nodeHost() });
+    const result = await run(["init", ...withExternalProfileInputs([]), ...args], { cwd, host: nodeHost() });
     expect(result.code).toBe(2);
     expect(result.stderr).toMatch(/^usage: superman init --ci-profile <path> --approver <login> --app-slug <slug>/u);
   } finally {
@@ -354,7 +349,6 @@ test("an end marker before the block does not end it", async () => {
   const cwd = fixture();
   const path = join(cwd, "AGENTS.md");
   writeFileSync(path, "# Mine\n\nWe write `<!-- superman:end -->` to close the block.\n");
-  // A pre-existing AGENTS.md is the user's file: adding the block is a diff they accept with --force.
   expect((await init(cwd, ["--force"])).code).toBe(0);
   const bytes = readFileSync(path, "utf8");
   expect(
@@ -420,8 +414,6 @@ test("an existing hook manager is refused without writing or replacing it", asyn
 
 test("a foreign repo-local hooksPath is refused and never reset", async () => {
   const cwd = fixture();
-  // Keep the worktree scope separate: `git config --worktree` otherwise falls
-  // back to the local value, which would mask the local-scope branch.
   git(cwd, "config", "extensions.worktreeConfig", "true");
   git(cwd, "config", "--local", "core.hooksPath", ".git/hooks");
   const refused = await init(cwd);
@@ -446,7 +438,6 @@ test("init spawns only its read-only Git queries and the one repo-local hooksPat
   const cwd = fixture();
   const calls: string[] = [];
   expect((await init(cwd, [], calls)).code).toBe(0);
-  // An allowlist, so any installer, reset, stage, stash or other spawn fails it.
   expect(calls).toEqual([
     "git rev-parse --show-toplevel",
     "git rev-parse --git-path hooks",

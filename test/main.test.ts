@@ -4,10 +4,6 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test, vi } from "vitest";
 
-// The entry reads its host when it loads, so each test installs a recording
-// Deno first and then imports the entry afresh. A missing entry fails the
-// existence assertion, which G9 counts as red; any other load failure, such as
-// a syntax error, throws as it is, and G9 never counts it as red.
 async function runEntry(
   args: string[],
   cwd = process.cwd(),

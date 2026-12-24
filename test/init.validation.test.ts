@@ -13,7 +13,7 @@ afterEach(() => {
   for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true });
 });
 
-const profileDir = mkdtempSync(join(tmpdir(), "superman-init-hard-profile-"));
+const profileDir = mkdtempSync(join(tmpdir(), "superman-init-validation-profile-"));
 const sharedProfile = join(profileDir, "profile.json");
 {
   const tools = { ...(JSON.parse(lockTemplate()) as { tools: Record<string, string> }).tools, deno: DENO_VERSION };
@@ -64,7 +64,7 @@ afterAll(() => {
 });
 
 function fixture(): string {
-  const directory = initRepo("superman-init-hard-");
+  const directory = initRepo("superman-init-validation-");
   directories.push(directory);
   writeFileSync(join(directory, ".gitignore"), "node_modules\n");
   mkdirSync(join(directory, "node_modules", ".bin"), { recursive: true });
@@ -128,7 +128,7 @@ test("GEN-001 honors custom --why-adrs path and stays byte-stable", async () => 
   expect(git(cwd, "status", "--porcelain")).toBe("");
 });
 
-test("init validates an existing repository .npmrc against provisioning rules", async () => {
+test("init refuses an existing .npmrc without ignore-scripts, writes no superman.config.json, and reports LEFTHOOK=0 as no suppression", async () => {
   const cwd = fixture();
   writeFileSync(join(cwd, ".npmrc"), "registry=https://registry.npmjs.org/\n");
   const unsafe = await init(cwd);
@@ -146,16 +146,19 @@ test("init validates an existing repository .npmrc against provisioning rules", 
     if (previousLefthook === undefined) delete process.env.LEFTHOOK;
     else process.env.LEFTHOOK = previousLefthook;
   }
+});
 
-  // A repo .npmrc that suppresses lifecycle scripts passes provisioning validation,
-  // and extra differences are reported as a normal generated-file diff.
+test("init treats an existing .npmrc with ignore-scripts=true that differs from the template as a generated-file diff", async () => {
+  const cwd = fixture();
   writeFileSync(join(cwd, ".npmrc"), "ignore-scripts=true\n");
   const diffOnly = await init(cwd);
   expect(diffOnly.code).toBe(1);
   expect(diffOnly.stderr).toContain("init: .npmrc differs; rerun with --force");
   expect(diffOnly.stderr).toContain("--- a/.npmrc\n+++ b/.npmrc\n");
+});
 
-  // --force replaces an unsafe .npmrc with the reviewed template.
+test("init --force replaces an unsafe .npmrc with the reviewed template", async () => {
+  const cwd = fixture();
   writeFileSync(join(cwd, ".npmrc"), "ignore-scripts=false\n");
   expect((await init(cwd, ["--force"])).code).toBe(0);
   expect(readFileSync(join(cwd, ".npmrc"), "utf8")).toContain("ignore-scripts=true");

@@ -137,7 +137,7 @@ const throwingHost: ExecHost = {
   cwd: () => "/nonexistent",
 };
 
-test("unexpected throws in init, gate pre-commit and hook pre-commit return exit 2", async () => {
+test("cli returns exit 2 on unexpected throws in init, gate pre-commit, and hook pre-commit", async () => {
   expect(
     await run(["init", "--ci-profile", "p.json", "--approver", "octo", "--app-slug", "acme-agent"], {
       cwd: "/nonexistent",
@@ -157,8 +157,9 @@ test("unexpected throws in init, gate pre-commit and hook pre-commit return exit
     stdout: "",
     stderr: "hook pre-commit: tool failure\n",
   });
+});
 
-  // Other guarded commands also dispatch cleanly and report tool failure on host throw
+test("cli returns exit 2 instead of the usage when the host throws in pr open, claim, next, skills, and audit", async () => {
   for (const [args, label] of [
     [["pr", "open", "03"], "pr open"],
     [["pr", "open", "03", "--draft"], "pr open"],
@@ -241,7 +242,7 @@ test("gate coverage runs its tools through the injected host and env", async () 
   expect(calls[0]?.env?.INJECTED_MARKER).toBe("yes");
 });
 
-test("cli forwards injected env and now to init, gate pre-commit and hook pre-commit", async () => {
+function cliEnvFixture() {
   const cwd = mkdtempSync(join(tmpdir(), "superman-cli-env-"));
   directories.push(cwd);
   const receiptDir = join(cwd, ".git", "superman", "receipts");
@@ -277,8 +278,11 @@ test("cli forwards injected env and now to init, gate pre-commit and hook pre-co
     ],
     cwd,
   );
+  return { cwd, receiptDir, fixedMs, host, calls };
+}
 
-  // init reads SUPERMAN_APP_ID from injected env, not process.env.
+test("cli forwards injected env SUPERMAN_APP_ID to init instead of reading process.env", async () => {
+  const { cwd } = cliEnvFixture();
   const initResult = await run(
     ["init", "--ci-profile", "missing.json", "--approver", "octo", "--app-slug", "acme-agent"],
     {
@@ -288,8 +292,10 @@ test("cli forwards injected env and now to init, gate pre-commit and hook pre-co
     },
   );
   expect(initResult.stderr).toBe("init: not a Git repository\n");
+});
 
-  // gate pre-commit honors injected env and now.
+test("cli forwards injected env and now to gate pre-commit", async () => {
+  const { cwd, receiptDir, fixedMs, host, calls } = cliEnvFixture();
   const gateResult = await run(["gate", "pre-commit"], {
     cwd,
     host,
@@ -303,8 +309,10 @@ test("cli forwards injected env and now to init, gate pre-commit and hook pre-co
     startedAt: string;
   };
   expect(gateReceipt.startedAt).toBe("2026-12-03T12:34:56.000Z");
+});
 
-  // hook pre-commit honors injected env (LEFTHOOK bypass) and now.
+test("cli forwards injected env and now to hook pre-commit", async () => {
+  const { cwd, receiptDir, fixedMs, host } = cliEnvFixture();
   const hookResult = await run(["hook", "pre-commit"], {
     cwd,
     host,
@@ -462,10 +470,9 @@ test("gate pre-pr and gate ci parse flags, guard throws, and forward options thr
   expect(ciNoFlags.stderr).toContain("gate ci: cannot resolve base origin/main");
 });
 
-test("gate stage flags are strictly scoped per stage and reject flag-like values", async () => {
+test("cli dispatches valid stage-scoped gate flags to runStageGate without returning usage", async () => {
   const sha40 = "a".repeat(40);
   const sha64 = "b".repeat(64);
-  // Valid stage-scoped invocations dispatch to runStageGate (never USAGE)
   for (const args of [
     ["gate", "pre-pr", "--mutation-lane", "fast"],
     ["gate", "pre-pr", "--incremental"],
@@ -481,13 +488,19 @@ test("gate stage flags are strictly scoped per stage and reject flag-like values
     expect(res.code, args.join(" ")).toBe(2);
     expect(res.stderr, args.join(" ")).toBe(`gate ${args[1]}: not a Git repository\n`);
   }
+});
 
-  // --affected is explicitly forbidden on nightly with a dedicated message, and duplicate --affected is rejected as USAGE
+test("cli refuses --affected on gate nightly with a dedicated error", async () => {
   expect(await run(["gate", "nightly", "--affected"], { cwd: "/nonexistent", host: notARepoHost })).toEqual({
     code: 2,
     stdout: "",
     stderr: "gate nightly: --affected is forbidden on nightly; nightly always runs uncached full checks\n",
   });
+});
+
+test("cli prints the usage for gate flags of another stage, duplicate or unknown flags, and malformed or flag-like values", async () => {
+  const sha40 = "a".repeat(40);
+  const sha64 = "b".repeat(64);
   for (const bad of [
     ["gate", "pre-pr", "--affected", "--affected"],
     ["gate", "pre-pr", "--incremental", "--incremental"],
@@ -597,7 +610,7 @@ test("gate nightly forwards --broad-audit=true into runStageGate so first-audit 
   });
 });
 
-test("gateRunner CI H/B/M trigger checks and omitted env guard fail fast via responderHost", async () => {
+function ticketBranchRepoFixture() {
   const cwd = mkdtempSync(join(tmpdir(), "superman-cli-hbm-"));
   directories.push(cwd);
   mkdirSync(join(cwd, ".git"), { recursive: true });
@@ -630,8 +643,11 @@ test("gateRunner CI H/B/M trigger checks and omitted env guard fail fast via res
     cwd,
   );
   const fixedMs = Date.parse("2026-12-07T12:00:00.000Z");
+  return { cwd, host, fixedMs };
+}
 
-  // ci without event, pre-pr with GITHUB_ACTIONS=true, and pre-pr with GITHUB_EVENT_PATH all require CI H/B/M evidence!
+test("gateRunner requires CI H/B/M event inputs on ci without event and on pre-pr under GITHUB_ACTIONS or GITHUB_EVENT_PATH", async () => {
+  const { cwd, host, fixedMs } = ticketBranchRepoFixture();
   for (const [args, env] of [
     [["gate", "ci", "--gate", "G4"], {}],
     [["gate", "pre-pr", "--gate", "G4"], { GITHUB_ACTIONS: "true" }],
@@ -641,8 +657,10 @@ test("gateRunner CI H/B/M trigger checks and omitted env guard fail fast via res
     expect(res.code).toBe(1);
     expect(res.stderr).toContain("missing CI pull-request identity evidence");
   }
+});
 
-  // Omitted env (undefined) on pre-pr quality stage does not throw (kills options.env?.GITHUB_ACTIONS)
+test("gateRunner pre-pr does not throw when options.env is omitted", async () => {
+  const { cwd, host, fixedMs } = ticketBranchRepoFixture();
   const omittedEnvRes = await run(["gate", "pre-pr", "--gate", "G10"], { cwd, host, now: () => fixedMs });
   expect(omittedEnvRes.code).toBe(1);
 });
@@ -870,7 +888,7 @@ describe("gate --mutation-shard CLI flag", () => {
   });
 });
 
-describe("gate slow-plan and D26 --mutation-shard flags CLI parsing", () => {
+describe("gate slow-plan and --mutation-shard flags CLI parsing", () => {
   test("dispatches gate slow-plan with optional --base and rejects malformed slow-plan arguments with exit 2", async () => {
     for (const args of [
       ["gate", "slow-plan"],

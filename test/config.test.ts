@@ -23,8 +23,6 @@ function fixture(mutate?: (config: Record<string, unknown>) => void): string {
   return directory;
 }
 
-// The approved base's `run` takes only args. The cast keeps the base replay's
-// compiler evidence to missing modules instead of an arity error (G9).
 type DoctorRun = (
   args: string[],
   options?: { cwd: string },
@@ -171,7 +169,7 @@ test("an empty argv item is refused", async () => {
   });
 });
 
-test("the typecheck gate takes one argv or a list of argvs, one per compiler project", async () => {
+test("config accepts a list of typecheck argvs for multiple compiler projects", async () => {
   const list = fixture((config) => {
     (config.gates as Record<string, unknown>).typecheck = [
       ["pnpm", "exec", "tsrs", "--noEmit", "-p", "packages/core/tsconfig.json"],
@@ -179,7 +177,9 @@ test("the typecheck gate takes one argv or a list of argvs, one per compiler pro
     ];
   });
   expect(await doctor(list)).toEqual({ code: 0, stdout: "doctor: ok\n", stderr: "" });
+});
 
+test("config rejects an empty item inside a multi-argv typecheck list with the single-argv error message", async () => {
   const emptyItem = fixture((config) => {
     (config.gates as Record<string, unknown>).typecheck = [
       ["pnpm", "exec", "tsrs"],
@@ -189,10 +189,11 @@ test("the typecheck gate takes one argv or a list of argvs, one per compiler pro
   expect(await doctor(emptyItem)).toEqual({
     code: 2,
     stdout: "",
-    // Both shapes fail once and the validator reports the first declared one: a single argv.
     stderr: "superman.config.json: /gates/typecheck: expected argv items to be strings\n",
   });
+});
 
+test("config rejects an empty typecheck argv list", async () => {
   const emptyList = fixture((config) => {
     (config.gates as Record<string, unknown>).typecheck = [];
   });

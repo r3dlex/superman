@@ -846,12 +846,11 @@ test("parseClaimRecord and readClaimFile validate every field and tolerate missi
   }
 });
 
-test("claim mints App installation token in app mode, passes GH_TOKEN to gh api, and fails closed on IdentityError", async () => {
-  const { root, common, keyPath } = claimFixture("app");
+test("claim fails closed with exit 1 without calling gh or writing a claim when SUPERMAN_APP_KEY_PATH is missing in app mode", async () => {
+  const { root, common } = claimFixture("app");
   const routes = baseRoutes(common);
   const claimPath = join(common, "superman", "claims", CLAIM_08_FILE);
 
-  // Missing SUPERMAN_APP_KEY_PATH fails closed with exit 1, no gh call, no claim file.
   const missingHost = fakeHostWithCalls(routes);
   const missing = await run(["claim", "08"], {
     cwd: root,
@@ -864,8 +863,13 @@ test("claim mints App installation token in app mode, passes GH_TOKEN to gh api,
   expect(missing.stderr).toContain("SUPERMAN_APP_KEY_PATH");
   expect(missingHost.calls.filter((call) => call.program === "gh")).toHaveLength(0);
   expect(existsSync(claimPath)).toBe(false);
+});
 
-  // GitHub API 500 fails closed with exit 2, no gh call, no claim file.
+test("claim fails closed with exit 2 without calling gh or writing a claim on GitHub API 500", async () => {
+  const { root, common, keyPath } = claimFixture("app");
+  const routes = baseRoutes(common);
+  const claimPath = join(common, "superman", "claims", CLAIM_08_FILE);
+
   const failHost = fakeHostWithCalls(routes);
   const apiFail = await run(["claim", "08"], {
     cwd: root,
@@ -878,8 +882,13 @@ test("claim mints App installation token in app mode, passes GH_TOKEN to gh api,
   expect(apiFail.stderr).toContain("500");
   expect(failHost.calls.filter((call) => call.program === "gh")).toHaveLength(0);
   expect(existsSync(claimPath)).toBe(false);
+});
 
-  // Valid App key + HTTP mock mints installation token and passes GH_TOKEN to gh api.
+test("claim mints an App installation token and passes GH_TOKEN to gh api in app mode", async () => {
+  const { root, common, keyPath } = claimFixture("app");
+  const routes = baseRoutes(common);
+  const claimPath = join(common, "superman", "claims", CLAIM_08_FILE);
+
   const okHost = fakeHostWithCalls(routes);
   const ok = await run(["claim", "08"], {
     cwd: root,
@@ -966,19 +975,24 @@ test("claim scopes open-PR conflict checks by spec slug when the base ticket slu
   expect(allowedA.code, allowedA.stderr).toBe(0);
 });
 
-test("reclaim and release recover stale same-host .reclaim.lock, fail closed on foreign/corrupt locks, and serialize --release", async () => {
+test("claim --reclaim recovers a stale same-host .reclaim.lock", async () => {
   const { root, host, env, claimsDir, claimPath, resetStale } = staleClaimFixture();
   const lockPath = `${claimPath}.reclaim.lock`;
 
-  // Stale same-host .reclaim.lock is recovered by --reclaim.
   resetStale();
   const deadLock = JSON.stringify({ pid: deadPid(), hostname: "host-a", createdAt: new Date(NOW).toISOString() });
   writeFileSync(lockPath, deadLock);
   const recoveredReclaim = await runClaim({ cwd: root, host, env, ticket: "08", reclaim: true, now: () => NOW + 10 });
   expect(recoveredReclaim.code, recoveredReclaim.stderr).toBe(0);
   expect(readdirSync(claimsDir)).toEqual([CLAIM_08_FILE]);
+});
 
-  // Stale same-host .reclaim.lock is also recovered by --release, which serializes under .reclaim.lock.
+test("claim --release recovers a stale same-host .reclaim.lock and serializes release under it", async () => {
+  const { root, host, env, claimPath, resetStale } = staleClaimFixture();
+  const lockPath = `${claimPath}.reclaim.lock`;
+
+  resetStale();
+  const deadLock = JSON.stringify({ pid: deadPid(), hostname: "host-a", createdAt: new Date(NOW).toISOString() });
   writeFileSync(lockPath, deadLock);
   const ops: string[] = [];
   const trackingFs: ClaimFs = {
@@ -1010,8 +1024,12 @@ test("reclaim and release recover stale same-host .reclaim.lock, fail closed on 
   expect(lockAcquireIdx).toBeGreaterThan(-1);
   expect(claimUnlinkIdx).toBeGreaterThan(lockAcquireIdx);
   expect(lockReleaseIdx).toBeGreaterThan(claimUnlinkIdx);
+});
 
-  // Foreign-host and corrupt .reclaim.lock fail closed on both --reclaim and --release.
+test("claim --reclaim and --release fail closed on foreign-host and corrupt .reclaim.lock files", async () => {
+  const { root, host, env, claimPath, resetStale } = staleClaimFixture();
+  const lockPath = `${claimPath}.reclaim.lock`;
+
   resetStale();
   writeFileSync(
     lockPath,
@@ -1038,42 +1056,71 @@ test("reclaim and release recover stale same-host .reclaim.lock, fail closed on 
   rmSync(lockPath);
 });
 
-test("multi-spec claims stay isolated per spec in claim, reclaim, and release", async () => {
+async function setUpClaims(root: string, host: ExecHost, env: Record<string, string>, tickets: readonly string[]) {
+  for (const ticket of tickets) {
+    const claimed = await runClaim({ cwd: root, host, env, ticket, now: () => NOW });
+    expect(claimed.code, claimed.stderr).toBe(0);
+  }
+}
+
+function multiSpecClaimFixture() {
   const { root, common } = claimFixture();
   const pathA = ".scratch/spec-a/issues/08-a.md";
   const pathB = ".scratch/spec-b/issues/08-b.md";
+  const dupA = ".scratch/spec-a/issues/09-same.md";
+  const dupB = ".scratch/spec-b/issues/09-same.md";
   const body = "# 08: Spec\n\n**Blocked by:** None\n\n**Status:** ready-for-agent\n";
   const env = { PATH: "/bin", HOSTNAME: "host-a" };
-  const host = fakeHost([
-    { program: "git", args: ["rev-parse", "--git-common-dir"], stdout: `${common}\n` },
-    { program: "git", args: ["rev-parse", "--verify", "origin/main"], stdout: `${"a".repeat(40)}\n` },
-    { program: "git", args: ["ls-tree", "-r", "-z", "origin/main"], stdout: lsTreeZ([pathA, pathB]) },
-    { program: "git", args: ["show", `origin/main:${pathA}`], stdout: body },
-    { program: "git", args: ["show", `origin/main:${pathB}`], stdout: body },
-    {
-      program: "gh",
-      args: [
-        "api",
-        "--paginate",
-        "--jq",
-        "[.[] | {number, head: {ref: .head.ref}}]",
-        "repos/r3dlex/superman/pulls?state=open&per_page=100",
-      ],
-      stdout: "[]\n",
-    },
-  ]);
+  const makeHost = (paths: readonly string[]) =>
+    fakeHost([
+      { program: "git", args: ["rev-parse", "--git-common-dir"], stdout: `${common}\n` },
+      { program: "git", args: ["rev-parse", "--verify", "origin/main"], stdout: `${"a".repeat(40)}\n` },
+      { program: "git", args: ["ls-tree", "-r", "-z", "origin/main"], stdout: lsTreeZ([...paths]) },
+      ...paths.map((path) => ({ program: "git", args: ["show", `origin/main:${path}`], stdout: body })),
+      {
+        program: "gh",
+        args: [
+          "api",
+          "--paginate",
+          "--jq",
+          "[.[] | {number, head: {ref: .head.ref}}]",
+          "repos/r3dlex/superman/pulls?state=open&per_page=100",
+        ],
+        stdout: "[]\n",
+      },
+    ]);
+  return {
+    root,
+    claimsDir: join(common, "superman", "claims"),
+    env,
+    pathA,
+    pathB,
+    dupA,
+    dupB,
+    host: makeHost([pathA, pathB]),
+    dupHost: makeHost([dupA, dupB]),
+  };
+}
 
+test("claim keeps tickets with the same number in different specs isolated", async () => {
+  const { root, claimsDir, env, pathA, pathB, host } = multiSpecClaimFixture();
   expect((await runClaim({ cwd: root, host, env, ticket: pathA, now: () => NOW })).code).toBe(0);
   expect((await runClaim({ cwd: root, host, env, ticket: pathB, now: () => NOW })).code).toBe(0);
-  const claimsDir = join(common, "superman", "claims");
   expect(readdirSync(claimsDir).sort()).toEqual(["spec-a--08.json", "spec-b--08.json"]);
+});
 
-  // Bare number release refuses when multiple specs hold ticket 08.
+test("claim --release refuses a bare ticket number when multiple specs hold that number", async () => {
+  const { root, env, pathA, pathB, host } = multiSpecClaimFixture();
+  await setUpClaims(root, host, env, [pathA, pathB]);
   const ambiguousRelease = await runClaim({ cwd: root, host, env, ticket: "08", release: true });
   expect(ambiguousRelease.code).toBe(1);
   expect(ambiguousRelease.stderr).toContain("multiple specs");
+});
 
-  // Full path with mid ./ does not match; leading ./ releases only spec-a, leaving spec-b intact.
+test("claim --release reports a path with a mid-path ./ as not claimed and accepts a leading ./ to release only the matching spec", async () => {
+  const { root, claimsDir, env, pathA, pathB, host } = multiSpecClaimFixture();
+  await setUpClaims(root, host, env, [pathA, pathB]);
+
   const midDotRelease = await runClaim({
     cwd: root,
     host,
@@ -1087,8 +1134,12 @@ test("multi-spec claims stay isolated per spec in claim, reclaim, and release", 
   const releaseA = await runClaim({ cwd: root, host, env, ticket: `./${pathA}`, release: true });
   expect(releaseA.code, releaseA.stderr).toBe(0);
   expect(readdirSync(claimsDir)).toEqual(["spec-b--08.json"]);
+});
 
-  // Wrong basename or trailing-digits name does not release spec-b; exact basename does.
+test("claim --release reports a wrong basename or a trailing-digits name as not claimed and releases on the exact basename", async () => {
+  const { root, claimsDir, env, pathB, host } = multiSpecClaimFixture();
+  await setUpClaims(root, host, env, [pathB]);
+
   const wrongRelease = await runClaim({ cwd: root, host, env, ticket: "08-a.md", release: true });
   expect(wrongRelease.code).toBe(1);
   expect(wrongRelease.stderr).toContain("not claimed");
@@ -1100,50 +1151,43 @@ test("multi-spec claims stay isolated per spec in claim, reclaim, and release", 
   const rightRelease = await runClaim({ cwd: root, host, env, ticket: "08-b.md", release: true });
   expect(rightRelease.code, rightRelease.stderr).toBe(0);
   expect(readdirSync(claimsDir)).toEqual([]);
+});
 
-  // Same basename across two specs is refused as ambiguous.
-  const dupA = ".scratch/spec-a/issues/09-same.md";
-  const dupB = ".scratch/spec-b/issues/09-same.md";
-  const dupHost = fakeHost([
-    { program: "git", args: ["rev-parse", "--git-common-dir"], stdout: `${common}\n` },
-    { program: "git", args: ["rev-parse", "--verify", "origin/main"], stdout: `${"a".repeat(40)}\n` },
-    { program: "git", args: ["ls-tree", "-r", "-z", "origin/main"], stdout: lsTreeZ([dupA, dupB]) },
-    { program: "git", args: ["show", `origin/main:${dupA}`], stdout: body },
-    { program: "git", args: ["show", `origin/main:${dupB}`], stdout: body },
-    {
-      program: "gh",
-      args: [
-        "api",
-        "--paginate",
-        "--jq",
-        "[.[] | {number, head: {ref: .head.ref}}]",
-        "repos/r3dlex/superman/pulls?state=open&per_page=100",
-      ],
-      stdout: "[]\n",
-    },
-  ]);
+test("claim refuses a ticket basename that two specs share as ambiguous", async () => {
+  const { root, env, dupA, dupB, dupHost } = multiSpecClaimFixture();
   const dupBasename = await runClaim({ cwd: root, host: dupHost, env, ticket: "09-same.md" });
   expect(dupBasename.code).toBe(1);
   expect(dupBasename.stderr).toContain(`ambiguous across specs: ${dupA}, ${dupB}`);
+});
 
-  // Releasing an unclaimed tracker path reports not claimed.
+test("claim --release reports not claimed for an unclaimed tracker path", async () => {
+  const { root, env, pathA, host } = multiSpecClaimFixture();
   const unclaimedPath = await runClaim({ cwd: root, host, env, ticket: pathA, release: true });
   expect(unclaimedPath.code).toBe(1);
   expect(unclaimedPath.stderr).toContain("ticket 08 is not claimed");
+});
 
-  // Releasing with non-tracker paths and duplicate basenames across specs.
+test("claim --release refuses a basename that is claimed in multiple specs", async () => {
+  const { root, env, dupA, dupB, dupHost } = multiSpecClaimFixture();
   expect((await runClaim({ cwd: root, host: dupHost, env, ticket: dupA, now: () => NOW })).code).toBe(0);
   expect((await runClaim({ cwd: root, host: dupHost, env, ticket: dupB, now: () => NOW })).code).toBe(0);
   const dupBaseRelease = await runClaim({ cwd: root, host: dupHost, env, ticket: "09-same.md", release: true });
   expect(dupBaseRelease.code).toBe(1);
   expect(dupBaseRelease.stderr).toContain("multiple specs");
+});
 
-  // Corrupt claim file is ignored by basename release; non-tracker path matches exact ticket or refuses.
+test("claim --release skips a corrupt claim file and reports a path outside the tracker as not claimed when only its basename matches", async () => {
+  const { root, claimsDir, env, dupA, dupB, dupHost } = multiSpecClaimFixture();
+  await setUpClaims(root, dupHost, env, [dupA, dupB]);
   writeFileSync(join(claimsDir, "spec-c--09.json"), "{corrupt");
   const badOutsidePath = await runClaim({ cwd: root, host: dupHost, env, ticket: "other/09-same.md", release: true });
   expect(badOutsidePath.code).toBe(1);
   expect(badOutsidePath.stderr).toContain("not claimed");
+});
 
+test("claim --release releases a claim outside the tracker by its exact ticket path", async () => {
+  const { root, claimsDir, env, dupA, dupB, dupHost } = multiSpecClaimFixture();
+  await setUpClaims(root, dupHost, env, [dupA, dupB]);
   writeFileSync(
     join(claimsDir, "11.json"),
     JSON.stringify({
@@ -1166,8 +1210,11 @@ test("multi-spec claims stay isolated per spec in claim, reclaim, and release", 
   });
   expect(customPathRelease.code, customPathRelease.stderr).toBe(0);
   expect(existsSync(join(claimsDir, "11.json"))).toBe(false);
+});
 
-  // Releasing with config.tracker omitted defaults tracker root to .scratch.
+test("claim --release accepts a .scratch ticket path when config.tracker is omitted", async () => {
+  const { root, env, dupA, dupHost } = multiSpecClaimFixture();
+  await setUpClaims(root, dupHost, env, [dupA]);
   const noTrackerCfg = JSON.parse(MACHINE_USER_CONFIG) as Record<string, unknown>;
   delete noTrackerCfg.tracker;
   writeFileSync(join(root, "superman.config.json"), JSON.stringify(noTrackerCfg));
@@ -1175,13 +1222,11 @@ test("multi-spec claims stay isolated per spec in claim, reclaim, and release", 
   expect(releaseDupA.code, releaseDupA.stderr).toBe(0);
 });
 
-test("reclaim lock recovery handles unreadable locks, ENOENT/rename races, and final-link contention", async () => {
+test("claim --reclaim fails closed on an unreadable EACCES .reclaim.lock", async () => {
   const { root, host, env, claimPath, resetStale } = staleClaimFixture();
   const lockPath = `${claimPath}.reclaim.lock`;
   const deadLock = JSON.stringify({ pid: deadPid(), hostname: "host-a", createdAt: new Date(NOW).toISOString() });
-  const liveLock = JSON.stringify({ pid: process.pid, hostname: "host-a", createdAt: new Date(NOW).toISOString() });
 
-  // Unreadable .reclaim.lock (EACCES) fails closed.
   resetStale();
   writeFileSync(lockPath, deadLock);
   const unreadableLock = await runClaim({
@@ -1201,8 +1246,15 @@ test("reclaim lock recovery handles unreadable locks, ENOENT/rename races, and f
   });
   expect(unreadableLock.code).toBe(1);
   expect(unreadableLock.stderr).toContain("reclaim lock is unreadable");
+});
 
-  // Concurrent swap of .reclaim.lock between readUtf8 and rename restores live lock and fails closed.
+test("claim --reclaim restores a live .reclaim.lock and fails closed on concurrent swap between read and rename", async () => {
+  const { root, host, env, claimPath, resetStale } = staleClaimFixture();
+  const lockPath = `${claimPath}.reclaim.lock`;
+  const deadLock = JSON.stringify({ pid: deadPid(), hostname: "host-a", createdAt: new Date(NOW).toISOString() });
+  const liveLock = JSON.stringify({ pid: process.pid, hostname: "host-a", createdAt: new Date(NOW).toISOString() });
+
+  resetStale();
   writeFileSync(lockPath, deadLock);
   const swappedLock = await runClaim({
     cwd: root,
@@ -1222,8 +1274,15 @@ test("reclaim lock recovery handles unreadable locks, ENOENT/rename races, and f
   expect(swappedLock.code).toBe(1);
   expect(swappedLock.stderr).toContain("already being reclaimed or released");
   expect(readFileSync(lockPath, "utf8")).toBe(liveLock);
+});
 
-  // Another worker acquiring .reclaim.lock right after stale lock removal fails closed on final lock link.
+test("claim --reclaim fails closed on final link contention when another worker acquires .reclaim.lock", async () => {
+  const { root, host, env, claimPath, resetStale } = staleClaimFixture();
+  const lockPath = `${claimPath}.reclaim.lock`;
+  const deadLock = JSON.stringify({ pid: deadPid(), hostname: "host-a", createdAt: new Date(NOW).toISOString() });
+  const liveLock = JSON.stringify({ pid: process.pid, hostname: "host-a", createdAt: new Date(NOW).toISOString() });
+
+  resetStale();
   writeFileSync(lockPath, deadLock);
   let lockLinkCalls = 0;
   const secondLockRace = await runClaim({
@@ -1354,7 +1413,7 @@ test("claim refuses blocked, unknown-status, and missing-blocker tickets without
   expect(existsSync(claimsDir)).toBe(false);
 });
 
-test("claim verifies spec blockers from merged PRs, shares one App token, and allows blocked and ready-for-agent when satisfied", async () => {
+function specBlockerClaimFixture() {
   const { root, common, keyPath } = claimFixture("app");
   const env = { PATH: "/bin", HOSTNAME: "host-a", SUPERMAN_APP_KEY_PATH: keyPath };
   const baseTickets: Record<string, string> = {
@@ -1374,8 +1433,11 @@ test("claim verifies spec blockers from merged PRs, shares one App token, and al
     { merged_at: "2026-12-06T00:00:00Z", head: { ref: "spec/superman-v0-act" } },
     { merged_at: null, head: { ref: "spec/superman-v0-missing" } },
   ];
+  return { root, common, env, baseTickets, closedPrs };
+}
 
-  // Unmerged spec blocker fails closed with exit 1 and does not query open PRs or write a claim.
+test("claim fails closed with exit 1 without querying open PRs or writing a claim when a spec blocker is unmerged", async () => {
+  const { root, common, env, baseTickets, closedPrs } = specBlockerClaimFixture();
   const missingSpec = fakeHostWithCalls(multiTicketRoutes(common, { baseTickets, closedPrs }));
   const missingRes = await run(["claim", "06"], {
     cwd: root,
@@ -1391,8 +1453,10 @@ test("claim verifies spec blockers from merged PRs, shares one App token, and al
   });
   expect(missingSpec.calls.filter((call) => call.program === "gh")).toHaveLength(1);
   expect(existsSync(join(common, "superman", "claims", "superman-v0--06.json"))).toBe(false);
+});
 
-  // Mixed blockers where spec IS merged and numeric 03 is NOT resolved reports only 03.
+test("claim reports only unresolved numeric blockers when a spec blocker is already merged", async () => {
+  const { root, common, env, baseTickets, closedPrs } = specBlockerClaimFixture();
   const partialSpec = fakeHostWithCalls(multiTicketRoutes(common, { baseTickets, closedPrs }));
   const partialRes = await run(["claim", "07"], {
     cwd: root,
@@ -1406,8 +1470,10 @@ test("claim verifies spec blockers from merged PRs, shares one App token, and al
     stdout: "",
     stderr: "claim: ticket 07 is blocked by: 03\n",
   });
+});
 
-  // Forge error while checking spec blockers fails closed with exit 2.
+test("claim fails closed with exit 2 on a forge error while checking spec blockers", async () => {
+  const { root, common, env, baseTickets } = specBlockerClaimFixture();
   const forgeFail = fakeHostWithCalls(multiTicketRoutes(common, { baseTickets, closedPrStatus: 1 }));
   const forgeRes = await run(["claim", "05"], {
     cwd: root,
@@ -1418,8 +1484,10 @@ test("claim verifies spec blockers from merged PRs, shares one App token, and al
   });
   expect(forgeRes.code).toBe(2);
   expect(forgeRes.stderr).toContain("cannot list merged activation PRs");
+});
 
-  // Satisfied numeric + spec blocker succeeds and mints only ONE App token across both gh calls.
+test("claim mints a single App token across merged-PR and open-PR gh calls when numeric and spec blockers are satisfied", async () => {
+  const { root, common, env, baseTickets, closedPrs } = specBlockerClaimFixture();
   const okSpec = fakeHostWithCalls(multiTicketRoutes(common, { baseTickets, openPrs: [], closedPrs }));
   const fakeHttp = fakeAppHttp();
   const okSpecRes = await run(["claim", "05"], {
@@ -1434,8 +1502,10 @@ test("claim verifies spec blockers from merged PRs, shares one App token, and al
   expect(ghCalls).toHaveLength(2);
   for (const call of ghCalls) expect(call.env.GH_TOKEN).toBe(APP_TOKEN);
   expect(fakeHttp.calls.filter((call) => call.url.endsWith("/access_tokens"))).toHaveLength(1);
+});
 
-  // Satisfied numeric and spec blockers claim cleanly for ready-for-agent and legacy blocked statuses without closed-PR lookup.
+test("claim accepts ready-for-agent and legacy blocked statuses without a closed-PR lookup when all numeric blockers are satisfied", async () => {
+  const { root, common, env, baseTickets } = specBlockerClaimFixture();
   const noSpecHost = fakeHostWithCalls(multiTicketRoutes(common, { baseTickets, openPrs: [] }));
   const okOpen = await run(["claim", "03"], {
     cwd: root,
@@ -1457,7 +1527,7 @@ test("claim verifies spec blockers from merged PRs, shares one App token, and al
   expect(existsSync(join(common, "superman", "claims", "superman-v0--04.json"))).toBe(true);
 });
 
-test("claim --reclaim refuses blocked or resolved tickets without touching existing claims, while --release always releases cleanly", async () => {
+function staleBlockedResolvedClaimFixture() {
   const { root, common } = claimFixture();
   const env = { PATH: "/bin", HOSTNAME: "host-a" };
   const claimsDir = join(common, "superman", "claims");
@@ -1478,7 +1548,6 @@ test("claim --reclaim refuses blocked or resolved tickets without touching exist
     2,
   )}\n`;
   writeFileSync(claimPath, stalePayload);
-
   const blockedHost = fakeHost(
     multiTicketRoutes(common, {
       baseTickets: {
@@ -1486,6 +1555,19 @@ test("claim --reclaim refuses blocked or resolved tickets without touching exist
       },
     }),
   );
+  const resolvedHost = fakeHost(
+    multiTicketRoutes(common, {
+      baseTickets: {
+        [TICKET_08]: "# 08: Done\n\n**Blocked by:** none\n\n**Status:** resolved\n",
+      },
+    }),
+  );
+  return { root, env, claimPath, stalePayload, blockedHost, resolvedHost };
+}
+
+test("claim --reclaim refuses blocked or resolved tickets without modifying existing claims", async () => {
+  const { root, env, claimPath, stalePayload, blockedHost, resolvedHost } = staleBlockedResolvedClaimFixture();
+
   const reclaimBlocked = await run(["claim", "08", "--reclaim"], {
     cwd: root,
     host: blockedHost,
@@ -1499,13 +1581,6 @@ test("claim --reclaim refuses blocked or resolved tickets without touching exist
   });
   expect(readFileSync(claimPath, "utf8")).toBe(stalePayload);
 
-  const resolvedHost = fakeHost(
-    multiTicketRoutes(common, {
-      baseTickets: {
-        [TICKET_08]: "# 08: Done\n\n**Blocked by:** none\n\n**Status:** resolved\n",
-      },
-    }),
-  );
   const reclaimResolved = await run(["claim", "08", "--reclaim"], {
     cwd: root,
     host: resolvedHost,
@@ -1515,8 +1590,11 @@ test("claim --reclaim refuses blocked or resolved tickets without touching exist
   expect(reclaimResolved.code).toBe(1);
   expect(reclaimResolved.stderr).toContain("already resolved");
   expect(readFileSync(claimPath, "utf8")).toBe(stalePayload);
+});
 
-  // --release must always succeed even when the base ticket is blocked or resolved.
+test("claim --release always releases a claim even when the base ticket is blocked or resolved", async () => {
+  const { root, env, claimPath, stalePayload, blockedHost, resolvedHost } = staleBlockedResolvedClaimFixture();
+
   const releaseBlocked = await run(["claim", "08", "--release"], { cwd: root, host: blockedHost, env });
   expect(releaseBlocked).toEqual({ code: 0, stdout: "claim: released ticket 08\n", stderr: "" });
   expect(existsSync(claimPath)).toBe(false);

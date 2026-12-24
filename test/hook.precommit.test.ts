@@ -255,12 +255,7 @@ function hookWith(
   });
 }
 
-/**
- * A host whose Git cannot resolve the receipt directory. Every other command
- * is the reviewed shape, so the adapter reaches the receipt seam and must
- * fail closed there instead of resolving an undefined path.
- */
-function receiptlessHost(cwd: string): ExecHost {
+function failingReceiptDirHost(cwd: string): ExecHost {
   return responderHost(
     [
       [matchCall("git", (args) => args[0] === "rev-parse" && args[1] === "--show-toplevel"), { stdout: `${cwd}\n` }],
@@ -281,14 +276,7 @@ function calls(path: string): { argv: string[]; env: Record<string, string>; sta
     .map((line) => JSON.parse(line) as { argv: string[]; env: Record<string, string>; staged: string[] });
 }
 
-/**
- * A ceiling for a recorded duration, not a speed target. It only catches a
- * duration computed with the wrong arithmetic (e.g. `Date.now() + started`,
- * an epoch-sized number). It is NOT evidence for ticket 04's AC 21 (the
- * pre-commit p50 <= 10 s over 10 runs on the superman repo): that is the
- * 10-run measurement reported in the PR body, never a timed test here.
- */
-const DURATION_CEILING_MS = 100_000;
+const SANITY_DURATION_CEILING_MS = 100_000;
 
 test("the adapter validates then runs the one static Lefthook argv", async () => {
   const { cwd, calls: callsPath } = fixture();
@@ -563,8 +551,6 @@ test("an invalid dump, unexpected arguments or invalid config fails closed", asy
 test("the gate receipt is this run's, not the lexically last HEAD's", async () => {
   const fix = fastFixture();
   mkdirSync(fix.receiptDir, { recursive: true });
-  // An earlier run on another HEAD: its sha sorts after this run's "aaa…" receipt,
-  // but it started before this run and failed.
   writeFileSync(
     join(fix.receiptDir, `gate.pre-commit-${"f".repeat(40)}-2026-11-29T00-00-00-000Z.json`),
     JSON.stringify({ kind: "gate.pre-commit", exitCode: 1, startedAt: "2026-11-29T00:00:00.000Z" }),
@@ -660,14 +646,14 @@ function writeLefthook(cwd: string, body: string): void {
   writeFileSync(join(cwd, "node_modules", ".bin", "lefthook"), body, { mode: 0o755 });
 }
 
-test("the hook receipt records a plausible duration (a ceiling, not AC 21)", async () => {
+test("the hook receipt records a bounded non-negative duration below the sanity ceiling", async () => {
   const fix = fastFixture();
   let ticks = 0;
   const base = Date.parse("2026-12-02T00:00:00.000Z");
   const result = await fix.run({ now: () => new Date(base + (ticks++ === 0 ? 0 : 25)) });
   expect(result.code, result.stderr).toBe(0);
   expect(fastHookReceipt(fix.receiptDir).durationMs).toBe(25);
-  expect(fastHookReceipt(fix.receiptDir).durationMs as number).toBeLessThan(DURATION_CEILING_MS);
+  expect(fastHookReceipt(fix.receiptDir).durationMs as number).toBeLessThan(SANITY_DURATION_CEILING_MS);
 });
 
 test("a Lefthook version that fails without an error message is refused", async () => {
@@ -732,14 +718,14 @@ test("a non-receipt file in the directory is ignored", async () => {
   expect(result.code, result.stdout + result.stderr).toBe(0);
 });
 
-test("a refusal hook receipt records a plausible duration (a ceiling, not AC 21)", async () => {
+test("a refusal hook receipt records a bounded non-negative duration below the sanity ceiling", async () => {
   const fix = fastFixture();
   rmSync(join(fix.cwd, ".superman", "deno.json"));
   const result = await fix.run();
   expect(result.code).toBe(2);
   const receipt = fastHookReceipt(fix.receiptDir);
   expect(receipt.durationMs as number).toBeGreaterThanOrEqual(0);
-  expect(receipt.durationMs as number).toBeLessThan(DURATION_CEILING_MS);
+  expect(receipt.durationMs as number).toBeLessThan(SANITY_DURATION_CEILING_MS);
 });
 
 test("a refusal after the repository config loads leaves a hook receipt with supermanExit 2 and lefthookExit null", async () => {
@@ -793,7 +779,6 @@ test("a gate receipt with a non-number exit code is invalid, not a pass", async 
   const result = await fix.run();
   expect(result.code).toBe(2);
   expect(result.stderr).toContain("no matching Superman receipt");
-  // A receipt that is not clean cannot become Superman's exit.
   expect(fastHookReceipt(fix.receiptDir).supermanExit).toBeNull();
 });
 
@@ -842,7 +827,7 @@ process.exit(0);
 test("a receipt directory Git cannot resolve is a tool error", async () => {
   const { cwd } = fastFixture();
   const result = await hookPreCommit(cwd, [], {
-    host: receiptlessHost(cwd),
+    host: failingReceiptDirHost(cwd),
     runtime: { denoVersion: "2.9.9" },
     env: { ...process.env },
   });

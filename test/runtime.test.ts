@@ -204,9 +204,6 @@ const DENO_VERSION = "deno 2.9.8 (stable, release, aarch64-apple-darwin)\nv8 14.
 function routes(overrides: Route[] = []): Route[] {
   return [
     { program: "deno", args: ["--version"], stdout: DENO_VERSION },
-    // Real `deno eval` always sees `$deno$eval.mts`, never the caller's mainModule.
-    // Keeping this realistic route lets G9's base replay fail with an AssertionError
-    // instead of an uncaught probe error while candidate asserts `deno eval` is never called.
     { program: "deno", startsWith: "eval", stdout: '{"main":"file:///tmp/$deno$eval.mts","exec":"/opt/deno"}\n' },
     { program: "node", args: ["--version"], stdout: "v26.0.0\n" },
     { program: "node", args: ["-p", "typeof Deno"], stdout: "undefined\n" },
@@ -321,7 +318,6 @@ test("a compiled runtime form is refused at doctor scope", async () => {
   const first = await probe(root, matchingExec.host);
   expect(first.check.failures).toContain("compiled runtime identity is not admitted (ticket 33)");
 
-  // In Deno 2.x compiled binaries, Deno.mainModule stays a virtual source path while Deno.build.standalone is true.
   const standalone = fakeHost(routes(), identityFor(root, { standalone: true }));
   const second = await probe(root, standalone.host);
   expect(second.check.failures).toContain("compiled runtime identity is not admitted (ticket 33)");
@@ -579,7 +575,7 @@ test("probeRuntime reports tool-assets versions and refuses non-object tool-asse
   );
 });
 
-test("probeRuntime admits a standalone compiled binary pinned in tool-assets.json without SUPERMAN_DENO_BIN and rejects tampered or incomplete compiled identity", async () => {
+function compiledRuntimeFixture() {
   const root = directory();
   mkdirSync(join(root, ".superman", "ci"), { recursive: true });
   const compiledBin = join(root, "superman");
@@ -601,17 +597,6 @@ test("probeRuntime admits a standalone compiled binary pinned in tool-assets.jso
     }),
   );
 
-  // hostRuntimeIdentity only accepts string version.deno (ignores non-string values).
-  expect(
-    (
-      hostRuntimeIdentity({
-        Command: fakeHost(routes()).host.Command,
-        version: { deno: 42 },
-      } as unknown as ExecHost) as Record<string, unknown>
-    ).denoVersion,
-  ).toBeUndefined();
-
-  // verifyRuntime with compiledBinarySha256 pinned still enforces source-form checks when observed.form is "source".
   const sourcePolicy = Object.assign(
     {
       denoVersion: "2.9.8",
@@ -621,18 +606,6 @@ test("probeRuntime admits a standalone compiled binary pinned in tool-assets.jso
     },
     { compiledBinarySha256: sha("compiled-superman-payload\n") },
   );
-  const sourceCheck = verifyRuntime(sourcePolicy, {
-    form: "source",
-    denoVersion: "2.9.8",
-    executableSha256: sha("compiled-superman-payload\n"),
-    mainModule: "file:///repo/src/main.ts",
-    nodeVersion: "26.14.0",
-  });
-  expect(sourceCheck.failures).toContain(
-    `deno executable digest is ${sha("compiled-superman-payload\n")}, expected ${sha("the pinned deno\n")}`,
-  );
-  expect(sourceCheck.failures).toContain("deno V8 version evidence is missing");
-  expect(sourceCheck.failures).toContain("deno bundled TypeScript version evidence is missing");
 
   const compiledHost = (overrides: Record<string, unknown> = {}) => {
     const base = fakeHost(routes(), {
@@ -656,6 +629,38 @@ test("probeRuntime admits a standalone compiled binary pinned in tool-assets.jso
       (err: unknown) => ({ ok: false as const, message: err instanceof Error ? err.message : String(err) }),
     );
 
+  return { root, compiledBin, sourcePolicy, compiledHost, runCompiled };
+}
+
+test("hostRuntimeIdentity ignores non-string version.deno values", () => {
+  expect(
+    (
+      hostRuntimeIdentity({
+        Command: fakeHost(routes()).host.Command,
+        version: { deno: 42 },
+      } as unknown as ExecHost) as Record<string, unknown>
+    ).denoVersion,
+  ).toBeUndefined();
+});
+
+test("verifyRuntime enforces the source-form checks on an observed source form even when compiledBinarySha256 is pinned", () => {
+  const { sourcePolicy } = compiledRuntimeFixture();
+  const sourceCheck = verifyRuntime(sourcePolicy, {
+    form: "source",
+    denoVersion: "2.9.8",
+    executableSha256: sha("compiled-superman-payload\n"),
+    mainModule: "file:///repo/src/main.ts",
+    nodeVersion: "26.14.0",
+  });
+  expect(sourceCheck.failures).toContain(
+    `deno executable digest is ${sha("compiled-superman-payload\n")}, expected ${sha("the pinned deno\n")}`,
+  );
+  expect(sourceCheck.failures).toContain("deno V8 version evidence is missing");
+  expect(sourceCheck.failures).toContain("deno bundled TypeScript version evidence is missing");
+});
+
+test("probeRuntime admits a pinned standalone compiled binary without SUPERMAN_DENO_BIN", async () => {
+  const { compiledHost, runCompiled } = compiledRuntimeFixture();
   const admitted = await runCompiled(compiledHost());
   expect(admitted.ok).toBe(true);
   if (admitted.ok) {
@@ -666,8 +671,10 @@ test("probeRuntime admits a standalone compiled binary pinned in tool-assets.jso
     expect(admitted.res.observed.denoVersion).toBe("2.9.8");
     expect(admitted.res.observed.digests).toEqual({ asset: sha("declared-content\n") });
   }
+});
 
-  // Symlinked compiled execPath resolves via realpathSync and hashes target bytes.
+test("probeRuntime hashes the target bytes of a symlinked compiled execPath", async () => {
+  const { root, compiledBin, compiledHost, runCompiled } = compiledRuntimeFixture();
   const compiledLink = join(root, "superman-link");
   symlinkSync(compiledBin, compiledLink);
   const linkedCompiled = await runCompiled(compiledHost({ execPath: () => compiledLink }));
@@ -676,9 +683,10 @@ test("probeRuntime admits a standalone compiled binary pinned in tool-assets.jso
     expect(linkedCompiled.res.check.failures).toEqual([]);
     expect(linkedCompiled.res.observed.executableSha256).toBe(sha("compiled-superman-payload\n"));
   }
+});
 
-  // Legitimate compiled binary MUST still hash execPath (not SUPERMAN_DENO_BIN) when SUPERMAN_DENO_BIN is also set in env,
-  // and must NOT spawn SUPERMAN_DENO_BIN --version to spoof or override compiled identity.
+test("probeRuntime hashes compiled execPath rather than SUPERMAN_DENO_BIN and never spawns SUPERMAN_DENO_BIN --version", async () => {
+  const { root, compiledBin } = compiledRuntimeFixture();
   const pinnedDenoBin = join(root, "deno");
   writeFileSync(pinnedDenoBin, "the pinned deno\n");
   const compiledWithEnvBase = fakeHost(routes([{ program: "deno", args: ["--version"], code: 1 }]), {
@@ -697,8 +705,10 @@ test("probeRuntime admits a standalone compiled binary pinned in tool-assets.jso
   expect(compiledWithDenoEnv.check.failures).toEqual([]);
   expect(compiledWithDenoEnv.observed.executableSha256).toBe(sha("compiled-superman-payload\n"));
   expect(compiledWithEnvBase.calls.some((call) => call.program === pinnedDenoBin)).toBe(false);
+});
 
-  // Spoofed SUPERMAN_DENO_BIN matching compiledBinarySha256 MUST NOT bypass hashing the tampered compiled execPath.
+test("probeRuntime rejects a tampered compiled execPath even when SUPERMAN_DENO_BIN points to a binary matching compiledBinarySha256", async () => {
+  const { root, compiledBin, compiledHost } = compiledRuntimeFixture();
   const tamperedCompiled = join(root, "tampered-compiled-with-env");
   writeFileSync(tamperedCompiled, "rogue-compiled-binary\n");
   const spoofedWithEnv = await probeRuntime({
@@ -712,8 +722,10 @@ test("probeRuntime admits a standalone compiled binary pinned in tool-assets.jso
   expect(spoofedWithEnv.check.failures).toContain(
     `deno executable digest is ${sha("rogue-compiled-binary\n")}, expected ${sha("compiled-superman-payload\n")}`,
   );
+});
 
-  // Non-standalone mainModule === execPath is refused even when compiledBinarySha256 is pinned.
+test("verifyRuntime refuses non-standalone mainModule matching execPath even when compiledBinarySha256 is pinned", () => {
+  const { compiledBin, sourcePolicy } = compiledRuntimeFixture();
   const fakeCompiledCheck = verifyRuntime(sourcePolicy, {
     form: "compiled",
     standalone: false,
@@ -725,8 +737,10 @@ test("probeRuntime admits a standalone compiled binary pinned in tool-assets.jso
     nodeDenoGlobal: "undefined",
   });
   expect(fakeCompiledCheck.failures).toContain("compiled runtime identity is not admitted (ticket 33)");
+});
 
-  // Source-form observation with standalone: true MUST NOT be admitted as compiled even when compiledBinarySha256 is pinned.
+test("verifyRuntime refuses source-form observation with standalone true even when compiledBinarySha256 is pinned", () => {
+  const { root, compiledBin, sourcePolicy } = compiledRuntimeFixture();
   const fakeSourceStandalone = verifyRuntime(sourcePolicy, {
     form: "source",
     standalone: true,
@@ -740,25 +754,30 @@ test("probeRuntime admits a standalone compiled binary pinned in tool-assets.jso
     nodeDenoGlobal: "undefined",
   });
   expect(fakeSourceStandalone.failures.some((f) => f.includes(sourcePolicy.denoBinarySha256))).toBe(true);
+});
 
-  // Non-regular special device path (/dev/null) is readable by readFileSync but MUST NOT be hashed as an executable.
+test("probeRuntime refuses to hash a non-regular special device path such as /dev/null as a compiled executable", async () => {
+  const { compiledHost, runCompiled } = compiledRuntimeFixture();
   const devNullBin = await runCompiled(compiledHost({ execPath: () => "/dev/null" }));
   expect(devNullBin.ok).toBe(true);
   if (devNullBin.ok) {
     expect(devNullBin.res.observed.executableSha256).toBeUndefined();
     expect(devNullBin.res.check.failures).toContain("deno executable digest is missing");
   }
+});
 
-  // Tampered declared digest fails verification on compiled runtime.
+test("probeRuntime fails verification on a tampered declared digest in a compiled runtime", async () => {
+  const { root, compiledHost, runCompiled } = compiledRuntimeFixture();
   writeFileSync(join(root, "declared-asset.txt"), "tampered-content\n");
   const badDeclared = await runCompiled(compiledHost());
   expect(badDeclared.ok).toBe(true);
   if (badDeclared.ok) {
     expect(badDeclared.res.check.failures.some((f: string) => f.includes("asset"))).toBe(true);
   }
-  writeFileSync(join(root, "declared-asset.txt"), "declared-content\n");
+});
 
-  // Tampered binary fails executable digest comparison.
+test("probeRuntime fails executable digest comparison on a tampered compiled binary", async () => {
+  const { root, compiledHost, runCompiled } = compiledRuntimeFixture();
   const otherBin = join(root, "tampered-superman");
   writeFileSync(otherBin, "tampered\n");
   const badDigest = await runCompiled(compiledHost({ execPath: () => otherBin }));
@@ -766,8 +785,10 @@ test("probeRuntime admits a standalone compiled binary pinned in tool-assets.jso
   if (badDigest.ok) {
     expect(badDigest.res.check.failures.some((f: string) => f.includes("deno executable digest is"))).toBe(true);
   }
+});
 
-  // Missing compiled binary file on disk or missing execPath fails digest check.
+test("probeRuntime fails digest check on a missing compiled binary file or missing execPath", async () => {
+  const { root, compiledHost, runCompiled } = compiledRuntimeFixture();
   const absentBin = await runCompiled(compiledHost({ execPath: () => join(root, "absent-superman") }));
   expect(absentBin.ok).toBe(true);
   if (absentBin.ok) {
@@ -778,15 +799,19 @@ test("probeRuntime admits a standalone compiled binary pinned in tool-assets.jso
   if (noExecPath.ok) {
     expect(noExecPath.res.check.failures).toContain("deno executable digest is missing");
   }
+});
 
-  // Missing deno version on host fails closed.
+test("probeRuntime fails closed when deno version is missing from compiled host identity", async () => {
+  const { compiledHost, runCompiled } = compiledRuntimeFixture();
   const noVer = await runCompiled(compiledHost({ version: {} }));
   expect(noVer.ok).toBe(true);
   if (noVer.ok) {
     expect(noVer.res.check.failures).toContain("deno version evidence is missing");
   }
+});
 
-  // Host throwing during identity lookup or non-standalone host without SUPERMAN_DENO_BIN still rejects.
+test("probeRuntime rejects when host identity throws or a non-standalone host omits SUPERMAN_DENO_BIN", async () => {
+  const { compiledHost, runCompiled } = compiledRuntimeFixture();
   const throwing = await runCompiled(
     compiledHost({
       execPath() {
@@ -798,8 +823,10 @@ test("probeRuntime admits a standalone compiled binary pinned in tool-assets.jso
 
   const nonStandalone = await runCompiled(compiledHost({ build: { standalone: false } }));
   expect(nonStandalone).toEqual({ ok: false, message: "SUPERMAN_DENO_BIN is not set" });
+});
 
-  // Unaccepted superman status ("candidate" or missing) and non-64-hex binarySha256 are refused without SUPERMAN_DENO_BIN.
+test("probeRuntime refuses unaccepted superman status or non-64-hex binarySha256 without SUPERMAN_DENO_BIN", async () => {
+  const { root, compiledHost, runCompiled } = compiledRuntimeFixture();
   const validSha = sha("compiled-superman-payload\n");
   for (const supermanCfg of [
     { version: "0.1.0", status: "candidate", "test-platform": { binarySha256: validSha } },
@@ -817,16 +844,20 @@ test("probeRuntime admits a standalone compiled binary pinned in tool-assets.jso
     );
     expect(await runCompiled(compiledHost())).toEqual({ ok: false, message: "SUPERMAN_DENO_BIN is not set" });
   }
+});
 
-  // Unpinned compiled binary (superman absent in tool-assets.json) is still rejected without SUPERMAN_DENO_BIN.
+test("probeRuntime rejects an unpinned compiled binary when tool-assets.json omits superman", async () => {
+  const { root, compiledHost, runCompiled } = compiledRuntimeFixture();
   writeFileSync(
     join(root, ".superman", "ci", "tool-assets.json"),
     JSON.stringify({ deno: { version: "2.9.8", "test-platform": { binarySha256: sha("the pinned deno\n") } } }),
   );
   const unpinned = await runCompiled(compiledHost());
   expect(unpinned).toEqual({ ok: false, message: "SUPERMAN_DENO_BIN is not set" });
+});
 
-  // Missing deno section in tool-assets.json fails closed cleanly with RuntimeProbeError (no TypeError).
+test("probeRuntime reports a missing deno pin when tool-assets.json omits the deno section", async () => {
+  const { root, compiledHost, runCompiled } = compiledRuntimeFixture();
   writeFileSync(join(root, ".superman", "ci", "tool-assets.json"), "{}");
   const missingDenoPin = await runCompiled(compiledHost());
   expect(missingDenoPin).toEqual({ ok: false, message: "deno pin is missing from tool-assets.json" });
