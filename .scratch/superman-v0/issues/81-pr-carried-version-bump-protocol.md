@@ -10,6 +10,8 @@
 
 **Kind:** behavior
 
+**Order (2026-12-23):** ticket 127 moves the check of the PR body and ticket 132 moves `merge-ready`. This ticket runs before or after each of them, not at the same time.
+
 **Protected-path follow-up:** `spec/superman-v0-release-version-rule` (shared with ticket 80) — owns the SUP-014 version-lockstep Archgate rule, release allowlist/protected inventory entries and protected-policy documentation after tickets 80 and 81 merge; ticket 81 implements and tests the product path-policy behavior that makes the ticket-PR and `chore/skills-*` atomic version-field allowance effective in the gate (so tickets 82–85 need only their 80/81 blockers) and edits no protected policy.
 
 - [ ] Strict SemVer mapping is enforced with no pre-1.0 special case: `major` is an incompatible public-contract change (`0.1.0` → `1.0.0`), `minor` a backward-compatible capability, `patch` a compatible fix or shipped wording/tool-pin/metadata change, and `none` leaves the canonical version untouched; invalid/missing/duplicate declarations fail closed.

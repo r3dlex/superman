@@ -1,12 +1,12 @@
 # Architecture order: decisions record
 
-**Date:** 2026-12-21 and 2026-12-22. **Status:** decisions AO1 to AO7, not implementation. The spec-kind PR on `spec/superman-v0-architecture-resume` records them, rewrites [ticket 72](issues/72-retire-deno-bootstrap-and-migrate-critical-cases.md), updates tickets [69](issues/69-core-kernel-and-cycle-break.md), [70](issues/70-gates-decomposition-and-mutation-engine-seam.md) and [71](issues/71-platform-policy-comments-and-cli-domains.md), adds tickets [111](issues/111-core-primitives-and-policy-defaults.md), [112](issues/112-core-jsonc-and-toml-parsers.md) and [113](issues/113-stop-reading-the-deno-twins-paths.md), changes single lines in tickets 98, 99, 102, 104 and 105, amends [architecture-restructuring.md](architecture-restructuring.md) and [spec §5.1, §5.2, §5.4, §14 and §17](spec.md), and extends the rule for tests in `WORKFLOW.md:49` and `:303` (AO7).
+**Date:** 2026-12-21 to 2026-12-23. **Status:** decisions AO1 to AO8, not implementation. The spec-kind PR on `spec/superman-v0-architecture-resume` records them, rewrites [ticket 72](issues/72-retire-deno-bootstrap-and-migrate-critical-cases.md), updates tickets [69](issues/69-core-kernel-and-cycle-break.md), [70](issues/70-gates-decomposition-and-mutation-engine-seam.md) and [71](issues/71-platform-policy-comments-and-cli-domains.md), adds tickets [111](issues/111-core-primitives-and-policy-defaults.md), [112](issues/112-core-jsonc-and-toml-parsers.md) and [113](issues/113-stop-reading-the-deno-twins-paths.md), changes single lines in tickets 98, 99, 102, 104 and 105, amends [architecture-restructuring.md](architecture-restructuring.md) and [spec §5.1, §5.2, §5.4, §14 and §17](spec.md), and extends the rule for tests in `WORKFLOW.md:49` and `:303` (AO7).
 
 This file records how André ordered the four architecture tickets, with every question and every option offered, verbatim, the facts checked on `main` at `79a91790`, and what the agents chose without him.
 
 ## Decisions
 
-AO1 was not a dialog: André asked for the scenarios, an agent compared three of them in a chat answer, and he replied in the chat. AO2 to AO7 were dialogs with the options listed further down. The answer column holds what André wrote or the label he selected, verbatim.
+AO1 was not a dialog: André asked for the scenarios, an agent compared three of them in a chat answer, and he replied in the chat. AO2 to AO7 were dialogs with the options listed further down. AO8 was one of three questions in one written message, with its options in the text. The answer column holds what André wrote or the label he selected, verbatim.
 
 | # | Question | André's answer | Effect |
 |---|---|---|---|
@@ -17,6 +17,7 @@ AO1 was not a dialog: André asked for the scenarios, an agent compared three of
 | AO5 | Where should ticket 69 go? | "Alongside 72 (Recommended)" | Ticket 69 starts after this PR and the re-scope of the workaround ADRs, and must merge before 70 |
 | AO6 | What should Step C wait for? | "PR sharding first (Recommended)" | Step C waits for tickets 102, 104 and 105 and for `spec/superman-v0-corpus-sharding-activate` |
 | AO7 | May tickets other than burn-down tickets add a test of behavior the code already has? | "Yes, both cases (Recommended)" | Besides a burn-down ticket, a behavior ticket may add such a test if its text asks for it or if its new behavior needs a counterpart that shows what stays as it is, and a refactor ticket may add one if code it moves has a surviving mutant. The question came from ticket 72, and from tickets 111, 112, 69, 70 and 71. The test goes red once against a deliberately broken line of that code and green on the real code, the PR's description records both runs, and the broken line is never committed. For a critical case, the Stryker run of its declared fault counts as the red run. `WORKFLOW.md:49` and `:303` and spec §5.4 say so |
+| AO8 | May ticket 71 be split into 8 tickets, with one PR each? | "OPEN: NOT ANSWERED YET" | Ticket 71 becomes tickets 126 to 132 and 71, G6 does not change, and ticket 70 stays one ticket. Where no test can notice a mutant, each of the eight rewrites that code without changing what it does, or the file stays where it is; every other gap gets a test. An agent may propose to split ticket 70 or one of the eight further without a new question; that takes a spec PR, which André approves |
 
 **AO1 (chat, 2026-12-21), the answer to his question that André then replied to, in full.**
 
@@ -108,6 +109,43 @@ Selection, verbatim: "Yes, both cases (Recommended)"
 
 **The count of surviving mutants behind this question, as of 2026-12-22.** It is preliminary, made on `79a91790` with a separate mutation runner and not with Stryker: today's tests leave 10 of the 1,396 mutants of tickets 111, 112 and 69 alive, all in 112. The files of tickets 70 and 71 are not measured.
 
+**AO8 (one of three questions in a written message, 2026-12-23, 07:28 CET), the question in full with its options.** The questions about PR sharding and about tickets 124 and 125 stood beside it in the same message. The question was first asked at 06:43 CET, corrected at 07:06 CET, and replaced by this text at 07:28 CET, all before any answer.
+
+> **Question 2: May ticket 71 be split into 8 tickets, with one PR each?**
+> Ticket 71 moves 99 source files into the planned folders. The mutation gate treats moved code as new and checks all of it. In one PR that takes 70 to 146 minutes, but the gate stops after 60.
+>
+> | Ticket | Contents | Gate in CI (locally about 10 min more) | To do besides the move |
+> |---|---|---|---|
+> | 1 | basics, Git, GitHub access, starting tools | 8 to 18 min | 78 gaps |
+> | 2 | configuration, receipts, path rules | 12 to 25 min | 5 gaps |
+> | 3 | quality record, ratchet, coverage rules, schema | 19 to 39 min | 41 gaps; ticket 124 closes 29 of them, if you approve it. No test can notice the other 12 |
+> | 4 | comment gate, skills | 10 to 21 min | |
+> | 5 | affected files: TypeScript, monorepos, Haskell, C# | 12 to 26 min | |
+> | 6 | affected files: Python, Rust, Elixir | 16 to 33 min | 7 planted bugs in one file only slow it down, and ordinary tests cannot notice that: rewrite that code, or the file stays where it is |
+> | 7 | merge-ready, audit | 18 to 39 min | |
+> | 8 | ticket commands, init, doctor, command line | 10 to 22 min | 84 gaps; 1 planted bug causes an endless loop: rewrite that loop |
+>
+> A "gap" is a planted bug that no test notices today. Each ticket closes its gaps with new tests; one test can catch several. Where no test can notice the bug, the ticket rewrites that code without changing what it does, or the file stays where it is. So far we know of 12 such bugs, all in ticket 3; in tickets 1, 2 and 8 nobody has checked yet.
+>
+> The gate itself stays as it is. Only the spec's text changes: it still says 50 minutes where the code uses 60, and the PR corrects that. 87 approved exceptions end with the move, because they belong to the old path; that code is rewritten or its file stays, as already planned. Ticket 70 stays one ticket (20 to 42 minutes).
+>
+> **2A. Split into 8 (recommended).** If ticket 70 or one of the 8 is still too slow, the agent may split it further without a new question; you still approve that PR.
+>
+> **2B. Split into 8, but ask me before splitting further.**
+>
+> **2C. Cut it differently:** tell me how. Six would also work.
+>
+> The price: 8 PRs instead of one, and old and new folders side by side until the last one. I do not recommend one large PR with a higher limit: every other merge would restart its run of 1 to 2.5 hours.
+
+Answer, verbatim: "OPEN: NOT ANSWERED YET"
+
+**What was compared for AO8**, with the numbers of a full trial on `6624b93c` ([architecture-restructuring.md](architecture-restructuring.md) §5.4 says how they are calculated):
+
+- **Split into eight.** Each run takes 8 to 39 minutes in CI. The price is eight pull requests, each with its own CI run and two reviews, and a layout that is half old and half new in between.
+- **One pull request, measured in shards.** It needs new code in the gate, a ticket for it, and a change of the CI workflow. The local full gate would still not fit, because G6 runs there in one process. Every other merge restarts the whole run.
+- **One pull request with a higher limit.** It needs little code, but the limit would have to exceed 150 minutes, would hold for every other pull request too, and every other merge restarts a run of 1 to 2.5 hours.
+- **Six tickets instead of eight.** They would fit as well, but one of them would join two parts that have nothing in common, and another the two parts with most of the dispositions.
+
 ## Facts checked at `79a91790`
 
 Line numbers in this section are those of that commit. Later merges shift them.
@@ -121,6 +159,6 @@ Line numbers in this section are those of that commit. Later merges shift them.
 
 ## What the agents wrote and André did not
 
-The full list is in [architecture-restructuring.md](architecture-restructuring.md) §9.1, and the PR body repeats it for André's acceptance.
+The full list is in [architecture-restructuring.md](architecture-restructuring.md) §9.1, and the PR body repeats it for André's acceptance. For AO8 the list is in §9.2 there.
 
 This order amends comment-policy C37. Its release PR, the one PR whose merge ends the hold on tickets 69 to 72, was to set ticket 69 to `ready-for-agent`. That PR is `spec/superman-v0-architecture-resume`, and it now sets tickets 72 and 111. The matching edits in `.scratch/comment-policy/` need their own PR, `spec/comment-policy-architecture-order`, because a `spec/superman-v0-*` branch may not change that spec. It does not exist yet.

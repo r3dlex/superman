@@ -18,7 +18,7 @@ The forge's file list, which `merge-ready` already reads, names the old path of 
 
 **Protected-path follow-up:** None.
 
-**Order:** not urgent. 83 files under `test/` have an entry at `58648649`, none under `src/`. Tickets 72 and 111 rename no such file. It should merge before the first ticket PR that does. Tickets 26, 27, 28, 31, 32 and 33 of `comment-policy` do not need it: they rename such files too, but remove the entry, which `merge-ready` accepts. Ticket 71 moves `src/mergeReady/pathPolicy.ts`, so landing before it is preferred, not required.
+**Order:** not urgent. 83 files under `test/` have an entry at `58648649`, none under `src/`. Tickets 72 and 111 rename no such file. It should merge before the first ticket PR that does. Tickets 26, 27, 28, 31, 32 and 33 of `comment-policy` do not need it: they rename such files too, but remove the entry, which `merge-ready` accepts. Ticket 127 moves `src/gates/pathPolicy.ts` and ticket 132 `src/mergeReady/pathPolicy.ts`, so landing before 126, the first of their row, is preferred, not required.
 
 - [ ] **Red step.** One test at `evaluateForgePathPolicy` (`58648649:src/mergeReady/pathPolicy.ts:321`), the exported function of the module that has the fault (spec §16, *Bugfix seam*), is red on `main` and green with this change: a ticket PR renames a test file and moves its entry with the same count, the forge's list has the file as `renamed` with its `previous_filename`, and the function returns no reason. On `main` it returns `baseline for "<new path>" added`.
 - [ ] **The whole command.** One test at `runMergeReady` shows that `merge-ready` accepts the same PR.

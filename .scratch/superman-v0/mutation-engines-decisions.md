@@ -69,6 +69,8 @@ PR #10's lane counts a pull-request selection's mutants before measuring. Over t
 | E18 | How are the engines' slow runs bounded, given that two 50-minute parts cannot share one 60-minute job? | "One slow job per engine (Recommended)" | Each over-budget muex or cargo-mutants selection gets its own Linux-arm64 `g6-slow` job, with the same 50-minute part and 60-minute cap as Stryker's |
 | E19 | Which ticket renders those jobs in an adopting repository, given that `spec/superman-v0-engine-ci` covers only superman's own CI? | "Ticket 35 (Recommended)" | `superman init --repo-kind polyglot` renders them next to the engines' delegation declarations (ticket 35). Ticket 37's `cargo install` step goes into every job that runs cargo-mutants. Ticket 24 is unchanged. The popup also said superman's own CI "never runs either engine". Row 10's process tests do run them; what superman's CI never does is send an engine run to a slow lane, and the answer rests on that |
 
+**2026-12-23 follow-up (E18):** "As Stryker's" was true of that day's text. Stryker's changed-line part is 60 minutes in the code, and since `spec/superman-v0-g6-moved-code` in the spec too ([architecture-restructuring.md](architecture-restructuring.md) §9.2, choice 1). The other engines keep their 50-minute part and 60-minute cap.
+
 The review's other findings, and those of its re-check, were applied without a new decision:
 - Every engine except Stryker declares `normalLane`. Stryker keeps PR #10's budget and timing (`quality.mutation.budget` in superman's bootstrap).
 - Each count uses the measured run's own arguments. A count of zero (`N = 0, M = 0`) is an empty selection with no measured run (muex writes no report then; [research](mutation-engines-research.md) §3.4).

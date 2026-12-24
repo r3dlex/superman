@@ -10,6 +10,8 @@
 
 **Kind:** behavior
 
+**Order (2026-12-23):** ticket 71 moves `src/commands/init.ts` and `src/doctor.ts`. This ticket runs before or after it, not at the same time.
+
 **Protected-path follow-up:** `spec/superman-v0-affected` installs protected config/workflows, check identities, privacy, retention and separate writers after manual R2/key/Environment setup and §8.4's actual existing self-hosted native-platform/environment/tool/access evidence and authorization. Partial historical fleet observations cannot activate a privileged role; missing relevant facts block without hosted substitution or a new VM platform. Initial runs safely execute uncached full until a trusted main/nightly audit supplies a ledger bound to the merged policy. That selection/reuse safety fallback does not change runner routing. Then prove actual conservative-selection activation; complete reviewed activation remains a release prerequisite, without inventing a pre-merge future-policy ledger.
 
 - [ ] `init` on a polyglot fixture (TS + Rust + Elixir) writes providers `["ts","rust","elixir"]`, and re-running it gives no diff (test-first).
