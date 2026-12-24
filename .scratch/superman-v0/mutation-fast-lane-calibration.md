@@ -160,6 +160,8 @@ Every proposed value below is **POLICY** — none is changed by this PR, and eac
 | `quality.mutation.concurrency` (`.superman/ci/bootstrap.json`) & `timeoutFactor` (`stryker.config.json`) | `8` and `4` (landed in PR #110, `0afa701c`) | D24-exempt throughput knobs | **Keep `concurrency: 8` and `timeoutFactor: 4`** (do NOT raise to `16`) | **POLICY — spec-kind PR required to change** (D24-exempt; no baseline refresh) | Local Round 2 steady-load benchmark shows `c = 8` (`5,731 ms`, `71 ms`/testable mutant) beats both `c = 4` (`6,731 ms`, +17%) and `c = 16` (`8,195 ms`, +43% oversubscription regression); `c = 16` also risks severe cross-runner thrashing on 2-slot and 4-slot self-hosted hosts. |
 | `vitest.pool` (`stryker.config.json`) & `FastestFirst` (`vitest.config.stryker.ts`) | `"forks"` + `FastestFirst` | Protected policy inputs | **Keep `"forks"` + `FastestFirst`** | **POLICY — spec-kind PR + full-corpus baseline refresh required to change** (NOT D24-exempt) | `threads` and `vmThreads` fail `test/config.test.ts:144` (`process.chdir()` unsupported in workers), and neither beats `forks` at `c = 8` on `src/release/provenance.ts` (`threads`: 6,220 ms; `vmThreads`: 9,889 ms vs `forks`: 5,731 ms). |
 
+**Not adopted for the slow deadline (2026-12-23):** `spec/superman-v0-g6-moved-code` corrects the spec to the 60 minutes that the code enforces, instead of lowering the code to 50 as the row above and §5 propose. Ticket 70 can need 52 minutes in the local full gate ([architecture-restructuring.md](architecture-restructuring.md) §9.2, choice 1). The other proposals of this record are untouched.
+
 ---
 
 ## 5. Adoption plan: follow-up PRs and exact changes (ticket 53 AC 4)

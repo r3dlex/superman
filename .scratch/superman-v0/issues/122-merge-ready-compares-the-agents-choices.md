@@ -33,7 +33,7 @@ Each refusal is one reason that starts with `condition 9:`. It names the review 
 - Ticket 117 changes `src/mergeReady/pathPolicy.ts`, and ticket 72 the gates and the coverage collector. Neither shares a source file with this ticket.
 - Ticket 81 also has `merge-ready` read the description, for condition 8. The PR that merges second rebases.
 - Ticket 111 changes imports in the same files. The PR that merges second rebases.
-- Ticket 71 later moves `src/mergeReady/`, `src/merge-ready.ts`, `src/prBody.ts`, `src/forge.ts` and `src/config.ts`, the new module included.
+- Later tickets move these files: 126 `src/forge.ts`, 127 `src/config.ts` and `src/prBody.ts`, 132 `src/merge-ready.ts` and `src/mergeReady/`, the new module included. Landing before 126 is preferred, not required.
 
 - [ ] **The setting first.** Tests show that a config with a valid `identity.reviewer` loads, and that one with a login outside `identity.approvers` is refused as an invalid config (exit 2).
 - [ ] **Red step.** With the setting there, one test at the seam of `runMergeReady` is red before the check and green with it: all other conditions hold, the approval has no quote, and `merge-ready` exits 1 with a `condition 9:` reason. Before the check it exits 0 and prints the merge command.
