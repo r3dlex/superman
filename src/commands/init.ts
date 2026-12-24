@@ -10,6 +10,8 @@ import {
 } from "../codegraph.ts";
 import type { AffectedProviderName } from "../config.ts";
 import { validateAffectedIgnore } from "../config.ts";
+import { findSymlinkSegment } from "../core/fsSafe.ts";
+import { hasDangerousKeys } from "../core/json.ts";
 import { unifiedDiff } from "../diff.ts";
 import { detectInitProviders } from "../doctorAffected.ts";
 import type { ExecHost } from "../exec.ts";
@@ -23,8 +25,8 @@ import {
 } from "../gates/mutationEngine.ts";
 import { configValue, type GitOptions, gitPath, isLinkedWorktree, repoRoot, setLocalConfig } from "../git.ts";
 import { type Harness, parseHarness } from "../harness.ts";
-import { hasDangerousKeys } from "../json.ts";
 import { HOOK_MANAGER_PATHS } from "../lefthookPaths.ts";
+import { normalizeAdrsDir } from "../policy/defaults.ts";
 import { npmrcTemplate, provisionArgv, provisioningErrors } from "../provision.ts";
 import { readSchema, validateSchema } from "../schema.ts";
 import { codeownersTemplate, mergeAgents } from "../templates/agents.ts";
@@ -38,13 +40,7 @@ import {
   requiredChecks,
 } from "../templates/ci.ts";
 import { commentBaselineTemplate } from "../templates/comments.ts";
-import {
-  type ConfigOptions,
-  configTemplate,
-  isSafeRepoPath,
-  normalizeAdrsDir,
-  type RepoKind,
-} from "../templates/config.ts";
+import { type ConfigOptions, configTemplate, isSafeRepoPath, type RepoKind } from "../templates/config.ts";
 import { gen001AdrTemplate, gen001RulesTemplate } from "../templates/gen001.ts";
 import { gen002AdrTemplate, gen002RulesTemplate, gen002WhyAdrPath, gen002WhyAdrTemplate } from "../templates/gen002.ts";
 import { isLogin, parseAppId } from "../templates/identity.ts";
@@ -52,14 +48,7 @@ import { lefthookTemplate } from "../templates/lefthook.ts";
 import { lockTemplate } from "../templates/lock.ts";
 import { DENO_VERSION, denoConfigTemplate, hookTemplate, runtimeTemplate } from "../templates/runtime.ts";
 import { vaultPolicyTemplate, wikiIndexTemplate, wikiLogTemplate } from "../templates/vault.ts";
-import {
-  findSymlinkSegment,
-  VAULT_CANDIDATES_DIR,
-  VAULT_POLICY_PATH,
-  VAULT_RAW_DIR,
-  WIKI_INDEX_PATH,
-  WIKI_LOG_PATH,
-} from "../vault.ts";
+import { VAULT_CANDIDATES_DIR, VAULT_POLICY_PATH, VAULT_RAW_DIR, WIKI_INDEX_PATH, WIKI_LOG_PATH } from "../vault.ts";
 
 export type InitResult = { code: 0 | 1 | 2; stdout: string; stderr: string };
 export type InitOptions = { host?: ExecHost; env?: Record<string, string | undefined> };

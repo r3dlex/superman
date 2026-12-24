@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
+import { inspectDirectoryRoot, walkRegularFiles } from "../core/fsSafe.ts";
 import { mapBrackets, type SourceToken, scanTokens } from "../gates/mutationScope.ts";
-import { inspectDirectoryRoot, walkRegularFiles } from "../skills-policy.ts";
 import { assertSafeRelPath, failPolicy, hasControlChars } from "./common.ts";
 
 const FORBIDDEN_SCHEMES = ["npm:", "jsr:", "http://", "https://", "file:", "data:", "blob:", "bun:", "deno:"] as const;

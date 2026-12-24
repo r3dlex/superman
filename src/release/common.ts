@@ -1,10 +1,9 @@
-import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { asObject, nonEmptyText } from "../json.ts";
-import { inspectNestedDirectory, inspectOptionalRegularFile } from "../skills-policy.ts";
+import { inspectNestedDirectory, inspectOptionalRegularFile } from "../core/fsSafe.ts";
+import { SHA256_HEX, sha256Hex } from "../core/hash.ts";
+import { asObject, nonEmptyText } from "../core/json.ts";
 
-export const SHA256_HEX = /^[a-f0-9]{64}$/u;
 export const OVERLAY_SHA256 = /^sha256-[a-f0-9]{64}$/u;
 export const VERSION_PATTERN = /^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$/u;
 const CONTROL_CHAR = /[\p{Cc}]/u;
@@ -33,10 +32,6 @@ export class ReleasePolicyError extends Error {
     super(message);
     this.name = "ReleasePolicyError";
   }
-}
-
-export function sha256Hex(bytes: Buffer | string): string {
-  return createHash("sha256").update(bytes).digest("hex");
 }
 
 export function failPolicy(message: string, code: 1 | 2 = 1): never {

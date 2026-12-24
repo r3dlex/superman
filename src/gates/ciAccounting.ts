@@ -1,5 +1,6 @@
 import { posix } from "node:path";
-import { nonEmptyText } from "../json.ts";
+import { SHA256_HEX } from "../core/hash.ts";
+import { nonEmptyText } from "../core/json.ts";
 
 type NativePlatformId = "macos-arm64" | "linux-x64" | "linux-arm64";
 
@@ -179,7 +180,6 @@ export type JobLocalToolValidation = {
 
 const HOSTED_LABEL = /^(?:ubuntu|macos|windows)-/iu;
 const COMMIT_SHA = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u;
-const SHA256_HEX = /^[a-f0-9]{64}$/u;
 const TRAVERSAL_SEGMENT = /(?:^|[\\/])\.\.(?:[\\/]|$)/u;
 const EXPR_PREFIX = `${"$"}{{`;
 const RUNNER_TEMP_EXPR = `${EXPR_PREFIX} runner.temp }}`;

@@ -1,5 +1,5 @@
+import { normalizeAdrsDir } from "../policy/defaults.ts";
 import { escapeRegex } from "../remote.ts";
-import { normalizeAdrsDir } from "./config.ts";
 
 export function gen001AdrTemplate(whyAdrs = "docs/adr"): string {
   const dir = normalizeAdrsDir(whyAdrs);

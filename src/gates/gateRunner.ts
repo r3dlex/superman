@@ -8,9 +8,9 @@ import type { LatestTrustedAuditIdentity } from "../cache/safetyLedgerEnvelope.t
 import { isStageGateCacheActive, resolveRepoSafetyLedger } from "../cache/stageContext.ts";
 import type { GateCacheRuntimeOptions } from "../cache/types.ts";
 import { type SupermanConfig, typecheckArgvs } from "../config.ts";
+import { asObject, nonEmptyText, text } from "../core/json.ts";
 import { type ExecHost, exec, hostRuntimeVersion } from "../exec.ts";
 import { currentBranch, type GitOptions, receiptDirectory, showBlob } from "../git.ts";
-import { asObject, nonEmptyText, text } from "../json.ts";
 import { line } from "../line.ts";
 import { prBodyFromEvent, validatePrBody } from "../prBody.ts";
 import {

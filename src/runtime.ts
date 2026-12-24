@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { resolve } from "node:path";
+import { asObject, text } from "./core/json.ts";
 import { type ExecHost, exec, hostRuntimeIdentity, NODE_DENO_GLOBAL_PROBE } from "./exec.ts";
-import { asObject, text } from "./json.ts";
 
 type RuntimeDigest = { name: string; path: string; sha256: string };
 

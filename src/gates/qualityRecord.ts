@@ -1,6 +1,6 @@
-import { createHash } from "node:crypto";
 import { canonicalJson } from "../canonicalJson.ts";
-import { asObject, nonEmptyText } from "../json.ts";
+import { SHA256_HEX, sha256Hex } from "../core/hash.ts";
+import { asObject, nonEmptyText } from "../core/json.ts";
 import { isSafeRelativePath } from "./mutationEngine.ts";
 
 export type QualityProfileKind = "bounded" | "product" | "broad";
@@ -176,7 +176,6 @@ export type QualityTransitionResult = {
 };
 
 const SCORE_TOLERANCE = 0.01 + 1e-9;
-const SHA256_HEX = /^[a-f0-9]{64}$/u;
 const COMMIT_SHA = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u;
 const DECISION_REF = /^[\w./-]+#\d+$/u;
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/u;
@@ -234,10 +233,6 @@ const DISPOSITION_TEXT_KEYS = ["identity", "behaviour", "domain", "argument", "e
 const ASSUMPTION_KEYS = new Set(["path", "sha256"]);
 const NARROWED_LANES = new Set(["pr", "pull-request"]);
 const NARROWED_SCOPE_PATTERN = /(?:changed-hunks|changed-lines|(?:^|[^a-z0-9])(?:pr|pull-request)(?:[^a-z0-9]|$))/iu;
-
-export function sha256Hex(content: Buffer | string): string {
-  return createHash("sha256").update(content).digest("hex");
-}
 
 export function computeSourceDigest(files: Record<string, string>): string {
   return sha256Hex(canonicalJson(files));

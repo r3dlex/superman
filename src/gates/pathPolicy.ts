@@ -1,11 +1,11 @@
 import { parseNameStatusZ } from "../affected/gitDiff.ts";
 import type { ProtectedField, SupermanConfig } from "../config.ts";
+import { asObject } from "../core/json.ts";
 import { exec } from "../exec.ts";
 import { type GitTarget, showBlob } from "../git.ts";
 import { compileTicketBranch } from "../glob.ts";
-import { asObject } from "../json.ts";
+import { normalizeAdrsDir } from "../policy/defaults.ts";
 import { escapeRegex } from "../remote.ts";
-import { normalizeAdrsDir } from "../templates/config.ts";
 import {
   foldedGovernedIdentity,
   GOVERNED_FILE_MODE,

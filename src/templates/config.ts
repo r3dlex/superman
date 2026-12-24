@@ -1,5 +1,6 @@
 import type { AffectedProviderName } from "../config.ts";
 import type { MutationEngineConfigEntry } from "../gates/mutationEngine.ts";
+import { normalizeAdrsDir, PROTECTED_PACKAGE_POINTERS, protectedList } from "../policy/defaults.ts";
 import { schemaUrl } from "../schema.ts";
 import type { RequiredCheck } from "./ci.ts";
 import { commentGateConfig } from "./comments.ts";
@@ -32,101 +33,6 @@ const TS_GATES = {
   comments: commentGateConfig(),
 };
 
-const PROTECTED_PATHS = [
-  ".archgate/**",
-  "docs/adr/**",
-  ".claude/settings.json",
-  "superman.lock.json",
-  "superman.*.json",
-  ".github/workflows/**",
-  ".github/hooks/**",
-  "CODEOWNERS",
-  ".superman/**",
-  ".superman/vault/vault.json",
-  ".superman/vault/raw/**",
-  "biome.json",
-  "biome.jsonc",
-  "lefthook*",
-  ".lefthook*",
-  ".config/lefthook*",
-  ".config/lefthook/**",
-  ".npmrc",
-  "**/.pnpmfile.*",
-  "pnpm-workspace.yaml",
-  "pnpm-lock.yaml",
-  "**/.gitignore",
-  ".mcp.json",
-  ".codex/config.toml",
-  "opencode.json",
-  "opencode.jsonc",
-  "**/tsconfig*.json",
-  "**/vitest.config.*",
-  "**/stryker.config.*",
-  "**/knip.json",
-  "**/knip.jsonc",
-  "**/.jscpd.json",
-  "**/deno.json",
-  "**/deno.jsonc",
-  "**/deno.lock",
-  "**/import_map*.json",
-  ".deno-version",
-  ".claude-plugin/**",
-  ".codex-plugin/**",
-  ".agents/plugins/**",
-] as const;
-
-const LIFECYCLE_SCRIPTS = [
-  "preinstall",
-  "install",
-  "postinstall",
-  "preprepare",
-  "prepare",
-  "postprepare",
-  "prepublish",
-  "prepublishOnly",
-  "publish",
-  "postpublish",
-  "prepack",
-  "postpack",
-  "dependencies",
-] as const;
-
-const GATE_TOOL_PACKAGES = [
-  "archgate",
-  "tsrs",
-  "typescript",
-  "@biomejs~1biome",
-  "vitest",
-  "c8",
-  "@vitest~1coverage-v8",
-  "knip",
-  "jscpd",
-  "@stryker-mutator~1core",
-  "@stryker-mutator~1vitest-runner",
-  "lefthook",
-  "@types~1node",
-] as const;
-
-const DEPENDENCY_SECTIONS = ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"] as const;
-
-export const PROTECTED_PACKAGE_POINTERS = [
-  "/packageManager",
-  "/engines/node",
-  "/engines/deno",
-  "/bin",
-  "/main",
-  "/exports",
-  "/imports",
-  "/files",
-  "/pnpm",
-  "/overrides",
-  "/resolutions",
-  "/knip",
-  "/scripts/coverage",
-  ...LIFECYCLE_SCRIPTS.map((script) => `/scripts/${script}`),
-  ...DEPENDENCY_SECTIONS.flatMap((section) => GATE_TOOL_PACKAGES.map((pkg) => `/${section}/${pkg}`)),
-];
-
 export function hasControlChar(value: string): boolean {
   for (const ch of value) {
     const code = ch.charCodeAt(0);
@@ -140,15 +46,6 @@ export function isSafeRepoPath(value: string): boolean {
     return false;
   }
   return !value.split("/").some((segment) => segment === "..");
-}
-
-export function normalizeAdrsDir(whyAdrs?: string): string {
-  return (whyAdrs ?? "docs/adr").replace(/\/+$/u, "") || "docs/adr";
-}
-
-export function protectedList(whyAdrs: string): string[] {
-  const customAdrs = `${normalizeAdrsDir(whyAdrs)}/**`;
-  return [...new Set([...PROTECTED_PATHS, customAdrs])];
 }
 
 function defaultAffectedConfig(providers: ConfigOptions["affectedProviders"]): Record<string, unknown> {

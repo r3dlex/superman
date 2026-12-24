@@ -3,7 +3,7 @@ import { version as osVersion } from "node:os";
 import { join } from "node:path";
 import { compareText } from "../affected/forceFull.ts";
 import { canonicalJson } from "../canonicalJson.ts";
-import { nonEmptyText } from "../json.ts";
+import { nonEmptyText } from "../core/json.ts";
 import { hashBytes, hashFileBytes } from "./key.ts";
 import type { ExecutionIdentityInput } from "./types.ts";
 

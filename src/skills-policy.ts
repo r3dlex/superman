@@ -1,9 +1,16 @@
-import { createHash } from "node:crypto";
 import { type Dirent, existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import type { SkillsConfig } from "./config.ts";
-import { asObject, text } from "./json.ts";
+import { sortedRecord } from "./core/canonicalJson.ts";
+import {
+  inspectDirectoryRoot,
+  inspectNestedDirectory,
+  inspectOptionalRegularFile,
+  walkRegularFiles,
+} from "./core/fsSafe.ts";
+import { sha256Bytes } from "./core/hash.ts";
+import { asObject, text } from "./core/json.ts";
 import { formatLockError, type Lock, loadLock } from "./lock.ts";
 
 export type { SkillsConfig };
@@ -12,10 +19,6 @@ export const FORBIDDEN_SKILL = "implement-spec";
 export const POCOCK_REPO = "mattpocock/skills";
 const SKILL_NAME_PATTERN = /^[A-Za-z0-9._-]+$/u;
 const SHA256_DIGEST = /^sha256-[a-f0-9]{64}$/u;
-
-export function isCommitSha(value: string): boolean {
-  return /^[a-f0-9]{40}$/u.test(value);
-}
 
 export class SkillsFailure extends Error {
   constructor(
@@ -41,27 +44,12 @@ export type Marketplace = {
   raw: Record<string, unknown>;
 };
 
-export type DirectoryRootState = { state: "missing" } | { state: "directory" } | { state: "invalid"; issue: string };
-export type RegularFileState = { state: "missing" } | { state: "file" } | { state: "invalid"; issue: string };
-
-export function sha256Bytes(bytes: Buffer | string): string {
-  return `sha256-${createHash("sha256").update(bytes).digest("hex")}`;
-}
-
 function sha256RegularFile(path: string): string | undefined {
   try {
     if (!lstatSync(path).isFile()) return undefined;
     return sha256Bytes(readFileSync(path));
   } catch {}
   return undefined;
-}
-
-export function sortedRecord(entries: Record<string, string>): Record<string, string> {
-  const result: Record<string, string> = {};
-  for (const key of Object.keys(entries).sort()) {
-    result[key] = entries[key] as string;
-  }
-  return result;
 }
 
 export function homeDir(env: Record<string, string | undefined>, getHome: () => string = homedir): string {
@@ -116,47 +104,6 @@ export function validateSkillsConfig(skills: SkillsConfig): void {
       throw new SkillsFailure(`skill appears in both skills.pocock and skills.overlay: ${name}`, 1);
     }
   }
-}
-
-function inspectPathState(
-  path: string,
-  label: string,
-  expected: "directory" | "file",
-): { state: "missing" } | { state: "ok" } | { state: "invalid"; issue: string } {
-  let stat: ReturnType<typeof lstatSync>;
-  try {
-    stat = lstatSync(path);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { state: "missing" };
-    throw error;
-  }
-  if (stat.isSymbolicLink()) return { state: "invalid", issue: `symlink is not allowed at ${label}` };
-  if (expected === "directory" && !stat.isDirectory())
-    return { state: "invalid", issue: `${label} is not a directory` };
-  if (expected === "file" && !stat.isFile()) return { state: "invalid", issue: `${label} is not a regular file` };
-  return { state: "ok" };
-}
-
-export function inspectDirectoryRoot(root: string, label: string): DirectoryRootState {
-  const checked = inspectPathState(root, label, "directory");
-  return checked.state === "ok" ? { state: "directory" } : checked;
-}
-
-export function inspectNestedDirectory(cwd: string, segments: readonly string[]): DirectoryRootState {
-  let current = resolve(cwd);
-  let label = "";
-  for (const segment of segments) {
-    current = join(current, segment);
-    label = label ? `${label}/${segment}` : segment;
-    const state = inspectDirectoryRoot(current, label);
-    if (state.state !== "directory") return state;
-  }
-  return { state: "directory" };
-}
-
-export function inspectOptionalRegularFile(path: string, label: string): RegularFileState {
-  const checked = inspectPathState(path, label, "file");
-  return checked.state === "ok" ? { state: "file" } : checked;
 }
 
 export function readJsonObject(path: string, label: string): Record<string, unknown> {
@@ -409,33 +356,6 @@ export function collectLockIssues(
   const pocock = inspectLockedPocockFiles(lock.pocock.files, new Set(skills.pocock));
   const overlayIssues = inspectLockedOverlayFiles(lock.overlay.files, new Set(skills.overlay));
   return { issues: [...issues, ...pocock.issues, ...overlayIssues], lockedPocockDirs: pocock.skillDirs };
-}
-
-export function walkRegularFiles(
-  directory: string,
-  baseRelative: string,
-  treeLabel = "skill tree",
-): { files: string[]; issues: string[] } {
-  const files: string[] = [];
-  const issues: string[] = [];
-  for (const entry of readdirSync(directory, { withFileTypes: true })) {
-    const full = join(directory, entry.name);
-    const relative = baseRelative ? `${baseRelative}/${entry.name}` : entry.name;
-    if (entry.isSymbolicLink()) {
-      issues.push(`symlink is not allowed in ${treeLabel}: ${relative}`);
-      continue;
-    }
-    if (entry.isDirectory()) {
-      const nested = walkRegularFiles(full, relative, treeLabel);
-      files.push(...nested.files);
-      issues.push(...nested.issues);
-    } else if (entry.isFile()) {
-      files.push(relative);
-    } else {
-      issues.push(`non-regular file is not allowed in ${treeLabel}: ${relative}`);
-    }
-  }
-  return { files: files.sort(), issues };
 }
 
 function scanOverlaySkillDir(cwd: string, root: string, name: string, hashes: Record<string, string>): string[] {

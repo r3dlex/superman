@@ -2,6 +2,8 @@ import { randomBytes } from "node:crypto";
 import { readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { canonicalJson } from "./canonicalJson.ts";
+import { inspectDirectoryRoot, inspectNestedDirectory, inspectOptionalRegularFile } from "./core/fsSafe.ts";
+import { asObject, nonEmptyText } from "./core/json.ts";
 import { type ExecHost, exec } from "./exec.ts";
 import {
   renderClaudePluginManifest,
@@ -9,8 +11,6 @@ import {
   validateClaudePluginManifest,
   validateCodexPluginManifest,
 } from "./harness.ts";
-import { asObject, nonEmptyText } from "./json.ts";
-import { inspectDirectoryRoot, inspectNestedDirectory, inspectOptionalRegularFile } from "./skills-policy.ts";
 import { RELEASE_VERSION, RELEASE_VERSION_LINE } from "./version.ts";
 
 export { RELEASE_VERSION, RELEASE_VERSION_LINE };

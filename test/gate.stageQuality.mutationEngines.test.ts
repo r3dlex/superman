@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "no
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 import { loadConfig } from "../src/config.ts";
+import { sha256Hex } from "../src/core/hash.ts";
 import type { ExecHost } from "../src/exec.ts";
 import type {
   EngineMutantRecord,
@@ -11,7 +12,7 @@ import type {
   MutationEngineAdapter,
   MutationEngineConfigEntry,
 } from "../src/gates/mutationEngine.ts";
-import { computeSourceDigest, type QualityProfileRecord, sha256Hex } from "../src/gates/qualityRecord.ts";
+import { computeSourceDigest, type QualityProfileRecord } from "../src/gates/qualityRecord.ts";
 import { evaluateFullStageQuality } from "../src/gates/stageQuality.ts";
 import { configTemplate } from "../src/templates/config.ts";
 import { nodeHost, responderHost } from "./support/execHost.ts";

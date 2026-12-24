@@ -1,7 +1,8 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import type { AffectedReceiptBlock } from "./affected/types.ts";
-import { nonEmptyText } from "./json.ts";
+import { sorted } from "./core/canonicalJson.ts";
+import { nonEmptyText } from "./core/json.ts";
 import { readSchema, validateSchema } from "./schema.ts";
 
 export type ReplayOutcome = {
@@ -365,16 +366,6 @@ export function formatCiAnnotations(
     lines.push(`::${level} ${meta}::[${hbm}] ${body}`);
   }
   return lines;
-}
-
-export function sorted(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(sorted);
-  if (typeof value !== "object" || value === null) return value;
-  return Object.fromEntries(
-    Object.keys(value as Record<string, unknown>)
-      .sort()
-      .map((key) => [key, sorted((value as Record<string, unknown>)[key])]),
-  );
 }
 
 export function serializeReceipt(receipt: Receipt): string {

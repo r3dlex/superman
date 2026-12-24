@@ -1,7 +1,7 @@
 import { resolve } from "node:path";
+import { sortedRecord } from "../core/canonicalJson.ts";
+import { nonEmptyText } from "../core/json.ts";
 import { assertToolAssetAllowed, validateToolAssets } from "../gates/toolAssets.ts";
-import { nonEmptyText } from "../json.ts";
-import { sortedRecord } from "../skills-policy.ts";
 import {
   assertSafeRelPath,
   failPolicy,
@@ -35,7 +35,7 @@ import {
   parseStartupNeutralization,
 } from "./startup-env.ts";
 
-export { ReleasePolicyError, sha256Hex } from "./common.ts";
+export { ReleasePolicyError } from "./common.ts";
 export {
   type LoadedReleasePolicy,
   RELEASE_ASSETS_SCHEMA,

@@ -12,13 +12,13 @@ import {
   type SupermanConfig,
   typecheckArgvs,
 } from "./config.ts";
-import { asObject, nonEmptyText } from "./json.ts";
+import { findSymlinkSegment } from "./core/fsSafe.ts";
+import { asObject, nonEmptyText } from "./core/json.ts";
 import type { Lock } from "./lock.ts";
 import { evaluateMutationAudit } from "./mergeReady/mutationAudit.ts";
 import type { PolicyLoadResult, ProtectedPolicyBundle } from "./mergeReady/policyLoader.ts";
 import type { ReceiptInput } from "./receipt.ts";
 import { hasControlChar, isSafeRepoPath } from "./templates/config.ts";
-import { findSymlinkSegment } from "./vault.ts";
 
 const DEFAULT_SAFETY_LEDGER_REL = ".superman-ci/safety-ledger.json";
 const DEFAULT_LOCKOUTS_REL = ".git/superman/cache/lockouts.json";

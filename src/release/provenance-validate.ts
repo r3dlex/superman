@@ -1,12 +1,11 @@
-import { asObject, nonEmptyText } from "../json.ts";
+import { isCommitSha, SHA256_HEX } from "../core/hash.ts";
+import { asObject, nonEmptyText } from "../core/json.ts";
 import { SCHEMA_NAMES } from "../schema.ts";
-import { isCommitSha } from "../skills-policy.ts";
 import { isAllowlistedBundlePath } from "./assemble.ts";
 import {
   hasControlChars,
   isSafeSingleFilename,
   OVERLAY_SHA256,
-  SHA256_HEX,
   sameRecord,
   sameStringArray,
   VERSION_PATTERN,

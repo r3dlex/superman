@@ -12,9 +12,9 @@ import {
 import { join, resolve, sep } from "node:path";
 import { compareText } from "../affected/forceFull.ts";
 import { parseStrictUtcTimestamp } from "../affected/safetyLedger.ts";
+import { sorted } from "../core/canonicalJson.ts";
+import { asObject, nonEmptyText } from "../core/json.ts";
 import { type GitTarget, gitCommonDirectory } from "../git.ts";
-import { asObject, nonEmptyText } from "../json.ts";
-import { sorted } from "../receipt.ts";
 import { isCacheEligibleGate } from "./eligibility.ts";
 import { hashBytes, isHexSha, isSha256Digest } from "./key.ts";
 import type { CacheTier, CorpusScope, GateCacheEntry, RefKind } from "./types.ts";

@@ -1,4 +1,5 @@
-import { asObject, nonEmptyText } from "../json.ts";
+import { SHA256_HEX } from "../core/hash.ts";
+import { asObject, nonEmptyText } from "../core/json.ts";
 
 type ToolAssetStatus = "candidate" | "accepted";
 
@@ -33,7 +34,6 @@ export type ToolAssetAdmission =
     }
   | { ok: false; reason: string };
 
-const SHA256_HEX = /^[a-f0-9]{64}$/u;
 const GITHUB_ASSET_PATH = /^\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/./u;
 const METADATA_KEYS = new Set(["version", "status", "approval", "sourceCommit", "digests", "entrypoint"]);
 

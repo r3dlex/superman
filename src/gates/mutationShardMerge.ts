@@ -2,10 +2,10 @@ import { lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { resolveGithubBranchRef } from "../affected/gitDiff.ts";
 import type { SupermanConfig } from "../config.ts";
+import { asObject, nonEmptyText, parseJsonObject } from "../core/json.ts";
 import { type ExecHost, exec } from "../exec.ts";
 import { currentBranch, showBlob } from "../git.ts";
 import { matchesAny } from "../glob.ts";
-import { asObject, nonEmptyText } from "../json.ts";
 import { type InputIntegrityRecord, type ReceiptInput, type ReceiptResultInput, writeReceipt } from "../receipt.ts";
 import { loadRepoConfig } from "../repoConfig.ts";
 import { readSchema, validateSchema } from "../schema.ts";
@@ -219,12 +219,6 @@ function isValidPositiveInt(value: unknown): value is number {
 
 function isNonNegativeInt(value: unknown): value is number {
   return Number.isSafeInteger(value) && (value as number) >= 0;
-}
-
-function parseJsonObject(raw: string): Record<string, unknown> | undefined {
-  try {
-    return asObject(JSON.parse(raw));
-  } catch {}
 }
 
 function versionMajor(raw: string): string | undefined {
