@@ -249,3 +249,80 @@ test("blanket Markdown ignores in affected.ignore are refused while explicit dir
   });
   expect(await doctor(allowedCwd)).toEqual({ code: 0, stdout: "doctor: ok\n", stderr: "" });
 });
+
+function declaring(env: unknown): string {
+  return fixture((config) => {
+    (config.gates as Record<string, unknown>).env = env;
+  });
+}
+
+test("a config that declares the variables its commands need is valid", async () => {
+  const cwd = declaring(["CALLER_SETTING", "NODE_OPTIONS", "MIX_ENV", "SUPERMAN_DENO_BIN"]);
+  expect(await doctor(cwd)).toEqual({ code: 0, stdout: "doctor: ok\n", stderr: "" });
+});
+
+test("each declared name that no command may receive is refused with its place and reason", async () => {
+  const cwd = declaring([
+    "CALLER_SETTING",
+    "CALLER-SETTING",
+    "CALLER_SETTING",
+    "PATH",
+    "TSRS_FAST",
+    "PNPM_CONFIG_IGNORE_SCRIPTS",
+    "pnpm_config_ignore_scripts",
+    "GIT_DIR",
+    "GITHUB_MADE_UP",
+    "GH_MADE_UP",
+    "RUNNER_MADE_UP",
+    "SUPERMAN_MADE_UP",
+    "HEAD_SHA",
+    "",
+  ]);
+  expect(await doctor(cwd)).toEqual({
+    code: 2,
+    stdout: "",
+    stderr: [
+      "/gates/env/1: CALLER-SETTING is not a valid variable name",
+      "/gates/env/2: CALLER_SETTING is declared twice",
+      "/gates/env/3: PATH is set by superman for every tool",
+      "/gates/env/4: TSRS_FAST is set by superman for every tool",
+      "/gates/env/5: PNPM_CONFIG_IGNORE_SCRIPTS is set by superman for every tool",
+      "/gates/env/6: pnpm_config_ignore_scripts is set by superman for every tool",
+      "/gates/env/7: GIT_DIR belongs to a group no tool receives",
+      "/gates/env/8: GITHUB_MADE_UP belongs to a group no tool receives",
+      "/gates/env/9: GH_MADE_UP belongs to a group no tool receives",
+      "/gates/env/10: RUNNER_MADE_UP belongs to a group no tool receives",
+      "/gates/env/11: SUPERMAN_MADE_UP belongs to a group no tool receives",
+      "/gates/env/12: HEAD_SHA belongs to a group no tool receives",
+      "/gates/env/13:  is not a valid variable name",
+      "",
+    ]
+      .map((text) => (text ? `superman.config.json: ${text}` : text))
+      .join("\n"),
+  });
+});
+
+test("lowercase and mixed-case names from forbidden groups are refused in gates.env", async () => {
+  const cwd = declaring(["gh_token", "github_token", "git_dir", "runner_os", "superman_app_private_key", "head_sha"]);
+  expect(await doctor(cwd)).toEqual({
+    code: 2,
+    stdout: "",
+    stderr: [
+      "superman.config.json: /gates/env/0: gh_token belongs to a group no tool receives",
+      "superman.config.json: /gates/env/1: github_token belongs to a group no tool receives",
+      "superman.config.json: /gates/env/2: git_dir belongs to a group no tool receives",
+      "superman.config.json: /gates/env/3: runner_os belongs to a group no tool receives",
+      "superman.config.json: /gates/env/4: superman_app_private_key belongs to a group no tool receives",
+      "superman.config.json: /gates/env/5: head_sha belongs to a group no tool receives",
+      "",
+    ].join("\n"),
+  });
+});
+
+test("declared variables given as an object of values are refused", async () => {
+  expect(await doctor(declaring({ CALLER_SETTING: "made-up" }))).toEqual({
+    code: 2,
+    stdout: "",
+    stderr: "superman.config.json: /gates/env: expected array\n",
+  });
+});

@@ -64,7 +64,7 @@ function sourceHost(mode = "ok"): ReturnType<typeof responderHost>["host"] {
 function runSource(mode = "ok", files = [{ path: "lib/a.py", content: "# a\n# b\n" }], maxBytes?: number) {
   return runExternalCommentSource(
     { language: "python", command: ["comment-source"], canary: CANARY, files },
-    { host: sourceHost(mode), maxBytes },
+    { host: sourceHost(mode), env: {}, maxBytes },
   );
 }
 

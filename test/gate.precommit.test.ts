@@ -16,6 +16,7 @@ import { afterEach, beforeEach, expect, test } from "vitest";
 
 import type { ExecHost } from "../src/exec.ts";
 import { preCommit } from "../src/gates/preCommit.ts";
+import { toolEnvironment } from "../src/toolEnv.ts";
 import { type Call, nodeHost, responderHost } from "./support/execHost.ts";
 import { git, initRepo } from "./support/git.ts";
 
@@ -456,7 +457,7 @@ test("a tool error that is not a missing tool keeps its own reason", async () =>
   });
   writeFileSync(join(cwd, "src", "a.ts"), "export const a = 2;\n");
   stage(cwd, "src/a.ts");
-  const result = await preCommit(cwd, { host: nodeHost(), maxBytes: 64 });
+  const result = await preCommit(cwd, { host: nodeHost(), env: toolEnvironment(cwd, process.env), maxBytes: 64 });
   expect(result.code).toBe(2);
   expect(result.stderr).toBe("gate pre-commit: G2 typecheck failed: spawn node ENOBUFS\n");
 });
@@ -477,7 +478,7 @@ test("a lone typecheck command whose tool is missing prints the gate's own line"
   });
   writeFileSync(join(cwd, "src", "a.ts"), "export const a = 2;\n");
   stage(cwd, "src/a.ts");
-  const result = await preCommit(cwd, { host: nodeHost() });
+  const result = await preCommit(cwd, { host: nodeHost(), env: toolEnvironment(cwd, process.env) });
   expect(result.code).toBe(2);
   expect(result.stderr).toBe("gate pre-commit: G2 typecheck failed: missing tool: tsrs-absent-for-this-test\n");
 });

@@ -1,7 +1,7 @@
 import { posix } from "node:path";
 import { type SupermanConfig, typecheckArgvs } from "../config.ts";
 import { asObject } from "../core/json.ts";
-import { exec } from "../exec.ts";
+import { withLeftOut } from "../toolEnv.ts";
 import {
   isSafeElixirPathSegment,
   lexElixir,
@@ -11,6 +11,7 @@ import {
   parseRootAppsPath,
 } from "./elixirMix.ts";
 import { compareText, expandChangedPaths, normalizeRepoPath, type PathTouch } from "./forceFull.ts";
+import { runProviderTool } from "./providerTool.ts";
 import type { AffectedProvider, AffectedProviderInput, ProviderOutput, ProviderTarget, RepoContext } from "./types.ts";
 
 const RECORDED_ELIXIR_VERSION = "1.20.5";
@@ -728,15 +729,14 @@ async function runElixirTool(
   repo: RepoContext,
   maxBytes?: number,
 ): Promise<{ ok: true; stdout: string } | { ok: false; reason: string }> {
-  const result = await exec(
-    argv,
-    { cwd: repo.root, env: { ...(repo.env ?? process.env) }, timeoutMs: ELIXIR_TIMEOUT_MS, maxBytes },
-    repo.host,
-  );
-  if (result.error) return { ok: false, reason: `${argv[0]} failed: ${result.error.message}` };
+  const caller = { ...repo, declaredEnv: repo.config.gates.env };
+  const result = await runProviderTool(argv, caller, { timeoutMs: ELIXIR_TIMEOUT_MS, maxBytes });
+  if (result.error) {
+    return { ok: false, reason: withLeftOut(`${argv[0]} failed: ${result.error.message}`, result) };
+  }
   if (result.status !== 0) {
     const detail = result.stderr.trim() || `exit ${String(result.status)}`;
-    return { ok: false, reason: `${argv[0]} exited non-zero (${detail})` };
+    return { ok: false, reason: withLeftOut(`${argv[0]} exited non-zero (${detail})`, result) };
   }
   return { ok: true, stdout: result.stdout };
 }

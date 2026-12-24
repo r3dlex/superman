@@ -1,4 +1,5 @@
 import {
+  existsSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
@@ -14,8 +15,11 @@ import { extname, join, posix, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseTsSource } from "../../affected/tsParser.ts";
 import { isTsJsFile, matchesAnchored } from "../../affected/tsResolve.ts";
+import { loadConfigOrFail } from "../../config.ts";
 import { sha256Hex } from "../../core/hash.ts";
-import { type ExecHost, execText, hostRuntimeIdentity, runOwned, sanitizeChildToolEnv } from "../../exec.ts";
+import { type ExecHost, execText, hostRuntimeIdentity, sanitizeChildToolEnv } from "../../exec.ts";
+import { runTool } from "../../runTool.ts";
+import { type Environment, toolEnvironment, withLeftOut } from "../../toolEnv.ts";
 import {
   type CoverageInventoryPolicy,
   type CoverageMetricTotals,
@@ -60,7 +64,12 @@ const REVIEWED_HOOK_SHA256 = "63a83ecbcc208805badce3ca5840f03337da59f7bd9f364df0
 const REVIEWED_EXTENSIONLESS = [".gitignore", ".npmrc", "CODEOWNERS", "LICENSE", "NOTICE"];
 const IMPORT_SUFFIXES = ["", ".ts", ".tsx", ".js", ".mjs", ".cjs"];
 
-const COVERAGE_ENVIRONMENT = ["DENO_COVERAGE_DIR", "DENO_DIR", "NODE_OPTIONS", "NODE_TEST_CONTEXT", "NODE_V8_COVERAGE"];
+const MEASUREMENT_ENVIRONMENT = {
+  DENO_COVERAGE_DIR: undefined,
+  DENO_DIR: undefined,
+  NODE_TEST_CONTEXT: undefined,
+  NODE_V8_COVERAGE: undefined,
+};
 const CHILD_TIMEOUT_MS = 1_200_000;
 const CHILD_MAX_BYTES = 33_554_432;
 const PINNED_PACKAGES = [
@@ -68,8 +77,6 @@ const PINNED_PACKAGES = [
   ["vitest", "vitest"],
   ["@vitest/coverage-v8", "coverageV8"],
 ] as const;
-
-type Environment = Record<string, string | undefined>;
 
 type InventoryName = "node" | "product" | "deno";
 
@@ -96,7 +103,14 @@ type CollectCoverageOptions = {
 
 type CollectCoverageResult = { code: 0 | 1 | 2; stdout: string; stderr: string; receipt?: string };
 
-type Session = { root: string; env: Environment; host?: ExecHost; stdout: string[]; stderr: string[] };
+type Session = {
+  root: string;
+  env: Environment;
+  declared?: readonly string[];
+  host?: ExecHost;
+  stdout: string[];
+  stderr: string[];
+};
 
 type InputSnapshot = { revision: string; files: string[]; hash: string };
 
@@ -266,19 +280,19 @@ export function coverageShortfalls(
   return shortfalls;
 }
 
-function collectorEnvironment(ambient: Environment): Environment {
-  const env = sanitizeChildToolEnv(ambient);
-  for (const key of COVERAGE_ENVIRONMENT) delete env[key];
-  return env;
+function readGit(session: Session, ...args: string[]): Promise<string> {
+  const env = { ...sanitizeChildToolEnv(session.env), ...MEASUREMENT_ENVIRONMENT, NODE_OPTIONS: undefined };
+  return execText(["git", ...args], { cwd: session.root, env, maxBytes: CHILD_MAX_BYTES }, session.host);
 }
 
-function readTool(session: Session, ...argv: string[]): Promise<string> {
-  return execText(argv, { cwd: session.root, env: session.env, maxBytes: CHILD_MAX_BYTES }, session.host);
+function readNodeVersion({ root, env, host }: Session): Promise<string> {
+  const probe = { cwd: root, env: toolEnvironment(root, env, { sanitized: true }), maxBytes: CHILD_MAX_BYTES };
+  return execText(["node", "--version"], probe, host);
 }
 
 async function snapshotInputs(session: Session): Promise<InputSnapshot> {
-  const revision = (await readTool(session, "git", "rev-parse", "--verify", "HEAD^{commit}")).trim();
-  const listed = await readTool(session, "git", "ls-files", "-z", "--cached", "--others", "--exclude-standard");
+  const revision = (await readGit(session, "rev-parse", "--verify", "HEAD^{commit}")).trim();
+  const listed = await readGit(session, "ls-files", "-z", "--cached", "--others", "--exclude-standard");
   const files = listed.split("\0").filter(Boolean);
   const entries = files.map((file) => {
     const path = join(session.root, file);
@@ -289,7 +303,7 @@ async function snapshotInputs(session: Session): Promise<InputSnapshot> {
 }
 
 async function checkToolPins(session: Session, tools: Bootstrap["tools"]): Promise<Record<string, string>> {
-  const reported = await readTool(session, "node", "--version");
+  const reported = await readNodeVersion(session);
   const node = [...reported.matchAll(/^v(\d+\.\d+\.\d+)$/gmu)].at(-1)?.[1];
   if (!node || ![node, node.split(".")[0]].includes(tools.node)) throw new Error("Coverage node pin mismatch");
   const { devDependencies } = readJson(session.root, "package.json") as { devDependencies: Record<string, string> };
@@ -360,22 +374,16 @@ function aggregateErrors(total: CoverageMetricTotals): string[] {
 }
 
 async function runStage(session: Session, label: string, stage: Stage): Promise<void> {
-  const result = await runOwned(
-    stage.argv,
-    {
-      cwd: session.root,
-      env: { ...session.env, ...stage.env },
-      input: stage.input,
-      timeoutMs: CHILD_TIMEOUT_MS,
-      maxBytes: CHILD_MAX_BYTES,
-    },
-    session.host,
-  );
+  const { root, host, env, declared } = session;
+  const set = { ...MEASUREMENT_ENVIRONMENT, ...stage.env };
+  const options = { host, env, declared, repositoryCommand: true, sanitized: true, set, input: stage.input };
+  const result = await runTool(root, stage.argv, options, CHILD_TIMEOUT_MS, CHILD_MAX_BYTES);
   session.stdout.push(result.stdout);
   session.stderr.push(result.stderr);
   if (result.status === 0 && !result.error) return;
   const code = result.error?.code ?? null;
-  const failure = `${label} failed (status=${result.status}, signal=${result.signal}, error.code=${code})`;
+  const ending = `${label} failed (status=${result.status}, signal=${result.signal}, error.code=${code})`;
+  const failure = withLeftOut(ending, result);
   const testFailed = stage.runsTests && result.status === 1 && !result.error;
   throw testFailed ? new CoverageRefusal(failure) : new Error(failure);
 }
@@ -567,9 +575,13 @@ async function measureCoverage(session: Session, mode: CollectCoverageOptions["m
 }
 
 export async function collectCoverage(options: CollectCoverageOptions): Promise<CollectCoverageResult> {
+  const root = realpathSync(options.cwd);
+  const loaded = existsSync(join(root, "superman.config.json")) ? loadConfigOrFail(root) : undefined;
+  if (loaded?.ok === false) return loaded.failure;
   const session: Session = {
-    root: realpathSync(options.cwd),
-    env: collectorEnvironment(options.env ?? process.env),
+    root,
+    env: options.env ?? process.env,
+    declared: loaded?.config.gates.env,
     host: options.host,
     stdout: [],
     stderr: [],

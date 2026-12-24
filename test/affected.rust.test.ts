@@ -27,7 +27,7 @@ import {
   WORKSPACE_ROOT,
 } from "./fixtures/cargoMetadata.ts";
 import { CARGO_VERSION, CARGO_VERSION_MISSING_TOOLCHAIN } from "./fixtures/cargoVersion.ts";
-import { affectedTestConfig, cleanAffectedEnv, inMemoryDiff } from "./support/affectedEnv.ts";
+import { affectedTestConfig, inMemoryDiff } from "./support/affectedEnv.ts";
 import { nodeHost, responderHost } from "./support/execHost.ts";
 import { cpuElapsedMs, isUnderStryker, scaledTimingBudgetMs } from "./support/timingBudget.ts";
 
@@ -83,7 +83,7 @@ function fakeCargoWorkspace(
     "",
   ].join("\n");
   writeFileSync(join(bin, "cargo"), script, { mode: 0o755 });
-  return { root, env: cleanAffectedEnv({ PATH: `${bin}:${process.env.PATH ?? ""}` }) };
+  return { root, env: { PATH: `${bin}:${process.env.PATH ?? ""}` } };
 }
 
 type WorkspaceOptions = {

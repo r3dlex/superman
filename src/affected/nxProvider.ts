@@ -228,6 +228,7 @@ async function readNxNativeGraph(input: AffectedProviderInput): Promise<ParsedNx
       argv: ["nx", "graph", `--file=${graphFile}`],
       cwd: input.repo.root,
       env: input.repo.env,
+      declaredEnv: input.repo.config.gates.env,
       extraEnv: NX_ENV,
       host: input.repo.host,
     });
@@ -292,6 +293,7 @@ export function createNxProvider(): AffectedProvider {
           argv: ["nx", "show", "projects", "--affected", `--base=${input.base}`, `--head=${input.head}`, "--json"],
           cwd: input.repo.root,
           env: input.repo.env,
+          declaredEnv: input.repo.config.gates.env,
           extraEnv: NX_ENV,
           host: input.repo.host,
         });

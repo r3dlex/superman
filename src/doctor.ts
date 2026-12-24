@@ -27,7 +27,7 @@ import { formatLockError, type Lock, loadLock } from "./lock.ts";
 import { type ReceiptInput, receiptDirectory, writeReceipt } from "./receipt.ts";
 import { escapeRegex, normalizeRemote, parseHttpsRemoteUrl } from "./remote.ts";
 import { probeRuntime, RuntimeProbeError } from "./runtime.ts";
-import { archgateNpmShimMessage, findArchgateNpmShim, resolveCommandPath } from "./toolEnv.ts";
+import { archgateNpmShimMessage, findArchgateNpmShim, resolveCommandPath, toolEnvironment } from "./toolEnv.ts";
 
 export type DoctorOptions = {
   cwd: string;
@@ -276,7 +276,7 @@ async function checkPins(
   const failures: PinFailure[] = [];
   const versions: Record<string, string> = {};
   if (!lock) return { failures, versions };
-  const ctx: PinCheckContext = { cwd, env, host };
+  const ctx: PinCheckContext = { cwd, env: toolEnvironment(cwd, env), host };
   for (const tool of PINNED_TOOLS) {
     const expected = lock.tools[tool.name];
     if (!expected) continue;
@@ -342,7 +342,8 @@ async function checkSingleMutationEnginePin(params: {
   if (tool === MUEX_ENGINE_NAME) {
     return matchEngineVersionResult(tool, readMuexInstalledVersion(cwd), expected, "lock");
   }
-  const probed = await exec([tool, "--version"], { cwd, env, timeoutMs: TOOL_TIMEOUT_MS }, host);
+  const probe = { cwd, env: toolEnvironment(cwd, env), timeoutMs: TOOL_TIMEOUT_MS };
+  const probed = await exec([tool, "--version"], probe, host);
   if (probed.error?.code === "ENOENT") {
     return { ok: false, failure: { line: `${tool} is not installed`, tool: true } };
   }
@@ -545,7 +546,8 @@ export async function runDoctor(options: DoctorOptions): Promise<DoctorResult> {
   for (const [name, version] of Object.entries(enginePins.versions)) tools[name] = version;
 
   const trivyBin = env.TRIVY_BIN || "trivy";
-  const trivy = await exec([trivyBin, "--version"], { cwd, env, timeoutMs: TOOL_TIMEOUT_MS }, host);
+  const trivyProbe = { cwd, env: toolEnvironment(cwd, env, { also: "trivy" }), timeoutMs: TOOL_TIMEOUT_MS };
+  const trivy = await exec([trivyBin, "--version"], trivyProbe, host);
   if (trivy.error?.code === "ENOENT") {
     unarmed("trivy", "trivy not found; full local pre-PR/CI is blocked without the required scan");
   } else if (trivy.error || trivy.status !== 0) {
@@ -563,7 +565,8 @@ export async function runDoctor(options: DoctorOptions): Promise<DoctorResult> {
   }
 
   if (statSync(resolve(cwd, "mix.exs"), { throwIfNoEntry: false })?.isFile()) {
-    const elixir = await exec(["elixir", "--version"], { cwd, env, timeoutMs: TOOL_TIMEOUT_MS }, host);
+    const elixirProbe = { cwd, env: toolEnvironment(cwd, env), timeoutMs: TOOL_TIMEOUT_MS };
+    const elixir = await exec(["elixir", "--version"], elixirProbe, host);
     if (elixir.error?.code === "ENOENT") {
       unarmed(
         "elixir",
@@ -591,7 +594,7 @@ export async function runDoctor(options: DoctorOptions): Promise<DoctorResult> {
   } else if (!nodeMajor) fail("runtime", "Node pin is missing from superman.lock.json");
   else {
     try {
-      const probe = await probeRuntime({ cwd, env, host, nodeMajor });
+      const probe = await probeRuntime({ cwd, env: toolEnvironment(cwd, env), host, nodeMajor });
       for (const failure of probe.check.failures) fail("runtime", failure);
       if (!probe.check.failures.length) pass("runtime");
       for (const item of probe.check.unarmed) unarmed(item.check, item.reason);
