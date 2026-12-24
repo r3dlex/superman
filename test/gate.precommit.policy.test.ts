@@ -144,7 +144,7 @@ test("G4 fails closed when staged package.json is invalid JSON even without base
   expect(result.stderr).toContain("invalid JSON");
 });
 
-test("G4 refuses staged edits to files pulled in by effective config closures", async () => {
+function setupEffectiveConfigClosureRepo(): string {
   const { cwd } = fixture({ branch: "ticket/demo-01" });
   mkdirSync(join(cwd, "config"), { recursive: true });
   mkdirSync(join(cwd, "packages", "sub"), { recursive: true });
@@ -167,23 +167,28 @@ test("G4 refuses staged edits to files pulled in by effective config closures", 
   writeFileSync(join(cwd, "config", "lefthook-extra.yml"), "pre-commit: {}\n");
   git(cwd, "add", "-A");
   git(cwd, "commit", "-qm", "effective configs");
+  return cwd;
+}
 
-  // Unrelated source listed in tsconfig.include is NOT protected.
+test("preCommit G4 allows staging source files listed in tsconfig.include", async () => {
+  const cwd = setupEffectiveConfigClosureRepo();
   writeFileSync(join(cwd, "src", "a.ts"), "export const a = 2;\n");
   stage(cwd, "src/a.ts");
   expect((await gate(cwd)).code).toBe(0);
-  git(cwd, "reset", "-q", "HEAD", "--", "src/a.ts");
+});
 
-  // Even if someone modifies tsconfig.json unstaged, the index copy still protects its closure.
+test("preCommit G4 enforces the indexed tsconfig.json closure even when tsconfig.json is modified unstaged", async () => {
+  const cwd = setupEffectiveConfigClosureRepo();
   writeFileSync(join(cwd, "config/ts-base.json"), `${readFileSync(join(cwd, "config/ts-base.json"), "utf8")}\n`);
   writeFileSync(join(cwd, "tsconfig.json"), "{}\n");
   stage(cwd, "config/ts-base.json");
   const unstagedBypass = await gate(cwd);
   expect(unstagedBypass.code).toBe(1);
   expect(unstagedBypass.stderr).toContain("config/ts-base.json");
-  git(cwd, "reset", "-q", "HEAD", "--", "config/ts-base.json");
-  git(cwd, "checkout", "--", "config/ts-base.json", "tsconfig.json");
+});
 
+test("preCommit G4 refuses staged edits to all transitive effective-config closure targets", async () => {
+  const cwd = setupEffectiveConfigClosureRepo();
   const targets = [
     "config/ts-leaf.json",
     "config/sub-base.json",
@@ -232,7 +237,7 @@ test("polyglot config without testRelated runs G2 tests and G9 via gates.test", 
   expect(parsed.results.find((entry) => entry.gate === "G9")?.status).toBe("pass");
 });
 
-test("G4 catches deletions of effective-config targets and allows src/ when base tsconfig has include", async () => {
+function setupEffectiveDeletionRepo(): string {
   const { cwd } = fixture({ branch: "ticket/demo-01" });
   mkdirSync(join(cwd, "cfg"), { recursive: true });
   writeFileSync(join(cwd, "cfg", "leaf.json"), '{"compilerOptions":{"strict":true}}\n');
@@ -245,23 +250,26 @@ test("G4 catches deletions of effective-config targets and allows src/ when base
   writeFileSync(join(cwd, "src", "nested", "base.json"), '{"ok":true}\n');
   git(cwd, "add", "-A");
   git(cwd, "commit", "-qm", "effective deletion setup");
+  return cwd;
+}
 
-  // 1. Editing src/a.ts MUST still pass even though cfg/base.json has "include": ["../src/**/*.ts"].
+test("preCommit G4 allows editing src files when a base tsconfig contains include", async () => {
+  const cwd = setupEffectiveDeletionRepo();
   writeFileSync(join(cwd, "src", "a.ts"), "export const a = 2;\n");
   stage(cwd, "src/a.ts");
   expect((await gate(cwd)).code).toBe(0);
-  git(cwd, "reset", "-q", "HEAD", "--", "src/a.ts");
-  git(cwd, "checkout", "--", "src/a.ts");
+});
 
-  // 2. Deleting a non-dot stryker tsconfigFile ref MUST be refused by G4.
+test("preCommit G4 refuses deleting a non-dot stryker tsconfigFile reference", async () => {
+  const cwd = setupEffectiveDeletionRepo();
   git(cwd, "rm", "-q", "cfg/stryker-ts.json");
   const delNonDot = await gate(cwd);
   expect(delNonDot.code).toBe(1);
   expect(delNonDot.stderr).toContain("cfg/stryker-ts.json");
-  git(cwd, "reset", "-q", "HEAD", "--", "cfg/stryker-ts.json");
-  git(cwd, "checkout", "--", "cfg/stryker-ts.json");
+});
 
-  // 3. Deleting an extensionless extends target AND editing its transitive leaf MUST both be refused by G4.
+test("preCommit G4 refuses deleting an extensionless extends target and editing its transitive leaf", async () => {
+  const cwd = setupEffectiveDeletionRepo();
   git(cwd, "rm", "-q", "cfg/base.json");
   writeFileSync(join(cwd, "cfg", "leaf.json"), '{"compilerOptions":{"strict":false}}\n');
   stage(cwd, "cfg/leaf.json");
@@ -269,10 +277,10 @@ test("G4 catches deletions of effective-config targets and allows src/ when base
   expect(delTransitive.code).toBe(1);
   expect(delTransitive.stderr).toContain("cfg/base.json");
   expect(delTransitive.stderr).toContain("cfg/leaf.json");
-  git(cwd, "reset", "-q", "HEAD", "--", "cfg/base.json", "cfg/leaf.json");
-  git(cwd, "checkout", "--", "cfg/base.json", "cfg/leaf.json");
+});
 
-  // 4. Unparsable protected config fails closed on G4.
+test("preCommit G4 fails closed on an unparsable protected tsconfig.json", async () => {
+  const cwd = setupEffectiveDeletionRepo();
   writeFileSync(join(cwd, "tsconfig.json"), "{ invalid");
   git(cwd, "add", "tsconfig.json");
   git(cwd, "commit", "-qm", "corrupt base tsconfig");
@@ -284,33 +292,35 @@ test("G4 catches deletions of effective-config targets and allows src/ when base
   expect(invalidCfg.stderr).toContain("invalid config JSON");
 });
 
-test("G4 refuses protected-field symlink typechange, case alias, and merge-added pointer removal", async () => {
+function setupPackageWithoutProtectedPointersRepo(): string {
   const { cwd } = fixture({ branch: "ticket/demo-01" });
-  // Start with a base package.json that has no protected pointers so symlink bypass would have passed before.
   writeFileSync(join(cwd, "package.json"), JSON.stringify({ name: "demo" }));
   git(cwd, "add", "package.json");
   git(cwd, "commit", "-qm", "base package without protected fields");
+  return cwd;
+}
 
-  // 1. Replace package.json with a symlink whose target string is valid JSON -> status T / mode 120000.
+test("preCommit G4 refuses replacing package.json with a symlink even when base package.json omits protected pointers", async () => {
+  const cwd = setupPackageWithoutProtectedPointersRepo();
   rmSync(join(cwd, "package.json"));
   symlinkSync('{"name":"demo"}', join(cwd, "package.json"));
   stage(cwd, "package.json");
   const sym = await gate(cwd);
   expect(sym.code).toBe(1);
   expect(sym.stderr).toContain("non-regular file mode");
-  git(cwd, "reset", "-q", "HEAD", "--", "package.json");
-  rmSync(join(cwd, "package.json"));
-  git(cwd, "checkout", "--", "package.json");
+});
 
-  // 2. Stage a case-variant Package.json entry in the index -> G4 fails closed.
+test("preCommit G4 refuses staging a case-variant Package.json entry in the index", async () => {
+  const cwd = setupPackageWithoutProtectedPointersRepo();
   const oid = git(cwd, "hash-object", "-w", "package.json");
   git(cwd, "update-index", "--add", "--cacheinfo", `100644,${oid},Package.json`);
   const alias = await gate(cwd);
   expect(alias.code).toBe(1);
   expect(alias.stderr).toContain("case/Unicode alias");
-  git(cwd, "rm", "--cached", "-q", "Package.json");
+});
 
-  // 3. Merge where HEAD lacks package.json, MERGE_HEAD sets packageManager, and staged A strips it.
+test("preCommit G4 refuses removing a MERGE_HEAD protected field when HEAD lacks package.json", async () => {
+  const cwd = setupPackageWithoutProtectedPointersRepo();
   git(cwd, "checkout", "-qb", "side");
   writeFileSync(join(cwd, "package.json"), JSON.stringify({ name: "demo", packageManager: "pnpm@12.0.0" }));
   git(cwd, "add", "package.json");

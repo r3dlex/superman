@@ -125,7 +125,7 @@ describe("computeScope", () => {
     expect(computeScope([], config(), "spec/demo").ticketBranch).toBe(false);
   });
 
-  test("extraProtected matches exact normalized repo-relative paths, not unanchored basenames or globs", () => {
+  test("computeScope extraProtected matches exact normalized repo-relative paths rather than basenames or globs", () => {
     const scope = computeScope(
       [
         entry("M", "base.json"),
@@ -139,7 +139,9 @@ describe("computeScope", () => {
       ["base.json", "src/*.ts", "a./base.json"],
     );
     expect(scope.protectedPaths).toEqual(["base.json", "BASE.JSON"]);
-    // Lowercase folding matches ß with ẞ (\u1E9E) without colliding ß with ss.
+  });
+
+  test("computeScope extraProtected folds ß with ẞ without colliding ß with ss", () => {
     expect(computeScope([entry("M", "\u1E9E.json")], config(), "ticket/demo-01", ["ß.json"]).protectedPaths).toEqual([
       "\u1E9E.json",
     ]);

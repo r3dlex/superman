@@ -40,6 +40,27 @@ function totals(pct: number, total = 100, skipped = 0): CoverageMetricTotals {
   };
 }
 
+function coveredProductAndEmptyDeno() {
+  return [
+    { name: "product", expectedFiles: ["src/a.ts"], reportedFiles: ["src/a.ts"], totals: totals(100) },
+    { name: "deno", expectedFiles: [], reportedFiles: [], totals: totals(100, 0) },
+  ];
+}
+
+function denoEmitWithInlineSourceMap() {
+  const original = "export function add(a: number, b: number): number {\n  return a + b;\n}\n";
+  const map = {
+    version: 3,
+    sources: ["file:///repo/src/add.ts"],
+    sourcesContent: [original],
+    names: [],
+    mappings: "AAAA",
+  };
+  const b64 = Buffer.from(JSON.stringify(map), "utf8").toString("base64");
+  const emitted = `export function add(a, b) {\n  return a + b;\n}\n//# sourceMappingURL=data:application/json;base64,${b64}\n// denoCacheMetadata=1,2`;
+  return { original, b64, emitted };
+}
+
 describe("Unified four-metric coverage inventory, unloaded denominators, and Deno source-map parity", () => {
   test("accepts modeled source inventories and rejects unmodeled files or inline coverage suppressions", () => {
     const files = new Map<string, string>([
@@ -212,7 +233,7 @@ describe("Unified four-metric coverage inventory, unloaded denominators, and Den
     }
   });
 
-  test("enforces independent >=90% four-metric floors with exact integer counts and unloaded-file denominators", () => {
+  test("evaluateCoverageReport passes when all four metrics meet or exceed 90 percent with unloaded files included", () => {
     const dir = realpathSync.native(mkdtempSync(join(tmpdir(), "superman-cov-")));
     dirs.push(dir);
     const passing = evaluateCoverageReport({
@@ -260,8 +281,11 @@ describe("Unified four-metric coverage inventory, unloaded denominators, and Den
     });
     expect(incrementalOk.ok).toBe(true);
     expect(incrementalOk.actualMode).toBe("incremental");
+  });
 
-    // Omitting an unloaded file from the denominator fails closed!
+  test("evaluateCoverageReport fails closed when an unloaded file is omitted from the denominator", () => {
+    const dir = realpathSync.native(mkdtempSync(join(tmpdir(), "superman-cov-")));
+    dirs.push(dir);
     const missingUnloaded = evaluateCoverageReport({
       policy: policy(),
       mode: "full",
@@ -279,8 +303,11 @@ describe("Unified four-metric coverage inventory, unloaded denominators, and Den
     });
     expect(missingUnloaded.ok).toBe(false);
     expect(missingUnloaded.errors.join("\n")).toContain("src/unloaded.ts");
+  });
 
-    // Exact integer floor check: 899/1000 = 89.9% fails even if display rounds to 90%
+  test("evaluateCoverageReport enforces exact integer floor checks so 899/1000 fails even though it rounds to 90 percent", () => {
+    const dir = realpathSync.native(mkdtempSync(join(tmpdir(), "superman-cov-")));
+    dirs.push(dir);
     const justBelow = totals(95, 1000);
     justBelow.branches = { total: 1000, covered: 899, skipped: 0, pct: 90 };
     const floorFail = evaluateCoverageReport({
@@ -303,13 +330,10 @@ describe("Unified four-metric coverage inventory, unloaded denominators, and Den
     expect(floorFail.errors.join("\n")).toContain("pct");
   });
 
-  test("enforces 1-to-1 inventory coverage, full+nightly zero reuse, safe integer reusedFiles, and pct/count consistency", () => {
+  test("evaluateCoverageReport refuses missing, duplicate, and undeclared inventories and a policy without inventories", () => {
     const dir = realpathSync.native(mkdtempSync(join(tmpdir(), "superman-cov-strict-")));
     dirs.push(dir);
-    const validPair = [
-      { name: "product", expectedFiles: ["src/a.ts"], reportedFiles: ["src/a.ts"], totals: totals(100) },
-      { name: "deno", expectedFiles: [], reportedFiles: [], totals: totals(100, 0) },
-    ];
+    const validPair = coveredProductAndEmptyDeno();
 
     const emptyInv = evaluateCoverageReport({
       policy: policy(),
@@ -355,6 +379,12 @@ describe("Unified four-metric coverage inventory, unloaded denominators, and Den
     expect(dupAndUndeclared.ok).toBe(false);
     expect(dupAndUndeclared.errors.join("\n")).toContain("duplicate reported inventory product");
     expect(dupAndUndeclared.errors.join("\n")).toContain("undeclared reported inventory extra");
+  });
+
+  test("evaluateCoverageReport refuses reused files in full mode and a reusedFiles count that is not a non-negative integer", () => {
+    const dir = realpathSync.native(mkdtempSync(join(tmpdir(), "superman-cov-strict-")));
+    dirs.push(dir);
+    const validPair = coveredProductAndEmptyDeno();
 
     const fullReuseFail = evaluateCoverageReport({
       policy: policy(),
@@ -377,6 +407,12 @@ describe("Unified four-metric coverage inventory, unloaded denominators, and Den
       expect(bad.ok).toBe(false);
       expect(bad.errors.join("\n")).toContain("reusedFiles");
     }
+  });
+
+  test("evaluateCoverageReport refuses pct values that disagree with their counts, duplicate or unexpected reported files, and covered counts above the total", () => {
+    const dir = realpathSync.native(mkdtempSync(join(tmpdir(), "superman-cov-strict-")));
+    dirs.push(dir);
+    const validPair = coveredProductAndEmptyDeno();
 
     const forgedPct = totals(100);
     forgedPct.lines = { total: 100, covered: 95, skipped: 0, pct: 99 };
@@ -417,8 +453,13 @@ describe("Unified four-metric coverage inventory, unloaded denominators, and Den
     });
     expect(invalidCountsRes.ok).toBe(false);
     expect(invalidCountsRes.errors.join("\n")).toContain("invalid functions counts");
+  });
 
-    // Policy floors are validated by evaluateCoverageReport as well
+  test("evaluateCoverageReport validates policy floors and reports incremental mode with zero reused files as uncached-full", () => {
+    const dir = realpathSync.native(mkdtempSync(join(tmpdir(), "superman-cov-strict-")));
+    dirs.push(dir);
+    const validPair = coveredProductAndEmptyDeno();
+
     const badPolicyReport = evaluateCoverageReport({
       policy: { ...policy(), minimum: { lines: 89, statements: 90, branches: 90, functions: 90 } },
       mode: "full",
@@ -432,7 +473,6 @@ describe("Unified four-metric coverage inventory, unloaded denominators, and Den
       errors: ["coverage: minimum.lines must be in [90, 100]"],
     });
 
-    // Incremental mode with 0 reused files reports actualMode as uncached-full
     const zeroReuseIncremental = evaluateCoverageReport({
       policy: policy(),
       mode: "incremental",
@@ -445,8 +485,13 @@ describe("Unified four-metric coverage inventory, unloaded denominators, and Den
       actualMode: "uncached-full",
       errors: [],
     });
+  });
 
-    // Individual invalid metric count guards: undefined, non-safe-int, non-finite pct, negative covered
+  test("evaluateCoverageReport rejects invalid metric counts and reports only the floor at the exact 0.01 pct rounding tolerance", () => {
+    const dir = realpathSync.native(mkdtempSync(join(tmpdir(), "superman-cov-strict-")));
+    dirs.push(dir);
+    const validPair = coveredProductAndEmptyDeno();
+
     const invalidMetricCases: Array<CoverageMetricTotals["functions"]> = [
       undefined as unknown as CoverageMetricTotals["functions"],
       { total: 10, covered: 10, skipped: 0.5, pct: 100 },
@@ -470,7 +515,6 @@ describe("Unified four-metric coverage inventory, unloaded denominators, and Den
       expect(res.errors).toEqual(["coverage (product): invalid functions counts"]);
     }
 
-    // Exact 0.01 pct rounding tolerance boundary does not report pct disagreement
     const boundaryPct = totals(100);
     boundaryPct.functions = { total: 100, covered: 0, skipped: 0, pct: 0.01 };
     const boundaryRes = evaluateCoverageReport({
@@ -485,8 +529,13 @@ describe("Unified four-metric coverage inventory, unloaded denominators, and Den
     });
     expect(boundaryRes.ok).toBe(false);
     expect(boundaryRes.errors).toEqual(["coverage (product): functions 0/100 below 90%"]);
+  });
 
-    // Vacuous 0/0 = 100% green on a non-empty inventory fails closed; partial zero (lines or statements non-zero) does not trigger it
+  test("evaluateCoverageReport fails closed when a non-empty inventory reports 0 lines and 0 statements and passes when only one of the two is zero", () => {
+    const dir = realpathSync.native(mkdtempSync(join(tmpdir(), "superman-cov-strict-")));
+    dirs.push(dir);
+    const validPair = coveredProductAndEmptyDeno();
+
     const zeroNonEmpty = evaluateCoverageReport({
       policy: policy(),
       mode: "full",
@@ -531,8 +580,13 @@ describe("Unified four-metric coverage inventory, unloaded denominators, and Den
         ],
       }).ok,
     ).toBe(true);
+  });
 
-    // Undefined lines or statements metrics fail gracefully without throwing
+  test("evaluateCoverageReport reports invalid counts instead of throwing when the lines or statements metric is undefined", () => {
+    const dir = realpathSync.native(mkdtempSync(join(tmpdir(), "superman-cov-strict-")));
+    dirs.push(dir);
+    const validPair = coveredProductAndEmptyDeno();
+
     const missingLinesTotals = totals(100, 10);
     missingLinesTotals.lines = undefined as unknown as CoverageMetricTotals["lines"];
     expect(
@@ -565,7 +619,7 @@ describe("Unified four-metric coverage inventory, unloaded denominators, and Den
     ).toEqual(["coverage (product): invalid statements counts"]);
   });
 
-  test("parseCoverageInventoryPolicy accepts real repo .superman/ci/coverage.json, structured inventories, and flat inventories while rejecting malformed policies", () => {
+  test("parseCoverageInventoryPolicy parses live .superman/ci/coverage.json and minimal or floored repo-format policies", () => {
     const repoJson = JSON.parse(readFileSync(new URL("../.superman/ci/coverage.json", import.meta.url), "utf8"));
     const parsedRepo = parseCoverageInventoryPolicy(repoJson);
     expect(parsedRepo.ok).toBe(true);
@@ -582,7 +636,6 @@ describe("Unified four-metric coverage inventory, unloaded denominators, and Den
       expect(parsedRepo.policy.inventoryFloors).toBeUndefined();
     }
 
-    // Minimal repo-format policy defaults floor to 90, target to 100, exclude to []
     const minimalRepo = parseCoverageInventoryPolicy({ product: ["src/**/*.ts"] });
     expect(minimalRepo).toEqual({
       ok: true,
@@ -595,7 +648,6 @@ describe("Unified four-metric coverage inventory, unloaded denominators, and Den
       },
     });
 
-    // Repo-format policy with explicit top-level floor and empty exclude array
     const flooredRepo = parseCoverageInventoryPolicy({
       product: ["src/**/*.ts"],
       floor: 95,
@@ -612,8 +664,9 @@ describe("Unified four-metric coverage inventory, unloaded denominators, and Den
         exclude: [],
       },
     });
+  });
 
-    // Structured single inventory with floor > 90 raises minimum to that floor
+  test("parseCoverageInventoryPolicy parses structured per-inventory policies and evaluateCoverageReport enforces per-inventory floors", () => {
     expect(
       parseCoverageInventoryPolicy({
         inventories: { product: { patterns: ["src/**/*.ts"], floor: 95 } },
@@ -630,7 +683,6 @@ describe("Unified four-metric coverage inventory, unloaded denominators, and Den
       },
     });
 
-    // Structured { inventories: Record<string, { patterns, floor, target? }> } format enforces per-inventory floors
     const structured = parseCoverageInventoryPolicy({
       inventories: {
         product: { patterns: ["src/**/*.ts"], floor: 95, target: 98 },
@@ -655,7 +707,6 @@ describe("Unified four-metric coverage inventory, unloaded denominators, and Den
       },
     });
 
-    // Per-inventory floor from structured policy is enforced by evaluateCoverageReport
     if (structured.ok) {
       const dir = realpathSync.native(mkdtempSync(join(tmpdir(), "superman-cov-floor-")));
       dirs.push(dir);
@@ -678,8 +729,9 @@ describe("Unified four-metric coverage inventory, unloaded denominators, and Den
         "coverage (product): functions 92/100 below 95%",
       ]);
     }
+  });
 
-    // Flat explicit { version, target, minimum, inventories: Record<string, string[]>, exclude } shape also parses
+  test("parseCoverageInventoryPolicy parses flat explicit policies and rejects malformed policy inputs", () => {
     const flatExplicit = parseCoverageInventoryPolicy({
       version: 1,
       target: 100,
@@ -698,7 +750,6 @@ describe("Unified four-metric coverage inventory, unloaded denominators, and Den
       },
     });
 
-    // Reject non-objects, empty objects, invalid version/target/floor/minimum/exclude/inventories/deno
     const invalidCases: Array<[string, unknown, string]> = [
       ["null", null, "must be a JSON object"],
       ["array", [], "must be a JSON object"],
@@ -919,17 +970,8 @@ describe("Unified four-metric coverage inventory, unloaded denominators, and Den
     });
   });
 
-  test("validates Deno emitted inline source-map byte binding and rejects dropped statements/functions/branches", () => {
-    const original = "export function add(a: number, b: number): number {\n  return a + b;\n}\n";
-    const map = {
-      version: 3,
-      sources: ["file:///repo/src/add.ts"],
-      sourcesContent: [original],
-      names: [],
-      mappings: "AAAA",
-    };
-    const b64 = Buffer.from(JSON.stringify(map), "utf8").toString("base64");
-    const emitted = `export function add(a, b) {\n  return a + b;\n}\n//# sourceMappingURL=data:application/json;base64,${b64}\n// denoCacheMetadata=1,2`;
+  test("validateDenoSourceMapBinding accepts matching inline source-map bytes", () => {
+    const { original, emitted } = denoEmitWithInlineSourceMap();
 
     expect(
       validateDenoSourceMapBinding({
@@ -940,8 +982,11 @@ describe("Unified four-metric coverage inventory, unloaded denominators, and Den
         mappedCounts: { statements: 1, functions: 1, branches: 0 },
       }),
     ).toEqual({ ok: true });
+  });
 
-    // Multi-digit denoCacheMetadata, trailing newline, blank line before metadata, and no space after //#
+  test("validateDenoSourceMapBinding accepts multi-digit cache metadata, a trailing newline, a blank line before the metadata, and no space after the comment marker", () => {
+    const { original, b64 } = denoEmitWithInlineSourceMap();
+
     expect(
       validateDenoSourceMapBinding({
         file: "/repo/src/add.ts",
@@ -951,6 +996,10 @@ describe("Unified four-metric coverage inventory, unloaded denominators, and Den
         mappedCounts: { statements: 1, functions: 1, branches: 0 },
       }),
     ).toEqual({ ok: true });
+  });
+
+  test("validateDenoSourceMapBinding rejects original bytes that differ from the embedded source and dropped statements, functions, or branches", () => {
+    const { original, emitted } = denoEmitWithInlineSourceMap();
 
     const byteMismatch = validateDenoSourceMapBinding({
       file: "/repo/src/add.ts",
@@ -991,6 +1040,10 @@ describe("Unified four-metric coverage inventory, unloaded denominators, and Den
         reason: "coverage: source map dropped statements/functions/branches for /repo/src/add.ts",
       });
     }
+  });
+
+  test("validateDenoSourceMapBinding rejects missing cache metadata, missing or malformed inline maps, maps that do not bind one v3 source, and maps of another file", () => {
+    const { original, b64 } = denoEmitWithInlineSourceMap();
 
     for (const badMeta of [
       "export const a = 1;\n",

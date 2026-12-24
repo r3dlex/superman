@@ -1186,11 +1186,9 @@ describe("validatePolicyInventories — biome.json and live repository", () => {
     }
   });
 
-  it("conforms to all five live repository policy declarations", () => {
+  it("validatePolicyInventories reports at most stale disposition assumption hash errors on the live repository", () => {
     const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
     const direct = validatePolicyInventories({ root: repoRoot });
-    // On a ticket branch that edits a dispositioned assumption file (e.g. src/receipt.ts),
-    // only stale assumption hash errors may appear; zero schema/missing/severity/floor errors.
     for (const error of direct.errors) {
       expect(
         error.startsWith(".superman/ci/mutation-dispositions.json: disposition ") &&
@@ -1198,9 +1196,10 @@ describe("validatePolicyInventories — biome.json and live repository", () => {
         error,
       ).toBe(true);
     }
+  });
 
-    // Align only any assumption digest whose tracked file moved on this ticket branch
-    // and verify the live repo's 5 real JSON files + all 88 real dispositions pass with 0 errors.
+  it("validatePolicyInventories passes with zero errors across all five live policy files once moved assumption digests are aligned", () => {
+    const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
     const rawDispositions = JSON.parse(
       readFileSync(join(repoRoot, ".superman/ci/mutation-dispositions.json"), "utf8"),
     ) as {

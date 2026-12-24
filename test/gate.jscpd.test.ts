@@ -294,7 +294,7 @@ describe("G5 jscpd config, ignore-range detection, and full-corpus report valida
     if (!escapedRes.ok) expect(escapedRes.reason).toContain("escaped");
   });
 
-  test("rejects changed-file clone against unchanged file and total-percentage regression, while honoring non-zero baseline", async () => {
+  function setupDuplicatedBaselineFixture() {
     const body = "export function duplicated(x: number): number {\n  return x + 1;\n}\n".repeat(4);
     const snap = makeWorkspace({
       ".jscpd.json": JSON.stringify({ minTokens: 50, minLines: 5 }),
@@ -334,7 +334,6 @@ describe("G5 jscpd config, ignore-range detection, and full-corpus report valida
       clones: [clone],
     });
     delete (reportObj as Record<string, unknown>)._snapshot;
-
     const makeHost = () =>
       responderHost(
         [
@@ -352,8 +351,11 @@ describe("G5 jscpd config, ignore-range detection, and full-corpus report valida
         ],
         snap,
       );
+    return { snap, makeHost };
+  }
 
-    // Fails when total percentage 25% exceeds approved baseline 20%
+  test("evaluateFullCorpusDuplication fails when total duplication percentage exceeds a 20 percent approved baseline", async () => {
+    const { snap, makeHost } = setupDuplicatedBaselineFixture();
     const regressed = await evaluateFullCorpusDuplication({
       snapshot: snap,
       corpusFiles: ["src/changed.ts", "src/unchanged.ts"],
@@ -366,8 +368,10 @@ describe("G5 jscpd config, ignore-range detection, and full-corpus report valida
       expect(regressed.reason).toContain("regression");
       expect(regressed.toolVersion).toBe("5.4.2");
     }
+  });
 
-    // Fails when total percentage 25% exceeds approved baseline 0% (guards nullish coalescing against ||)
+  test("evaluateFullCorpusDuplication fails when total duplication percentage exceeds a 0 percent approved baseline", async () => {
+    const { snap, makeHost } = setupDuplicatedBaselineFixture();
     const zeroBaselineRegressed = await evaluateFullCorpusDuplication({
       snapshot: snap,
       corpusFiles: ["src/changed.ts", "src/unchanged.ts"],
@@ -381,8 +385,10 @@ describe("G5 jscpd config, ignore-range detection, and full-corpus report valida
       reason: "G5: full-corpus duplication regression 25% > approved 0%",
       toolVersion: "5.4.2",
     });
+  });
 
-    // Passes when measured baseline is 25% (does NOT replace measured baseline with universal 0%!)
+  test("evaluateFullCorpusDuplication passes when total duplication percentage matches a non-zero 25 percent approved baseline", async () => {
+    const { snap, makeHost } = setupDuplicatedBaselineFixture();
     const nonZeroBaseline = await evaluateFullCorpusDuplication({
       snapshot: snap,
       corpusFiles: ["src/changed.ts", "src/unchanged.ts"],
@@ -500,14 +506,13 @@ describe("G5 jscpd config, ignore-range detection, and full-corpus report valida
     if (!pinRes.ok) expect(pinRes.reason).toContain("pin");
   });
 
-  test("refuses empty corpus, stale report reuse via outDir cleanup, stale detectionDate, and broken realpath in clone/control", async () => {
+  test("evaluateFullCorpusDuplication fails as policy-refusal on an empty corpus", async () => {
     const body = "export const a = 1;\n".repeat(10);
     const snap = makeWorkspace({
       ".jscpd.json": JSON.stringify({ minTokens: 50, minLines: 5 }),
       "src/a.ts": body,
     });
 
-    // Empty corpus must be policy-refusal
     const emptyRes = await evaluateFullCorpusDuplication({
       snapshot: snap,
       corpusFiles: [],
@@ -519,8 +524,15 @@ describe("G5 jscpd config, ignore-range detection, and full-corpus report valida
       kind: "policy-refusal",
       reason: "G5: empty duplication corpus is forbidden",
     });
+  });
 
-    // Pre-existing stale jscpd-report.json in outDir is removed before jscpd runs
+  test("evaluateFullCorpusDuplication removes pre-existing stale jscpd-report.json before scanning", async () => {
+    const body = "export const a = 1;\n".repeat(10);
+    const snap = makeWorkspace({
+      ".jscpd.json": JSON.stringify({ minTokens: 50, minLines: 5 }),
+      "src/a.ts": body,
+    });
+
     const staleOutDir = join(snap, ".superman-ci", "duplication");
     mkdirSync(staleOutDir, { recursive: true });
     const oldReport = validReport(snap, { sources: 1, lines: 10, tokens: 60 });
@@ -544,8 +556,15 @@ describe("G5 jscpd config, ignore-range detection, and full-corpus report valida
       expect(missingAfterClean.kind).toBe("incomplete-report");
       expect(missingAfterClean.reason).toContain("missing jscpd-report.json");
     }
+  });
 
-    // Stale detectionDate (< startedMs - 1000) is refused
+  test("evaluateFullCorpusDuplication rejects stale detectionDate below startedMs minus 1000ms and accepts exact boundary", async () => {
+    const body = "export const a = 1;\n".repeat(10);
+    const snap = makeWorkspace({
+      ".jscpd.json": JSON.stringify({ minTokens: 50, minLines: 5 }),
+      "src/a.ts": body,
+    });
+
     const fixedNow = () => new Date("2026-12-07T12:00:00.000Z");
     const staleDateReport = validReport(snap, {
       sources: 1,
@@ -581,7 +600,6 @@ describe("G5 jscpd config, ignore-range detection, and full-corpus report valida
       expect(staleRes.reason).toContain("stale");
     }
 
-    // Exact freshness boundary (detectedMs === startedMs - 1000) passes
     const exactBoundaryDateReport = validReport(snap, {
       sources: 1,
       lines: 10,
@@ -611,8 +629,15 @@ describe("G5 jscpd config, ignore-range detection, and full-corpus report valida
       now: fixedNow,
     });
     expect(boundaryDateRes.ok).toBe(true);
+  });
 
-    // Nonexistent clone file path triggers catch -> incomplete-report (no uncaught throw)
+  test("validateJscpdReport reports a nonexistent clone file path as incomplete-report instead of throwing", () => {
+    const body = "export const a = 1;\n".repeat(10);
+    const snap = makeWorkspace({
+      ".jscpd.json": JSON.stringify({ minTokens: 50, minLines: 5 }),
+      "src/a.ts": body,
+    });
+
     const missingClonePath = validReport(snap, {
       sources: 1,
       lines: 10,
@@ -655,8 +680,14 @@ describe("G5 jscpd config, ignore-range detection, and full-corpus report valida
       kind: "incomplete-report",
       reason: `G5: unreadable jscpd clone file path: ${join(snap, "src/nonexistent.ts")}`,
     });
+  });
 
-    // Nonexistent file path in complexity control report triggers catch -> incomplete-report
+  test("evaluateFullCorpusDuplication reports a nonexistent complexity-control path as incomplete-report instead of throwing", async () => {
+    const snap = makeWorkspace({
+      ".jscpd.json": JSON.stringify({ minTokens: 50, minLines: 5 }),
+      "src/a.ts": "export const a = 1;\n".repeat(10),
+    });
+
     const zeroSources = validReport(snap, { sources: 0, lines: 0, tokens: 0 });
     delete (zeroSources as Record<string, unknown>)._snapshot;
     const badCtrlHost = responderHost(
@@ -719,9 +750,21 @@ describe("G5 jscpd config, ignore-range detection, and full-corpus report valida
     });
   });
 
-  test("rejects malformed schemas, counter mismatches, bad clone bounds, and below-floor accounting discrepancies", () => {
-    expect(validateJscpdConfig(null, { minTokens: 50, minLines: 5 }).ok).toBe(false);
+  function makeConsistentReport(snap: string, patch: Record<string, unknown>, sources = 1) {
+    const r = validReport(snap, { sources, lines: sources ? 10 : 0, tokens: sources ? 60 : 0 });
+    delete (r as Record<string, unknown>)._snapshot;
+    Object.assign(r.statistics.total, patch);
+    if (sources > 0) {
+      Object.assign((r.statistics.formats as { typescript: Record<string, unknown> }).typescript, patch);
+    }
+    return r;
+  }
 
+  test("validateJscpdConfig refuses a config that is not an object", () => {
+    expect(validateJscpdConfig(null, { minTokens: 50, minLines: 5 }).ok).toBe(false);
+  });
+
+  test("validateJscpdReport rejects malformed report schemas, counter mismatches, and non-finite or out-of-range percentages", () => {
     const body = "export const a = 1;\n".repeat(10);
     const snap = makeWorkspace({
       "src/a.ts": body,
@@ -747,7 +790,6 @@ describe("G5 jscpd config, ignore-range detection, and full-corpus report valida
       reason: "G5: unknown jscpd reporter schema",
     });
 
-    // Single-fault schema rejections (all other fields valid)
     const baseValid = () => {
       const r = validReport(snap, { sources: 1, lines: 10, tokens: 60 });
       delete (r as Record<string, unknown>)._snapshot;
@@ -802,16 +844,6 @@ describe("G5 jscpd config, ignore-range detection, and full-corpus report valida
       reason: "G5: unknown jscpd reporter schema",
     });
 
-    // Single-fault counter rejections (matching formats.typescript so ONLY the tested guard triggers)
-    const makeConsistent = (patch: Record<string, unknown>, sources = 1) => {
-      const r = validReport(snap, { sources, lines: sources ? 10 : 0, tokens: sources ? 60 : 0 });
-      delete (r as Record<string, unknown>)._snapshot;
-      Object.assign(r.statistics.total, patch);
-      if (sources > 0) {
-        Object.assign((r.statistics.formats as { typescript: Record<string, unknown> }).typescript, patch);
-      }
-      return r;
-    };
     const basicCounterFaults: Record<string, unknown>[] = [
       { tokens: 60.5 },
       { duplicatedTokens: -1, percentageTokens: (100 * -1) / 60 },
@@ -825,13 +857,13 @@ describe("G5 jscpd config, ignore-range detection, and full-corpus report valida
       { newDuplicatedLines: 1 },
     ];
     for (const patch of basicCounterFaults) {
-      expect(validateJscpdReport({ report: makeConsistent(patch), snapshot: snap, corpusFiles: ["src/a.ts"] })).toEqual(
-        {
-          ok: false,
-          kind: "incomplete-report",
-          reason: "G5: invalid or ambiguous jscpd report counters",
-        },
-      );
+      expect(
+        validateJscpdReport({ report: makeConsistentReport(snap, patch), snapshot: snap, corpusFiles: ["src/a.ts"] }),
+      ).toEqual({
+        ok: false,
+        kind: "incomplete-report",
+        reason: "G5: invalid or ambiguous jscpd report counters",
+      });
     }
 
     const badFormatMismatch = validReport(snap, { sources: 1, lines: 10, tokens: 60 });
@@ -843,7 +875,6 @@ describe("G5 jscpd config, ignore-range detection, and full-corpus report valida
       reason: "G5: inconsistent jscpd format or percentage counters",
     });
 
-    // Non-finite, non-number, zero-denominator, and high percentage / percentageTokens rejections
     const zeroSourcesPctFaults: Record<string, unknown>[] = [
       { percentage: Number.NaN, percentageTokens: 0 },
       { percentage: 0, percentageTokens: Number.NaN },
@@ -853,7 +884,9 @@ describe("G5 jscpd config, ignore-range detection, and full-corpus report valida
       { percentage: 0, percentageTokens: 50 },
     ];
     for (const patch of zeroSourcesPctFaults) {
-      expect(validateJscpdReport({ report: makeConsistent(patch, 0), snapshot: snap, corpusFiles: [] })).toEqual({
+      expect(
+        validateJscpdReport({ report: makeConsistentReport(snap, patch, 0), snapshot: snap, corpusFiles: [] }),
+      ).toEqual({
         ok: false,
         kind: "incomplete-report",
         reason: "G5: inconsistent jscpd format or percentage counters",
@@ -864,17 +897,26 @@ describe("G5 jscpd config, ignore-range detection, and full-corpus report valida
       { percentage: 50, percentageTokens: 0 },
       { percentage: 0, percentageTokens: 50 },
     ]) {
-      expect(validateJscpdReport({ report: makeConsistent(patch), snapshot: snap, corpusFiles: ["src/a.ts"] })).toEqual(
-        {
-          ok: false,
-          kind: "incomplete-report",
-          reason: "G5: inconsistent jscpd format or percentage counters",
-        },
-      );
+      expect(
+        validateJscpdReport({ report: makeConsistentReport(snap, patch), snapshot: snap, corpusFiles: ["src/a.ts"] }),
+      ).toEqual({
+        ok: false,
+        kind: "incomplete-report",
+        reason: "G5: inconsistent jscpd format or percentage counters",
+      });
     }
+  });
 
-    // Exact PERCENT_TOLERANCE (0.0051) passing boundaries for clipped, percentage, and percentageTokens
-    const exactClipBoundary = makeConsistent({
+  test("validateJscpdReport accepts exact PERCENT_TOLERANCE boundaries and all-zero empty or below-floor files", () => {
+    const body = "export const a = 1;\n".repeat(10);
+    const snap = makeWorkspace({
+      "src/a.ts": body,
+      "src/empty.ts": "",
+      "src/blank.ts": "   \n\t\n",
+      "src/notrail.ts": "const y = 2;",
+    });
+
+    const exactClipBoundary = makeConsistentReport(snap, {
       lines: 100,
       tokens: 200,
       duplicatedLines: 10,
@@ -884,7 +926,7 @@ describe("G5 jscpd config, ignore-range detection, and full-corpus report valida
     });
     expect(validateJscpdReport({ report: exactClipBoundary, snapshot: snap, corpusFiles: ["src/a.ts"] }).ok).toBe(true);
 
-    const exactHighBoundary = makeConsistent({
+    const exactHighBoundary = makeConsistentReport(snap, {
       lines: 100,
       tokens: 200,
       duplicatedLines: 0,
@@ -894,7 +936,6 @@ describe("G5 jscpd config, ignore-range detection, and full-corpus report valida
     });
     expect(validateJscpdReport({ report: exactHighBoundary, snapshot: snap, corpusFiles: ["src/a.ts"] }).ok).toBe(true);
 
-    // Zero sources/lines/tokens valid with empty, whitespace-only, and below-floor files
     const allZero = validReport(snap, { sources: 0, lines: 0, tokens: 0 });
     delete (allZero as Record<string, unknown>)._snapshot;
     const zeroOk = validateJscpdReport({
@@ -911,8 +952,17 @@ describe("G5 jscpd config, ignore-range detection, and full-corpus report valida
         { file: "src/notrail.ts", tokens: 4, lines: 1 },
       ]);
     }
+  });
 
-    // Exact below-floor vs at-floor boundaries (minTokens=50, minLines=5)
+  test("validateJscpdReport enforces exact minTokens/minLines floor boundaries and rejects missing controlCounts or source/token/line mismatches", () => {
+    const body = "export const a = 1;\n".repeat(10);
+    const snap = makeWorkspace({
+      "src/a.ts": body,
+      "src/notrail.ts": "const y = 2;",
+    });
+    const allZero = validReport(snap, { sources: 0, lines: 0, tokens: 0 });
+    delete (allZero as Record<string, unknown>)._snapshot;
+
     const floorSnap = makeWorkspace({
       "src/exact.ts": "export const a = 1;\n".repeat(5),
       "src/lowtok.ts": "export const b = 2;\n".repeat(5),
@@ -939,7 +989,6 @@ describe("G5 jscpd config, ignore-range detection, and full-corpus report valida
       ]);
     }
 
-    // Missing non-empty file in controlCounts
     expect(
       validateJscpdReport({
         report: allZero,
@@ -953,7 +1002,6 @@ describe("G5 jscpd config, ignore-range detection, and full-corpus report valida
       reason: "G5: jscpd control count omitted non-empty file src/a.ts",
     });
 
-    // Source count mismatch after below-floor classification
     expect(
       validateJscpdReport({
         report: allZero,
@@ -967,7 +1015,6 @@ describe("G5 jscpd config, ignore-range detection, and full-corpus report valida
       reason: "G5: incomplete jscpd corpus counters: expected 1 sources, actual 0",
     });
 
-    // Token and line totals disagree individually with above-floor files
     for (const wrongTotals of [
       validReport(snap, { sources: 1, lines: 99, tokens: 100 }),
       validReport(snap, { sources: 1, lines: 10, tokens: 99 }),
@@ -989,8 +1036,12 @@ describe("G5 jscpd config, ignore-range detection, and full-corpus report valida
         reason: "G5: scanned corpus token/line totals disagree with above-floor files",
       });
     }
+  });
 
-    // Bad clone entry schema, location schema, file identity, and location bounds (one fault at a time)
+  test("validateJscpdReport rejects malformed clone entries and out-of-bounds locations while accepting exact clone boundaries", () => {
+    const body = "export const a = 1;\n".repeat(10);
+    const snap = makeWorkspace({ "src/a.ts": body });
+
     const makeCloneReport = (clone: Record<string, unknown>, totalOverrides?: { lines: number; tokens: number }) => {
       const r = validReport(snap, {
         sources: 1,
@@ -1100,7 +1151,6 @@ describe("G5 jscpd config, ignore-range detection, and full-corpus report valida
       });
     }
 
-    // Valid exact clone boundaries: lines=1, tokens=1=totalTokens, end=start, pt.line=maxLine, pt.position=source.length
     const boundaryLoc = {
       name: join(snap, "src/a.ts"),
       start: 5,
@@ -1128,7 +1178,7 @@ describe("G5 jscpd config, ignore-range detection, and full-corpus report valida
     }
   });
 
-  test("handles preflight, pin, scan, report-read, ratchet proposedPct, and complexity control error modes", async () => {
+  test("evaluateFullCorpusDuplication refuses a missing or invalid .jscpd.json and ignore markers, and reports a missing tool, a failed version or scan command, and a malformed report", async () => {
     const noCfgSnap = makeWorkspace({ "src/a.ts": "export const a = 1;\n" });
     expect(
       await evaluateFullCorpusDuplication({
@@ -1248,8 +1298,14 @@ describe("G5 jscpd config, ignore-range detection, and full-corpus report valida
       reason: "G5: malformed jscpd-report.json",
       toolVersion: "5.4.2",
     });
+  });
 
-    // Non-object report, missing statistics, non-string detectionDate, and non-number rawSources
+  test("evaluateFullCorpusDuplication rejects non-object reports, missing statistics, bad detectionDate, and string sources without triggering complexity control", async () => {
+    const snap = makeWorkspace({
+      ".jscpd.json": JSON.stringify({ minTokens: 50, minLines: 5 }),
+      "src/a.ts": "export const a = 1;\n".repeat(10),
+    });
+
     const rawReportCases: Array<[string, string]> = [
       ["null", "G5: jscpd report is not a JSON object"],
       [JSON.stringify({ duplicates: [] }), "G5: unknown jscpd reporter schema"],
@@ -1292,7 +1348,6 @@ describe("G5 jscpd config, ignore-range detection, and full-corpus report valida
       });
     }
 
-    // String sources ("0") must NOT trigger complexity control command
     const stringSourcesReport = validReport(snap, { sources: 1, lines: 10, tokens: 60 });
     delete (stringSourcesReport as Record<string, unknown>)._snapshot;
     (stringSourcesReport.statistics.total as Record<string, unknown>).sources = "0";
@@ -1326,8 +1381,14 @@ describe("G5 jscpd config, ignore-range detection, and full-corpus report valida
       reason: "G5: partial/undersized jscpd corpus: expected 1 sources, got 0",
       toolVersion: "5.4.2",
     });
+  });
 
-    // Forged proposedPct vs matching proposedPct
+  test("evaluateFullCorpusDuplication rejects forged proposedPct, accepts matching proposedPct, and reports complexity-control failures on below-floor files", async () => {
+    const snap = makeWorkspace({
+      ".jscpd.json": JSON.stringify({ minTokens: 50, minLines: 5 }),
+      "src/a.ts": "export const a = 1;\n".repeat(10),
+    });
+
     const okReport = validReport(snap, { sources: 1, lines: 10, tokens: 60 });
     delete (okReport as Record<string, unknown>)._snapshot;
     const makeOkHost = () =>
@@ -1373,7 +1434,6 @@ describe("G5 jscpd config, ignore-range detection, and full-corpus report valida
       ).ok,
     ).toBe(true);
 
-    // Complexity control failures using a below-floor file so skipped guards would otherwise pass
     const smallSnap = makeWorkspace({
       ".jscpd.json": JSON.stringify({ minTokens: 50, minLines: 5 }),
       "src/small.ts": "export const s = 1;\n",

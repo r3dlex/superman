@@ -503,11 +503,10 @@ describe("effectiveProtectedPaths", () => {
     expect(result).toEqual({ paths: ["cfg/from-merge.json"], errors: [] });
   });
 
-  test("handles missing index or unborn HEAD and caches shared blob OIDs across trees", async () => {
+  test("effectiveProtectedPaths reads HEAD cleanly when the staged index is unreadable", async () => {
     const cwd = mkdtempSync(join(tmpdir(), "superman-eff-cache-"));
     directories.push(cwd);
 
-    // 1. Unreadable index (staged === undefined) still reads HEAD cleanly.
     const headOnlyHost = responderHost([
       [({ args }) => args[0] === "ls-files" && args[1] === "-s", { status: 1 }],
       [
@@ -521,8 +520,12 @@ describe("effectiveProtectedPaths", () => {
       [({ args }) => args[0] === "show" && args[1] === "HEAD:cfg/head-only.json", { stdout: "{}" }],
     ]).host;
     expect(await effectiveProtectedPaths(cwd, headOnlyHost)).toEqual({ paths: ["cfg/head-only.json"], errors: [] });
+  });
 
-    // 2. Unborn HEAD (headTree === undefined) still reads staged index cleanly.
+  test("effectiveProtectedPaths reads the staged index cleanly when HEAD is unborn", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "superman-eff-cache-"));
+    directories.push(cwd);
+
     const stagedOnlyHost = responderHost([
       [
         ({ args }) => args[0] === "ls-files" && args[1] === "-s",
@@ -536,8 +539,12 @@ describe("effectiveProtectedPaths", () => {
       [({ args }) => args[0] === "show" && args[1] === ":0:cfg/staged-only.json", { stdout: "{}" }],
     ]).host;
     expect(await effectiveProtectedPaths(cwd, stagedOnlyHost)).toEqual({ paths: ["cfg/staged-only.json"], errors: [] });
+  });
 
-    // 3. Shared OIDs across :0 and HEAD spawn `git show` once per unique OID and skip missing targets without spawning.
+  test("effectiveProtectedPaths caches shared blob OIDs across index and HEAD and skips missing targets without spawning git show", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "superman-eff-cache-"));
+    directories.push(cwd);
+
     const cached = responderHost([
       [
         ({ args }) => args[0] === "ls-files" && args[1] === "-s",
@@ -769,7 +776,7 @@ describe("collectProtectedRevisions", () => {
     );
   });
 
-  test("fails closed on symlinks, knowledge-root policy files, bad refs, hook includes, and unreviewed packages", async () => {
+  test("collectProtectedRevisions fails closed on symlinks, knowledge-root policy files, bad refs, hook includes, and unreviewed packages", async () => {
     const cwd = mkdtempSync(join(tmpdir(), "superman-eff-fail-"));
     directories.push(cwd);
 
@@ -928,8 +935,11 @@ describe("collectProtectedRevisions", () => {
       expect(result.errors.length, label).toBeGreaterThan(0);
       expect(result.errors.map((e: { message: string }) => e.message).join("\n"), label).toMatch(pattern);
     }
+  });
 
-    // Unreadable revision fails closed.
+  test("collectProtectedRevisions fails closed when the target revision cannot be read", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "superman-eff-fail-"));
+    directories.push(cwd);
     const { host: missingHost } = revHost({});
     const missing = await collectProtectedRevisions(cwd, ["missing"], undefined, missingHost);
     expect(missing.errors).toEqual([{ file: "missing", message: "G4: Cannot read revision tree" }]);
@@ -963,12 +973,10 @@ describe("collectProtectedRevisions", () => {
     expect(await lsTreeEntries(cwd, "HEAD", spacedHost)).toEqual([{ mode: "100644", oid: "abc", path: "dir/a b.ts" }]);
   });
 
-  test("covers stryker/deno/archgate/runtime/hook/vitest-helper edge cases, config merge, sorting, and cache", async () => {
+  test("collectProtectedRevisions resolves stryker, deno, archgate, runtime, lock, .deno-version, cycle, and executable-to-JSON chains and leaves out look-alike files that are nested or suffixed", async () => {
     const cwd = mkdtempSync(join(tmpdir(), "superman-eff-edge-"));
     directories.push(cwd);
 
-    // Valid stryker (subdir relative vs root vs dot vs empty vitest), deno/runtime fromRoot, lock object/boolean/non-string,
-    // archgate transitive include, deno.lock with "remote", .deno-version comment, non-root exclusions, cycles, and executable->JSON->non-exec chain.
     const { host: richHost } = revHost({
       base: {
         "package.json": { text: JSON.stringify({ name: "demo", devDependencies: { vitest: "10.11.12-beta.1" } }) },
@@ -1086,8 +1094,12 @@ describe("collectProtectedRevisions", () => {
     ]) {
       expect(rich.paths).not.toContain(nonRoot);
     }
+  });
 
-    // Reviewed vitest helper passes when .superman/ci/bootstrap.json is absent.
+  test("collectProtectedRevisions accepts reviewed vitest helpers without bootstrap.json and tolerates non-object package.json", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "superman-eff-edge-"));
+    directories.push(cwd);
+
     const { host: noBootstrapHost } = revHost({
       base: {
         "package.json": { text: JSON.stringify({ name: "demo", devDependencies: { vitest: "5.0.5" } }) },
@@ -1097,7 +1109,6 @@ describe("collectProtectedRevisions", () => {
     });
     expect((await collectProtectedRevisions(cwd, ["base"], undefined, noBootstrapHost)).errors).toEqual([]);
 
-    // Non-object package.json does not crash packageName lookup for valid configs.
     const { host: arrPkgHost } = revHost({
       base: {
         "package.json": { text: "[]" },
@@ -1106,8 +1117,12 @@ describe("collectProtectedRevisions", () => {
       },
     });
     expect((await collectProtectedRevisions(cwd, ["base"], undefined, arrPkgHost)).errors).toEqual([]);
+  });
 
-    // Shared OID caching across revisions avoids redundant git show invocations, and paths are lexicographically sorted.
+  test("collectProtectedRevisions caches shared blob OIDs across revisions and sorts paths and errors deterministically", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "superman-eff-edge-"));
+    directories.push(cwd);
+
     const cachedRev = revHost({
       base: { "z/tsconfig.json": { text: "{}" }, "a/tsconfig.json": { text: "{}" } },
       head: { "z/tsconfig.json": { text: "{}" }, "a/tsconfig.json": { text: "{}" } },
@@ -1117,7 +1132,6 @@ describe("collectProtectedRevisions", () => {
     expect(cachedOut.paths).toEqual(["a/tsconfig.json", "z/tsconfig.json"]);
     expect(cachedRev.calls.filter((c) => c.args[0] === "show")).toHaveLength(1);
 
-    // Deterministic error sorting by file, then by message on the same file.
     const { host: sortErrHost } = revHost({
       base: {
         "z/tsconfig.json": { text: "{ bad" },
@@ -1136,8 +1150,12 @@ describe("collectProtectedRevisions", () => {
       { file: "wiki/bad.md", message: "G4: Governing policy cannot live under writable knowledge roots" },
       { file: "z/tsconfig.json", message: sortErrOut.errors[3].message },
     ]);
+  });
 
-    // Unreadable pnpm-lock.yaml (listed in ls-tree but git show fails) rejects vitest/config cleanly with Package policy resolution.
+  test("collectProtectedRevisions fails closed on an unreadable pnpm-lock.yaml and on invalid ref, Deno, Stryker, runtime, hook, bootstrap, package, superman.config.json, knowledge-root policy, and executable chain inputs", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "superman-eff-edge-"));
+    directories.push(cwd);
+
     const unreadableLockHost = responderHost([
       [
         ({ args }) => args[0] === "ls-tree",
@@ -1164,7 +1182,6 @@ describe("collectProtectedRevisions", () => {
       /Package policy resolution/u,
     );
 
-    // Additional strict error branches (all ref guards, stryker/deno/runtime/archgate/vitest/bootstrap/config, executable chains).
     const errorCases: Array<[string, Record<string, FileSpec>, RegExp]> = [
       [
         "mixed extends array",

@@ -217,7 +217,7 @@ const CUSTOM_CONFIG = {
 } as NonNullable<PathPolicyOptions["config"]>;
 
 describe("classifyBranch", () => {
-  test("classifies main, spec, spec lanes, legacy double-hyphen lanes, ticket, chore/skills, and chore/wiki", () => {
+  test("classifyBranch classifies main, spec, spec lanes, ticket, chore/skills, and chore/wiki branches", () => {
     expect(classifyBranch("main", { baseSpecSlugs: [] })).toEqual({ kind: "main" });
     expect(classifyBranch("trunk", { baseSpecSlugs: [], baseBranch: "trunk" })).toEqual({ kind: "main" });
 
@@ -230,17 +230,6 @@ describe("classifyBranch", () => {
       kind: "spec",
       slug: "superman-v0",
       rawName: "superman-v0-deno-cutover",
-    });
-    expect(classifyBranch("spec/superman-v0--legacy", { baseSpecSlugs: ["superman-v0"] })).toEqual({
-      kind: "spec",
-      slug: "superman-v0",
-      rawName: "superman-v0--legacy",
-    });
-    // Double-hyphen splits even when the base spec slug is not yet on base.
-    expect(classifyBranch("spec/newspec--lane", { baseSpecSlugs: [] })).toEqual({
-      kind: "spec",
-      slug: "newspec",
-      rawName: "newspec--lane",
     });
     expect(classifyBranch("spec/demo2", { baseSpecSlugs: ["demo"] })).toEqual({
       kind: "spec",
@@ -280,6 +269,19 @@ describe("classifyBranch", () => {
 
     expect(classifyBranch("chore/skills-sync", { baseSpecSlugs: [] })).toEqual({ kind: "chore", subtype: "skills" });
     expect(classifyBranch("chore/wiki-lint", { baseSpecSlugs: [] })).toEqual({ kind: "chore", subtype: "wiki" });
+  });
+
+  test("classifyBranch splits double-hyphen spec lanes even when baseSpecSlugs is empty", () => {
+    expect(classifyBranch("spec/superman-v0--legacy", { baseSpecSlugs: ["superman-v0"] })).toEqual({
+      kind: "spec",
+      slug: "superman-v0",
+      rawName: "superman-v0--legacy",
+    });
+    expect(classifyBranch("spec/newspec--lane", { baseSpecSlugs: [] })).toEqual({
+      kind: "spec",
+      slug: "newspec",
+      rawName: "newspec--lane",
+    });
   });
 
   test("returns a single deterministic 1-line refusal for unrecognized branch forms and malformed templates", () => {
@@ -353,7 +355,7 @@ describe("evaluatePathPolicy (unknown, main, spec, chore/skills, chore/wiki)", (
     expect(fake2.classification).toEqual({ kind: "spec", slug: "fake2-lane", rawName: "fake2-lane" });
   });
 
-  test("spec branches and lanes allow planning, protected, SPEC_EXTRA, custom paths, and regular knowledge; forbid src, test, and foreign specs", async () => {
+  test("evaluatePathPolicy allows planning, protected, SPEC_EXTRA, custom paths, and regular knowledge on spec branches", async () => {
     const repo = createVirtualPolicyRepo({
       "tsconfig.json": '{"extends":"./cfg/ts-base.json"}',
       "cfg/ts-base.json": "{}",
@@ -383,8 +385,13 @@ describe("evaluatePathPolicy (unknown, main, spec, chore/skills, chore/wiki)", (
     expect(ok.status, JSON.stringify(ok.findings)).toBe("pass");
     expect(ok.classification).toEqual({ kind: "spec", slug: "demo", rawName: "demo-lane" });
     expect(ok.notes).toEqual(["kind: spec (demo-lane)"]);
+  });
 
-    // Legacy double-hyphen lane forbids src, test, and foreign spec dir.
+  test("evaluatePathPolicy forbids src, test, foreign spec directories, and a nested README on a double-hyphen spec lane, and src and test even when protected globs match them", async () => {
+    const repo = createVirtualPolicyRepo({
+      "tsconfig.json": '{"extends":"./cfg/ts-base.json"}',
+      "cfg/ts-base.json": "{}",
+    });
     const bad = await repo.evaluate("spec/demo--legacy", {
       "src/forbidden.ts": "export const x = 1;\n",
       "test/forbidden.test.ts": "export const t = 1;\n",
@@ -396,7 +403,6 @@ describe("evaluatePathPolicy (unknown, main, spec, chore/skills, chore/wiki)", (
       expect.arrayContaining(["src/forbidden.ts", "test/forbidden.test.ts", ".scratch/other/spec.md", "sub/README.md"]),
     );
 
-    // Even when protected globs include src/test paths, spec PRs STILL forbid src, src/*, test, and test/*.
     const codeProtectedConfig = {
       ...CUSTOM_CONFIG,
       paths: { ...CUSTOM_CONFIG.paths, protected: ["src", "src/**", "test", "test/**"] },
@@ -415,8 +421,13 @@ describe("evaluatePathPolicy (unknown, main, spec, chore/skills, chore/wiki)", (
     expect(badCode.findings.map((f: { file?: string }) => f.file)).toEqual(
       expect.arrayContaining(["src", "src/code.ts", "test", "test/code.test.ts"]),
     );
+  });
 
-    // Spec PR validates superman.ratchet.json ONLY when superman.ratchet.json is in changedFiles.
+  test("evaluatePathPolicy validates superman.ratchet.json on a spec PR only when changed", async () => {
+    const repo = createVirtualPolicyRepo({
+      "tsconfig.json": '{"extends":"./cfg/ts-base.json"}',
+      "cfg/ts-base.json": "{}",
+    });
     const badRatchetRepo = createVirtualPolicyRepo({ "superman.ratchet.json": "{broken" });
     const untouchedRatchet = await badRatchetRepo.evaluate("spec/demo", { "README.md": "# Updated\n" });
     expect(untouchedRatchet.status, JSON.stringify(untouchedRatchet.findings)).toBe("pass");
@@ -488,7 +499,7 @@ describe("evaluatePathPolicy (unknown, main, spec, chore/skills, chore/wiki)", (
 });
 
 describe("evaluatePathPolicy (ticket/* branches)", () => {
-  test("allows code, tests, regular knowledge, neutral package.json, Status-only own ticket, brought ticket, unprotected symlinks, and ratchet tightening", async () => {
+  test("evaluatePathPolicy allows code, tests, regular knowledge, neutral package.json, own Status-only edits, unprotected symlinks, and ratchet tightening on ticket branches", async () => {
     const repo = createVirtualPolicyRepo({
       "superman.ratchet.json": JSON.stringify({ mutationScore: 90, jscpdPct: 2, qualityInputsHash: "abc" }),
     });
@@ -516,8 +527,12 @@ describe("evaluatePathPolicy (ticket/* branches)", () => {
     );
     expect(res.status, JSON.stringify(res.findings)).toBe("pass");
     expect(res.notes).toEqual(["kind: ticket (demo #01)"]);
+  });
 
-    // Brought ticket file is allowed on its own ticket branch, but foreign .scratch files are still blocked.
+  test("evaluatePathPolicy allows a brought ticket file on its own ticket branch while refusing foreign .scratch edits and foreign ticket Status edits", async () => {
+    const repo = createVirtualPolicyRepo({
+      "superman.ratchet.json": JSON.stringify({ mutationScore: 90, jscpdPct: 2, qualityInputsHash: "abc" }),
+    });
     const broughtRes = await repo.evaluate(
       "ticket/demo-02",
       {
@@ -544,7 +559,6 @@ describe("evaluatePathPolicy (ticket/* branches)", () => {
     expect(broughtForeign.status).toBe("fail");
     expect(broughtForeign.findings.map((f: { file?: string }) => f.file)).toContain(".scratch/demo/spec.md");
 
-    // Status-only edit on a FOREIGN ticket is still rejected.
     const foreignRepo = createVirtualPolicyRepo({
       ".scratch/demo/issues/02-other.md": "# 02: Other\n\n**Status:** ready-for-agent\n",
     });
@@ -555,8 +569,12 @@ describe("evaluatePathPolicy (ticket/* branches)", () => {
     );
     expect(foreignStatus.status).toBe("fail");
     expect(foreignStatus.findings.map((f: { file?: string }) => f.file)).toContain(".scratch/demo/issues/02-other.md");
+  });
 
-    // Explicit onlyStatusChanged override takes precedence over diff inspection.
+  test("evaluatePathPolicy honors an explicit onlyStatusChanged override over diff inspection", async () => {
+    const repo = createVirtualPolicyRepo({
+      "superman.ratchet.json": JSON.stringify({ mutationScore: 90, jscpdPct: 2, qualityInputsHash: "abc" }),
+    });
     const overrideTrue = await repo.evaluate(
       "ticket/demo-01",
       { ".scratch/demo/issues/01-task.md": "# Completely rewritten\n" },
@@ -573,7 +591,7 @@ describe("evaluatePathPolicy (ticket/* branches)", () => {
     expect(overrideFalse.findings.map((f: { file?: string }) => f.file)).toContain(".scratch/demo/issues/01-task.md");
   });
 
-  test("refuses protected paths, effective config closure, policy-owned package.json, protected fields, ratchet regression, and non-Status ticket edits", async () => {
+  test("evaluatePathPolicy refuses protected paths, effective-config closures, protected fields, ratchet regressions, and non-Status ticket edits", async () => {
     const repo = createVirtualPolicyRepo({
       "tsconfig.json": '{"extends":"./cfg/base.json"}',
       "cfg/base.json": "{}",
@@ -622,8 +640,9 @@ describe("evaluatePathPolicy (ticket/* branches)", () => {
     expect(res.findings.map((f: { message: string }) => f.message).join("\n")).toMatch(
       /Protected field \/a~1b\/c~0d added, removed or changed/u,
     );
+  });
 
-    // When package.json is in paths.protected (globs) but NOT in effective policyPaths, neutral edits still pass on ticket PRs.
+  test("evaluatePathPolicy allows neutral package.json edits when matched only by paths.protected globs but refuses them when package.json is in effective policyPaths", async () => {
     const pkgGlobRepo = createVirtualPolicyRepo({
       "superman.config.json": JSON.stringify({ paths: { protected: ["package.json"] } }),
     });
@@ -636,7 +655,6 @@ describe("evaluatePathPolicy (ticket/* branches)", () => {
     });
     expect(pkgNeutralAllowed.status, JSON.stringify(pkgNeutralAllowed.findings)).toBe("pass");
 
-    // When package.json is explicitly in effective policyPaths, even neutral metadata edits fail on ticket PRs.
     const pkgPolicyRepo = createVirtualPolicyRepo({
       ".superman/ci/bootstrap.json": JSON.stringify({ policyInputs: ["package.json"] }),
     });
@@ -653,8 +671,9 @@ describe("evaluatePathPolicy (ticket/* branches)", () => {
         (f: { file?: string; message: string }) => f.file === "package.json" && /protected paths/u.test(f.message),
       ),
     ).toBe(true);
+  });
 
-    // Effective policy errors (e.g., broken tsconfig.json) surface in findings.
+  test("evaluatePathPolicy surfaces effective-config parse errors as G4 findings", async () => {
     const badPolicyRepo = createVirtualPolicyRepo({ "tsconfig.json": "{ broken" });
     const badPolicyRes = await badPolicyRepo.evaluate("ticket/demo-01");
     expect(badPolicyRes.status).toBe("fail");
@@ -730,10 +749,9 @@ describe("evaluatePathPolicy (ticket/* branches)", () => {
     expect(badBrought.findings[0].message).toMatch(/brought ticket cannot declare Kind: knowledge/u);
   });
 
-  test("rejects NFC collisions, case/NFD protected aliases, knowledge & protected symlinks, malformed configs, and git failures", async () => {
+  test("evaluatePathPolicy rejects case-variant and NFD protected aliases and NFC lowercase tree collisions", async () => {
     const repo = createVirtualPolicyRepo();
 
-    // Case alias & NFD-decomposed protected path + case-insensitive protected-path refusal on ticket branch.
     const aliasRes = await repo.evaluate("ticket/demo-01", {
       "BIOME.jsonc": "{}\n",
       codeowners: "* @approver\n",
@@ -769,14 +787,16 @@ describe("evaluatePathPolicy (ticket/* branches)", () => {
       ),
     ).toBe(true);
 
-    // NFC lowercase tree collision (README.md + readme.md).
     const colRes = await repo.evaluate("ticket/demo-01", { "README.md": "a\n", "readme.md": "b\n" });
     expect(colRes.status).toBe("fail");
     expect(colRes.findings.map((f: { message: string }) => f.message).join("\n")).toMatch(
       /Case\/Unicode path collision/u,
     );
+  });
 
-    // Knowledge symlinks: bare wiki, bare candidates, and uppercase candidates (no duplicate protected-path finding).
+  test("evaluatePathPolicy rejects knowledge symlinks without duplicate findings and protected symlinks on spec branches", async () => {
+    const repo = createVirtualPolicyRepo();
+
     const knowledgeLinks = await repo.evaluate("main", {
       wiki: { text: "src", mode: "120000" },
       ".superman/vault/candidates": { text: "src", mode: "120000" },
@@ -805,7 +825,6 @@ describe("evaluatePathPolicy (ticket/* branches)", () => {
       upperCandFindings.some((f: { message: string }) => /Protected paths must be regular files/u.test(f.message)),
     ).toBe(false);
 
-    // Protected symlinks on spec branch: .github/workflows/ci.yml, package.json, and case-alias codeowners (glob-only).
     const specLinks = await repo.evaluate("spec/demo", {
       ".github/workflows/ci.yml": { text: "../../src/app.ts", mode: "120000" },
       "package.json": { text: "real.json", mode: "120000" },
@@ -821,8 +840,9 @@ describe("evaluatePathPolicy (ticket/* branches)", () => {
         f,
       ).toBe(true);
     }
+  });
 
-    // Invalid pointer reason formatting + valid/malformed superman.config.json protectedFields (deduplicated across base+cand).
+  test("evaluatePathPolicy formats invalid protected-field pointer reasons and deduplicates malformed config pointers across base and candidate", async () => {
     const badPtrRepo = createVirtualPolicyRepo({
       "superman.config.json": JSON.stringify({
         paths: { protectedFields: [{ file: "data.json", pointers: ["/~2"] }] },
@@ -857,8 +877,11 @@ describe("evaluatePathPolicy (ticket/* branches)", () => {
       );
       expect(verifyFindings, badCfg).toHaveLength(1);
     }
+  });
 
-    // Git plumbing failures fail closed individually (base ls-tree, cand ls-tree, diff status, diff error, diff -U0).
+  test("evaluatePathPolicy fails closed on individual git ls-tree and diff plumbing failures", async () => {
+    const repo = createVirtualPolicyRepo();
+
     const failBase = await repo.evaluate(
       "ticket/demo-01",
       {},

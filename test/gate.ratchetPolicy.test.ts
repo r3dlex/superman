@@ -62,7 +62,7 @@ describe("validateRatchetChange (spec and chore PR kinds)", () => {
 });
 
 describe("validateRatchetChange (ticket PRs — creation, deletion, JSON, schema switch)", () => {
-  test("refuses creating, deleting, invalid/non-object JSON, and schema switching", () => {
+  test("validateRatchetChange refuses ticket creation, deletion, invalid or non-object JSON, and full schema switching", () => {
     const created = validateRatchetChange({ beforeText: undefined, afterText: "{}", prKind: "ticket" });
     expect(created.ok).toBe(false);
     expect(created.errors[0]).toMatch(/Creating or deleting/u);
@@ -82,7 +82,10 @@ describe("validateRatchetChange (ticket PRs — creation, deletion, JSON, schema
     const toLegacy = validateRatchetChange({ beforeText: versioned, afterText: legacy, prKind: "ticket" });
     expect(toLegacy.ok).toBe(false);
     expect(toLegacy.errors[0]).toMatch(/schema/u);
-    // Partial versioned shapes (only version or only profiles) still count as versioned.
+  });
+
+  test("validateRatchetChange classifies partial version-only or profiles-only objects as versioned and refuses switching", () => {
+    const legacy = JSON.stringify({ mutationScore: 90, jscpdPct: 0 });
     const onlyVersion = validateRatchetChange({ beforeText: legacy, afterText: '{"version":1}', prKind: "ticket" });
     expect(onlyVersion.ok).toBe(false);
     expect(onlyVersion.errors[0]).toMatch(/schema/u);
@@ -101,7 +104,7 @@ describe("validateRatchetChange (ticket PRs — legacy scalar shape)", () => {
     extra: 1,
   });
 
-  test("allows unchanged or strictly tightened metrics", () => {
+  test("validateRatchetChange allows unchanged or tightened legacy scalar metrics", () => {
     expect(validateRatchetChange({ beforeText: base, afterText: base, prKind: "ticket" })).toEqual({
       ok: true,
       errors: [],
@@ -117,7 +120,9 @@ describe("validateRatchetChange (ticket PRs — legacy scalar shape)", () => {
       ok: true,
       errors: [],
     });
-    // Prefix-matched mutationScore* keys allow tightening and refuse lowering.
+  });
+
+  test("validateRatchetChange allows tightening and refuses lowering prefixed mutationScore* keys", () => {
     const prefixedBefore = JSON.stringify({ mutationScoreBroad: 80, jscpdPct: 1 });
     expect(
       validateRatchetChange({
@@ -135,7 +140,7 @@ describe("validateRatchetChange (ticket PRs — legacy scalar shape)", () => {
     ).toBe(false);
   });
 
-  test("refuses regressions, added/removed keys, metadata changes, and invalid metric values", () => {
+  test("validateRatchetChange refuses regressions, added keys, and metadata changes on legacy scalar ratchets", () => {
     const bad = JSON.stringify({
       mutationScore: 89.9,
       jscpdPct: 2.1,
@@ -152,12 +157,12 @@ describe("validateRatchetChange (ticket PRs — legacy scalar shape)", () => {
     expect(res.errors.join("\n")).toMatch(/^Ratchet key "decision" changed/mu);
     expect(res.errors.join("\n")).toMatch(/^Unknown ratchet key "extra" changed/mu);
     expect(res.errors.join("\n")).toMatch(/added or removed/u);
+  });
 
-    // Removed key
+  test("validateRatchetChange refuses removed keys and non-numeric or out-of-range metric values on either side", () => {
     const removed = JSON.stringify({ mutationScore: 90, jscpdPct: 2, qualityInputsHash: "abc", decision: "gate1#64" });
     expect(validateRatchetChange({ beforeText: base, afterText: removed, prKind: "ticket" }).ok).toBe(false);
 
-    // Non-numeric / out-of-range metrics on either side
     for (const [b, a] of [
       [
         { mutationScore: "90", jscpdPct: 0 },
@@ -195,7 +200,7 @@ describe("validateRatchetChange (ticket PRs — legacy scalar shape)", () => {
 });
 
 describe("validateRatchetChange (ticket PRs — versioned per-profile shape)", () => {
-  test("allows unchanged or atomically tightened comparable profiles", () => {
+  test("validateRatchetChange accepts unchanged and atomically tightened corpus profiles with matching counts and provenance", () => {
     const before = versionedBase();
     expect(
       validateRatchetChange({
@@ -205,7 +210,6 @@ describe("validateRatchetChange (ticket PRs — versioned per-profile shape)", (
       }),
     ).toEqual({ ok: true, errors: [] });
 
-    // Atomic mutation + jscpd tightening with matching counts, inputsHash, and corpus run provenance.
     const tightened = versionedBase({
       mutationScore: 95,
       jscpdPct: 1,
@@ -220,8 +224,10 @@ describe("validateRatchetChange (ticket PRs — versioned per-profile shape)", (
         prKind: "ticket",
       }),
     ).toEqual({ ok: true, errors: [] });
+  });
 
-    // Atomic jscpd-only tightening (mutationScore & counts unchanged).
+  test("validateRatchetChange accepts atomic jscpd-only tightening and PR-lane tightening with changed-hunks provenance", () => {
+    const before = versionedBase();
     const jscpdOnly = versionedBase({
       jscpdPct: 0.5,
       inputsHash: "hash-jscpd",
@@ -235,7 +241,6 @@ describe("validateRatchetChange (ticket PRs — versioned per-profile shape)", (
       }),
     ).toEqual({ ok: true, errors: [] });
 
-    // A PR-lane profile may tighten with pr/changed-hunks run provenance.
     const prBase = {
       version: 1,
       profiles: {
@@ -271,7 +276,7 @@ describe("validateRatchetChange (ticket PRs — versioned per-profile shape)", (
     ).toEqual({ ok: true, errors: [] });
   });
 
-  test("refuses version, top-level, profile add/delete, metric add/delete, scope/engine/semantics/disposition changes", () => {
+  test("validateRatchetChange refuses version, top-level key, profile, metric, scope, engine, semantics, disposition, and quality-inputs hash edits, regressions, and metadata refreshed without a tightening", () => {
     const before = versionedBase();
     const cases: Array<[string, unknown, RegExp]> = [
       ["version changed", { ...versionedBase(), version: 2 }, /version/u],
@@ -317,8 +322,10 @@ describe("validateRatchetChange (ticket PRs — versioned per-profile shape)", (
       expect(res.ok, label).toBe(false);
       expect(res.errors.join("\n"), label).toMatch(pattern);
     }
+  });
 
-    // Version change emits only the version error (not a duplicate top-level key error); invalid versions on both sides fail.
+  test("validateRatchetChange emits only the version error on version change and rejects invalid versions on both sides", () => {
+    const before = versionedBase();
     const verChanged = validateRatchetChange({
       beforeText: JSON.stringify(before),
       afterText: JSON.stringify({ ...versionedBase(), version: 2 }),
@@ -334,9 +341,10 @@ describe("validateRatchetChange (ticket PRs — versioned per-profile shape)", (
       expect(badVerRes.ok, String(badVer)).toBe(false);
       expect(badVerRes.errors[0]).toMatch(/Ratchet version/u);
     }
+  });
 
-    // Own-property presence check catches adding "__proto__": {} at top-level or inside a profile.
-    const beforeText = JSON.stringify(before);
+  test("validateRatchetChange rejects own-property __proto__ injection at top level or inside a profile", () => {
+    const beforeText = JSON.stringify(versionedBase());
     const protoTop = `{"__proto__":{},${beforeText.slice(1)}`;
     const protoTopRes = validateRatchetChange({ beforeText, afterText: protoTop, prKind: "ticket" });
     expect(protoTopRes.ok).toBe(false);
@@ -348,7 +356,7 @@ describe("validateRatchetChange (ticket PRs — versioned per-profile shape)", (
     expect(protoProfileRes.errors[0]).toMatch(/changing "__proto__"/u);
   });
 
-  test("refuses broad/corpus tightening from narrowed PR provenance or incomplete atomic refresh", () => {
+  test("validateRatchetChange refuses broad or corpus tightening from narrowed PR provenance or incomplete atomic refresh", () => {
     const before = versionedBase();
     const cases: Array<[string, Record<string, unknown>, RegExp]> = [
       [
@@ -472,8 +480,9 @@ describe("validateRatchetChange (ticket PRs — versioned per-profile shape)", (
       expect(res.ok, label).toBe(false);
       expect(res.errors.join("\n"), label).toMatch(pattern);
     }
+  });
 
-    // Named "broad" profile without explicit lane field still refuses narrowed PR provenance.
+  test("validateRatchetChange refuses narrowed PR provenance on a profile named broad even without an explicit lane field", () => {
     const broadBase = {
       version: 1,
       profiles: {
@@ -507,8 +516,7 @@ describe("validateRatchetChange (ticket PRs — versioned per-profile shape)", (
     expect(resBroad.errors.join("\n")).toMatch(/provenance/u);
   });
 
-  test("covers versioned metric validation, counts/run boundaries, top-level keys, and lane/scope mismatches", () => {
-    // Unchanged top-level extra key passes; changed or removed fails.
+  test("validateRatchetChange allows an unchanged top-level extra key and rejects a changed one", () => {
     const withTop = { ...versionedBase(), decision: "gate1#64" };
     expect(
       validateRatchetChange({
@@ -524,8 +532,9 @@ describe("validateRatchetChange (ticket PRs — versioned per-profile shape)", (
         prKind: "ticket",
       }).ok,
     ).toBe(false);
+  });
 
-    // Non-percentage metrics inside versioned profile fail on either side alone or both sides with the metric-range message.
+  test("validateRatchetChange rejects non-numeric versioned metrics on either or both sides with the metric-range message", () => {
     for (const [label, bScore, aScore] of [
       ["both non-numeric", "90", "90"],
       ["before non-numeric", "90", 95],
@@ -539,8 +548,9 @@ describe("validateRatchetChange (ticket PRs — versioned per-profile shape)", (
       expect(badMetric.ok, label).toBe(false);
       expect(badMetric.errors.join("\n"), label).toMatch(/must be a finite number between 0 and 100/u);
     }
+  });
 
-    // Missing counts when mutationScore tightens fails; jscpd-only profile without mutationScore passes with or without counts.
+  test("validateRatchetChange requires counts when mutationScore tightens and accepts jscpd-only tightening with or without counts", () => {
     const noCountsBase = versionedBase();
     delete (noCountsBase.profiles.corpus as Record<string, unknown>).counts;
     const noCountsTight = versionedBase({
@@ -595,8 +605,9 @@ describe("validateRatchetChange (ticket PRs — versioned per-profile shape)", (
         prKind: "ticket",
       }),
     ).toEqual({ ok: true, errors: [] });
+  });
 
-    // Empty run.lane / run.scope, scope mismatch, lane mismatch, non-integer counts, killed < 0, tolerance boundary.
+  test("validateRatchetChange refuses a tightening whose run sha, lane, scope, inputsHash, or counts are empty, malformed, or mismatched, or whose score exceeds its counts by more than 0.01", () => {
     const before = versionedBase();
     for (const [label, patch, pattern] of [
       [
@@ -758,8 +769,10 @@ describe("validateRatchetChange (ticket PRs — versioned per-profile shape)", (
       expect(res.ok, label).toBe(false);
       expect(res.errors.join("\n"), label).toMatch(pattern);
     }
+  });
 
-    // Score within 0.01 tolerance (95.01 for 95/100) and exact tolerance boundary (0 + 0.01 + 1e-9 for 0/100) pass.
+  test("validateRatchetChange accepts a mutationScore up to exactly 0.01 above its measured counts", () => {
+    const before = versionedBase();
     expect(
       validateRatchetChange({
         beforeText: JSON.stringify(before),
@@ -789,8 +802,9 @@ describe("validateRatchetChange (ticket PRs — versioned per-profile shape)", (
         prKind: "ticket",
       }),
     ).toEqual({ ok: true, errors: [] });
+  });
 
-    // Isolates isBroadOrCorpus (lane vs name, case-insensitive), isNarrowed (lane vs scope), laneMismatch, and absent before.run.
+  test("validateRatchetChange refuses narrowed run provenance on profiles marked broad or corpus by lane or name in any letter case, and a run lane that differs from a custom profile lane", () => {
     const provenanceRejects: Array<[string, Record<string, unknown>, Record<string, unknown>]> = [
       [
         "explicit BROAD lane on non-broad profile name rejects narrowed scope without before.run",
@@ -872,8 +886,9 @@ describe("validateRatchetChange (ticket PRs — versioned per-profile shape)", (
       expect(res.ok, label).toBe(false);
       expect(res.errors.join("\n"), label).toMatch(/provenance/u);
     }
+  });
 
-    // Valid tightening when before.run is absent or omits scope, and case-insensitive lane match passes.
+  test("validateRatchetChange accepts a tightening whose run lane differs from the profile lane only in case, or whose base run is absent or names only a sha", () => {
     expect(
       validateRatchetChange({
         beforeText: JSON.stringify({
@@ -958,16 +973,18 @@ function m05Profile(profile: "bounded" | "product" | "broad", overrides: Record<
   };
 }
 
-describe("validateRatchetChange (ticket PRs — M05 versioned quality-record profiles)", () => {
-  test("allows unchanged or validly tightened bounded/product profiles and unchanged broad profile", () => {
-    const baseDoc = {
-      version: 1,
-      decision: "gate1#64",
-      profiles: {
-        product: m05Profile("product"),
-        broad: m05Profile("broad"),
-      },
-    };
+describe("validateRatchetChange (ticket PRs — versioned quality-record profiles)", () => {
+  const baseDoc = {
+    version: 1,
+    decision: "gate1#64",
+    profiles: {
+      product: m05Profile("product"),
+      broad: m05Profile("broad"),
+    },
+  };
+  const baseText = JSON.stringify(baseDoc);
+
+  test("validateRatchetChange accepts unchanged profiles and valid mutationScore tightening with raw status sums", () => {
     expect(
       validateRatchetChange({
         beforeText: JSON.stringify(baseDoc),
@@ -976,7 +993,6 @@ describe("validateRatchetChange (ticket PRs — M05 versioned quality-record pro
       }),
     ).toEqual({ ok: true, errors: [] });
 
-    // Valid mutation tightening on product with refreshed evaluatedSha, matching sourceDigest, counts, and passing receiptRef.
     const tightened = {
       ...baseDoc,
       profiles: {
@@ -997,7 +1013,6 @@ describe("validateRatchetChange (ticket PRs — M05 versioned quality-record pro
       }),
     ).toEqual({ ok: true, errors: [] });
 
-    // Valid tightening with Survived, NoCoverage, and Timeout included in rawSum (19/20 = 95% > 9/10 = 90%)
     for (const countsOverride of [
       { Killed: 19, Survived: 1, NoCoverage: 0, Timeout: 0, totalMutants: 20 },
       { Killed: 19, Survived: 0, NoCoverage: 1, Timeout: 0, totalMutants: 20 },
@@ -1021,8 +1036,9 @@ describe("validateRatchetChange (ticket PRs — M05 versioned quality-record pro
         }),
       ).toEqual({ ok: true, errors: [] });
     }
+  });
 
-    // Valid jscpd-only tightening without changing mutationScore.
+  test("validateRatchetChange accepts jscpd-only tightening, profiles omitting jscpdPct, and exact SCORE_TOLERANCE boundaries", () => {
     const jscpdOnly = {
       ...baseDoc,
       profiles: {
@@ -1038,7 +1054,6 @@ describe("validateRatchetChange (ticket PRs — M05 versioned quality-record pro
       }),
     ).toEqual({ ok: true, errors: [] });
 
-    // Profiles without jscpdPct on either side remain valid when unchanged or when mutationScore tightens.
     const noJscpdBefore = m05Profile("product");
     delete (noJscpdBefore as Record<string, unknown>).jscpdPct;
     const noJscpdBaseDoc = { ...baseDoc, profiles: { ...baseDoc.profiles, product: noJscpdBefore } };
@@ -1066,7 +1081,6 @@ describe("validateRatchetChange (ticket PRs — M05 versioned quality-record pro
       }),
     ).toEqual({ ok: true, errors: [] });
 
-    // Exact SCORE_TOLERANCE boundary (0.01 + 1e-9 for 0/10) is accepted when tightened via jscpdPct.
     const zeroBase = {
       ...baseDoc,
       profiles: {
@@ -1099,17 +1113,7 @@ describe("validateRatchetChange (ticket PRs — M05 versioned quality-record pro
     ).toEqual({ ok: true, errors: [] });
   });
 
-  test("refuses broad modification, profile add/delete, dropped bound files, immutable changes, regressions, and bad provenance", () => {
-    const baseDoc = {
-      version: 1,
-      decision: "gate1#64",
-      profiles: {
-        product: m05Profile("product"),
-        broad: m05Profile("broad"),
-      },
-    };
-    const baseText = JSON.stringify(baseDoc);
-
+  test("validateRatchetChange refuses broad edits, profile add/delete, dropped files, immutable changes, regressions, invalid counts, and bad provenance", () => {
     const cases: Array<[string, unknown, RegExp]> = [
       [
         "broad profile modified in ticket PR",
@@ -1442,8 +1446,9 @@ describe("validateRatchetChange (ticket PRs — M05 versioned quality-record pro
       expect(res.ok, label).toBe(false);
       expect(res.errors.join("\n"), label).toMatch(pattern);
     }
+  });
 
-    // Malformed base or proposed M05 record fails closed with Base/Proposed ratchet invalid.
+  test("validateRatchetChange refuses malformed base or proposed quality-record docs", () => {
     const badBase = validateRatchetChange({
       beforeText: JSON.stringify({ version: 1, profiles: { product: { sourceDigest: "bad" } } }),
       afterText: baseText,
@@ -1459,8 +1464,9 @@ describe("validateRatchetChange (ticket PRs — M05 versioned quality-record pro
     });
     expect(badProposed.ok).toBe(false);
     expect(badProposed.errors[0]).toMatch(/Proposed ratchet invalid/u);
+  });
 
-    // Adding jscpdPct to a profile that omitted it is refused as a spec-kind change without triggering provenance checks.
+  test("validateRatchetChange refuses a ticket PR that adds jscpdPct to a quality-record profile without running the provenance checks", () => {
     const noJscpdProd = m05Profile("product");
     delete (noJscpdProd as Record<string, unknown>).jscpdPct;
     const noJscpdDoc = { ...baseDoc, profiles: { ...baseDoc.profiles, product: noJscpdProd } };
@@ -1475,8 +1481,9 @@ describe("validateRatchetChange (ticket PRs — M05 versioned quality-record pro
     expect(addedJscpd.ok).toBe(false);
     expect(addedJscpd.errors.join("\n")).toMatch(/metric "jscpdPct" added or removed/u);
     expect(addedJscpd.errors.join("\n")).not.toMatch(/evaluatedSha/u);
+  });
 
-    // M05 detection triggers on either sourceDigest-only or receiptRef-only profiles even when neither side has both.
+  test("validateRatchetChange detects versioned quality-record docs from sourceDigest or receiptRef alone and rejects mixed legacy-versioned transitions", () => {
     const sourceDigestOnly = JSON.stringify({ version: 1, profiles: { product: { sourceDigest: "bad" } } });
     const sourceOnlyRes = validateRatchetChange({
       beforeText: sourceDigestOnly,
@@ -1495,7 +1502,6 @@ describe("validateRatchetChange (ticket PRs — M05 versioned quality-record pro
     expect(receiptOnlyRes.ok).toBe(false);
     expect(receiptOnlyRes.errors[0]).toMatch(/Base ratchet invalid/u);
 
-    // Mixing a legacy-versioned doc with an M05 doc in either direction routes through M05 validation and fails closed.
     const legacyVersionedText = JSON.stringify(versionedBase());
     const legacyToM05 = validateRatchetChange({
       beforeText: legacyVersionedText,
@@ -1512,8 +1518,9 @@ describe("validateRatchetChange (ticket PRs — M05 versioned quality-record pro
     });
     expect(m05ToLegacy.ok).toBe(false);
     expect(m05ToLegacy.errors[0]).toMatch(/Proposed ratchet invalid/u);
+  });
 
-    // Zero base totalMutants fails closed
+  test("validateRatchetChange rejects zero base totalMutants and catches rounded-float regressions via integer cross-multiplication", () => {
     const zeroBaseTotal = {
       ...baseDoc,
       profiles: {
@@ -1532,7 +1539,6 @@ describe("validateRatchetChange (ticket PRs — M05 versioned quality-record pro
     expect(zeroBaseRes.ok).toBe(false);
     expect(zeroBaseRes.errors.join("\n")).toMatch(/base counts\.totalMutants must be positive/u);
 
-    // Exact integer cross-multiplication catches rounded-float regression (999/1000 vs 9989/10000 both ~99.9%)
     const highBase = {
       ...baseDoc,
       profiles: {
@@ -1564,7 +1570,7 @@ describe("validateRatchetChange (ticket PRs — M05 versioned quality-record pro
     expect(dropRes.errors.join("\n")).toMatch(/mutationScore lowered 999\/1000 -> 9989\/10000/u);
   });
 
-  test("spec PRs with M05 versioned docs require valid schema, matching sourceDigest, and top-level or per-profile decision citation", () => {
+  test("validateRatchetChange requires valid schema, matching sourceDigest, and a top-level or per-profile decision citation for spec PRs editing versioned quality-record profiles", () => {
     const withTopDecision = {
       version: 1,
       decision: "gate1#64",

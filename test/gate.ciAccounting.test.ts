@@ -86,7 +86,7 @@ function validRoutingRequest(): RoutingRequest {
   };
 }
 
-test("routing dispatches when route cumulatively matches an available reviewed self-hosted profile", () => {
+test("validateSelfHostedRouting dispatches when a route matches an available reviewed self-hosted profile", () => {
   const request: RoutingRequest = {
     ...validRoutingRequest(),
     runsOn: [" org-primary ", "X64", " self-hosted ", "Linux"],
@@ -103,8 +103,9 @@ test("routing dispatches when route cumulatively matches an available reviewed s
     trustProfile: "pr-read-only",
     routeChanged: false,
   });
+});
 
-  // Trimmed profile labels, self-hosted-only profile, and non-prefix hosted words (org-ubuntu-runner) all dispatch
+test("validateSelfHostedRouting dispatches trimmed profile labels, self-hosted-only profiles, and non-prefix hosted words", () => {
   const extraProfiles: ReviewedSelfHostedProfile[] = [
     { ...reviewedProfiles()[1], runsOn: ["self-hosted", " Linux ", "X64", "org-primary"] },
     { ...reviewedProfiles()[1], id: "minimal-sh", runnerGroup: "org/min", runsOn: ["self-hosted"] },
@@ -169,7 +170,7 @@ test("routing refuses missing self-hosted, empty runsOn, blank/newline/duplicate
   }
 });
 
-test("routing refuses unknown routes, label subsets, extra labels, and mismatched runnerGroup or platform", () => {
+test("validateSelfHostedRouting refuses unknown routes, label subsets, extra labels, and mismatched runnerGroup or platform", () => {
   const cases: RoutingRequest[] = [
     { ...validRoutingRequest(), runsOn: ["self-hosted", "Linux", "X64"] },
     { ...validRoutingRequest(), runsOn: ["self-hosted", "Linux", "X64", "org-primary", "extra"] },
@@ -181,8 +182,9 @@ test("routing refuses unknown routes, label subsets, extra labels, and mismatche
     expect(result).toMatchObject({ ok: false, status: "refused" });
     if (!result.ok) expect(result.reasons.join("\n")).toContain("unknown or unreviewed");
   }
+});
 
-  // A reviewed profile containing duplicate labels must never match a valid request label set
+test("validateSelfHostedRouting refuses a reviewed profile containing duplicate labels", () => {
   const dupProfiles: ReviewedSelfHostedProfile[] = [
     {
       ...reviewedProfiles()[1],
@@ -518,7 +520,7 @@ test("matrix accounting refuses wrong workflow, job, app, platform, os, arch, an
   }
 });
 
-test("matrix accounting refuses success-only aggregator checks and duplicate non-aggregator legs", () => {
+test("evaluateCiMatrixAccounting refuses success-only aggregator checks and duplicate non-aggregator legs", () => {
   const replacing = validMatrixInput();
   replacing.observedLegs[2] = { ...replacing.observedLegs[2], aggregator: true };
   const r1 = evaluateCiMatrixAccounting(replacing);
@@ -527,26 +529,6 @@ test("matrix accounting refuses success-only aggregator checks and duplicate non
   expect(r1.reasons).toEqual([
     "matrix: aggregator check gates (ubuntu-24.04-arm) cannot substitute for required check",
   ]);
-
-  // Missing leg alongside an unrelated aggregator still reports missing required check (not aggregator substitution)
-  const missingWithUnrelatedAgg = validMatrixInput();
-  missingWithUnrelatedAgg.observedLegs = [
-    ...missingWithUnrelatedAgg.observedLegs.slice(0, 2),
-    { ...missingWithUnrelatedAgg.observedLegs[0], job: "other-summary", conclusion: "failure", aggregator: true },
-  ];
-  const rUnrelated = evaluateCiMatrixAccounting(missingWithUnrelatedAgg);
-  expect(rUnrelated.ok).toBe(false);
-  expect(rUnrelated.reasons).toEqual(["matrix: missing required check gates (ubuntu-24.04-arm) (linux-arm64)"]);
-
-  // Passing required legs alongside an informational passing aggregator still passes cleanly
-  const greenWithAgg = validMatrixInput();
-  greenWithAgg.observedLegs.push({
-    ...greenWithAgg.observedLegs[0],
-    job: "all-gates-green",
-    conclusion: "success",
-    aggregator: true,
-  });
-  expect(evaluateCiMatrixAccounting(greenWithAgg)).toMatchObject({ ok: true, reasons: [] });
 
   const summary = validMatrixInput();
   summary.observedLegs[2].conclusion = "skipped";
@@ -567,7 +549,29 @@ test("matrix accounting refuses success-only aggregator checks and duplicate non
   expect(r3.reasons.join("\n")).toContain("duplicate");
 });
 
-test("matrix accounting refuses spliced runId/attempt, preserves prior failed attempts, and validates carryover", () => {
+test("evaluateCiMatrixAccounting reports a missing required check even alongside an unrelated aggregator", () => {
+  const missingWithUnrelatedAgg = validMatrixInput();
+  missingWithUnrelatedAgg.observedLegs = [
+    ...missingWithUnrelatedAgg.observedLegs.slice(0, 2),
+    { ...missingWithUnrelatedAgg.observedLegs[0], job: "other-summary", conclusion: "failure", aggregator: true },
+  ];
+  const rUnrelated = evaluateCiMatrixAccounting(missingWithUnrelatedAgg);
+  expect(rUnrelated.ok).toBe(false);
+  expect(rUnrelated.reasons).toEqual(["matrix: missing required check gates (ubuntu-24.04-arm) (linux-arm64)"]);
+});
+
+test("evaluateCiMatrixAccounting passes when all required legs pass alongside an informational aggregator", () => {
+  const greenWithAgg = validMatrixInput();
+  greenWithAgg.observedLegs.push({
+    ...greenWithAgg.observedLegs[0],
+    job: "all-gates-green",
+    conclusion: "success",
+    aggregator: true,
+  });
+  expect(evaluateCiMatrixAccounting(greenWithAgg)).toMatchObject({ ok: true, reasons: [] });
+});
+
+test("evaluateCiMatrixAccounting refuses spliced runId or attempt, preserves prior failed attempts, and validates valid carryover", () => {
   const wrongRun = validMatrixInput();
   wrongRun.observedLegs[0].runId = 2;
   expect(evaluateCiMatrixAccounting(wrongRun).reasons.join("\n")).toContain("runId");
@@ -611,8 +615,10 @@ test("matrix accounting refuses spliced runId/attempt, preserves prior failed at
   });
   expect(validCarryover.ok).toBe(true);
   expect(validCarryover.preservedPriorAttempts).toEqual(prior);
+});
 
-  // A leg that failed in the prior attempt must NEVER be carried over from that attempt (even across merged prior records)
+test("evaluateCiMatrixAccounting refuses carrying over a leg that failed in a prior attempt even across merged prior records", () => {
+  const prior = [{ runId: 500, attempt: 1, hbm: validHbm(), failedLegs: ["gates (ubuntu-24.04-arm)"] }];
   const mergedPriors = [...prior, { runId: 500, attempt: 1, hbm: validHbm(), failedLegs: ["gates (ubuntu-24.04)"] }];
   const failedLegCarryover = evaluateCiMatrixAccounting({
     expectedHbm: validHbm(),
@@ -627,8 +633,10 @@ test("matrix accounting refuses spliced runId/attempt, preserves prior failed at
   });
   expect(failedLegCarryover.ok).toBe(false);
   expect(failedLegCarryover.reasons.join("\n")).toContain("cannot be spliced");
+});
 
-  // A future attempt leg can never be carried over even with a bogus future prior attempt record
+test("evaluateCiMatrixAccounting refuses carrying over a leg from a future attempt even when a prior record names that attempt", () => {
+  const prior = [{ runId: 500, attempt: 1, hbm: validHbm(), failedLegs: ["gates (ubuntu-24.04-arm)"] }];
   const futureAttemptCarryover = evaluateCiMatrixAccounting({
     expectedHbm: validHbm(),
     expectedRunId: 500,
@@ -644,7 +652,7 @@ test("matrix accounting refuses spliced runId/attempt, preserves prior failed at
   expect(futureAttemptCarryover.reasons.join("\n")).toContain("cannot be spliced");
 });
 
-test("matrix accounting refuses missing or malformed prior attempts on reruns and retains prior runs on fresh H/B/M", () => {
+test("evaluateCiMatrixAccounting refuses reruns missing required prior attempt records", () => {
   const missingPrior = evaluateCiMatrixAccounting({
     expectedHbm: validHbm(),
     expectedRunId: 500,
@@ -654,8 +662,9 @@ test("matrix accounting refuses missing or malformed prior attempts on reruns an
   });
   expect(missingPrior.ok).toBe(false);
   expect(missingPrior.reasons.join("\n")).toContain("prior failed attempt evidence");
+});
 
-  // A prior attempt from a DIFFERENT runId does not satisfy rerun evidence for expectedRunId
+test("evaluateCiMatrixAccounting refuses a prior attempt from a different runId", () => {
   const differentRunPrior = evaluateCiMatrixAccounting({
     expectedHbm: validHbm(),
     expectedRunId: 500,
@@ -666,8 +675,9 @@ test("matrix accounting refuses missing or malformed prior attempts on reruns an
   });
   expect(differentRunPrior.ok).toBe(false);
   expect(differentRunPrior.reasons.join("\n")).toContain("prior failed attempt evidence");
+});
 
-  // A prior attempt with only an invalid H/B/M SHA is rejected explicitly
+test("evaluateCiMatrixAccounting refuses a prior attempt whose only fault is an invalid headSha", () => {
   const badPriorHbm = evaluateCiMatrixAccounting({
     expectedHbm: validHbm(),
     expectedRunId: 500,
@@ -685,7 +695,9 @@ test("matrix accounting refuses missing or malformed prior attempts on reruns an
   });
   expect(badPriorHbm.ok).toBe(false);
   expect(badPriorHbm.reasons.join("\n")).toContain("matrix: prior attempt: invalid headSha");
+});
 
+test("evaluateCiMatrixAccounting refuses prior attempts with an invalid runId, number, or failedLegs, or that do not precede the expected attempt", () => {
   const malformedPrior = evaluateCiMatrixAccounting({
     expectedHbm: validHbm(),
     expectedRunId: 500,
@@ -703,7 +715,9 @@ test("matrix accounting refuses missing or malformed prior attempts on reruns an
   expect(text).toContain("prior attempt number");
   expect(text).toContain("failedLegs");
   expect(text).toContain("must precede expectedAttempt");
+});
 
+test("evaluateCiMatrixAccounting passes a fresh run and preserves prior attempts of another run and H/B/M", () => {
   const freshPrior = [
     {
       runId: 499,
