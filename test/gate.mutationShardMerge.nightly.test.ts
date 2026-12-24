@@ -4,7 +4,7 @@ import { afterAll, describe, expect, test } from "vitest";
 import { type RunResult, run } from "../src/cli.ts";
 import type { MutationShardPartition } from "../src/gates/mutationShard.ts";
 import { MAX_EXPECTED_SHARDS, MAX_SHARD_RECEIPT_BYTES, runNightlyMerge } from "../src/gates/mutationShardMerge.ts";
-import { nodeHost, responderHost } from "./support/execHost.ts";
+import { responderHost } from "./support/execHost.ts";
 import {
   BASE_SHA,
   buildShardReceipt,
@@ -19,6 +19,7 @@ import {
   mergedReceiptPath,
   qualityShard,
   readMergedReceipt,
+  rememberingGitHost,
   runMerge,
   runtimeIdentityOf,
   setNested,
@@ -1199,7 +1200,7 @@ describe("superman gate nightly-merge CLI validation and exit codes", () => {
       shards: ".superman-ci/shards",
       expectedShards: 3,
       receipt: ".superman-ci/merged.json",
-      host: nodeHost(),
+      host: rememberingGitHost(),
       env: fixture.targetEnv,
       now: () => new Date(FIXED_NOW_MS),
     });

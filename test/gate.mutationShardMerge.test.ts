@@ -1,7 +1,7 @@
-import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
+  cpSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -23,18 +23,25 @@ import {
 } from "../src/gates/mutationShard.ts";
 import { MAX_EXPECTED_SHARDS, MAX_SHARD_RECEIPT_BYTES, runSlowMerge } from "../src/gates/mutationShardMerge.ts";
 import { configTemplate } from "../src/templates/config.ts";
-import { nodeHost, responderHost } from "./support/execHost.ts";
+import { responderHost } from "./support/execHost.ts";
 import {
   CRITICAL_CASES,
   cleanupMutationShardMergeFixtures,
+  cloneCachedGitRepo,
+  directGitBinary,
+  execFixtureGit,
   executionIdentityOf,
   expectSchemaValid,
   FIXED_NOW_MS,
   GIT_ENV,
+  getOrBuildGitTemplate,
   type ProfileFixture,
   qualityShard,
   RUNTIME_BIN_SHA,
   RUNTIME_CONFIG_SHA,
+  readCommittedHead,
+  registerFakeGitPassthrough,
+  rememberingGitHost,
   runtimeIdentityOf,
   type ShardCounts,
   setNested,
@@ -322,6 +329,80 @@ type SlowFixtureOptions = {
   pullRequestScopePatterns?: string[];
 };
 
+type SlowRepoCommits = { baseSha: string; headSha: string; sha: string };
+
+function buildSlowBaseTemplate(baseFiles: Record<string, string>): { dir: string; meta: string } {
+  const baseKey = JSON.stringify({ kind: "slow-merge-base", files: Object.entries(baseFiles).sort() });
+  return getOrBuildGitTemplate(baseKey, (dir) => {
+    execFixtureGit(dir, ["init", "-b", "main"]);
+    mkdirSync(join(dir, ".git", "info"), { recursive: true });
+    writeFileSync(join(dir, ".git", "info", "exclude"), ".superman-ci/\n", "utf8");
+    for (const [rel, content] of Object.entries(baseFiles)) writeFile(dir, rel, content);
+    execFixtureGit(dir, ["add", "-A"]);
+    execFixtureGit(dir, ["commit", "-m", "base"]);
+    return readCommittedHead(dir);
+  });
+}
+
+function commitSlowCandidateFiles(
+  dir: string,
+  baseFiles: Record<string, string>,
+  candidateFiles: Record<string, string>,
+): void {
+  let treeChanged = false;
+  let addedOrRemoved = false;
+  for (const rel of Object.keys(baseFiles)) {
+    if (!Object.hasOwn(candidateFiles, rel)) {
+      rmSync(join(dir, rel), { force: true });
+      treeChanged = true;
+      addedOrRemoved = true;
+    }
+  }
+  for (const [rel, content] of Object.entries(candidateFiles)) {
+    if (!Object.hasOwn(baseFiles, rel)) addedOrRemoved = true;
+    if (baseFiles[rel] !== content) {
+      writeFile(dir, rel, content);
+      treeChanged = true;
+    }
+  }
+  if (treeChanged && !addedOrRemoved) {
+    execFixtureGit(dir, ["commit", "-a", "-m", "candidate"]);
+    return;
+  }
+  if (treeChanged) execFixtureGit(dir, ["add", "-A"]);
+  execFixtureGit(dir, ["commit", "--allow-empty", "-m", "candidate"]);
+}
+
+function cloneSlowRepo(
+  branch: string,
+  ci: boolean,
+  baseFiles: Record<string, string>,
+  candidateFiles: Record<string, string>,
+): { cwd: string; commits: SlowRepoCommits } {
+  const fullKey = JSON.stringify({
+    kind: "slow-merge-repo",
+    branch,
+    ci,
+    base: Object.entries(baseFiles).sort(),
+    candidate: Object.entries(candidateFiles).sort(),
+  });
+  const cloned = cloneCachedGitRepo("superman-slow-merge-", fullKey, (dir) => {
+    const baseTpl = buildSlowBaseTemplate(baseFiles);
+    cpSync(baseTpl.dir, dir, { recursive: true });
+    if (branch !== "main") execFixtureGit(dir, ["checkout", "-b", branch]);
+    commitSlowCandidateFiles(dir, baseFiles, candidateFiles);
+    const headSha = readCommittedHead(dir);
+    let sha = headSha;
+    if (ci) {
+      execFixtureGit(dir, ["checkout", "main"]);
+      execFixtureGit(dir, ["merge", "--no-ff", "--no-edit", branch]);
+      sha = readCommittedHead(dir);
+    }
+    return { baseSha: baseTpl.meta, headSha, sha };
+  });
+  return { cwd: cloned.cwd, commits: cloned.meta };
+}
+
 function setupSlowFixture(options?: SlowFixtureOptions): SlowFixture {
   const k = options?.k ?? 2;
   const scenario = options?.scenario ?? "proposed";
@@ -330,8 +411,6 @@ function setupSlowFixture(options?: SlowFixtureOptions): SlowFixture {
     options?.sourcesBefore ?? (scenario === "tightening" ? SLOW_TIGHTENING_BEFORE : SLOW_PROPOSED_SOURCES);
   const sourcesAfter =
     options?.sourcesAfter ?? (scenario === "tightening" ? SLOW_TIGHTENING_AFTER : SLOW_PROPOSED_SOURCES);
-  const cwd = mkdtempSync(join(tmpdir(), "superman-slow-merge-"));
-  tempDirs.push(cwd);
   const shardsDir = mkdtempSync(join(tmpdir(), "superman-slow-shards-"));
   tempDirs.push(shardsDir);
   const profiles: Record<string, ProfileFixture> = {};
@@ -412,31 +491,8 @@ function setupSlowFixture(options?: SlowFixtureOptions): SlowFixture {
     ...sourcesAfter,
     "superman.ratchet.json": JSON.stringify(candidateRatchet),
   };
-  const git = (...args: string[]) =>
-    execFileSync("git", args, { cwd, encoding: "utf8", env: GIT_ENV, stdio: ["ignore", "pipe", "pipe"] }).trim();
-  git("init", "-b", "main");
-  mkdirSync(join(cwd, ".git/info"), { recursive: true });
-  writeFileSync(join(cwd, ".git/info/exclude"), ".superman-ci/\n", "utf8");
-  for (const [rel, content] of Object.entries(baseFiles)) writeFile(cwd, rel, content);
-  git("add", "-A");
-  git("commit", "-m", "base");
-  const baseSha = git("rev-parse", "HEAD");
-  if (branch !== "main") git("checkout", "-b", branch);
-  for (const rel of Object.keys(baseFiles)) {
-    if (!Object.hasOwn(candidateFiles, rel)) rmSync(join(cwd, rel), { force: true });
-  }
-  for (const [rel, content] of Object.entries(candidateFiles)) writeFile(cwd, rel, content);
-  git("add", "-A");
-  git("commit", "--allow-empty", "-m", "candidate");
-  const candidateSha = git("rev-parse", "HEAD");
-  let sha = candidateSha;
-  let headSha = candidateSha;
-  if (options?.ci === true) {
-    git("checkout", "main");
-    git("merge", "--no-ff", "--no-edit", branch);
-    sha = git("rev-parse", "HEAD");
-    headSha = candidateSha;
-  }
+  const { cwd, commits } = cloneSlowRepo(branch, options?.ci === true, baseFiles, candidateFiles);
+  const { baseSha, headSha, sha } = commits;
   const scopeFiles = Object.keys(sourcesAfter)
     .filter((file) => file.startsWith("src/") && file.endsWith(".ts") && !file.endsWith(".test.ts"))
     .sort();
@@ -692,7 +748,7 @@ type SlowCliOptions = {
 async function runSlowMergeCli(fixture: SlowFixture, options?: SlowCliOptions): Promise<RunResult> {
   return run(slowMergeArgs(fixture, options?.extras), {
     cwd: fixture.cwd,
-    host: nodeHost(),
+    host: rememberingGitHost(),
     env: options?.env ?? fixture.env,
     now: options?.now ?? (() => FIXED_NOW_MS),
   });
@@ -708,11 +764,7 @@ async function expectSlowPass(fixture: SlowFixture, options?: SlowCliOptions): P
 }
 
 function detachHead(cwd: string): void {
-  execFileSync("git", ["checkout", "--detach"], {
-    cwd,
-    env: GIT_ENV,
-    stdio: ["ignore", "pipe", "pipe"],
-  });
+  execFixtureGit(cwd, ["checkout", "--detach"]);
 }
 
 async function withFakeDenoRuntime<T>(work: () => Promise<T>): Promise<T> {
@@ -751,7 +803,7 @@ function fakeGitEnv(
 ): Record<string, string | undefined> {
   const binDir = mkdtempSync(join(tmpdir(), "superman-fake-git-"));
   tempDirs.push(binDir);
-  const realGit = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+  const realGit = directGitBinary();
   const quote = (value: string): string => `'${value.replaceAll("'", "'\\''")}'`;
   const cases = rules
     .map((rule) => {
@@ -766,8 +818,15 @@ function fakeGitEnv(
     })
     .join("\n");
   const script = `#!/bin/sh\ncase "$*" in\n${cases}\n  *) exec ${quote(realGit)} "$@" ;;\nesac\n`;
-  writeFileSync(join(binDir, "git"), script, "utf8");
-  chmodSync(join(binDir, "git"), 0o755);
+  const scriptPath = join(binDir, "git");
+  writeFileSync(scriptPath, script, "utf8");
+  chmodSync(scriptPath, 0o755);
+  const fallbackPath = env.PATH ?? process.env.PATH ?? "";
+  registerFakeGitPassthrough(
+    scriptPath,
+    rules.map((rule) => rule.match),
+    fallbackPath,
+  );
   return { ...env, PATH: `${binDir}:${env.PATH ?? ""}` };
 }
 
@@ -1270,7 +1329,7 @@ describe("superman gate slow-merge fail-closed shard requirements", () => {
         "--receipt",
         ".superman-ci/other.json",
       ],
-      { cwd: fixture.cwd, host: nodeHost(), env: fixture.env, now: () => FIXED_NOW_MS },
+      { cwd: fixture.cwd, host: rememberingGitHost(), env: fixture.env, now: () => FIXED_NOW_MS },
     );
     expect(symlinkRun.code).toBe(2);
     expect(symlinkRun.stderr).toContain("symlink");
@@ -1293,7 +1352,7 @@ describe("superman gate slow-merge fail-closed shard requirements", () => {
         "--receipt",
         ".superman-ci/other.json",
       ],
-      { cwd: fixture.cwd, host: nodeHost(), env: fixture.env, now: () => FIXED_NOW_MS },
+      { cwd: fixture.cwd, host: rememberingGitHost(), env: fixture.env, now: () => FIXED_NOW_MS },
     );
     expect(notDir.code).toBe(2);
     expect(notDir.stderr).toContain("not a directory");
@@ -1314,7 +1373,7 @@ describe("superman gate slow-merge fail-closed shard requirements", () => {
         "--receipt",
         "superman.config.json",
       ],
-      { cwd: fixture.cwd, host: nodeHost(), env: fixture.env, now: () => FIXED_NOW_MS },
+      { cwd: fixture.cwd, host: rememberingGitHost(), env: fixture.env, now: () => FIXED_NOW_MS },
     );
     expect(unsafe.code).toBe(2);
     expect(unsafe.stderr).toContain("receipt cannot overwrite");
@@ -1333,7 +1392,7 @@ describe("superman gate slow-merge fail-closed shard requirements", () => {
         "--receipt",
         ".superman-ci/bad-base.json",
       ],
-      { cwd: fixture.cwd, host: nodeHost(), env: fixture.env, now: () => FIXED_NOW_MS },
+      { cwd: fixture.cwd, host: rememberingGitHost(), env: fixture.env, now: () => FIXED_NOW_MS },
     );
     expect(badBase.code).toBe(2);
     expect(badBase.stderr).toContain("gate slow-merge:");
@@ -1790,7 +1849,7 @@ describe("superman gate slow-merge partition, ratchet, counts, critical, tighten
         "--receipt",
         ".superman-ci/too-many.json",
       ],
-      { cwd: fixture.cwd, host: nodeHost(), env: fixture.env, now: () => FIXED_NOW_MS },
+      { cwd: fixture.cwd, host: rememberingGitHost(), env: fixture.env, now: () => FIXED_NOW_MS },
     );
     expect(tooMany.code).toBe(1);
     expect(tooMany.stderr).toMatch(/exceeds declared scope/i);
@@ -2204,7 +2263,7 @@ describe("superman gate slow-merge partition, ratchet, counts, critical, tighten
     let calls = 0;
     const result = await run(slowMergeArgs(mutated), {
       cwd: mutated.cwd,
-      host: nodeHost(),
+      host: rememberingGitHost(),
       env: mutated.env,
       now: () => {
         calls += 1;
@@ -2338,7 +2397,7 @@ describe("superman gate slow-merge partition, ratchet, counts, critical, tighten
       shards: fixture.shardsDir,
       expectedShards: 2,
       receipt: ".superman-ci/merged.json",
-      host: nodeHost(),
+      host: rememberingGitHost(),
       env: fixture.env,
       now: () => new Date(FIXED_NOW_MS),
     });
@@ -2973,7 +3032,7 @@ describe("superman gate slow-merge mutation coverage runtime and CLI", () => {
           "--receipt",
           "locked/merged.json",
         ],
-        { cwd: lockedFixture.cwd, host: nodeHost(), env: lockedFixture.env, now: () => FIXED_NOW_MS },
+        { cwd: lockedFixture.cwd, host: rememberingGitHost(), env: lockedFixture.env, now: () => FIXED_NOW_MS },
       );
       expect(receiptFailure.code).toBe(2);
       expect(receiptFailure.stdout).toBe("");
