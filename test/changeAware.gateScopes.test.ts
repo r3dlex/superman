@@ -335,6 +335,60 @@ describe("change-aware gate scopes", () => {
     expect(criticalRuns).toHaveLength(cases.length);
   });
 
+  test("every critical case a fixture bootstrap policy declares runs fresh beside an empty ordinary selection", async () => {
+    const cases = [
+      {
+        id: "twin-critical-case",
+        module: ".superman/deno-bootstrap/raw-gates.ts",
+        case: ".superman/deno-bootstrap/critical/raw-gates.critical.test.ts",
+        runner: "vitest",
+      },
+      {
+        id: "product-critical-case",
+        module: "src/gates/quality.ts",
+        case: "test/critical/quality.critical.test.ts",
+        runner: "vitest",
+      },
+    ];
+    const fixtureBootstrap = JSON.stringify({
+      version: 1,
+      quality: {
+        duplication: { corpus: "src/**/*.ts", minTokens: 50, minLines: 5 },
+        mutation: { scope: ["src/**/*.ts", "!**/*.test.ts"], critical: cases },
+      },
+    });
+    const repo = twoTargetRepo({
+      ".superman/ci/bootstrap.json": fixtureBootstrap,
+      ".superman/deno-bootstrap/critical/vitest.config.mjs": "export default {};\n",
+    });
+    commitChange(repo.cwd, { "docs/notes.md": "# notes v2\n" });
+
+    const docsOnly = await runGate(repo, ["pre-pr", "--affected", "--gate", "G2"]);
+
+    expect(docsOnly.code, docsOnly.stderr).toBe(0);
+    expect(scopeOf(docsOnly, "G2")).toMatchObject({
+      tests: { mode: "affected", targets: [], argvs: [] },
+      critical: { mode: "full", cache: "never", targets: cases.map((entry) => entry.id).sort() },
+    });
+    const twinCases = ".superman/deno-bootstrap/critical/";
+    const criticalRuns = docsOnly.recorded.filter((argv) => argv.startsWith("pnpm exec vitest run --config "));
+    expect(
+      criticalRuns.map((argv) => {
+        const words = argv.split(" ");
+        return { config: words[5], cached: !words.includes("--no-cache"), case: words.at(-1) };
+      }),
+    ).toEqual(
+      expect.arrayContaining(
+        cases.map((entry) => ({
+          config: entry.case.startsWith(twinCases) ? `${twinCases}vitest.config.mjs` : "vitest.config.ts",
+          cached: false,
+          case: entry.case,
+        })),
+      ),
+    );
+    expect(criticalRuns).toHaveLength(cases.length);
+  });
+
   test("G1 keeps the full Archgate check under --affected, and a report that evaluated zero rules blocks instead of passing", async () => {
     const tools = {
       "archgate-full": fakeArchgate({ pass: true, total: 20, totalViolations: 0 }),

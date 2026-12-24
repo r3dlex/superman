@@ -1233,4 +1233,37 @@ describe("validatePolicyInventories — biome.json and live repository", () => {
     });
     expect(liveConforming).toEqual({ ok: true, errors: [] });
   });
+
+  it("conforms to all five fixture policy declarations without reading live repository files", () => {
+    const files = validFixtureFiles();
+    const res = validatePolicyInventories({
+      root: "/virtual-fixture",
+      readFile: (relativePath: string) => files.get(relativePath),
+    });
+    expect(res).toEqual({ ok: true, errors: [] });
+
+    const staleFiles = validFixtureFiles();
+    const rawDisp = JSON.parse(staleFiles.get(".superman/ci/mutation-dispositions.json")?.toString("utf8") ?? "{}") as {
+      version: number;
+      dispositions: Array<{ assumptions: Array<{ path: string; sha256: string }> }>;
+    };
+    const firstAssumption = rawDisp.dispositions[0]?.assumptions[0];
+    expect(firstAssumption).toBeDefined();
+    if (firstAssumption) {
+      staleFiles.set(firstAssumption.path, Buffer.from("export const drifted = true;\n", "utf8"));
+      const stale = validatePolicyInventories({
+        root: "/virtual-fixture",
+        readFile: (relativePath: string) => staleFiles.get(relativePath),
+      });
+      expect(stale.ok).toBe(false);
+      expect(stale.errors.length).toBeGreaterThan(0);
+      for (const error of stale.errors) {
+        expect(
+          error.startsWith(".superman/ci/mutation-dispositions.json: disposition ") &&
+            error.includes(" has stale assumption "),
+          error,
+        ).toBe(true);
+      }
+    }
+  });
 });
