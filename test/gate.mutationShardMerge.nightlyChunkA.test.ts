@@ -15,7 +15,7 @@ import { afterAll, describe, expect, test } from "vitest";
 import type { RunResult } from "../src/cli.ts";
 import { type MutationShardPartition, partitionMutationCorpus } from "../src/gates/mutationShard.ts";
 import { MAX_SHARD_RECEIPT_BYTES, type NightlyMergeOutcome, runNightlyMerge } from "../src/gates/mutationShardMerge.ts";
-import { nodeHost, responderHost } from "./support/execHost.ts";
+import { responderHost } from "./support/execHost.ts";
 import {
   BASE_SHA,
   buildShardReceipt,
@@ -34,6 +34,7 @@ import {
   type ProfileFixture,
   qualityShard,
   readMergedReceipt,
+  rememberingGitHost,
   runMerge,
   runtimeIdentityOf,
   type ShardCounts,
@@ -193,7 +194,7 @@ describe("ticket 99 chunk4 mutation survivors", () => {
       shards: ".superman-ci/shards",
       expectedShards: 3,
       receipt: ".superman-ci/merged.json",
-      host: nodeHost(),
+      host: rememberingGitHost(),
       env: fixture.targetEnv,
       now: () => new Date(FIXED_NOW_MS),
     });
@@ -222,7 +223,7 @@ describe("ticket 99 chunk4 mutation survivors", () => {
       shards: ".superman-ci/shards",
       expectedShards: 3,
       receipt: ".superman-ci/merged.json",
-      host: nodeHost(),
+      host: rememberingGitHost(),
       env,
       now: () => new Date(FIXED_NOW_MS),
     });
@@ -380,7 +381,7 @@ describe("ticket 99 chunk4 mutation survivors", () => {
       shards: ".superman-ci/shards",
       expectedShards: 3,
       receipt: ".superman-ci/merged.json",
-      host: nodeHost(),
+      host: rememberingGitHost(),
       env,
       now: () => {
         clockCalls += 1;
@@ -420,7 +421,7 @@ describe("ticket 99 chunk4 mutation survivors", () => {
       shards: ".superman-ci/shards",
       expectedShards: 3,
       receipt: ".superman-ci/merged.json",
-      host: nodeHost(),
+      host: rememberingGitHost(),
       env,
       now: () => new Date(FIXED_NOW_MS),
     });
@@ -474,7 +475,7 @@ describe("ticket 99 chunk4 mutation survivors", () => {
       shards: ".superman-ci/shards",
       expectedShards: 3,
       receipt: ".superman-ci/merged.json",
-      host: nodeHost(),
+      host: rememberingGitHost(),
       env: fixture.targetEnv,
       now: () => {
         clockCalls += 1;
@@ -507,7 +508,7 @@ describe("ticket 99 chunk4 mutation survivors", () => {
         shards: ".superman-ci/shards",
         expectedShards: 3,
         receipt: ".superman-ci/merged.json",
-        host: nodeHost(),
+        host: rememberingGitHost(),
         env: fixture.targetEnv,
         now: failingNow,
       }),
