@@ -222,6 +222,19 @@ export function validateStagePolicy(stages: StageInventoryMap): { ok: boolean; e
   return { ok: errors.length === 0, errors };
 }
 
+export type ConfigArmedGateSwitches = { wiki?: { enabled: boolean }; comments?: { enabled: boolean } };
+
+export function gatesArmedByConfig(switches: ConfigArmedGateSwitches): string[] {
+  const armed: string[] = [];
+  if (switches.wiki?.enabled === true) armed.push("G12");
+  if (switches.comments?.enabled === true) armed.push("G13");
+  return armed;
+}
+
+export function withArmedGates(stageGates: readonly string[], armedGates: readonly string[]): string[] {
+  return [...stageGates, ...armedGates.filter((gate) => !stageGates.includes(gate))];
+}
+
 export function assertCompleteAccounting(
   expected: readonly string[],
   recorded: readonly string[],

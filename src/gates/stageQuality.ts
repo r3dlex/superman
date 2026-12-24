@@ -75,10 +75,12 @@ import {
   evaluateGateStatus,
   type G11DelegationDeclaration,
   type GateStatusDeclaration,
+  gatesArmedByConfig,
   type PolicyStage,
   type RuleUnarmedDeclaration,
   type StageInventoryMap,
   validateStagePolicy,
+  withArmedGates,
 } from "./qualityPolicy.ts";
 import {
   lookupEngineQualityProfile,
@@ -1977,8 +1979,11 @@ function buildStageMeta(options: StageQualityOptions, env: Record<string, string
 
 function selectStageGates(options: StageQualityOptions, stageGates: readonly string[]): string[] {
   if (options.gate) return [options.gate];
-  const addComments = isCommentGateEnabled(options.commentsConfig) && !stageGates.includes("G13");
-  return addComments ? [...stageGates, "G13"] : [...stageGates];
+  const armed = gatesArmedByConfig({
+    wiki: options.config?.gates.wiki,
+    comments: options.commentsConfig,
+  });
+  return withArmedGates(stageGates, armed);
 }
 
 function stagePolicyInputs(options: StageQualityOptions, policyInputs: readonly string[]): string[] {
