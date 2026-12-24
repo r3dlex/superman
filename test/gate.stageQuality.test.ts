@@ -26,8 +26,7 @@ import { type Reply, type Row, responderHost } from "./support/execHost.ts";
 
 const directories: string[] = [];
 const FIXED_NOW = () => new Date("2026-12-07T12:00:00.000Z");
-// Base's GateStage is "pre-pr" | "ci"; cast keeps G9 base compiler evidence clean.
-const NIGHTLY_STAGE = "nightly" as unknown as Parameters<typeof runStageGate>[0]["stage"];
+const NIGHTLY_STAGE = "nightly" as const;
 
 afterAll(() => {
   for (const dir of directories.splice(0)) rmSync(dir, { recursive: true, force: true });
@@ -41,6 +40,21 @@ function writeFile(root: string, rel: string, content: string): void {
 
 function sha256(text: string): string {
   return createHash("sha256").update(text).digest("hex");
+}
+
+function computeDailyNightlyQualityInputsHash(cwd: string, tools: Record<string, string>): string {
+  const bootstrapFixed = [
+    ".superman/ci/bootstrap.json",
+    "pnpm-lock.yaml",
+    ".jscpd.json",
+    "stryker.config.json",
+    "biome.json",
+    "knip.json",
+  ].filter((p) => existsSync(join(cwd, p)));
+  return computeCanonicalTestHash(
+    Object.fromEntries(bootstrapFixed.map((p) => [p, readFileSync(join(cwd, p), "utf8")])),
+    tools,
+  );
 }
 
 function isBinary(program: string, name: string, envVar?: string): boolean {
@@ -335,19 +349,7 @@ function makeFixtureRepo(options?: {
   };
   writeFile(cwd, ".superman/ci/bootstrap.json", JSON.stringify(bootstrapObj));
 
-  // Compute real canonical qualityInputsHash for dailyNightlySkip matching stageMutation.computeCanonicalQualityInputsHash
-  const bootstrapFixed = [
-    ".superman/ci/bootstrap.json",
-    "pnpm-lock.yaml",
-    ".jscpd.json",
-    "stryker.config.json",
-    "biome.json",
-    "knip.json",
-  ].filter((p) => existsSync(join(cwd, p)));
-  const realInputsHash = computeCanonicalTestHash(
-    Object.fromEntries(bootstrapFixed.map((p) => [p, readFileSync(join(cwd, p), "utf8")])),
-    bootstrapObj.tools,
-  );
+  const realInputsHash = computeDailyNightlyQualityInputsHash(cwd, bootstrapObj.tools);
   if (options?.dailyNightlySkip) {
     writeFile(
       cwd,
@@ -540,15 +542,15 @@ function makeFixtureRepo(options?: {
     [
       ({ args }) => args.includes("stryker") && args.includes("--dryRunOnly"),
       ({ args }) => {
-        // One mutant per measured file, as the run below reports, so the measured count matches the dry run
-        const files = new Set(args[args.indexOf("--mutate") + 1].split(",").map((s) => s.split(":")[0]));
+        const measuredFileCount = new Set(args[args.indexOf("--mutate") + 1].split(",").map((s) => s.split(":")[0]))
+          .size;
         return {
           status: 0,
           stdout: options?.strykerDryRunOmitCount
             ? "Done\n"
             : options?.slowLaneRequired
               ? "Instrumented 1 source file(s) with 42 mutant(s)\n"
-              : `Instrumented ${files.size} source file(s) with ${files.size} mutant(s)\n`,
+              : `Instrumented ${measuredFileCount} source file(s) with ${measuredFileCount} mutant(s)\n`,
         };
       },
     ],
@@ -606,7 +608,7 @@ function makeFixtureRepo(options?: {
   return { cwd, baseSha, host, calls };
 }
 
-describe("full pre-pr, ci, and nightly quality driver (M1 amendment, GC01, GC02, GC05, G6, H/B/M)", () => {
+describe("evaluateFullStageQuality pre-pr, ci, and nightly stages", () => {
   test("fails G11 on HIGH lockfile vuln with tool version, fails G10 on Biome error with tool version, and fails G1 on nested .trivyignore (SUP-007)", async () => {
     const vulnRepo = makeFixtureRepo({ trivyHighVuln: true });
     const g11Res = await runStageGate({
@@ -647,7 +649,7 @@ describe("full pre-pr, ci, and nightly quality driver (M1 amendment, GC01, GC02,
     expect(g1Res.stderr).toContain("SUP-007");
   });
 
-  test("refuses missing local Trivy, zero tests in G2, candidate tool-assets on linux-x64 AND darwin-arm64/macos-arm64 (GC05), undeclared n/a (GC01), stage divergence, and dirty input integrity", async () => {
+  test("evaluateFullStageQuality refuses missing local Trivy, zero G2 tests, candidate tool-assets on linux-x64 and darwin-arm64, undeclared n/a gates, stage divergence, and dirty input integrity", async () => {
     const noTrivy = makeFixtureRepo({ missingTrivy: true });
     const res1 = await runStageGate({
       cwd: noTrivy.cwd,
@@ -721,7 +723,7 @@ describe("full pre-pr, ci, and nightly quality driver (M1 amendment, GC01, GC02,
     expect(res4.code).toBe(1);
   });
 
-  test("enforces G2 coverage floor policy, real G6 execution on existing+new files, dry-run omission refusal, and CI slow-lane deferral vs local pre-pr refusal", async () => {
+  test("runStageGate fails G2 when coverage is below the declared 90 percent floor", async () => {
     const covFail = makeFixtureRepo({ includeCoveragePolicy: true, coverageFloorFail: true });
     const g2Fail = await runStageGate({
       cwd: covFail.cwd,
@@ -733,8 +735,9 @@ describe("full pre-pr, ci, and nightly quality driver (M1 amendment, GC01, GC02,
     });
     expect(g2Fail.code).toBe(1);
     expect(g2Fail.stderr).toContain("below 90%");
+  });
 
-    // Real G6 execution with BOTH changed existing file AND new file (neither dropped!)
+  test("runStageGate runs G6 across both changed existing files and new files", async () => {
     const g6Repo = makeFixtureRepo();
     git(g6Repo.cwd, "checkout", "-b", "ticket/demo-01");
     writeFile(
@@ -764,8 +767,9 @@ describe("full pre-pr, ci, and nightly quality driver (M1 amendment, GC01, GC02,
     expect(g6Receipt.quality.newFiles).toEqual(["src/brandNew.ts"]);
     expect(g6Receipt.stage).toBe("scoped");
     expect(g6Receipt.satisfiesFullBar).toBe(false);
+  });
 
-    // Dry-run omitting instrumented count fails closed as incomplete-report
+  test("runStageGate fails G6 closed as incomplete-report when the Stryker dry run omits the instrumented count", async () => {
     const badDry = makeFixtureRepo({ strykerDryRunOmitCount: true });
     git(badDry.cwd, "checkout", "-b", "ticket/demo-01");
     writeFile(
@@ -785,8 +789,9 @@ describe("full pre-pr, ci, and nightly quality driver (M1 amendment, GC01, GC02,
     });
     expect(dryFail.code).toBe(1);
     expect(JSON.parse(readFileSync(dryFail.receipt as string, "utf8")).results[0].kind).toBe("incomplete-report");
+  });
 
-    // Slow-lane routing: local pre-pr fails closed; CI marks G6 deferred & verdict deferred (never pass!)
+  test("runStageGate fails G6 on pre-pr when the slow lane is required and marks it deferred on ci", async () => {
     const slowRepo = makeFixtureRepo({ slowLaneRequired: true });
     git(slowRepo.cwd, "checkout", "-b", "ticket/demo-01");
     writeFile(
@@ -809,7 +814,6 @@ describe("full pre-pr, ci, and nightly quality driver (M1 amendment, GC01, GC02,
     expect(localSlow.code).toBe(1);
     expect(JSON.parse(readFileSync(localSlow.receipt as string, "utf8")).results[0].kind).toBe("slow-lane-required");
 
-    // Synthetic merge commit M = [base, head] for CI deferred check
     git(slowRepo.cwd, "checkout", "--detach", slowRepo.baseSha);
     git(slowRepo.cwd, "merge", "--no-ff", "--no-edit", headSha);
     const mergeSha = git(slowRepo.cwd, "rev-parse", "HEAD");
@@ -850,7 +854,7 @@ describe("full pre-pr, ci, and nightly quality driver (M1 amendment, GC01, GC02,
     }
   });
 
-  test("GC02: declares G11 delegation per leg on ci and nightly alike, naming delegating leg and failing undeclared delegation", async () => {
+  test("runStageGate nightly delegates G11 on darwin-arm64 to the declared linux-x64 leg and refuses an undeclared delegation", async () => {
     const declaredRepo = makeFixtureRepo({ dailyNightlySkip: true });
     const nightlyOk = await runStageGate({
       cwd: declaredRepo.cwd,
@@ -881,12 +885,15 @@ describe("full pre-pr, ci, and nightly quality driver (M1 amendment, GC01, GC02,
     expect(rFail.results[0]).toMatchObject({ gate: "G11", status: "fail", kind: "policy-refusal" });
   });
 
-  test("nightly runs uncached tests, full jscpd, skips daily broad Stryker with declared n/a, refuses --affected with exit 2, and accepts push-on-main CI", async () => {
+  test("superman gate nightly refuses --affected with exit 2", async () => {
     const repo = makeFixtureRepo({ dailyNightlySkip: true, includeCoveragePolicy: true });
     const refusedAffected = await cliRun(["gate", "nightly", "--affected"], { cwd: repo.cwd, host: repo.host });
     expect(refusedAffected.code).toBe(2);
     expect(refusedAffected.stderr).toContain("--affected");
+  });
 
+  test("runStageGate nightly writes a passing full-bar receipt with CI run identity, coverage, and broad audit, runs tests with --no-cache, and records the daily G6 skip as declared n/a", async () => {
+    const repo = makeFixtureRepo({ dailyNightlySkip: true, includeCoveragePolicy: true });
     const nightly = await runStageGate({
       cwd: repo.cwd,
       stage: NIGHTLY_STAGE,
@@ -924,8 +931,10 @@ describe("full pre-pr, ci, and nightly quality driver (M1 amendment, GC01, GC02,
     expect(
       repo.calls.some((c) => (c.program === "vitest" || c.args.includes("vitest")) && c.args.includes("--no-cache")),
     ).toBe(true);
+  });
 
-    // CI push on main works (not refused as pull_request-only!)
+  test("runStageGate CI accepts a push-on-main event", async () => {
+    const repo = makeFixtureRepo({ dailyNightlySkip: true, includeCoveragePolicy: true });
     const pushCi = await runStageGate({
       cwd: repo.cwd,
       stage: "ci",
@@ -944,7 +953,7 @@ describe("full pre-pr, ci, and nightly quality driver (M1 amendment, GC01, GC02,
     expect(pushCi.code, pushCi.stderr).toBe(0);
   });
 
-  test("a CI receipt stamps the reviewed execution-profile identity when job and runner match a declared profile", async () => {
+  test("runStageGate stamps reviewed execution-profile identity on a CI receipt when job and runner match", async () => {
     const repo = makeFixtureRepo({ includeExecutionProfiles: true });
     const stamped = await runStageGate({
       cwd: repo.cwd,
@@ -981,8 +990,10 @@ describe("full pre-pr, ci, and nightly quality driver (M1 amendment, GC01, GC02,
       privilegedSecrets: false,
     });
     expect(identity.nativeInventory).toEqual(fixtureExecutionProfile().nativeInventory);
+  });
 
-    // Without a numeric CI run id the same stage leaves the access declaration unstamped.
+  test("runStageGate leaves execution-profile access unstamped without a numeric CI run id", async () => {
+    const repo = makeFixtureRepo({ includeExecutionProfiles: true });
     const local = await runStageGate({
       cwd: repo.cwd,
       stage: "ci",
@@ -1071,7 +1082,7 @@ const VIRTUAL_STAGE_HASH = computeCanonicalTestHash({
   }),
 });
 
-function makeM05Profile(profile: "product" | "broad", filesMap: Record<string, string>, jscpdPct?: number) {
+function makeRatchetProfile(profile: "product" | "broad", filesMap: Record<string, string>, jscpdPct?: number) {
   const files = Object.fromEntries(Object.entries(filesMap).map(([k, v]) => [k, sha256(v)]));
   return {
     profile,
@@ -1296,8 +1307,7 @@ function setupVirtualStage(opts: VirtualStageOpts = {}) {
 }
 
 describe("stageQuality exhaustive branch and policy coverage", () => {
-  test("parses bootstrap declarations (array & object), ruleDeclarations, delegations (array & object), critical cases, stages, and refuses malformed configs", async () => {
-    // 1. Missing bootstrap.json uses all defaults (including fallback jscpd version 5.4.3)
+  test("evaluateFullStageQuality passes G5 with the default policy settings and jscpd 5.4.3 when bootstrap.json is absent", async () => {
     const noBoot = setupVirtualStage();
     const g5Default = await evaluateFullStageQuality({
       root: noBoot.root,
@@ -1313,8 +1323,9 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
     });
     expect(g5Default.code).toBe(0);
     expect(g5Default.results[0]).toMatchObject({ gate: "G5", status: "pass", toolVersion: "5.4.3" });
+  });
 
-    // 2. Malformed & non-object bootstrap.json (both with gate omitted and gate set)
+  test("evaluateFullStageQuality refuses malformed bootstrap.json, invalid declarations, invalid ruleDeclarations, invalid critical cases, and invalid stage policies", async () => {
     for (const [content, expectedReason, gate] of [
       ["{bad", "malformed JSON", undefined],
       ["[]", "must be a JSON object", "G10"],
@@ -1338,7 +1349,6 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
       expect(res.selected).toEqual([gate ?? "pre-pr"]);
     }
 
-    // 3. Invalid declarations shapes (non-object, bad stage map, bad entry, empty reason, bad status, array missing gate/stage/status)
     const invalidDecls: [unknown, string][] = [
       [42, "GC01: declarations must be an object or array"],
       [{ G12: "not-object" }, "GC01: invalid stage map for G12"],
@@ -1368,7 +1378,6 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
       expect(res.stderr).toContain(err);
     }
 
-    // 4. Invalid ruleDeclarations shapes
     for (const [ruleDeclarations, err] of [
       ["bad", "GC01: ruleDeclarations must be an array"],
       [[null], "GC01: invalid rule declaration"],
@@ -1395,8 +1404,60 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
       expect(res.stderr).toContain(err);
     }
 
-    // 5. Valid array declarations (explicit & omitted leg), valid ruleDeclarations populating outcome.unarmed,
-    //    array delegations (with valid + ignored invalid entries), mixed tools & policyInputs, critical cases (vitest + node-test + invalid)
+    for (const badCritical of [
+      "not-an-array",
+      [null],
+      [{ id: "", module: "src/a.ts", case: "test/no-id.test.ts", runner: "vitest" }],
+      [{ id: "c-nomod", module: "", case: "test/no-mod.test.ts", runner: "vitest" }],
+      [{ id: "c-nocase", module: "src/a.ts", case: "", runner: "vitest" }],
+      [{ id: "c0", module: "src/a.ts", case: "test/jest.test.ts", runner: "jest" }],
+    ]) {
+      const badCritRepo = setupVirtualStage({
+        files: {
+          ".superman/ci/bootstrap.json": JSON.stringify({ quality: { mutation: { critical: badCritical } } }),
+        },
+      });
+      const badCritRes = await evaluateFullStageQuality({
+        root: badCritRepo.root,
+        stage: "ci",
+        baseSha: SHA_BASE,
+        evaluatedSha: SHA_BASE,
+        branch: "main",
+        leg: "linux-x64",
+        gate: "G6",
+        host: badCritRepo.host,
+        env: {},
+        now: FIXED_NOW,
+      });
+      expect(badCritRes.code).toBe(1);
+      expect(badCritRes.results[0]).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+      expect(badCritRes.stderr).toContain("quality.mutation.critical");
+    }
+
+    const badStage = setupVirtualStage({
+      files: {
+        ".superman/ci/bootstrap.json": JSON.stringify({
+          stages: { "pre-pr": { feedback: "full", scope: "staged", gates: ["G10"] } },
+        }),
+      },
+    });
+    const badStageRes = await evaluateFullStageQuality({
+      root: badStage.root,
+      stage: "pre-pr",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "ticket/demo-01",
+      leg: "linux-x64",
+      host: badStage.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    expect(badStageRes.code).toBe(1);
+    expect(badStageRes.selected).toEqual(["pre-pr"]);
+    expect(badStageRes.stderr).toContain("policy-refusal");
+  });
+
+  test("evaluateFullStageQuality applies array declarations, array delegations, ruleDeclarations, and valid vitest/node-test critical cases and returns partial-feedback on a scoped CI n/a run", async () => {
     const richBoot = setupVirtualStage({
       archgateReply: {
         status: 0,
@@ -1484,11 +1545,9 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
         delegatedTo: "linux-x64",
       },
     ]);
-    // Scoped CI n/a-only run emits partial-feedback (matching merge-ready and g6-slow)
     expect(g11ArrayDel.verdict).toBe("partial-feedback");
     expect(g11ArrayDel.code).toBe(0);
 
-    // G6 runs both parsed critical cases (vitest + node-test) while skipping invalid ones
     const callsBeforeCrit = richBoot.calls.length;
     const g6Crit = await evaluateFullStageQuality({
       root: richBoot.root,
@@ -1509,7 +1568,6 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
       .map((c) => c.args.at(-1));
     expect(critCasesRun).toEqual(["test/crit-vitest.test.ts", "test/crit-node.test.ts"]);
 
-    // Verify array declarations (both explicit leg G12 and omitted-leg G7) are actually pushed & applied
     const g12ArrayDecl = await evaluateFullStageQuality({
       root: richBoot.root,
       stage: "ci",
@@ -1536,8 +1594,9 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
       now: FIXED_NOW,
     });
     expect(g7ArrayDecl.results[0]).toEqual({ gate: "G7", status: "n/a", reason: "skills inactive" });
+  });
 
-    // Verify object delegations skip undefined entries cleanly when G11 executes (kills if (entry) => true)
+  test("evaluateFullStageQuality runs only the gates a stage lists and applies an object delegation beside malformed entries", async () => {
     const objDelRepo = setupVirtualStage({
       files: {
         ".superman/ci/bootstrap.json": JSON.stringify({
@@ -1600,64 +1659,9 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
       delegatedTo: "linux-x64",
       reason: "canon ci",
     });
-
-    // 5b. Malformed quality.mutation.critical fails closed (never silently dropped!)
-    for (const badCritical of [
-      "not-an-array",
-      [null],
-      [{ id: "", module: "src/a.ts", case: "test/no-id.test.ts", runner: "vitest" }],
-      [{ id: "c-nomod", module: "", case: "test/no-mod.test.ts", runner: "vitest" }],
-      [{ id: "c-nocase", module: "src/a.ts", case: "", runner: "vitest" }],
-      [{ id: "c0", module: "src/a.ts", case: "test/jest.test.ts", runner: "jest" }],
-    ]) {
-      const badCritRepo = setupVirtualStage({
-        files: {
-          ".superman/ci/bootstrap.json": JSON.stringify({ quality: { mutation: { critical: badCritical } } }),
-        },
-      });
-      const badCritRes = await evaluateFullStageQuality({
-        root: badCritRepo.root,
-        stage: "ci",
-        baseSha: SHA_BASE,
-        evaluatedSha: SHA_BASE,
-        branch: "main",
-        leg: "linux-x64",
-        gate: "G6",
-        host: badCritRepo.host,
-        env: {},
-        now: FIXED_NOW,
-      });
-      expect(badCritRes.code).toBe(1);
-      expect(badCritRes.results[0]).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
-      expect(badCritRes.stderr).toContain("quality.mutation.critical");
-    }
-
-    // 7. Invalid stage policy with gate omitted fails with stage name as gate
-    const badStage = setupVirtualStage({
-      files: {
-        ".superman/ci/bootstrap.json": JSON.stringify({
-          stages: { "pre-pr": { feedback: "full", scope: "staged", gates: ["G10"] } },
-        }),
-      },
-    });
-    const badStageRes = await evaluateFullStageQuality({
-      root: badStage.root,
-      stage: "pre-pr",
-      baseSha: SHA_BASE,
-      evaluatedSha: SHA_BASE,
-      branch: "ticket/demo-01",
-      leg: "linux-x64",
-      host: badStage.host,
-      env: {},
-      now: FIXED_NOW,
-    });
-    expect(badStageRes.code).toBe(1);
-    expect(badStageRes.selected).toEqual(["pre-pr"]);
-    expect(badStageRes.stderr).toContain("policy-refusal");
   });
 
-  test("enforces GC05 tool-assets admission, leg/identity/runtime resolution, and nightly preconditions", async () => {
-    // 1. Missing tool-assets.json: allowed on pre-pr (absent from committed snapshot too!), refused on ci and nightly
+  test("evaluateFullStageQuality allows a missing tool-assets.json on pre-pr, refuses it on ci, and refuses malformed or schema-invalid tool-assets.json", async () => {
     const noAssets = setupVirtualStage({
       candidateFiles: ["src/feature.ts", "test/feature.test.ts", "biome.json"],
     });
@@ -1691,7 +1695,6 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
     expect(ciMissing.selected).toEqual(["G1"]);
     expect(ciMissing.stderr).toContain("GC05: missing .superman/ci/tool-assets.json");
 
-    // 2. Malformed & schema-invalid tool-assets.json
     const malformedAssets = setupVirtualStage({ files: { ".superman/ci/tool-assets.json": "{bad" } });
     const malRes = await evaluateFullStageQuality({
       root: malformedAssets.root,
@@ -1723,8 +1726,9 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
     });
     expect(emptyRes.code).toBe(1);
     expect(emptyRes.stderr).toContain("GC05:");
+  });
 
-    // 3. Candidate asset allowed with SUPERMAN_ALLOW_CANDIDATE_ASSETS="1", and unmatched leg key ignored cleanly
+  test("evaluateFullStageQuality admits a candidate tool asset with SUPERMAN_ALLOW_CANDIDATE_ASSETS=1, ignores one for another leg, and refuses a macos-arm64 candidate on the darwin-arm64 leg", async () => {
     const candAssets = setupVirtualStage({
       files: {
         ".superman/ci/tool-assets.json": JSON.stringify({
@@ -1760,7 +1764,6 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
     });
     expect(unmatchedLeg.code).toBe(0);
 
-    // darwin-arm64 leg matches macos-arm64 asset key and refuses candidate status
     const macKeyAssets = setupVirtualStage({
       files: {
         ".superman/ci/tool-assets.json": JSON.stringify({
@@ -1782,8 +1785,9 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
     });
     expect(darwinRefused.code).toBe(1);
     expect(darwinRefused.stderr).toContain("GC05:");
+  });
 
-    // 4. resolveCurrentLeg (unset SUPERMAN_LEG fallback + default env/now), invalid runId/attempt, non-SHA artifact name, deno runtime identity
+  test("evaluateFullStageQuality resolves leg fallbacks, default env/clock, local linux-x64 TRIVY_BIN execution, and Deno runtime identity", async () => {
     const runtimeHolder = globalThis as Record<string, unknown>;
     const runtimeKey = `De${"no"}`;
     const prevRuntime = runtimeHolder[runtimeKey];
@@ -1792,7 +1796,6 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
     try {
       delete process.env.SUPERMAN_LEG;
       runtimeHolder[runtimeKey] = { version: { deno: "2.9.8" } };
-      // Exercise default env/now fallback both without TRIVY_BIN and with a locked CI TRIVY_BIN path (ubuntu-24.04)
       for (const trivyBin of [undefined, "/opt/locked/trivy-bin"]) {
         if (trivyBin === undefined) delete process.env.TRIVY_BIN;
         else process.env.TRIVY_BIN = trivyBin;
@@ -1820,7 +1823,6 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
         );
       }
 
-      // Simulated linux-x64 CI runs G11 locally honoring TRIVY_BIN without delegating
       const linuxCiRepo = setupVirtualStage({
         extraRows: [
           [
@@ -1851,7 +1853,9 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
       if (prevRuntime === undefined) delete runtimeHolder[runtimeKey];
       else runtimeHolder[runtimeKey] = prevRuntime;
     }
+  });
 
+  test("evaluateFullStageQuality names run 1 and attempt 1 in the receipt artifact for invalid CI run metadata, keeps a 64-digit SHA, and identifies the node runtime", async () => {
     const weirdMetaRepo = setupVirtualStage();
     const weirdMeta = await evaluateFullStageQuality({
       root: weirdMetaRepo.root,
@@ -1888,8 +1892,9 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
       attempt: 2,
       artifactName: `superman-receipt-1-2-${"f".repeat(64)}-linux-x64`,
     });
+  });
 
-    // 5. Nightly preconditions: wrong branch (gate set & omitted), detached HEAD, custom baseBranch, bad CI event, workflow_dispatch, testArgv with --no-cache
+  test("evaluateFullStageQuality enforces nightly preconditions on branch, detached HEAD, custom baseBranch, CI event, and GITHUB_SHA, and runs a workflow_dispatch nightly with one --no-cache", async () => {
     const nightlyRepo = setupVirtualStage();
     const wrongBranch = await evaluateFullStageQuality({
       root: nightlyRepo.root,
@@ -1971,8 +1976,7 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
     expect(vitestCall?.args.filter((a) => a === "--no-cache")).toHaveLength(1);
   });
 
-  test("handles ratchet formats, git command failures, snapshot cleanup/fallbacks, and input integrity failure modes", async () => {
-    // 1. Legacy scalar ratchet: passes when <= baseline, fails when > baseline
+  test("evaluateFullStageQuality enforces legacy scalar ratchets, versioned profiles, and refuses malformed base ratchet JSON", async () => {
     const legacyRatchet = JSON.stringify({ jscpdPct: 1.5, mutationScore: 95, qualityInputsHash: VIRTUAL_STAGE_HASH });
     const legacyFail = setupVirtualStage({
       files: { "superman.ratchet.json": legacyRatchet },
@@ -1993,51 +1997,49 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
     expect(legacyRes.code).toBe(1);
     expect(legacyRes.results[0].gate).toBe("G5");
 
-    // 2. Versioned M05 ratchet with product + broad profiles (and empty profiles {})
     const featureSrc = "export function add(a: number, b: number): number {\n  return a + b;\n}\n";
-    const m05Ratchet = JSON.stringify({
+    const versionedRatchet = JSON.stringify({
       version: 1,
       profiles: {
-        product: makeM05Profile("product", { "src/feature.ts": featureSrc }, 0.5),
-        broad: makeM05Profile("broad", { "src/feature.ts": featureSrc }),
+        product: makeRatchetProfile("product", { "src/feature.ts": featureSrc }, 0.5),
+        broad: makeRatchetProfile("broad", { "src/feature.ts": featureSrc }),
       },
     });
-    const m05Repo = setupVirtualStage({
-      files: { "superman.ratchet.json": m05Ratchet },
+    const versionedRepo = setupVirtualStage({
+      files: { "superman.ratchet.json": versionedRatchet },
       jscpdPct: 1.0,
     });
-    const m05Res = await evaluateFullStageQuality({
-      root: m05Repo.root,
+    const versionedRes = await evaluateFullStageQuality({
+      root: versionedRepo.root,
       stage: "ci",
       baseSha: SHA_BASE,
       evaluatedSha: SHA_BASE,
       branch: "main",
       leg: "linux-x64",
       gate: "G5",
-      host: m05Repo.host,
+      host: versionedRepo.host,
       env: {},
       now: FIXED_NOW,
     });
-    expect(m05Res.code).toBe(1);
+    expect(versionedRes.code).toBe(1);
 
-    const m05Empty = setupVirtualStage({
+    const emptyProfiles = setupVirtualStage({
       files: { "superman.ratchet.json": JSON.stringify({ version: 1, profiles: {} }) },
     });
-    const m05EmptyRes = await evaluateFullStageQuality({
-      root: m05Empty.root,
+    const emptyProfilesRes = await evaluateFullStageQuality({
+      root: emptyProfiles.root,
       stage: "ci",
       baseSha: SHA_BASE,
       evaluatedSha: SHA_BASE,
       branch: "main",
       leg: "linux-x64",
       gate: "G5",
-      host: m05Empty.host,
+      host: emptyProfiles.host,
       env: {},
       now: FIXED_NOW,
     });
-    expect(m05EmptyRes.code).toBe(0);
+    expect(emptyProfilesRes.code).toBe(0);
 
-    // 3. Malformed ratchet JSON at base fails closed (both with gate set and gate omitted)
     const badRatchet = setupVirtualStage({ baseBlobs: { "superman.ratchet.json": "{bad" } });
     const badRatchetRes = await evaluateFullStageQuality({
       root: badRatchet.root,
@@ -2067,8 +2069,9 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
     });
     expect(badRatchetFull.code).toBe(1);
     expect(badRatchetFull.selected).toEqual(["ci"]);
+  });
 
-    // 4. prepareStageInputs git failures: baseTree ENOENT, candTree non-zero empty stderr, diffRes failure (both gate set & omitted)
+  test("evaluateFullStageQuality fails closed on baseTree, candTree, diff, and git status failures and on inputs that are dirty before the gate run", async () => {
     const baseErr = setupVirtualStage({ lsTreeBaseReply: { throwNotFound: true } });
     const baseErrRes = await evaluateFullStageQuality({
       root: baseErr.root,
@@ -2117,7 +2120,6 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
     expect(diffErrRes.code).toBe(1);
     expect(diffErrRes.stderr).toContain("diff boom");
 
-    // 5. Input integrity: beforeStatus error, afterStatus error, dirty before gate run
     const beforeFail = setupVirtualStage({ statusReplies: [{ status: 128, stderr: "status before err" }] });
     const beforeFailRes = await evaluateFullStageQuality({
       root: beforeFail.root,
@@ -2168,9 +2170,9 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
     expect(dirtyBeforeRes.code).toBe(1);
     expect(dirtyBeforeRes.inputIntegrity.reason).toBe("gate-inputs dirty before gate run");
     expect(dirtyBeforeRes.stderr).toBe("gate-inputs dirty before gate run\n");
+  });
 
-    // 6. materializeSnapshot: pre-pr with node_modules symlink created & cleaned, pre-pr blob failure FAILS CLOSED,
-    //    and snapshot write exception cleans up snap dir without leaking!
+  test("evaluateFullStageQuality runs pre-pr in an owned snapshot with node_modules, limits git status to the gate inputs, and removes the snapshot after the run", async () => {
     let capturedSnapDir = "";
     let snapHadNodeModules = false;
     const nmRepo = setupVirtualStage({
@@ -2206,8 +2208,9 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
     const statusCall = nmRepo.calls.find((c) => c.program === "git" && c.args[0] === "status");
     expect(statusCall?.args).toContain("--");
     expect(statusCall?.args).toContain("src");
+  });
 
-    // Pre-pr reads bootstrap.json & tool-assets.json from ownedSnap (uncommitted tampering in root cannot override!)
+  test("evaluateFullStageQuality reads bootstrap.json from the owned pre-pr snapshot instead of an uncommitted change in root", async () => {
     const tamperRepo = setupVirtualStage();
     writeFile(tamperRepo.root, ".superman/ci/bootstrap.json", "{corrupted-uncommitted");
     const tamperRes = await evaluateFullStageQuality({
@@ -2223,7 +2226,9 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
       now: FIXED_NOW,
     });
     expect(tamperRes.code, tamperRes.stderr).toBe(0);
+  });
 
+  test("evaluateFullStageQuality fails pre-pr closed as incomplete-report when a blob of the evaluated commit cannot be read for the snapshot", async () => {
     const badBlobPrePr = setupVirtualStage({ failShowSpecs: new Set([`${SHA_BASE}:src/feature.ts`]) });
     const badBlobRes = await evaluateFullStageQuality({
       root: badBlobPrePr.root,
@@ -2240,8 +2245,9 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
     expect(badBlobRes.code).toBe(1);
     expect(badBlobRes.results[0]).toMatchObject({ gate: "G10", status: "fail", kind: "incomplete-report" });
     expect(badBlobRes.stderr).toContain("failed to materialize evaluated commit snapshot");
+  });
 
-    // materializeSnapshot catch block cleans up snap directory inside env.TMPDIR if filesystem write throws
+  test("evaluateFullStageQuality removes the pre-pr snapshot directory inside an isolated env.TMPDIR when writing the snapshot throws", async () => {
     const isolatedTmp = realpathSync(mkdtempSync(join(tmpdir(), "superman-snap-isolated-")));
     try {
       let seenDuringWrite: string[] = [];
@@ -2278,8 +2284,9 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
     } finally {
       rmSync(isolatedTmp, { recursive: true, force: true });
     }
+  });
 
-    // 7. G6 callbacks: materializeBaseSnapshot failure fails closed, readUnifiedDiff failure falls back to file selector
+  test("evaluateFullStageQuality fails G6 closed as incomplete-report when materializeBaseSnapshot cannot read a base blob", async () => {
     const g6FailSnap = setupVirtualStage({
       changedFiles: ["src/feature.ts"],
       diffUnifiedReply: { status: 128, stderr: "diff err" },
@@ -2306,7 +2313,9 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
     });
     expect(g6FailSnapRes.code).toBe(1);
     expect(g6FailSnapRes.results[0]).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
+  });
 
+  test("evaluateFullStageQuality still passes G6 when the unified diff cannot be read", async () => {
     const g6DiffFail = setupVirtualStage({
       changedFiles: ["src/feature.ts"],
       diffUnifiedReply: { status: 128, stderr: "diff err" },
@@ -2331,8 +2340,9 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
       now: FIXED_NOW,
     });
     expect(g6DiffFailRes.code, g6DiffFailRes.stderr).toBe(0);
+  });
 
-    // Trigger readGitBlob returning undefined in nightly computeQualityInputsHash
+  test("evaluateFullStageQuality refuses a nightly G6 without activatedAt when a policy input blob is missing", async () => {
     const nightlyMissingBlob = setupVirtualStage({
       failShowSpecs: new Set([`${SHA_BASE}:.jscpd.json`]),
       files: {
@@ -2357,16 +2367,15 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
     expect(nMissingRes.stderr).toContain("activatedAt");
   });
 
-  test("covers G2 coverage paths, G3 knip, G5 empty/failing jscpd, G7 skills, G4/G8/G9 policy callbacks, G12 unarmed, accounting, and unknown gates", async () => {
-    const validCovPolicy = JSON.stringify({
-      version: 1,
-      target: 100,
-      minimum: { lines: 90, statements: 90, branches: 90, functions: 90 },
-      inventories: { product: ["src/**/*.ts"] },
-      exclude: ["**/*.test.ts", "test/**", ".superman/**", "superman.config.json"],
-    });
+  const validStageCoveragePolicy = JSON.stringify({
+    version: 1,
+    target: 100,
+    minimum: { lines: 90, statements: 90, branches: 90, functions: 90 },
+    inventories: { product: ["src/**/*.ts"] },
+    exclude: ["**/*.test.ts", "test/**", ".superman/**", "superman.config.json"],
+  });
 
-    // 1. G2: malformed coverage.json -> policy-refusal
+  test("evaluateFullStageQuality G2 refuses malformed or schema-invalid coverage.json, missing tracked files, and missing coverage-summary.json", async () => {
     const badCovPolicy = setupVirtualStage({ files: { ".superman/ci/coverage.json": "{bad" } });
     const g2BadPol = await evaluateFullStageQuality({
       root: badCovPolicy.root,
@@ -2383,7 +2392,6 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
     expect(g2BadPol.code).toBe(1);
     expect(g2BadPol.results[0]).toMatchObject({ gate: "G2", status: "fail", kind: "policy-refusal" });
 
-    // 1b. G2: schema-invalid coverage.json rejected via parseCoverageInventoryPolicy
     const invalidCovSchema = setupVirtualStage({
       files: { ".superman/ci/coverage.json": JSON.stringify({ version: 1 }) },
     });
@@ -2403,9 +2411,8 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
     expect(g2InvalidPol.results[0]).toMatchObject({ gate: "G2", status: "fail", kind: "policy-refusal" });
     expect(g2InvalidPol.stderr).toContain("coverage policy:");
 
-    // 2. G2: validateCoverageInventory failure when tracked file is missing from scanRoot (hits readFile undefined branch)
     const ghostCov = setupVirtualStage({
-      files: { ".superman/ci/coverage.json": validCovPolicy },
+      files: { ".superman/ci/coverage.json": validStageCoveragePolicy },
       candidateFiles: ["src/feature.ts", "src/ghost.ts", "test/feature.test.ts"],
     });
     const g2Ghost = await evaluateFullStageQuality({
@@ -2424,8 +2431,7 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
     expect(g2Ghost.results[0]).toMatchObject({ gate: "G2", status: "fail", kind: "incomplete-report" });
     expect(g2Ghost.stderr).toContain("unreadable inventoried file src/ghost.ts");
 
-    // 3. G2: coverage.json present without coverage-summary.json -> FAILS CLOSED (incomplete-report!)
-    const noSummary = setupVirtualStage({ files: { ".superman/ci/coverage.json": validCovPolicy } });
+    const noSummary = setupVirtualStage({ files: { ".superman/ci/coverage.json": validStageCoveragePolicy } });
     const g2NoSum = await evaluateFullStageQuality({
       root: noSummary.root,
       stage: "ci",
@@ -2441,8 +2447,10 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
     expect(g2NoSum.code).toBe(1);
     expect(g2NoSum.results[0]).toMatchObject({ gate: "G2", status: "fail", kind: "incomplete-report" });
     expect(g2NoSum.stderr).toContain("missing coverage summary report");
+  });
 
-    // 4. G2: coverage report path safety (symlink + traversal outside .superman-ci), malformed JSON, bad shape, freshness
+  test("evaluateFullStageQuality G2 rejects malformed, symlinked, or escaping coverage summaries, missing or malformed inventories, and stale or invalid generatedAt values", async () => {
+    const noSummary = setupVirtualStage({ files: { ".superman/ci/coverage.json": validStageCoveragePolicy } });
     const customSummaryPath = join(noSummary.root, ".superman-ci", "custom-summary.json");
     writeFile(noSummary.root, ".superman-ci/custom-summary.json", "{bad");
     const g2BadSum = await evaluateFullStageQuality({
@@ -2460,7 +2468,6 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
     expect(g2BadSum.code).toBe(1);
     expect(g2BadSum.results[0]).toMatchObject({ gate: "G2", status: "fail", kind: "incomplete-report" });
 
-    // Symlink report refused with policy-refusal
     const symSummary = join(noSummary.root, ".superman-ci", "sym-summary.json");
     symlinkSync(customSummaryPath, symSummary);
     const g2Sym = await evaluateFullStageQuality({
@@ -2479,7 +2486,6 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
     expect(g2Sym.results[0]).toMatchObject({ gate: "G2", status: "fail", kind: "policy-refusal" });
     expect(g2Sym.stderr).toContain("regular file");
 
-    // Path traversal outside .superman-ci refused with policy-refusal
     const outsideSummary = join(noSummary.root, "outside-summary.json");
     writeFile(noSummary.root, "outside-summary.json", JSON.stringify({ inventories: [] }));
     const g2Traversal = await evaluateFullStageQuality({
@@ -2498,7 +2504,6 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
     expect(g2Traversal.results[0]).toMatchObject({ gate: "G2", status: "fail", kind: "policy-refusal" });
     expect(g2Traversal.stderr).toContain("must stay inside .superman-ci");
 
-    // Empty {} missing inventories array fails with incomplete-report
     writeFile(noSummary.root, ".superman-ci/custom-summary.json", "{}");
     const g2NoInvArr = await evaluateFullStageQuality({
       root: noSummary.root,
@@ -2516,7 +2521,6 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
     expect(g2NoInvArr.results[0]).toMatchObject({ gate: "G2", status: "fail", kind: "incomplete-report" });
     expect(g2NoInvArr.stderr).toContain("missing inventories array");
 
-    // Malformed inventory entries fail with incomplete-report
     for (const badInv of [
       [null],
       [{ name: "", expectedFiles: [], reportedFiles: [], totals: {} }],
@@ -2542,7 +2546,6 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
       expect(res.stderr).toContain("malformed inventory entry");
     }
 
-    // Valid empty inventories: [] triggers policy-refusal from evaluateCoverageReport
     writeFile(noSummary.root, ".superman-ci/custom-summary.json", JSON.stringify({ inventories: [] }));
     const g2EmptySum = await evaluateFullStageQuality({
       root: noSummary.root,
@@ -2560,7 +2563,6 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
     expect(g2EmptySum.results[0]).toMatchObject({ gate: "G2", status: "fail", kind: "policy-refusal" });
     expect(g2EmptySum.stderr).toContain("missing declared inventory product");
 
-    // Stale / invalid generatedAt fails with stale-report
     for (const badGen of [123, "not-a-date", new Date(FIXED_NOW().getTime() - 60_001).toISOString()]) {
       writeFile(
         noSummary.root,
@@ -2582,8 +2584,9 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
       expect(staleRes.code).toBe(1);
       expect(staleRes.results[0]).toMatchObject({ gate: "G2", status: "fail", kind: "stale-report" });
     }
+  });
 
-    // 5. G3 Knip pass and fail
+  test("evaluateFullStageQuality handles G3 knip pass/fail, G5 empty corpus declared vs undeclared n/a and jscpd failures, and G7 skills pass and n/a rules", async () => {
     const knipPassRepo = setupVirtualStage();
     const g3Pass = await evaluateFullStageQuality({
       root: knipPassRepo.root,
@@ -2618,7 +2621,6 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
     expect(g3Fail.code).toBe(1);
     expect(g3Fail.results[0].status).toBe("fail");
 
-    // 6. G5 empty duplication corpus: declared n/a vs undeclared n/a refusal; jscpd command failure
     const emptyCorpusDecl = setupVirtualStage({
       candidateFiles: ["test/feature.test.ts"],
       files: {
@@ -2675,7 +2677,6 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
     expect(g5Fail.code).toBe(1);
     expect(g5Fail.results[0].status).toBe("fail");
 
-    // 7. G7 skills gate: pass with valid consumer lock, declared n/a, undeclared n/a
     const validConfig = JSON.parse(
       readFileSync(new URL("./fixtures/config.valid.json", import.meta.url), "utf8"),
     ) as Record<string, unknown>;
@@ -2733,8 +2734,9 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
     });
     expect(g7Undecl.code).toBe(1);
     expect(g7Undecl.results[0]).toMatchObject({ gate: "G7", status: "fail", kind: "policy-refusal" });
+  });
 
-    // 8. Policy gates G4/G8/G9: unwired callback, nightly undeclared n/a, fail without reason, undefined status, mismatched gate triggering accounting failure
+  test("evaluateFullStageQuality enforces G4/G8/G9 policy callbacks, runs G4 and G8 before G1 without duplication, and rejects unknown or prototype-property gates", async () => {
     const polRepo = setupVirtualStage();
     const unwired = await evaluateFullStageQuality({
       root: polRepo.root,
@@ -2820,7 +2822,6 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
       kind: "incomplete-report",
     });
 
-    // 9. Full CI run executes G4 & G8 before G1 without duplicating policy gate calls
     const callOrder: string[] = [];
     const orderRepo = setupVirtualStage({
       files: {
@@ -2866,7 +2867,6 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
     expect(callOrder).toEqual(["G4", "G8", "G1"]);
     expect(orderRes.results.map((r: { gate: string }) => r.gate)).toEqual(["G1", "G4", "G8"]);
 
-    // 10. Unknown gate & prototype-property refusal directly via evaluateFullStageQuality (Object.hasOwn guard!)
     for (const badGate of ["G99", "toString", "constructor"]) {
       const unknownGate = await evaluateFullStageQuality({
         root: polRepo.root,
@@ -2891,8 +2891,7 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
     }
   });
 
-  test("enforces linux-x64 tool-assets isolation, fallback rule leg, string-only tools/policyInputs, and custom duplication config", async () => {
-    // 1. linux-x64 candidate asset is refused without override, while darwin-arm64 candidate does not block linux-x64
+  test("evaluateFullStageQuality isolates linux-x64 candidate asset refusal from darwin-arm64 candidates", async () => {
     const linuxCand = setupVirtualStage({
       files: {
         ".superman/ci/tool-assets.json": JSON.stringify({
@@ -2940,8 +2939,9 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
       now: FIXED_NOW,
     });
     expect(linuxAllowed.code, linuxAllowed.stderr).toBe(0);
+  });
 
-    // 2. ruleDeclarations omitting leg falls back to defaultLeg; non-string tools & policyInputs are filtered out
+  test("evaluateFullStageQuality falls back to defaultLeg for legless ruleDeclarations and filters non-string tools and policyInputs", async () => {
     const policyRepo = setupVirtualStage({
       archgateReply: {
         status: 0,
@@ -3001,8 +3001,9 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
     });
     expect(g5NonStringPin.code, g5NonStringPin.stderr).toBe(0);
     expect(g5NonStringPin.results[0]).toMatchObject({ gate: "G5", status: "pass", toolVersion: "5.4.3" });
+  });
 
-    // 3. Custom quality.duplication corpus, minTokens, and minLines override defaults
+  test("evaluateFullStageQuality passes G5 with a declared quality.duplication corpus, minTokens, and minLines instead of the defaults", async () => {
     const customDup = setupVirtualStage({
       candidateFiles: ["lib/mod.ts"],
       files: {
@@ -3150,8 +3151,59 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
     });
   });
 
-  test("verifies git trimming/sorting, baseTree failure, whole-tree status, snapshot boundaries, cleanup force, and passing ratchets", async () => {
-    // 1. Whitespace-only stderr falls back to git exit code; non-empty stderr is trimmed
+  const stageFeatureSource = "export function add(a: number, b: number): number {\n  return a + b;\n}\n";
+  const makeTenPctJscpdRow = (getRoot: () => string): Row => [
+    ({ args }) => args.includes("jscpd") && args.includes("--output"),
+    ({ args }) => {
+      const outDir = args[args.indexOf("--output") + 1];
+      mkdirSync(outDir, { recursive: true });
+      const absFile = realpathSync(join(getRoot(), "src/feature.ts"));
+      const stats = {
+        lines: 100,
+        tokens: 100,
+        sources: 1,
+        clones: 1,
+        duplicatedLines: 10,
+        duplicatedTokens: 10,
+        percentage: 10,
+        percentageTokens: 10,
+        newClones: 0,
+        newDuplicatedLines: 0,
+      };
+      const loc = {
+        name: absFile,
+        start: 1,
+        end: 2,
+        startLoc: { line: 1, column: 0, position: 0 },
+        endLoc: { line: 2, column: 1, position: 10 },
+      };
+      writeFileSync(
+        join(outDir, "jscpd-report.json"),
+        JSON.stringify({
+          duplicates: [
+            {
+              firstFile: loc,
+              secondFile: loc,
+              format: "typescript",
+              fragment: "return a + b;",
+              isNew: false,
+              kind: "exact",
+              lines: 10,
+              tokens: 10,
+            },
+          ],
+          statistics: {
+            detectionDate: "2026-12-07T12:00:00.000Z",
+            total: stats,
+            formats: { typescript: stats },
+          },
+        }),
+      );
+      return { status: 0, stdout: "" };
+    },
+  ];
+
+  test("evaluateFullStageQuality reports trimmed git stderr, the exit code on blank stderr, and a failure of baseTree alone as the refusal reason", async () => {
     const wsStderr = setupVirtualStage({ diffNameReply: { status: 128, stderr: "   \n" } });
     const wsRes = await evaluateFullStageQuality({
       root: wsStderr.root,
@@ -3184,7 +3236,6 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
     expect(trimRes.code).toBe(1);
     expect(trimRes.results[0].reason).toBe("diff boom");
 
-    // 2. baseTree failure distinct from candTree (different SHAs) fails closed
     const baseOnlyErr = setupVirtualStage({ lsTreeBaseReply: { status: 128, stderr: "base tree missing" } });
     const baseOnlyRes = await evaluateFullStageQuality({
       root: baseOnlyErr.root,
@@ -3201,8 +3252,9 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
     expect(baseOnlyRes.code).toBe(1);
     expect(baseOnlyRes.satisfiesFullBar).toBe(false);
     expect(baseOnlyRes.results[0].reason).toBe("base tree missing");
+  });
 
-    // 3. listTreeFiles sorts output; pre-pr without node_modules creates no dangling symlink; finally uses force: true
+  test("evaluateFullStageQuality reads pre-pr snapshot files in sorted order, links no node_modules when root has none, and passes when the snapshot is already removed", async () => {
     let prePrSnapDir = "";
     let prePrHasNodeModulesEntry = true;
     const sortedPrePr = setupVirtualStage({
@@ -3242,8 +3294,9 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
       .filter((c) => c.program === "git" && c.args[0] === "show" && c.args[1]?.includes(":src/"))
       .map((c) => c.args[1]?.split(":")[1]);
     expect(srcShowOrder).toEqual(["src/a.ts", "src/z.ts"]);
+  });
 
-    // 4. ci stage runs directly in root (no owned snapshot) and uses whole-tree git status args
+  test("evaluateFullStageQuality runs ci directly in root and checks git status of the whole tree", async () => {
     let ciBiomeCwd = "";
     const ciRootRepo = setupVirtualStage({
       extraRows: [
@@ -3272,59 +3325,9 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
     expect(ciBiomeCwd).toBe(ciRootRepo.root);
     const ciStatusCall = ciRootRepo.calls.find((c) => c.program === "git" && c.args[0] === "status");
     expect(ciStatusCall?.args).toEqual(["status", "--porcelain=v1", "-z"]);
+  });
 
-    // 5. Passing legacy and M05 ratchets preserve non-zero approved duplication baselines
-    const featureSrc = "export function add(a: number, b: number): number {\n  return a + b;\n}\n";
-    const makeTenPctJscpdRow = (getRoot: () => string): Row => [
-      ({ args }) => args.includes("jscpd") && args.includes("--output"),
-      ({ args }) => {
-        const outDir = args[args.indexOf("--output") + 1];
-        mkdirSync(outDir, { recursive: true });
-        const absFile = realpathSync(join(getRoot(), "src/feature.ts"));
-        const stats = {
-          lines: 100,
-          tokens: 100,
-          sources: 1,
-          clones: 1,
-          duplicatedLines: 10,
-          duplicatedTokens: 10,
-          percentage: 10,
-          percentageTokens: 10,
-          newClones: 0,
-          newDuplicatedLines: 0,
-        };
-        const loc = {
-          name: absFile,
-          start: 1,
-          end: 2,
-          startLoc: { line: 1, column: 0, position: 0 },
-          endLoc: { line: 2, column: 1, position: 10 },
-        };
-        writeFileSync(
-          join(outDir, "jscpd-report.json"),
-          JSON.stringify({
-            duplicates: [
-              {
-                firstFile: loc,
-                secondFile: loc,
-                format: "typescript",
-                fragment: "return a + b;",
-                isNew: false,
-                kind: "exact",
-                lines: 10,
-                tokens: 10,
-              },
-            ],
-            statistics: {
-              detectionDate: "2026-12-07T12:00:00.000Z",
-              total: stats,
-              formats: { typescript: stats },
-            },
-          }),
-        );
-        return { status: 0, stdout: "" };
-      },
-    ];
+  test("evaluateFullStageQuality validates legacy and versioned base ratchets, rejects higher duplication or unreadable base ratchets, and verifies base profile read-back", async () => {
     let legacyPassRoot = "";
     const legacyPassRepo = setupVirtualStage({
       files: {
@@ -3351,59 +3354,57 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
     });
     expect(legacyPass.code, legacyPass.stderr).toBe(0);
 
-    let m05PassRoot = "";
-    const m05PassRepo = setupVirtualStage({
+    let versionedPassRoot = "";
+    const versionedPassRepo = setupVirtualStage({
       files: {
         "superman.ratchet.json": JSON.stringify({
           version: 1,
-          profiles: { product: makeM05Profile("product", { "src/feature.ts": featureSrc }, 15) },
+          profiles: { product: makeRatchetProfile("product", { "src/feature.ts": stageFeatureSource }, 15) },
         }),
       },
-      extraRows: [makeTenPctJscpdRow(() => m05PassRoot)],
+      extraRows: [makeTenPctJscpdRow(() => versionedPassRoot)],
     });
-    m05PassRoot = m05PassRepo.root;
-    const m05Pass = await evaluateFullStageQuality({
-      root: m05PassRepo.root,
+    versionedPassRoot = versionedPassRepo.root;
+    const versionedPass = await evaluateFullStageQuality({
+      root: versionedPassRepo.root,
       stage: "ci",
       baseSha: SHA_BASE,
       evaluatedSha: SHA_BASE,
       branch: "main",
       leg: "linux-x64",
       gate: "G5",
-      host: m05PassRepo.host,
+      host: versionedPassRepo.host,
       env: {},
       now: FIXED_NOW,
     });
-    expect(m05Pass.code, m05Pass.stderr).toBe(0);
+    expect(versionedPass.code, versionedPass.stderr).toBe(0);
 
-    // M05 product profile jscpdPct baseline must reject higher duplication (kills readBaseRatchet "profiles" in record mutants)
-    let m05FailRoot = "";
-    const m05FailRepo = setupVirtualStage({
+    let versionedFailRoot = "";
+    const versionedFailRepo = setupVirtualStage({
       files: {
         "superman.ratchet.json": JSON.stringify({
           version: 1,
-          profiles: { product: makeM05Profile("product", { "src/feature.ts": featureSrc }, 5) },
+          profiles: { product: makeRatchetProfile("product", { "src/feature.ts": stageFeatureSource }, 5) },
         }),
       },
-      extraRows: [makeTenPctJscpdRow(() => m05FailRoot)],
+      extraRows: [makeTenPctJscpdRow(() => versionedFailRoot)],
     });
-    m05FailRoot = m05FailRepo.root;
-    const m05Fail = await evaluateFullStageQuality({
-      root: m05FailRepo.root,
+    versionedFailRoot = versionedFailRepo.root;
+    const versionedFail = await evaluateFullStageQuality({
+      root: versionedFailRepo.root,
       stage: "ci",
       baseSha: SHA_BASE,
       evaluatedSha: SHA_BASE,
       branch: "main",
       leg: "linux-x64",
       gate: "G5",
-      host: m05FailRepo.host,
+      host: versionedFailRepo.host,
       env: {},
       now: FIXED_NOW,
     });
-    expect(m05Fail.code).toBe(1);
-    expect(m05Fail.results[0].reason).toMatch(/10.*5|baseline|regression/iu);
+    expect(versionedFail.code).toBe(1);
+    expect(versionedFail.results[0].reason).toMatch(/10.*5|baseline|regression/iu);
 
-    // 6. Fail-closed readBaseRatchet when superman.ratchet.json is in baseFiles but git show fails
     const unreadableRatchet = setupVirtualStage({
       baseFiles: ["src/feature.ts", "superman.ratchet.json"],
       failShowSpecs: new Set([`${SHA_BASE}:superman.ratchet.json`]),
@@ -3424,55 +3425,53 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
     expect(unreadableRes.results[0]).toMatchObject({ gate: "G5", status: "fail", kind: "policy-refusal" });
     expect(unreadableRes.stderr).toContain("could not read base superman.ratchet.json");
 
-    // 7. Base M05 product profile read-back via validateProfileReadBack (fails on tampered bytes, passes with valid disposition assumption)
-    const tamperedBaseM05 = setupVirtualStage({
+    const tamperedBaseProfile = setupVirtualStage({
       baseBlobs: {
         "superman.ratchet.json": JSON.stringify({
           version: 1,
-          profiles: { product: makeM05Profile("product", { "src/feature.ts": "// wrong base bytes\n" }, 5) },
+          profiles: { product: makeRatchetProfile("product", { "src/feature.ts": "// wrong base bytes\n" }, 5) },
         }),
       },
     });
-    const tamperedM05Res = await evaluateFullStageQuality({
-      root: tamperedBaseM05.root,
+    const tamperedBaseProfileRes = await evaluateFullStageQuality({
+      root: tamperedBaseProfile.root,
       stage: "ci",
       baseSha: SHA_BASE,
       evaluatedSha: SHA_BASE,
       branch: "main",
       leg: "linux-x64",
       gate: "G5",
-      host: tamperedBaseM05.host,
+      host: tamperedBaseProfile.host,
       env: {},
       now: FIXED_NOW,
     });
-    expect(tamperedM05Res.code).toBe(1);
-    expect(tamperedM05Res.stderr).toContain("invalid base superman.ratchet.json product profile");
+    expect(tamperedBaseProfileRes.code).toBe(1);
+    expect(tamperedBaseProfileRes.stderr).toContain("invalid base superman.ratchet.json product profile");
 
-    // Missing bound file in base M05 product profile also fails closed
-    const missingBaseFileM05 = setupVirtualStage({
+    const missingBaseFileProfile = setupVirtualStage({
       baseBlobs: {
         "superman.ratchet.json": JSON.stringify({
           version: 1,
-          profiles: { product: makeM05Profile("product", { "src/deleted-base.ts": "export const x = 1;\n" }, 5) },
+          profiles: { product: makeRatchetProfile("product", { "src/deleted-base.ts": "export const x = 1;\n" }, 5) },
         }),
       },
     });
     const missingBaseFileRes = await evaluateFullStageQuality({
-      root: missingBaseFileM05.root,
+      root: missingBaseFileProfile.root,
       stage: "ci",
       baseSha: SHA_BASE,
       evaluatedSha: SHA_BASE,
       branch: "main",
       leg: "linux-x64",
       gate: "G5",
-      host: missingBaseFileM05.host,
+      host: missingBaseFileProfile.host,
       env: {},
       now: FIXED_NOW,
     });
     expect(missingBaseFileRes.code).toBe(1);
     expect(missingBaseFileRes.stderr).toContain("missing bound source file");
 
-    const baseProductWithDisp = makeM05Profile("product", { "src/feature.ts": featureSrc }, 15);
+    const baseProductWithDisp = makeRatchetProfile("product", { "src/feature.ts": stageFeatureSource }, 15);
     baseProductWithDisp.counts.Survived = 1;
     baseProductWithDisp.counts.totalMutants = 2;
     baseProductWithDisp.mutationScore = 50;
@@ -3487,7 +3486,7 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
         domain: "d",
         argument: "a",
         evidence: "e",
-        assumptions: [{ path: "src/feature.ts", sha256: sha256(featureSrc) }],
+        assumptions: [{ path: "src/feature.ts", sha256: sha256(stageFeatureSource) }],
       },
     ] as unknown as never[];
     const validDispBaseRepo = setupVirtualStage({
@@ -3508,8 +3507,9 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
       now: FIXED_NOW,
     });
     expect(validDispBaseRes.code, validDispBaseRes.stderr).toBe(0);
+  });
 
-    // 8. G5 candidate superman.ratchet.json: malformed fails closed, forged proposedPct rejected, unchanged baseline allows improvement
+  test("evaluateFullStageQuality G5 refuses malformed or forged candidate ratchets and allows improved duplication against an unchanged baseline", async () => {
     const badCandRatchet = setupVirtualStage({ candBlobs: { "superman.ratchet.json": "{bad" } });
     writeFile(badCandRatchet.root, "superman.ratchet.json", "{bad");
     const badCandRes = await evaluateFullStageQuality({
@@ -3527,7 +3527,6 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
     expect(badCandRes.code).toBe(1);
     expect(badCandRes.stderr).toContain("malformed candidate superman.ratchet.json");
 
-    // Forged proposedPct in candidate legacy ratchet (differs from undefined baseline)
     const forgedLegacyJson = JSON.stringify({ jscpdPct: 5, mutationScore: 95, qualityInputsHash: VIRTUAL_STAGE_HASH });
     const forgedLegacy = setupVirtualStage({ candBlobs: { "superman.ratchet.json": forgedLegacyJson } });
     writeFile(forgedLegacy.root, "superman.ratchet.json", forgedLegacyJson);
@@ -3546,14 +3545,13 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
     expect(forgedLegacyRes.code).toBe(1);
     expect(forgedLegacyRes.stderr).toContain("forged proposed jscpdPct");
 
-    // Changed superman.ratchet.json with forged M05 proposedPct (even matching baselinePct) fails closed
     let changedForgedRoot = "";
     const changedForged = setupVirtualStage({
       changedFiles: ["superman.ratchet.json"],
       files: {
         "superman.ratchet.json": JSON.stringify({
           version: 1,
-          profiles: { product: makeM05Profile("product", { "src/feature.ts": featureSrc }, 15) },
+          profiles: { product: makeRatchetProfile("product", { "src/feature.ts": stageFeatureSource }, 15) },
         }),
       },
       extraRows: [makeTenPctJscpdRow(() => changedForgedRoot)],
@@ -3574,13 +3572,12 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
     expect(changedForgedRes.code).toBe(1);
     expect(changedForgedRes.stderr).toContain("forged proposed jscpdPct");
 
-    // Unchanged superman.ratchet.json (not in changedFiles, same as base 15%) allows improved measured 10%
     let unchangedImproveRoot = "";
     const unchangedImprove = setupVirtualStage({
       files: {
         "superman.ratchet.json": JSON.stringify({
           version: 1,
-          profiles: { product: makeM05Profile("product", { "src/feature.ts": featureSrc }, 15) },
+          profiles: { product: makeRatchetProfile("product", { "src/feature.ts": stageFeatureSource }, 15) },
         }),
       },
       extraRows: [makeTenPctJscpdRow(() => unchangedImproveRoot)],
@@ -3601,8 +3598,7 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
     expect(unchangedImproveRes.code, unchangedImproveRes.stderr).toBe(0);
   });
 
-  test("enforces declared unarmed/delegated outcomes, buildDirectCtx filters, G3 full tree, and G2 coverage summary modes", async () => {
-    // 1. enforceDeclaredOutcome rejects undeclared unarmed and non-G11 spoofed delegatedTo
+  test("evaluateFullStageQuality rejects undeclared unarmed outcomes and non-G11 spoofed delegatedTo", async () => {
     const declRepo = setupVirtualStage();
     const undeclUnarmed = await evaluateFullStageQuality({
       root: declRepo.root,
@@ -3640,8 +3636,9 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
     });
     expect(spoofedDelegation.code).toBe(1);
     expect(spoofedDelegation.results[0]).toMatchObject({ gate: "G4", status: "fail", kind: "policy-refusal" });
+  });
 
-    // 2. buildDirectCtx filters sourceFiles by mutation.scope, testFiles by test/*.test.[cm]?[jt]sx?$, keeps ci testArgv cached, and G3 uses fullTreeForKnip
+  test("evaluateFullStageQuality filters sourceFiles and testFiles in buildDirectCtx, keeps CI testArgv cached, and passes fullTreeForKnip to G3", async () => {
     const filterRepo = setupVirtualStage({
       candidateFiles: [
         "README.md",
@@ -3697,8 +3694,9 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
       now: FIXED_NOW,
     });
     expect(g3FullTree.code, g3FullTree.stderr).toBe(0);
+  });
 
-    // 3. G2 coverage summary: repo-shape coverage.json, exact generatedAt freshness boundary, nightly vs full mode, outputDir fallback vs explicit missing, reusedFiles > 0, and early abort on failing tests
+  test("evaluateFullStageQuality validates repo-shape coverage.json, exact generatedAt freshness boundaries, nightly vs full reuse modes, and early abort on failing tests", async () => {
     const covPolicy = JSON.stringify({
       version: 1,
       target: 100,
@@ -3816,8 +3814,7 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
     expect(g2EarlyAbort.coverage).toBeUndefined();
   });
 
-  test("verifies G6 callbacks, executionIdentity boundaries, and finalizeStageOutcome fields", async () => {
-    // 1. G6 whole enclosing file without a narrowing proof (ticket 13), non-broadened changedFiles filter, and base snapshot materialization + cleanup
+  test("evaluateFullStageQuality runs G6 over whole enclosing files without a narrowing proof, on the candidate and on a complete base snapshot that it removes afterwards", async () => {
     const twoFnSrc = [
       "export function add(a: number, b: number): number {",
       "  return a + b + 1;",
@@ -3885,8 +3882,9 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
     const leakedBaseSnap = existsSync(strykerCwds[1]);
     if (leakedBaseSnap) directories.push(strykerCwds[1]);
     expect(leakedBaseSnap).toBe(false);
+  });
 
-    // 1b. Nightly weekly broad audit uses baseShaOverride (app.compareBaseSha) and forwards approvers!
+  test("evaluateFullStageQuality nightly compares a weekly broad audit with the last accepted SHA, forwards approvers, and fails closed when ls-tree of that SHA fails", async () => {
     const overrideSha = "9".repeat(40);
     const weeklyOverrideRepo = setupVirtualStage({
       files: {
@@ -3942,7 +3940,6 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
       ),
     ).toBe(true);
 
-    // Nightly weekly broad audit fails closed if ls-tree for baseShaOverride fails
     const weeklyOverrideBadTree = setupVirtualStage({
       files: {
         ".superman/ci/bootstrap.json": JSON.stringify({
@@ -3981,8 +3978,9 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
     });
     expect(weeklyOverrideFail.code).toBe(1);
     expect(weeklyOverrideFail.results[0]).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
+  });
 
-    // 2. G6 readGitBlob feeds actual policy input bytes into nightly broadAudit.applicability.requiredQualityInputsHash
+  test("evaluateFullStageQuality nightly feeds the readGitBlob bytes of the policy inputs into requiredQualityInputsHash", async () => {
     const jscpdText = JSON.stringify({ minTokens: 50, minLines: 5 });
     const nightlyBootstrap = JSON.stringify({
       policyInputs: [".jscpd.json"],
@@ -4029,8 +4027,9 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
     expect(nightlyHashRes.broadAudit).toMatchObject({
       applicability: { requiredQualityInputsHash: expectedInputsHash },
     });
+  });
 
-    // 3. executionIdentity: GITHUB_RUN_ATTEMPT 0 & 1.5 default to 1; non-SHA boundaries fall back without throwing
+  test("evaluateFullStageQuality normalizes executionIdentity attempt and SHA boundaries and populates finalizeStageOutcome tools, declarations, annotations, and verdicts", async () => {
     const idRepo = setupVirtualStage();
     for (const rawAttempt of ["0", "1.5"]) {
       const res = await evaluateFullStageQuality({
@@ -4063,7 +4062,6 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
       expect(res.executionIdentity.artifactName).toBe(`superman-receipt-1-1-${nonSha}-linux-x64`);
     }
 
-    // 4. finalizeStageOutcome: exact tools, declarations (unarmed only, excluding pass), annotations, stdout/stderr, deferred verdict, satisfiesFullBar
     const multiRepo = setupVirtualStage({
       files: {
         ".superman/ci/bootstrap.json": JSON.stringify({
@@ -4141,9 +4139,9 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
     expect(multiFail.stdout).toBe("G10: pass\nG12: unarmed\n");
     expect(multiFail.stderr).toBe("G4 failed msg\n");
     expect(multiFail.inputIntegrity.scope).toBe("whole-tree");
+  });
 
-    // 5. Final mutant killers: non-array critical (L287), base M05 assumption path (L507), numeric generatedAt (L659),
-    // broad-only candidate ratchet (L763), cached baseShaOverride (L848), and pre-pr vs ci inputIntegrity.scope (L1115/L1226)
+  test("evaluateFullStageQuality refuses a non-array quality.mutation.critical and records inputIntegrity.scope as gate-inputs on pre-pr and whole-tree on ci, also for a passing pre-pr run and an unreadable candidate tree", async () => {
     const badCritArrayRepo = setupVirtualStage({
       files: {
         ".superman/ci/bootstrap.json": JSON.stringify({
@@ -4182,7 +4180,6 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
     expect(badCritCi.code).toBe(1);
     expect(badCritCi.inputIntegrity.scope).toBe("whole-tree");
 
-    // pre-pr passing run records inputIntegrity.scope === "gate-inputs" (kills L1226)
     const prePrPassRepo = setupVirtualStage();
     const prePrPass = await evaluateFullStageQuality({
       root: prePrPassRepo.root,
@@ -4199,11 +4196,41 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
     expect(prePrPass.code, prePrPass.stderr).toBe(0);
     expect(prePrPass.inputIntegrity.scope).toBe("gate-inputs");
 
-    // Base M05 product profile with a disposition assumption on an external file "src/dep.ts" (kills L507)
+    const earlyTreeFail = setupVirtualStage({ lsTreeCandReply: { status: 128, stderr: "tree err" } });
+    const earlyPrePr = await evaluateFullStageQuality({
+      root: earlyTreeFail.root,
+      stage: "pre-pr",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "ticket/demo-01",
+      leg: "linux-x64",
+      gate: "G10",
+      host: earlyTreeFail.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    expect(earlyPrePr.code).toBe(1);
+    expect(earlyPrePr.inputIntegrity.scope).toBe("gate-inputs");
+    const earlyCi = await evaluateFullStageQuality({
+      root: earlyTreeFail.root,
+      stage: "ci",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "main",
+      leg: "linux-x64",
+      gate: "G10",
+      host: earlyTreeFail.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    expect(earlyCi.code).toBe(1);
+    expect(earlyCi.inputIntegrity.scope).toBe("whole-tree");
+  });
+
+  test("evaluateFullStageQuality accepts a base ratchet profile whose disposition assumes a file outside the profile", async () => {
     const depSrc = "export const dep = 1;\n";
-    const featSrc = "export function add(a: number, b: number): number {\n  return a + b;\n}\n";
     const prodWithAssump = {
-      ...makeM05Profile("product", { "src/feature.ts": featSrc }, 15),
+      ...makeRatchetProfile("product", { "src/feature.ts": stageFeatureSource }, 15),
       counts: {
         Killed: 1,
         Survived: 1,
@@ -4234,7 +4261,7 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
     const baseAssumpRepo = setupVirtualStage({
       baseBlobs: {
         "superman.ratchet.json": JSON.stringify({ version: 1, profiles: { product: prodWithAssump } }),
-        "src/feature.ts": featSrc,
+        "src/feature.ts": stageFeatureSource,
         "src/dep.ts": depSrc,
       },
     });
@@ -4251,8 +4278,10 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
       now: FIXED_NOW,
     });
     expect(baseAssumpRes.code, baseAssumpRes.stderr).toBe(0);
+  });
 
-    // Numeric generatedAt (2027) in coverage summary must fail as non-string (Date.parse(2027) >= FIXED_NOW would pass! kills L659)
+  test("evaluateFullStageQuality G2 refuses a numeric generatedAt that Date.parse would read as a year later than now", async () => {
+    const yearLaterThanFixedNow = 2027;
     const numGenRepo = setupVirtualStage({
       files: {
         ".superman/ci/coverage.json": JSON.stringify({
@@ -4260,7 +4289,7 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
           exclude: ["test/**"],
         }),
         ".superman-ci/coverage-summary.json": JSON.stringify({
-          generatedAt: 2027,
+          generatedAt: yearLaterThanFixedNow,
           inventories: [],
         }),
       },
@@ -4279,13 +4308,14 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
     });
     expect(numGenRes.code).toBe(1);
     expect(numGenRes.results[0].reason).toContain("stale or invalid coverage summary generatedAt");
+  });
 
-    // Candidate versioned ratchet with ONLY broad profile (no product profile) runs G5 cleanly (kills L763 ?.)
+  test("evaluateFullStageQuality passes G5 when superman.ratchet.json holds only a broad profile", async () => {
     const broadOnlyCandRepo = setupVirtualStage({
       files: {
         "superman.ratchet.json": JSON.stringify({
           version: 1,
-          profiles: { broad: makeM05Profile("broad", { "src/feature.ts": featSrc }, 0) },
+          profiles: { broad: makeRatchetProfile("broad", { "src/feature.ts": stageFeatureSource }, 0) },
         }),
       },
     });
@@ -4302,8 +4332,9 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
       now: FIXED_NOW,
     });
     expect(broadOnlyG5.code, broadOnlyG5.stderr).toBe(0);
+  });
 
-    // Nightly weekly broad audit where lastAccepted.sha === baseSha reuses cached baseFiles without extra ls-tree (kills L848)
+  test("evaluateFullStageQuality nightly lists the base tree once when the last accepted SHA equals baseSha", async () => {
     const sameBaseWeeklyRepo = setupVirtualStage({
       files: {
         ".superman/ci/bootstrap.json": JSON.stringify({
@@ -4339,37 +4370,6 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
       (c) => c.program === "git" && c.args[0] === "ls-tree" && c.args.at(-1) === SHA_BASE,
     );
     expect(baseLsTreeCalls).toHaveLength(1);
-
-    // Early git tree load failure preserves stage-specific inputIntegrity.scope (kills L1226)
-    const earlyTreeFail = setupVirtualStage({ lsTreeCandReply: { status: 128, stderr: "tree err" } });
-    const earlyPrePr = await evaluateFullStageQuality({
-      root: earlyTreeFail.root,
-      stage: "pre-pr",
-      baseSha: SHA_BASE,
-      evaluatedSha: SHA_BASE,
-      branch: "ticket/demo-01",
-      leg: "linux-x64",
-      gate: "G10",
-      host: earlyTreeFail.host,
-      env: {},
-      now: FIXED_NOW,
-    });
-    expect(earlyPrePr.code).toBe(1);
-    expect(earlyPrePr.inputIntegrity.scope).toBe("gate-inputs");
-    const earlyCi = await evaluateFullStageQuality({
-      root: earlyTreeFail.root,
-      stage: "ci",
-      baseSha: SHA_BASE,
-      evaluatedSha: SHA_BASE,
-      branch: "main",
-      leg: "linux-x64",
-      gate: "G10",
-      host: earlyTreeFail.host,
-      env: {},
-      now: FIXED_NOW,
-    });
-    expect(earlyCi.code).toBe(1);
-    expect(earlyCi.inputIntegrity.scope).toBe("whole-tree");
   });
 
   test("pre-pr owned snapshot honors env.TMPDIR and falls back to os.tmpdir when blank", async () => {

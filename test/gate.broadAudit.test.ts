@@ -54,7 +54,7 @@ function makeCostInput(overrides: Partial<MutationCostRecordInput> = {}): Mutati
   };
 }
 
-describe("evaluateBroadAuditApplicability (§5.4 weekly/release/daily-skip/model-change)", () => {
+describe("evaluateBroadAuditApplicability", () => {
   test("skips ordinary daily nightly runs within 7 calendar days before and after first audit", () => {
     const beforeFirst = evaluateBroadAuditApplicability({
       now: plusMs(ACTIVATED_AT, 7 * MS_PER_DAY - 1),
@@ -290,7 +290,7 @@ describe("evaluateBroadAuditApplicability (§5.4 weekly/release/daily-skip/model
     });
   });
 
-  test("rejects invalid dates and blank identifiers", () => {
+  test("evaluateBroadAuditApplicability rejects invalid dates and blank identifiers", () => {
     expect(() =>
       evaluateBroadAuditApplicability({
         now: new Date("not-a-date"),
@@ -315,7 +315,9 @@ describe("evaluateBroadAuditApplicability (§5.4 weekly/release/daily-skip/model
         currentQualityInputsHash: HASH_A,
       }),
     ).toThrow(RangeError);
-    // Reject future-dated lastAccepted.completedAt > now (even by 1ms, including release mode)
+  });
+
+  test("evaluateBroadAuditApplicability rejects a future-dated lastAccepted.completedAt even by 1 ms", () => {
     expect(() =>
       evaluateBroadAuditApplicability({
         now: new Date("2026-12-08T00:00:00.000Z"),
@@ -343,7 +345,9 @@ describe("evaluateBroadAuditApplicability (§5.4 weekly/release/daily-skip/model
         releaseRevision: "sha-rel-1",
       }),
     ).toThrow(RangeError);
-    // Exact boundary lastAccepted.completedAt === now is allowed
+  });
+
+  test("evaluateBroadAuditApplicability accepts lastAccepted.completedAt equal to now", () => {
     const exactNow = evaluateBroadAuditApplicability({
       now: new Date("2026-12-08T00:00:00.000Z"),
       activatedAt: ACTIVATED_AT,
@@ -361,17 +365,44 @@ describe("evaluateBroadAuditApplicability (§5.4 weekly/release/daily-skip/model
 });
 
 describe("addWorkingDays (Mon–Fri UTC arithmetic)", () => {
-  test("advances across weekdays and skips Saturday and Sunday", () => {
-    expect(addWorkingDays("2026-12-07T10:30:00.000Z", 2).toISOString()).toBe("2026-12-09T10:30:00.000Z"); // Mon -> Wed
-    expect(addWorkingDays("2026-12-09T10:30:00.000Z", 2).toISOString()).toBe("2026-12-11T10:30:00.000Z"); // Wed -> Fri
-    expect(addWorkingDays("2026-12-10T10:30:00.000Z", 2).toISOString()).toBe("2026-12-14T10:30:00.000Z"); // Thu -> Mon
-    expect(addWorkingDays("2026-12-11T10:30:00.000Z", 2).toISOString()).toBe("2026-12-15T10:30:00.000Z"); // Fri -> Tue
-    expect(addWorkingDays("2026-12-12T10:30:00.000Z", 2).toISOString()).toBe("2026-12-15T10:30:00.000Z"); // Sat -> Tue
-    expect(addWorkingDays("2026-12-12T10:30:00.000Z", 6).toISOString()).toBe("2026-12-21T10:30:00.000Z"); // Sat + 6 -> Mon
-    expect(addWorkingDays("2026-12-13T10:30:00.000Z", 2).toISOString()).toBe("2026-12-15T10:30:00.000Z"); // Sun -> Tue
+  test("addWorkingDays advances Monday plus 2 working days to Wednesday", () => {
+    expect(addWorkingDays("2026-12-07T10:30:00.000Z", 2).toISOString()).toBe("2026-12-09T10:30:00.000Z");
+  });
+
+  test("addWorkingDays advances Wednesday plus 2 working days to Friday", () => {
+    expect(addWorkingDays("2026-12-09T10:30:00.000Z", 2).toISOString()).toBe("2026-12-11T10:30:00.000Z");
+  });
+
+  test("addWorkingDays advances Thursday plus 2 working days across the weekend to Monday", () => {
+    expect(addWorkingDays("2026-12-10T10:30:00.000Z", 2).toISOString()).toBe("2026-12-14T10:30:00.000Z");
+  });
+
+  test("addWorkingDays advances Friday plus 2 working days across the weekend to Tuesday", () => {
+    expect(addWorkingDays("2026-12-11T10:30:00.000Z", 2).toISOString()).toBe("2026-12-15T10:30:00.000Z");
+  });
+
+  test("addWorkingDays advances Saturday plus 2 working days to Tuesday", () => {
+    expect(addWorkingDays("2026-12-12T10:30:00.000Z", 2).toISOString()).toBe("2026-12-15T10:30:00.000Z");
+  });
+
+  test("addWorkingDays advances Saturday plus 6 working days across the next weekend to the second Monday", () => {
+    expect(addWorkingDays("2026-12-12T10:30:00.000Z", 6).toISOString()).toBe("2026-12-21T10:30:00.000Z");
+  });
+
+  test("addWorkingDays advances Sunday plus 2 working days to Tuesday", () => {
+    expect(addWorkingDays("2026-12-13T10:30:00.000Z", 2).toISOString()).toBe("2026-12-15T10:30:00.000Z");
+  });
+
+  test("addWorkingDays preserves a Date input unchanged when adding 0 working days", () => {
     expect(addWorkingDays(new Date("2026-12-07T10:30:00.500Z"), 0).toISOString()).toBe("2026-12-07T10:30:00.500Z");
-    expect(addWorkingDays("2026-12-12T10:30:00.000Z", 0).toISOString()).toBe("2026-12-12T10:30:00.000Z"); // Sat + 0
-    expect(addWorkingDays("2026-12-13T10:30:00.000Z", 0).toISOString()).toBe("2026-12-13T10:30:00.000Z"); // Sun + 0
+  });
+
+  test("addWorkingDays leaves Saturday unchanged when adding 0 working days", () => {
+    expect(addWorkingDays("2026-12-12T10:30:00.000Z", 0).toISOString()).toBe("2026-12-12T10:30:00.000Z");
+  });
+
+  test("addWorkingDays leaves Sunday unchanged when adding 0 working days", () => {
+    expect(addWorkingDays("2026-12-13T10:30:00.000Z", 0).toISOString()).toBe("2026-12-13T10:30:00.000Z");
   });
 
   test("rejects negative or non-integer working days and invalid timestamps", () => {
@@ -381,8 +412,105 @@ describe("addWorkingDays (Mon–Fri UTC arithmetic)", () => {
   });
 });
 
-describe("evaluateBroadAuditClock (§5.4 explicit-clock freshness, triage, critical blocking & recovery)", () => {
+describe("evaluateBroadAuditClock", () => {
   const approvers = ["r3dlex"];
+
+  const nonResettingBroadAuditAttempts: BroadAuditAttempt[] = [
+    {
+      id: "a-fail",
+      sha: "s1",
+      completedAt: "2026-12-10T00:00:00.000Z",
+      status: "failed",
+      profile: "broad",
+      qualityInputsHash: HASH_A,
+    },
+    {
+      id: "a-part",
+      sha: "s2",
+      completedAt: "2026-12-12T00:00:00.000Z",
+      status: "partial",
+      profile: "broad",
+      qualityInputsHash: HASH_A,
+    },
+    {
+      id: "a-inc",
+      sha: "s3",
+      completedAt: "2026-12-14T00:00:00.000Z",
+      status: "incomplete",
+      profile: "broad",
+      qualityInputsHash: HASH_A,
+    },
+    {
+      id: "a-unrel",
+      sha: "s4",
+      completedAt: "2026-12-15T00:00:00.000Z",
+      status: "unrelated",
+      profile: "broad",
+      qualityInputsHash: HASH_A,
+    },
+    {
+      id: "a-prof",
+      sha: "s5",
+      completedAt: "2026-12-15T06:00:00.000Z",
+      status: "accepted",
+      profile: "pr-bounded",
+      qualityInputsHash: HASH_A,
+    },
+    {
+      id: "a-hash",
+      sha: "s6",
+      completedAt: "2026-12-15T08:00:00.000Z",
+      status: "accepted",
+      profile: "broad",
+      qualityInputsHash: HASH_B,
+    },
+    {
+      id: "a-future",
+      sha: "s7",
+      completedAt: "2026-12-20T00:00:00.000Z",
+      status: "accepted",
+      profile: "broad",
+      qualityInputsHash: HASH_A,
+    },
+  ];
+
+  const recoveredBroadAuditAttempts: BroadAuditAttempt[] = [
+    {
+      id: "a-new",
+      sha: "s-fresh",
+      completedAt: "2026-12-16T12:00:00.000Z",
+      status: "accepted",
+      profile: "broad",
+      qualityInputsHash: HASH_A,
+    },
+    {
+      id: "a-fail",
+      sha: "s-fail",
+      completedAt: "2026-12-15T12:00:00.000Z",
+      status: "failed",
+      profile: "broad",
+      qualityInputsHash: HASH_A,
+    },
+    {
+      id: "a-old",
+      sha: "s-old",
+      completedAt: "2026-12-02T00:00:00.000Z",
+      status: "accepted",
+      profile: "broad",
+      qualityInputsHash: HASH_A,
+    },
+  ];
+
+  const freshAttemptAfterOverdue: BroadAuditAttempt[] = [
+    {
+      id: "a-rec",
+      sha: "s-rec",
+      completedAt: "2026-12-14T00:00:00.000Z",
+      status: "accepted",
+      profile: "broad",
+      qualityInputsHash: HASH_A,
+    },
+  ];
 
   test("enforces 7-day weekly/first-audit overdue and 14-day source-merge stop boundaries", () => {
     const justBefore7d = evaluateBroadAuditClock({
@@ -464,70 +592,12 @@ describe("evaluateBroadAuditClock (§5.4 explicit-clock freshness, triage, criti
     expect(docsPr.reasons.join(" ")).toContain("docs-only");
   });
 
-  test("never resets freshness on failed, partial, incomplete, unrelated, wrong-profile, wrong-hash, or future attempts", () => {
-    const attempts: BroadAuditAttempt[] = [
-      {
-        id: "a-fail",
-        sha: "s1",
-        completedAt: "2026-12-10T00:00:00.000Z",
-        status: "failed",
-        profile: "broad",
-        qualityInputsHash: HASH_A,
-      },
-      {
-        id: "a-part",
-        sha: "s2",
-        completedAt: "2026-12-12T00:00:00.000Z",
-        status: "partial",
-        profile: "broad",
-        qualityInputsHash: HASH_A,
-      },
-      {
-        id: "a-inc",
-        sha: "s3",
-        completedAt: "2026-12-14T00:00:00.000Z",
-        status: "incomplete",
-        profile: "broad",
-        qualityInputsHash: HASH_A,
-      },
-      {
-        id: "a-unrel",
-        sha: "s4",
-        completedAt: "2026-12-15T00:00:00.000Z",
-        status: "unrelated",
-        profile: "broad",
-        qualityInputsHash: HASH_A,
-      },
-      {
-        id: "a-prof",
-        sha: "s5",
-        completedAt: "2026-12-15T06:00:00.000Z",
-        status: "accepted",
-        profile: "pr-bounded",
-        qualityInputsHash: HASH_A,
-      },
-      {
-        id: "a-hash",
-        sha: "s6",
-        completedAt: "2026-12-15T08:00:00.000Z",
-        status: "accepted",
-        profile: "broad",
-        qualityInputsHash: HASH_B,
-      },
-      {
-        id: "a-future",
-        sha: "s7",
-        completedAt: "2026-12-20T00:00:00.000Z",
-        status: "accepted",
-        profile: "broad",
-        qualityInputsHash: HASH_A,
-      },
-    ];
+  test("evaluateBroadAuditClock ignores failed, partial, incomplete, wrong-profile, wrong-hash, and future attempts", () => {
     const res = evaluateBroadAuditClock({
       now: new Date("2026-12-16T00:00:00.000Z"),
       activatedAt: ACTIVATED_AT,
       approvers,
-      attempts,
+      attempts: nonResettingBroadAuditAttempts,
       findings: [],
       expectedProfile: "broad",
       expectedQualityInputsHash: HASH_A,
@@ -547,14 +617,15 @@ describe("evaluateBroadAuditClock (§5.4 explicit-clock freshness, triage, criti
       "a-hash",
       "a-future",
     ]);
+  });
 
-    // Matching expectedQualityInputsHash and exact completedAt === now qualifies!
+  test("evaluateBroadAuditClock accepts an attempt matching expectedQualityInputsHash with completedAt equal to now", () => {
     const exactMatch = evaluateBroadAuditClock({
       now: new Date("2026-12-16T00:00:00.000Z"),
       activatedAt: ACTIVATED_AT,
       approvers,
       attempts: [
-        ...attempts,
+        ...nonResettingBroadAuditAttempts,
         {
           id: "a-exact",
           sha: "s-exact",
@@ -574,7 +645,7 @@ describe("evaluateBroadAuditClock (§5.4 explicit-clock freshness, triage, criti
     expect(exactMatch.recovered).toBe(true);
   });
 
-  test("restores freshness on fresh accepted broad audit after overdue/failed stretch unless critical finding remains", () => {
+  test("evaluateBroadAuditClock restores freshness after an overdue stretch unless an open critical finding remains", () => {
     const timely = evaluateBroadAuditClock({
       now: new Date("2026-12-06T00:00:00.000Z"),
       activatedAt: ACTIVATED_AT,
@@ -600,37 +671,11 @@ describe("evaluateBroadAuditClock (§5.4 explicit-clock freshness, triage, criti
       recovered: false,
     });
 
-    const recoveredAttempts: BroadAuditAttempt[] = [
-      {
-        id: "a-new",
-        sha: "s-fresh",
-        completedAt: "2026-12-16T12:00:00.000Z",
-        status: "accepted",
-        profile: "broad",
-        qualityInputsHash: HASH_A,
-      },
-      {
-        id: "a-fail",
-        sha: "s-fail",
-        completedAt: "2026-12-15T12:00:00.000Z",
-        status: "failed",
-        profile: "broad",
-        qualityInputsHash: HASH_A,
-      },
-      {
-        id: "a-old",
-        sha: "s-old",
-        completedAt: "2026-12-02T00:00:00.000Z",
-        status: "accepted",
-        profile: "broad",
-        qualityInputsHash: HASH_A,
-      },
-    ];
     const recovered = evaluateBroadAuditClock({
       now: new Date("2026-12-17T00:00:00.000Z"),
       activatedAt: ACTIVATED_AT,
       approvers,
-      attempts: recoveredAttempts,
+      attempts: recoveredBroadAuditAttempts,
       findings: [],
     });
     expect(recovered).toMatchObject({
@@ -663,7 +708,7 @@ describe("evaluateBroadAuditClock (§5.4 explicit-clock freshness, triage, criti
       now: new Date("2026-12-17T00:00:00.000Z"),
       activatedAt: ACTIVATED_AT,
       approvers,
-      attempts: recoveredAttempts,
+      attempts: recoveredBroadAuditAttempts,
       findings: [
         {
           id: "crit-1",
@@ -685,8 +730,9 @@ describe("evaluateBroadAuditClock (§5.4 explicit-clock freshness, triage, criti
       recovered: false,
     });
     expect(blockedByCritical.reasons.join(" ")).toContain("crit-1");
+  });
 
-    // Recovery from failed attempt within <7d (solely due to prior non-accepted attempt, including same timestamp)
+  test("evaluateBroadAuditClock records recovery after a failed attempt within 7 days including same-timestamp recovery", () => {
     const recoveredFromFailWithin7d = evaluateBroadAuditClock({
       now: new Date("2026-12-05T00:00:00.000Z"),
       activatedAt: ACTIVATED_AT,
@@ -712,8 +758,9 @@ describe("evaluateBroadAuditClock (§5.4 explicit-clock freshness, triage, criti
       findings: [],
     });
     expect(recoveredFromFailWithin7d.recovered).toBe(true);
+  });
 
-    // Later failed attempt AFTER accepted audit does NOT mark accepted audit as a recovery
+  test("evaluateBroadAuditClock does not mark an accepted audit as a recovery because of a later failed attempt", () => {
     const failAfterAccepted = evaluateBroadAuditClock({
       now: new Date("2026-12-06T00:00:00.000Z"),
       activatedAt: ACTIVATED_AT,
@@ -739,8 +786,9 @@ describe("evaluateBroadAuditClock (§5.4 explicit-clock freshness, triage, criti
       findings: [],
     });
     expect(failAfterAccepted.recovered).toBe(false);
+  });
 
-    // Two timely accepted audits (gap between a-1 and a-2 is 5d < 7d, even though a-2 - activatedAt is 9d)
+  test("evaluateBroadAuditClock distinguishes two timely accepted audits from an exact 7-day overdue-stretch recovery", () => {
     const twoTimelyAccepted = evaluateBroadAuditClock({
       now: new Date("2026-12-11T00:00:00.000Z"),
       activatedAt: ACTIVATED_AT,
@@ -767,7 +815,6 @@ describe("evaluateBroadAuditClock (§5.4 explicit-clock freshness, triage, criti
     });
     expect(twoTimelyAccepted.recovered).toBe(false);
 
-    // Exact 7-day gap boundary for overdue stretch recovery
     const exactSevenDayRecovery = evaluateBroadAuditClock({
       now: plusMs(ACTIVATED_AT, 8 * MS_PER_DAY),
       activatedAt: ACTIVATED_AT,
@@ -785,12 +832,14 @@ describe("evaluateBroadAuditClock (§5.4 explicit-clock freshness, triage, criti
       findings: [],
     });
     expect(exactSevenDayRecovery.recovered).toBe(true);
+  });
 
+  test("evaluateBroadAuditClock blocks source merges again and reports no recovery once the recovering audit is older than 14 days", () => {
     const staleAgain = evaluateBroadAuditClock({
       now: new Date("2026-12-31T00:00:00.000Z"),
       activatedAt: ACTIVATED_AT,
       approvers,
-      attempts: recoveredAttempts,
+      attempts: recoveredBroadAuditAttempts,
       findings: [],
     });
     expect(staleAgain).toMatchObject({
@@ -800,7 +849,7 @@ describe("evaluateBroadAuditClock (§5.4 explicit-clock freshness, triage, criti
     });
   });
 
-  test("enforces André-owned finding ownership and 2-working-day triage deadlines", () => {
+  test("evaluateBroadAuditClock enforces approver ownership and 2-working-day triage deadlines across Friday and Thursday openings", () => {
     const findings: BroadAuditFinding[] = [
       {
         id: "f-within",
@@ -808,7 +857,7 @@ describe("evaluateBroadAuditClock (§5.4 explicit-clock freshness, triage, criti
         severity: "noncritical",
         status: "open",
         owner: "r3dlex",
-        openedAt: "2026-12-11T12:00:00.000Z", // Friday -> due Tuesday 2026-12-15T12:00:00Z
+        openedAt: "2026-12-11T12:00:00.000Z",
       },
       {
         id: "f-overdue",
@@ -816,7 +865,7 @@ describe("evaluateBroadAuditClock (§5.4 explicit-clock freshness, triage, criti
         severity: "noncritical",
         status: "open",
         owner: "r3dlex",
-        openedAt: "2026-12-10T12:00:00.000Z", // Thursday -> due Monday 2026-12-14T12:00:00Z
+        openedAt: "2026-12-10T12:00:00.000Z",
       },
       {
         id: "f-triaged",
@@ -876,78 +925,6 @@ describe("evaluateBroadAuditClock (§5.4 explicit-clock freshness, triage, criti
     expect(atTueNoon.reasons.join(" ")).toContain("f-overdue");
     expect(atTueNoon.reasons.join(" ")).toContain("f-bad-owner");
 
-    // Ownership violation alone blocks source work and prevents recovery; docs-only remains unblocked
-    const freshAfterOverdue: BroadAuditAttempt[] = [
-      {
-        id: "a-rec",
-        sha: "s-rec",
-        completedAt: "2026-12-14T00:00:00.000Z",
-        status: "accepted",
-        profile: "broad",
-        qualityInputsHash: HASH_A,
-      },
-    ];
-    const invalidOwnerOnly: BroadAuditFinding[] = [
-      {
-        id: "f-own",
-        kind: "noncritical-regression",
-        severity: "noncritical",
-        status: "triaged",
-        owner: "not-an-approver",
-        openedAt: "2026-12-14T00:00:00.000Z",
-      },
-    ];
-    const ownerBlocked = evaluateBroadAuditClock({
-      now: new Date("2026-12-15T00:00:00.000Z"),
-      activatedAt: ACTIVATED_AT,
-      approvers,
-      attempts: freshAfterOverdue,
-      findings: invalidOwnerOnly,
-    });
-    expect(ownerBlocked.blocked).toBe(true);
-    expect(ownerBlocked.recovered).toBe(false);
-    const ownerDocs = evaluateBroadAuditClock({
-      now: new Date("2026-12-15T00:00:00.000Z"),
-      activatedAt: ACTIVATED_AT,
-      approvers,
-      attempts: freshAfterOverdue,
-      findings: invalidOwnerOnly,
-      targetIsDocsOnly: true,
-    });
-    expect(ownerDocs.blocked).toBe(false);
-    expect(ownerDocs.recovered).toBe(false);
-
-    // Overdue triage alone blocks source work and prevents recovery; docs-only remains unblocked
-    const overdueTriageOnly: BroadAuditFinding[] = [
-      {
-        id: "f-late",
-        kind: "incomplete-audit",
-        severity: "noncritical",
-        status: "open",
-        owner: "r3dlex",
-        openedAt: "2026-12-10T12:00:00.000Z",
-      },
-    ];
-    const triageBlocked = evaluateBroadAuditClock({
-      now: new Date("2026-12-15T00:00:00.000Z"),
-      activatedAt: ACTIVATED_AT,
-      approvers,
-      attempts: freshAfterOverdue,
-      findings: overdueTriageOnly,
-    });
-    expect(triageBlocked.blocked).toBe(true);
-    expect(triageBlocked.recovered).toBe(false);
-    const triageDocs = evaluateBroadAuditClock({
-      now: new Date("2026-12-15T00:00:00.000Z"),
-      activatedAt: ACTIVATED_AT,
-      approvers,
-      attempts: freshAfterOverdue,
-      findings: overdueTriageOnly,
-      targetIsDocsOnly: true,
-    });
-    expect(triageDocs.blocked).toBe(false);
-    expect(triageDocs.recovered).toBe(false);
-
     const oneMsPastTueNoon = evaluateBroadAuditClock({
       now: new Date("2026-12-15T12:00:00.001Z"),
       activatedAt: ACTIVATED_AT,
@@ -965,6 +942,70 @@ describe("evaluateBroadAuditClock (§5.4 explicit-clock freshness, triage, criti
       findings,
     });
     expect(oneMsPastTueNoon.overdueTriageFindings.map((f: { id: string }) => f.id)).toEqual(["f-within", "f-overdue"]);
+  });
+
+  test("evaluateBroadAuditClock blocks source work and recovery on an ownership violation alone while allowing docs-only PRs", () => {
+    const invalidOwnerOnly: BroadAuditFinding[] = [
+      {
+        id: "f-own",
+        kind: "noncritical-regression",
+        severity: "noncritical",
+        status: "triaged",
+        owner: "not-an-approver",
+        openedAt: "2026-12-14T00:00:00.000Z",
+      },
+    ];
+    const ownerBlocked = evaluateBroadAuditClock({
+      now: new Date("2026-12-15T00:00:00.000Z"),
+      activatedAt: ACTIVATED_AT,
+      approvers,
+      attempts: freshAttemptAfterOverdue,
+      findings: invalidOwnerOnly,
+    });
+    expect(ownerBlocked.blocked).toBe(true);
+    expect(ownerBlocked.recovered).toBe(false);
+    const ownerDocs = evaluateBroadAuditClock({
+      now: new Date("2026-12-15T00:00:00.000Z"),
+      activatedAt: ACTIVATED_AT,
+      approvers,
+      attempts: freshAttemptAfterOverdue,
+      findings: invalidOwnerOnly,
+      targetIsDocsOnly: true,
+    });
+    expect(ownerDocs.blocked).toBe(false);
+    expect(ownerDocs.recovered).toBe(false);
+  });
+
+  test("evaluateBroadAuditClock blocks source work and recovery on an overdue triage finding alone while allowing docs-only PRs", () => {
+    const overdueTriageOnly: BroadAuditFinding[] = [
+      {
+        id: "f-late",
+        kind: "incomplete-audit",
+        severity: "noncritical",
+        status: "open",
+        owner: "r3dlex",
+        openedAt: "2026-12-10T12:00:00.000Z",
+      },
+    ];
+    const triageBlocked = evaluateBroadAuditClock({
+      now: new Date("2026-12-15T00:00:00.000Z"),
+      activatedAt: ACTIVATED_AT,
+      approvers,
+      attempts: freshAttemptAfterOverdue,
+      findings: overdueTriageOnly,
+    });
+    expect(triageBlocked.blocked).toBe(true);
+    expect(triageBlocked.recovered).toBe(false);
+    const triageDocs = evaluateBroadAuditClock({
+      now: new Date("2026-12-15T00:00:00.000Z"),
+      activatedAt: ACTIVATED_AT,
+      approvers,
+      attempts: freshAttemptAfterOverdue,
+      findings: overdueTriageOnly,
+      targetIsDocsOnly: true,
+    });
+    expect(triageDocs.blocked).toBe(false);
+    expect(triageDocs.recovered).toBe(false);
   });
 
   test("handles scoped, unbounded, resolved, and unconfirmed critical findings", () => {
@@ -1075,7 +1116,7 @@ describe("evaluateBroadAuditClock (§5.4 explicit-clock freshness, triage, criti
   });
 });
 
-describe("createMutationCostRecord & summarizeMutationRoi (§13)", () => {
+describe("createMutationCostRecord and summarizeMutationRoi", () => {
   test("validates phase sums, non-negative numbers, and preserves failed and slow attempts", () => {
     const ok = createMutationCostRecord(makeCostInput());
     expect(ok.phaseSumMs).toBe(12_000);
@@ -1228,9 +1269,8 @@ describe("createMutationCostRecord & summarizeMutationRoi (§13)", () => {
     expect(summary.pilotSummary.reviewTriggers.reviewTriggered).toBe(false);
   });
 
-  test("deduplicates slow-lane and infra-failure rates per PR and reports normal vs all-PR p95 with calibration", () => {
+  test("summarizeMutationRoi deduplicates slow-lane and infra-failure rates per PR, aggregates signals and costs, and triggers review above 5 percent infra failure", () => {
     const records = [
-      // PR-1..PR-8: normal passes (cold/warm mix)
       ...Array.from({ length: 8 }, (_, idx) =>
         createMutationCostRecord(
           makeCostInput({
@@ -1251,7 +1291,6 @@ describe("createMutationCostRecord & summarizeMutationRoi (§13)", () => {
           }),
         ),
       ),
-      // PR-9: deferred normal + 2 slow attempts (must count PR-9 ONCE for slow lane!)
       createMutationCostRecord(
         makeCostInput({
           prId: "PR-9",
@@ -1275,7 +1314,6 @@ describe("createMutationCostRecord & summarizeMutationRoi (§13)", () => {
       createMutationCostRecord(
         makeCostInput({ prId: "PR-9", lane: "slow", outcome: "pass", wallMs: 180_000, retries: 1 }),
       ),
-      // PR-10: two infra-fail attempts + final pass (must count PR-10 ONCE for infra-fail!)
       createMutationCostRecord(
         makeCostInput({
           prId: "PR-10",
@@ -1321,8 +1359,8 @@ describe("createMutationCostRecord & summarizeMutationRoi (§13)", () => {
     expect(pilot.allPrLatency).toEqual({ p95Ms: 180_000, sampleSize: 14, calibrated: true });
     expect(pilot.reviewTriggers).toEqual({
       normalP95Exceeded: false,
-      slowLaneIncidenceExceeded: false, // exactly 10% does not exceed >10%
-      infraFailureIncidenceExceeded: true, // 10% > 5%
+      slowLaneIncidenceExceeded: false,
+      infraFailureIncidenceExceeded: true,
       reviewTriggered: true,
       reasons: ["infra-failure-incidence-exceeded"],
     });
@@ -1346,8 +1384,9 @@ describe("createMutationCostRecord & summarizeMutationRoi (§13)", () => {
     expect(pilot.costs.totalRetries).toBe(2);
     expect(pilot.costs.averageStartupDryRunFraction).toBeGreaterThan(0);
     expect(pilot.costs.averageStartupDryRunFraction).toBeLessThan(1);
+  });
 
-    // Exact calibration boundary (4 uncalibrated vs 5 calibrated), deferred-only slow PR, and signal-only infra-fail PR
+  test("summarizeMutationRoi enforces the 4-vs-5 PR calibration boundary and counts deferred-only slow and signal-only infra-fail PRs", () => {
     const fivePrs = [
       ...Array.from({ length: 3 }, (_, idx) =>
         createMutationCostRecord(makeCostInput({ prId: `C-${idx + 1}`, wallMs: 12_000 })),
@@ -1371,8 +1410,7 @@ describe("createMutationCostRecord & summarizeMutationRoi (§13)", () => {
     expect(fiveSummary.costs.averageStartupDryRunFraction).toBeCloseTo(0.25, 6);
   });
 
-  test("evaluates all three §13 review trigger boundaries accurately", () => {
-    // 20 PRs: 1 infra-fail (5.0% exact -> no trigger), 2 slow (10.0% exact -> no trigger), normal p95 = 15_000 exact -> no trigger
+  test("summarizeMutationRoi does not trigger review at exact 5 percent infra-fail, 10 percent slow-lane, and 15s normal p95 boundaries", () => {
     const atBoundary = Array.from({ length: 20 }, (_, i) =>
       createMutationCostRecord(
         makeCostInput({
@@ -1391,8 +1429,9 @@ describe("createMutationCostRecord & summarizeMutationRoi (§13)", () => {
       reviewTriggered: false,
       reasons: [],
     });
+  });
 
-    // Exceed all three: normal p95 = 15_001, 2/10 slow (20%), 1/10 infra (10%)
+  test("summarizeMutationRoi triggers all three review flags once normal p95, slow-lane rate, and infra-failure rate exceed their thresholds", () => {
     const exceeded = Array.from({ length: 10 }, (_, i) =>
       createMutationCostRecord(
         makeCostInput({

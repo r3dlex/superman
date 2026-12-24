@@ -15,13 +15,7 @@ type RiskSelectionCase = Omit<
   "productScope" | "functionNarrowingProof"
 > & { changedPaths: string[] };
 
-/**
- * Ticket 06's risk-affected selection cases, run through the change-model consumer that replaced its
- * interim selector (ticket 13 AC 3), over the bootstrap mutation scope. The cases assume a proved
- * function narrowing, as the interim selector did; the stage supplies no proof, so it selects whole
- * enclosing files.
- */
-function selectRisk({ changedPaths, ...options }: RiskSelectionCase) {
+function selectProvedNarrowedRiskScope({ changedPaths, ...options }: RiskSelectionCase) {
   return selectMutationFromChangeModel(
     { forceFull: null, changedFiles: changedPaths.map((path) => ({ path, status: "M" as const })) } as Parameters<
       typeof selectMutationFromChangeModel
@@ -116,11 +110,11 @@ describe("mutationScope source units and mutant identity", () => {
   });
 });
 
-describe("risk-affected selection (M06) through the change-model consumer (ticket 13)", () => {
+describe("selectMutationFromChangeModel risk-affected selection", () => {
   const baseFiles = ["src/a.ts", "src/b.ts", "src/shared.ts"];
   const candidateFiles = ["src/a.ts", "src/b.ts", "src/shared.ts"];
 
-  it("selects changed existing source and encloses changed functions when proved, falling back to enclosing file otherwise", () => {
+  it("selectMutationFromChangeModel encloses changed functions when function narrowing is proved", () => {
     const sourceA = [
       "export function f1(n: number): number {",
       "  return n + 1;",
@@ -129,7 +123,7 @@ describe("risk-affected selection (M06) through the change-model consumer (ticke
       "  return n * 2;",
       "}",
     ].join("\n");
-    const plan = selectRisk({
+    const plan = selectProvedNarrowedRiskScope({
       baseFiles,
       candidateFiles,
       changedPaths: ["src/a.ts"],
@@ -143,9 +137,10 @@ describe("risk-affected selection (M06) through the change-model consumer (ticke
     expect(plan.newFiles).toEqual([]);
     expect(plan.enclosingUnits).toEqual([{ file: "src/a.ts", kind: "function", startLine: 1, endLine: 3 }]);
     expect(plan.selectors).toEqual(["src/a.ts:1:1-3:2"]);
+  });
 
-    // When a changed line is outside any function (or syntax unproved), falls back to enclosing file
-    const fallback = selectRisk({
+  it("selectMutationFromChangeModel falls back to the enclosing file when a changed line lies outside any function", () => {
+    const fallback = selectProvedNarrowedRiskScope({
       baseFiles,
       candidateFiles,
       changedPaths: ["src/a.ts"],
@@ -157,7 +152,7 @@ describe("risk-affected selection (M06) through the change-model consumer (ticke
   });
 
   it("separates new source files from equivalent base/candidate existing populations", () => {
-    const plan = selectRisk({
+    const plan = selectProvedNarrowedRiskScope({
       baseFiles: ["src/a.ts", "src/b.ts"],
       candidateFiles: ["src/a.ts", "src/b.ts", "src/newMod.ts"],
       changedPaths: ["src/a.ts", "src/newMod.ts"],
@@ -170,7 +165,7 @@ describe("risk-affected selection (M06) through the change-model consumer (ticke
   });
 
   it("handles test-only and fixture-only changes: selects implicated unchanged source when mapped, broadens when unmapped", () => {
-    const mappedTest = selectRisk({
+    const mappedTest = selectProvedNarrowedRiskScope({
       baseFiles,
       candidateFiles,
       changedPaths: ["test/a.test.ts"],
@@ -181,7 +176,7 @@ describe("risk-affected selection (M06) through the change-model consumer (ticke
     expect(mappedTest.categories).toContain("test");
     expect(mappedTest.existingFiles).toEqual(["src/a.ts"]);
 
-    const unmappedTest = selectRisk({
+    const unmappedTest = selectProvedNarrowedRiskScope({
       baseFiles,
       candidateFiles,
       changedPaths: ["test/mystery.test.ts"],
@@ -191,7 +186,7 @@ describe("risk-affected selection (M06) through the change-model consumer (ticke
     expect(unmappedTest.broadenedReasons).toContain("unknown-test-impact");
     expect(unmappedTest.existingFiles).toEqual(baseFiles);
 
-    const mappedFixture = selectRisk({
+    const mappedFixture = selectProvedNarrowedRiskScope({
       baseFiles,
       candidateFiles,
       changedPaths: ["test/fixtures/sample.json"],
@@ -202,7 +197,7 @@ describe("risk-affected selection (M06) through the change-model consumer (ticke
     expect(mappedFixture.categories).toContain("fixture");
     expect(mappedFixture.existingFiles).toEqual(["src/b.ts"]);
 
-    const unmappedFixture = selectRisk({
+    const unmappedFixture = selectProvedNarrowedRiskScope({
       baseFiles,
       candidateFiles,
       changedPaths: ["test/fixtures/global.json"],
@@ -221,7 +216,7 @@ describe("risk-affected selection (M06) through the change-model consumer (ticke
       ["schema/receipt.v1.json", "shared-contract-change"],
       ["scripts/custom-helper.mjs", "unknown-impact"],
     ] as const) {
-      const plan = selectRisk({
+      const plan = selectProvedNarrowedRiskScope({
         baseFiles,
         candidateFiles,
         changedPaths: [path],
@@ -234,7 +229,7 @@ describe("risk-affected selection (M06) through the change-model consumer (ticke
   });
 
   it("selects reverse dependents when a shared contract has a complete reverse import graph", () => {
-    const plan = selectRisk({
+    const plan = selectProvedNarrowedRiskScope({
       baseFiles: ["src/a.ts", "src/b.ts", "src/shared.ts"],
       candidateFiles: ["src/a.ts", "src/b.ts", "src/shared.ts"],
       changedPaths: ["src/shared.ts"],
@@ -248,7 +243,7 @@ describe("risk-affected selection (M06) through the change-model consumer (ticke
   });
 
   it("does not broaden on pure documentation changes, returning empty selection while leaving critical cases to run fresh", () => {
-    const plan = selectRisk({
+    const plan = selectProvedNarrowedRiskScope({
       baseFiles,
       candidateFiles,
       changedPaths: ["README.md", "docs/notes.md"],
@@ -260,7 +255,7 @@ describe("risk-affected selection (M06) through the change-model consumer (ticke
   });
 
   it("always selects full existing scope in broad lane", () => {
-    const plan = selectRisk({
+    const plan = selectProvedNarrowedRiskScope({
       baseFiles,
       candidateFiles,
       changedPaths: ["README.md"],
@@ -395,7 +390,7 @@ describe("buildStrykerArgs and validateStrykerConfig", () => {
     expect(args).not.toContain("--testFiles");
   });
 
-  it("rejects incremental: true or non-null thresholds.break in stryker.config.json while ignoring dead mutate key", () => {
+  it("validateStrykerConfig rejects incremental true or non-null thresholds.break while ignoring dead mutate keys", () => {
     expect(
       validateStrykerConfig({
         testRunner: "vitest",
@@ -421,8 +416,9 @@ describe("buildStrykerArgs and validateStrykerConfig", () => {
         thresholds: { high: 80, low: 60, break: 80 },
       }).ok,
     ).toBe(false);
+  });
 
-    // Omitted thresholds or omitted thresholds.break (like repo stryker.config.json) is accepted
+  it("validateStrykerConfig accepts omitted thresholds or omitted thresholds.break", () => {
     expect(
       validateStrykerConfig({
         testRunner: "vitest",
@@ -439,12 +435,12 @@ describe("buildStrykerArgs and validateStrykerConfig", () => {
     ).toBe(true);
   });
 
-  it("handles shebang-only files without trailing newline, removed source dependents, and strict buildStrykerArgs validation", () => {
-    // Shebang-only file without trailing newline produces empty units instead of syntax error
+  it("sourceUnits returns an empty list for a shebang-only file without a trailing newline", () => {
     expect(sourceUnits("#!/usr/bin/env node")).toEqual([]);
+  });
 
-    // Removed source file propagates reverseImportGraph dependents into existingFiles
-    const removedPlan = selectRisk({
+  it("selectMutationFromChangeModel propagates reverseImportGraph dependents of a removed source file into existingFiles", () => {
+    const removedPlan = selectProvedNarrowedRiskScope({
       baseFiles: ["src/old.ts", "src/caller.ts", "src/unrelated.ts"],
       candidateFiles: ["src/caller.ts", "src/unrelated.ts"],
       changedPaths: ["src/old.ts"],
@@ -456,13 +452,13 @@ describe("buildStrykerArgs and validateStrykerConfig", () => {
     expect(removedPlan.removedFiles).toEqual(["src/old.ts"]);
     expect(removedPlan.existingFiles).toEqual(["src/caller.ts"]);
     expect(removedPlan.broadened).toBe(false);
+  });
 
-    // Reject path traversal, leading slash, and leading dash in selectors
+  it("buildStrykerArgs rejects traversal selectors, unsafe since refs, and non-positive or non-integer concurrency", () => {
     for (const badSelector of ["../secret.ts", "src/../secret.ts", "/abs/a.ts", "--flag", "../a.ts:1:1-2:2"]) {
       expect(() => buildStrykerArgs({ selectors: [badSelector], allowRangeSelectors: true })).toThrow();
     }
 
-    // Validate options.since ref format and reject leading dash or shell metachars
     for (const badSince of ["", "-n", "--upload-pack=evil", "main; rm -rf /", "main with spaces"]) {
       expect(() =>
         buildStrykerArgs({
@@ -474,7 +470,6 @@ describe("buildStrykerArgs and validateStrykerConfig", () => {
       ).toThrow();
     }
 
-    // Validate concurrency is a positive safe integer >= 1
     for (const badConcurrency of [0, -2, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
       expect(() =>
         buildStrykerArgs({
@@ -485,52 +480,39 @@ describe("buildStrykerArgs and validateStrykerConfig", () => {
     }
   });
 
-  it("covers scanner literals, templates, regexes, comments, methods, return types, arrows, statements, and edge cases", () => {
-    // Rich TypeScript covering templates, escapes, regexes, char classes, comments, spread, generators, methods, arrows, statements
-    const rich = [
-      "#!/usr/bin/env node",
-      'const str = "hi \\"there\\"";',
-      `const tpl = \`hello \\\` \${1 + 2} world\`;`,
-      "const re1 = /^foo[a/b]\\/c/gi;",
-      "const re2 = /plain/;",
-      "const div = (10 + 2) / 3;",
-      "/* block comment */",
-      "export const TOP = 1 + 2;",
-      "export async function* gen(x: number): { a: number } { return { a: x }; }",
-      "declare function proto(x: number): number;",
-      "export function noBody(): Promise<number>",
-      "const fnExpr = function(...args: number[]) { return /ok/.test(String(args[0])); };",
-      "const arr1 = x => { return x; };",
-      "const arr2 = async (x: number) => { return x; };",
-      "const arr3 = (x: number) => x + 1;",
-      "const typed: (x: number) => { a: number } = x => ({ a: x });",
-      "class C {",
-      "  async run(x: number): void { if (x > 0) { this.helper(x); } }",
-      "}",
-      "function newlineBrace()",
-      "{ return 1; }",
-      "// trailing comment at eof without newline",
-    ].join("\n");
-    const shape = sourceShape(rich);
+  const richTypeScriptSample = [
+    "#!/usr/bin/env node",
+    'const str = "hi \\"there\\"";',
+    `const tpl = \`hello \\\` \${1 + 2} world\`;`,
+    "const re1 = /^foo[a/b]\\/c/gi;",
+    "const re2 = /plain/;",
+    "const div = (10 + 2) / 3;",
+    "/* block comment */",
+    "export const TOP = 1 + 2;",
+    "export async function* gen(x: number): { a: number } { return { a: x }; }",
+    "declare function proto(x: number): number;",
+    "export function noBody(): Promise<number>",
+    "const fnExpr = function(...args: number[]) { return /ok/.test(String(args[0])); };",
+    "const arr1 = x => { return x; };",
+    "const arr2 = async (x: number) => { return x; };",
+    "const arr3 = (x: number) => x + 1;",
+    "const typed: (x: number) => { a: number } = x => ({ a: x });",
+    "class C {",
+    "  async run(x: number): void { if (x > 0) { this.helper(x); } }",
+    "}",
+    "function newlineBrace()",
+    "{ return 1; }",
+    "// trailing comment at eof without newline",
+  ].join("\n");
+
+  it("sourceUnits scans rich TypeScript constructs, start-of-file regexes, and returns undefined on invalid syntax", () => {
+    const shape = sourceShape(richTypeScriptSample);
     expect(shape.units).toBeDefined();
     expect(shape.units?.some((u: { kind: string }) => u.kind === "function")).toBe(true);
     expect(shape.units?.some((u: { kind: string }) => u.kind === "statement")).toBe(true);
 
-    // Statement-bound mutant identity (outside any function)
-    const stmtId = mutantIdentity(
-      {
-        mutatorName: "ArithmeticOperator",
-        replacement: "1 - 2",
-        location: { start: { line: 8, column: 20 }, end: { line: 8, column: 25 } },
-      },
-      shape,
-    );
-    expect(stmtId.unit).toBe("statement");
-
-    // Regex at very start of source (previous token undefined)
     expect(sourceUnits("/^start/u.test('start');")).toBeDefined();
 
-    // Unterminated / invalid syntax cases return undefined
     for (const broken of [
       "const s = `unterminated",
       "const r = /unterminated\n",
@@ -541,43 +523,31 @@ describe("buildStrykerArgs and validateStrykerConfig", () => {
     ]) {
       expect(sourceUnits(broken), broken).toBeUndefined();
     }
+  });
 
-    // Unified diff context lines and preamble lines
-    const diffWithContext = ["preamble", "@@ -1,3 +1,3 @@", " context", "+added", "-removed"].join("\n");
-    expect([...parseAddedLinesFromUnifiedDiff(diffWithContext)]).toEqual([2]);
+  const twoLineFn = "export function f(x: number) {\n  const y = x + 1;\n  return y;\n}";
+  const nestedSource = [
+    "const TOP = 1;",
+    "export function outer(a: number) {",
+    "  const inner = (b: number) => {",
+    "    return a + b;",
+    "  };",
+    "  return inner(1);",
+    "}",
+  ].join("\n");
 
-    // Enclosing selectors: dedup multiple lines in one fn, out-of-range line fallback, last line without trailing newline
-    const twoLineFn = "export function f(x: number) {\n  const y = x + 1;\n  return y;\n}";
-    const dedup = selectRisk({
-      baseFiles: ["src/a.ts"],
-      candidateFiles: ["src/a.ts"],
-      changedPaths: ["src/a.ts"],
-      lane: "normal",
-      addedLinesByFile: { "src/a.ts": [2, 3, 4] },
-      sourceByFile: { "src/a.ts": twoLineFn },
-    });
-    expect(dedup.selectors).toEqual(["src/a.ts:1:1-4:2"]);
+  it("mutantIdentity binds a top-level mutant to its statement and a mutant in a nested function to a function", () => {
+    const shape = sourceShape(richTypeScriptSample);
+    const stmtId = mutantIdentity(
+      {
+        mutatorName: "ArithmeticOperator",
+        replacement: "1 - 2",
+        location: { start: { line: 8, column: 20 }, end: { line: 8, column: 25 } },
+      },
+      shape,
+    );
+    expect(stmtId.unit).toBe("statement");
 
-    const outOfRange = selectRisk({
-      baseFiles: ["src/a.ts"],
-      candidateFiles: ["src/a.ts"],
-      changedPaths: ["src/a.ts"],
-      lane: "normal",
-      addedLinesByFile: { "src/a.ts": [99] },
-      sourceByFile: { "src/a.ts": twoLineFn },
-    });
-    expect(outOfRange.selectors).toEqual(["src/a.ts"]);
-
-    // Nested functions hit outermost sort in mutantIdentity & resolveEnclosingSelectors; line outside fn falls back to file
-    const nestedSource = [
-      "const TOP = 1;",
-      "export function outer(a: number) {",
-      "  const inner = (b: number) => {",
-      "    return a + b;",
-      "  };",
-      "  return inner(1);",
-      "}",
-    ].join("\n");
     const nestedShape = sourceShape(nestedSource);
     expect(
       mutantIdentity(
@@ -589,7 +559,25 @@ describe("buildStrykerArgs and validateStrykerConfig", () => {
         nestedShape,
       ).unit,
     ).toBe("function");
-    const nestedPlan = selectRisk({
+  });
+
+  it("parseAddedLinesFromUnifiedDiff counts only added lines and ignores preamble, context, and removed lines", () => {
+    const diffWithContext = ["preamble", "@@ -1,3 +1,3 @@", " context", "+added", "-removed"].join("\n");
+    expect([...parseAddedLinesFromUnifiedDiff(diffWithContext)]).toEqual([2]);
+  });
+
+  it("selectMutationFromChangeModel selects one enclosing function for several changed lines up to an unterminated last line and the outermost function for a nested change", () => {
+    const dedup = selectProvedNarrowedRiskScope({
+      baseFiles: ["src/a.ts"],
+      candidateFiles: ["src/a.ts"],
+      changedPaths: ["src/a.ts"],
+      lane: "normal",
+      addedLinesByFile: { "src/a.ts": [2, 3, 4] },
+      sourceByFile: { "src/a.ts": twoLineFn },
+    });
+    expect(dedup.selectors).toEqual(["src/a.ts:1:1-4:2"]);
+
+    const nestedPlan = selectProvedNarrowedRiskScope({
       baseFiles: ["src/n.ts"],
       candidateFiles: ["src/n.ts"],
       changedPaths: ["src/n.ts"],
@@ -598,7 +586,20 @@ describe("buildStrykerArgs and validateStrykerConfig", () => {
       sourceByFile: { "src/n.ts": nestedSource },
     });
     expect(nestedPlan.selectors).toEqual(["src/n.ts:2:1-7:2"]);
-    const outsideFnPlan = selectRisk({
+  });
+
+  it("selectMutationFromChangeModel falls back to the enclosing file for an out-of-range line and for a line outside every function", () => {
+    const outOfRange = selectProvedNarrowedRiskScope({
+      baseFiles: ["src/a.ts"],
+      candidateFiles: ["src/a.ts"],
+      changedPaths: ["src/a.ts"],
+      lane: "normal",
+      addedLinesByFile: { "src/a.ts": [99] },
+      sourceByFile: { "src/a.ts": twoLineFn },
+    });
+    expect(outOfRange.selectors).toEqual(["src/a.ts"]);
+
+    const outsideFnPlan = selectProvedNarrowedRiskScope({
       baseFiles: ["src/n.ts"],
       candidateFiles: ["src/n.ts"],
       changedPaths: ["src/n.ts"],
@@ -607,9 +608,10 @@ describe("buildStrykerArgs and validateStrykerConfig", () => {
       sourceByFile: { "src/n.ts": nestedSource },
     });
     expect(outsideFnPlan.selectors).toEqual(["src/n.ts"]);
+  });
 
-    // Critical module mapping + diamond reverseImportGraph + buildStrykerArgs/validateStrykerConfig error branches
-    const critPlan = selectRisk({
+  it("selectMutationFromChangeModel maps a changed critical case to its module and selects each file of a cyclic reverse import graph once", () => {
+    const critPlan = selectProvedNarrowedRiskScope({
       baseFiles: ["src/a.ts", "src/b.ts"],
       candidateFiles: ["src/a.ts", "src/b.ts"],
       changedPaths: ["test/crit.test.ts", "src/a.ts"],
@@ -618,10 +620,15 @@ describe("buildStrykerArgs and validateStrykerConfig", () => {
       reverseImportGraph: { "src/a.ts": ["src/b.ts", "src/b.ts"], "src/b.ts": ["src/a.ts"] },
     });
     expect(critPlan.existingFiles).toEqual(["src/a.ts", "src/b.ts"]);
+  });
 
+  it("buildStrykerArgs rejects empty selectors and disallowed range selectors and passes --dryRunOnly through", () => {
     expect(() => buildStrykerArgs({ selectors: [] })).toThrow();
     expect(() => buildStrykerArgs({ selectors: ["src/a.ts:1:1-2:2"], allowRangeSelectors: false })).toThrow();
     expect(buildStrykerArgs({ selectors: ["src/a.ts"], dryRunOnly: true })).toContain("--dryRunOnly");
+  });
+
+  it("validateStrykerConfig rejects a non-object config, a runner other than Vitest, malformed thresholds, and an empty excluded mutation", () => {
     expect(validateStrykerConfig(null).ok).toBe(false);
     expect(validateStrykerConfig({ testRunner: "jest" }).ok).toBe(false);
     expect(validateStrykerConfig({ testRunner: "vitest", thresholds: "bad" }).ok).toBe(false);
@@ -629,12 +636,21 @@ describe("buildStrykerArgs and validateStrykerConfig", () => {
   });
 });
 
-describe("mutationScope scanner, enclosing units, diff, scope, and selector mutation coverage", () => {
+describe("mutationScope scanner, enclosing units, diff, scope, and selector boundaries", () => {
   const fnUnits = (source: string) => sourceUnits(source)?.filter((u: { kind: string }) => u.kind === "function");
   const stmtUnits = (source: string) => sourceUnits(source)?.filter((u: { kind: string }) => u.kind === "statement");
+  const paddedCommentPrefix = "// ".padEnd(120, "x");
+  const outerFirstNestedSource = [
+    paddedCommentPrefix,
+    "export function outer(a: number) {",
+    "  const inner = (b: number) => {",
+    "    return a + b;",
+    "  };",
+    "  return inner(1);",
+    "}",
+  ].join("\n");
 
-  it("scans quoted strings, escapes, templates, interpolations, regexes, comments, shebangs, numbers, and spread precisely", () => {
-    // Quoted strings: single & double quotes containing unclosed braces, escapes, standalone spans, EOF and newline termination
+  it("sourceUnits scans single and double quoted strings, escapes, and non-BMP surrogate pairs precisely", () => {
     expect(sourceUnits("const a = '{';")).toEqual([{ kind: "statement", start: 0, end: 14 }]);
     expect(sourceUnits('const b = "{";')).toEqual([{ kind: "statement", start: 0, end: 14 }]);
     expect(sourceUnits('const c = "a\\"{";')).toEqual([{ kind: "statement", start: 0, end: 17 }]);
@@ -643,14 +659,14 @@ describe("mutationScope scanner, enclosing units, diff, scope, and selector muta
     expect(sourceUnits("const s = 'unterminated")).toBeUndefined();
     expect(sourceUnits('const s = "line1\nline2";')).toBeUndefined();
 
-    // Non-BMP Unicode surrogate pairs in quoted strings, regexes, templates, and standalone tokens
     expect(sourceUnits('"😀😀"')).toEqual([{ kind: "statement", start: 0, end: 6 }]);
     expect(sourceUnits('const s = "😀😀😀";\n')).toEqual([{ kind: "statement", start: 0, end: 19 }]);
     expect(sourceUnits("/😀😀/")).toEqual([{ kind: "statement", start: 0, end: 6 }]);
     expect(sourceUnits(`const t = \`😀😀\${"😀😀"}\`;\n`)).toEqual([{ kind: "statement", start: 0, end: 26 }]);
     expect(sourceUnits("😀😀")).toEqual([{ kind: "statement", start: 0, end: 4 }]);
+  });
 
-    // Templates: exact start/end, escaped backticks, non-empty open stack, interpolations, and false-positive ${ guards
+  it("sourceUnits scans template literals, interpolations, and escaped backticks precisely", () => {
     expect(sourceUnits("``")).toEqual([{ kind: "statement", start: 0, end: 2 }]);
     expect(sourceUnits("`\\\n`")).toEqual([{ kind: "statement", start: 0, end: 4 }]);
     expect(sourceUnits("`abc`")).toEqual([{ kind: "statement", start: 0, end: 5 }]);
@@ -665,8 +681,9 @@ describe("mutationScope scanner, enclosing units, diff, scope, and selector muta
     expect(sourceUnits("const s = `$x`;")).toEqual([{ kind: "statement", start: 0, end: 15 }]);
     expect(sourceUnits("const s = `a{x`;")).toEqual([{ kind: "statement", start: 0, end: 16 }]);
     expect(sourceUnits("const s = `{$`;")).toEqual([{ kind: "statement", start: 0, end: 15 }]);
+  });
 
-    // Regexes & division: start-of-file, after REGEX_AFTER, after word/number/)/], escapes, flags, unterminated EOF/newline
+  it("sourceUnits distinguishes regex literals from division across preceders, flags, and escapes", () => {
     expect(sourceUnits("/{/")).toEqual([{ kind: "statement", start: 0, end: 3 }]);
     expect(sourceUnits("return /{/;")).toEqual([{ kind: "statement", start: 0, end: 11 }]);
     expect(sourceUnits("const x = a / 2\n;")).toEqual([{ kind: "statement", start: 0, end: 17 }]);
@@ -682,8 +699,9 @@ describe("mutationScope scanner, enclosing units, diff, scope, and selector muta
     expect(sourceUnits("/(/")).toEqual([{ kind: "statement", start: 0, end: 3 }]);
     expect(sourceUnits("/(/gi")).toEqual([{ kind: "statement", start: 0, end: 5 }]);
     expect(sourceUnits("const x = /!/g() {}")).toEqual([{ kind: "statement", start: 0, end: 19 }]);
+  });
 
-    // Comments, shebangs, spread destructuring, and exact word/number token bounds
+  it("sourceUnits scans comments, shebangs, spread destructuring, and word or number bounds precisely", () => {
     expect(sourceUnits("// {\nconst x = 1;")).toEqual([{ kind: "statement", start: 5, end: 17 }]);
     expect(sourceUnits("const x = 1; // {")).toEqual([{ kind: "statement", start: 0, end: 12 }]);
     expect(sourceUnits("/* line1\nline2 */ const x = 1;")).toEqual([{ kind: "statement", start: 18, end: 30 }]);
@@ -696,8 +714,7 @@ describe("mutationScope scanner, enclosing units, diff, scope, and selector muta
     expect(sourceUnits("123")).toEqual([{ kind: "statement", start: 0, end: 3 }]);
   });
 
-  it("delimits top-level statements, brace endings, functions, methods, return types, and arrows accurately", () => {
-    // Top-level statement splitting and brace-statement-end rules
+  it("sourceUnits delimits top-level statements and brace statement endings", () => {
     expect(stmtUnits("function f() { return 1; }\nconst x = 2;")).toEqual([
       { kind: "statement", start: 0, end: 26 },
       { kind: "statement", start: 27, end: 39 },
@@ -713,8 +730,9 @@ describe("mutationScope scanner, enclosing units, diff, scope, and selector muta
       { kind: "statement", start: 0, end: 12 },
       { kind: "statement", start: 13, end: 41 },
     ]);
+  });
 
-    // Functions, class methods, generators, return types, and negative guards
+  it("sourceUnits delimits functions, class methods, generators, return types, and negative guards", () => {
     expect(fnUnits("class C { async *gen() { yield 1; } }")).toEqual([{ kind: "function", start: 10, end: 35 }]);
     expect(fnUnits("class C { m() { return 1; } }")).toEqual([{ kind: "function", start: 10, end: 27 }]);
     expect(fnUnits("declare function f(): number")).toEqual([]);
@@ -738,8 +756,9 @@ describe("mutationScope scanner, enclosing units, diff, scope, and selector muta
     expect(fnUnits("foo()")).toEqual([]);
     expect(fnUnits("const x = fn() satisfies { a: number };")).toEqual([]);
     expect(fnUnits("function newlineBrace()\n{ return 1; }")).toEqual([]);
+  });
 
-    // Arrow functions (parenthesized, async, single-param, non-block, type annotation, invalid preceders)
+  it("sourceUnits delimits parenthesized, async, single-param, non-block, and typed arrow functions", () => {
     expect(fnUnits("() => { return 1; }")).toEqual([{ kind: "function", start: 0, end: 19 }]);
     expect(fnUnits("const f = (x: number) => { return x; };")).toEqual([{ kind: "function", start: 10, end: 38 }]);
     expect(fnUnits("const f = async () => { return 1; };")).toEqual([{ kind: "function", start: 10, end: 35 }]);
@@ -753,7 +772,7 @@ describe("mutationScope scanner, enclosing units, diff, scope, and selector muta
     expect(fnUnits("const f = a x => { return x; };")).toEqual([]);
   });
 
-  it("enforces exact mutantIdentity boundaries and outermost function sorting in both discovery orders", () => {
+  it("mutantIdentity enforces exact boundaries and outermost function selection", () => {
     const singleFn = "function f() { return 1; }";
     const exactId = mutantIdentity(
       {
@@ -787,17 +806,7 @@ describe("mutationScope scanner, enclosing units, diff, scope, and selector muta
     );
     expect(gapId.unit).toBe("file");
 
-    const pad = "// ".padEnd(120, "x");
-    const outerFirst = [
-      pad,
-      "export function outer(a: number) {",
-      "  const inner = (b: number) => {",
-      "    return a + b;",
-      "  };",
-      "  return inner(1);",
-      "}",
-    ].join("\n");
-    const outerFirstBody = outerFirst.slice(pad.length + 1);
+    const outerFirstBody = outerFirstNestedSource.slice(paddedCommentPrefix.length + 1);
     const outerFirstDigest = createHash("sha256").update(outerFirstBody).digest("hex");
     const outerFirstId = mutantIdentity(
       {
@@ -805,23 +814,24 @@ describe("mutationScope scanner, enclosing units, diff, scope, and selector muta
         replacement: "a - b",
         location: { start: { line: 4, column: 12 }, end: { line: 4, column: 17 } },
       },
-      sourceShape(outerFirst),
+      sourceShape(outerFirstNestedSource),
     );
     expect(outerFirstId.identity).toContain(`:function:${outerFirstDigest}+`);
 
-    const outerFirstPlan = selectRisk({
+    const outerFirstPlan = selectProvedNarrowedRiskScope({
       baseFiles: ["src/p.ts"],
       candidateFiles: ["src/p.ts"],
       changedPaths: ["src/p.ts"],
       lane: "normal",
       addedLinesByFile: { "src/p.ts": [2, 4, 7] },
-      sourceByFile: { "src/p.ts": outerFirst },
+      sourceByFile: { "src/p.ts": outerFirstNestedSource },
     });
     expect(outerFirstPlan.selectors).toEqual(["src/p.ts:2:1-7:2"]);
+  });
 
-    // Default-parameter arrow makes inner appear BEFORE outer in sourceUnits discovery order
+  it("mutantIdentity selects the outermost function even when a default-parameter arrow appears first", () => {
     const innerFirst = [
-      pad,
+      paddedCommentPrefix,
       "const outer = (",
       "  cb = () => {",
       "    return 1;",
@@ -845,7 +855,7 @@ describe("mutationScope scanner, enclosing units, diff, scope, and selector muta
     );
     expect(innerFirstId.identity).toContain(`:function:${innerFirstDigest}+`);
 
-    const innerFirstPlan = selectRisk({
+    const innerFirstPlan = selectProvedNarrowedRiskScope({
       baseFiles: ["src/p.ts"],
       candidateFiles: ["src/p.ts"],
       changedPaths: ["src/p.ts"],
@@ -854,14 +864,15 @@ describe("mutationScope scanner, enclosing units, diff, scope, and selector muta
       sourceByFile: { "src/p.ts": innerFirst },
     });
     expect(innerFirstPlan.selectors).toEqual(["src/p.ts:2:15-8:2"]);
+  });
 
-    // Enclosing fallbacks: empty addedLines, broken syntax source, and added line after function end
+  it("selectMutationFromChangeModel falls back to file scope for empty added lines, syntax errors, and lines past function end", () => {
     for (const [addedLines, source] of [
-      [[], outerFirst],
+      [[], outerFirstNestedSource],
       [[1], "export function oops() { const s = 'unterminated;"],
       [[4], "export function f() {\n  return 1;\n}\nconst after = 2;"],
     ] as const) {
-      const plan = selectRisk({
+      const plan = selectProvedNarrowedRiskScope({
         baseFiles: ["src/a.ts"],
         candidateFiles: ["src/a.ts"],
         changedPaths: ["src/a.ts"],
@@ -894,22 +905,30 @@ describe("mutationScope scanner, enclosing units, diff, scope, and selector muta
     expect([...parseAddedLinesFromUnifiedDiff(multiDiff)]).toEqual([12, 20, 25]);
   });
 
-  it("covers path classification, transitive graphs, critical/test mapping filters, sorting, broad bypass, and selector bounds", () => {
+  it("selectMutationFromChangeModel broadens a changed .gitignore as unknown impact because .gitignore feeds the quality-inputs hash", () => {
     const baseFiles = ["src/z.ts", "src/a.ts", "src/b.ts"];
     const candidateFiles = ["src/z.ts", "src/a.ts", "src/b.ts"];
 
-    // Non-executable docs without .md suffix
+    const ignoreFile = selectProvedNarrowedRiskScope({
+      baseFiles,
+      candidateFiles,
+      changedPaths: [".gitignore"],
+      lane: "normal",
+    });
+    expect(ignoreFile.categories).toEqual(["unknown"]);
+    expect(ignoreFile.broadenedReasons).toEqual(["unknown-impact"]);
+  });
+
+  it("selectMutationFromChangeModel leaves non-Markdown docs unbroadened and broadens policy, runtime, fixture, test, and unknown paths with the matching reason", () => {
+    const baseFiles = ["src/z.ts", "src/a.ts", "src/b.ts"];
+    const candidateFiles = ["src/z.ts", "src/a.ts", "src/b.ts"];
+
     for (const doc of ["docs/diagram.svg", ".scratch/plan.txt", "LICENSE"]) {
-      const plan = selectRisk({ baseFiles, candidateFiles, changedPaths: [doc], lane: "normal" });
+      const plan = selectProvedNarrowedRiskScope({ baseFiles, candidateFiles, changedPaths: [doc], lane: "normal" });
       expect(plan.broadened, doc).toBe(false);
       expect(plan.categories, doc).toEqual(["non-executable"]);
     }
-    // .gitignore feeds the quality-inputs hash, so the replacement treats it as unknown impact and broadens
-    const ignoreFile = selectRisk({ baseFiles, candidateFiles, changedPaths: [".gitignore"], lane: "normal" });
-    expect(ignoreFile.categories).toEqual(["unknown"]);
-    expect(ignoreFile.broadenedReasons).toEqual(["unknown-impact"]);
 
-    // Policy prefixes, top-level fixtures/, test/ helper, spec/mts/bak test regex boundaries
     for (const [path, expectedCat, expectedReason] of [
       ["vitest.config.stryker.ts", "policy", "policy-change"],
       [".deno-version", "runtime", "runtime-change"],
@@ -921,13 +940,17 @@ describe("mutationScope scanner, enclosing units, diff, scope, and selector muta
       ["src/a.test.mts", "test", "unknown-test-impact"],
       ["src/a.test.ts.bak", "unknown", "unknown-impact"],
     ] as const) {
-      const plan = selectRisk({ baseFiles, candidateFiles, changedPaths: [path], lane: "normal" });
+      const plan = selectProvedNarrowedRiskScope({ baseFiles, candidateFiles, changedPaths: [path], lane: "normal" });
       expect(plan.categories, path).toEqual([expectedCat]);
       expect(plan.broadenedReasons, path).toEqual([expectedReason]);
     }
+  });
 
-    // Transitive 2-hop reverseImportGraph propagation
-    const transitive = selectRisk({
+  it("selectMutationFromChangeModel propagates transitive 2-hop reverse dependents, filters critical modules, and avoids propagating new-only source paths", () => {
+    const baseFiles = ["src/z.ts", "src/a.ts", "src/b.ts"];
+    const candidateFiles = ["src/z.ts", "src/a.ts", "src/b.ts"];
+
+    const transitive = selectProvedNarrowedRiskScope({
       baseFiles: ["src/shared.ts", "src/a.ts", "src/b.ts"],
       candidateFiles: ["src/shared.ts", "src/a.ts", "src/b.ts"],
       changedPaths: ["src/shared.ts"],
@@ -936,8 +959,7 @@ describe("mutationScope scanner, enclosing units, diff, scope, and selector muta
     });
     expect(transitive.existingFiles).toEqual(["src/a.ts", "src/b.ts", "src/shared.ts"]);
 
-    // Critical modules: ignores non-matching cases; mapped-to-new-only or mapped-to-removed-only tests broaden
-    const critFiltered = selectRisk({
+    const critFiltered = selectProvedNarrowedRiskScope({
       baseFiles,
       candidateFiles,
       changedPaths: ["test/crit.test.ts"],
@@ -949,7 +971,7 @@ describe("mutationScope scanner, enclosing units, diff, scope, and selector muta
     });
     expect(critFiltered.existingFiles).toEqual(["src/b.ts"]);
 
-    const mappedNewOnly = selectRisk({
+    const mappedNewOnly = selectProvedNarrowedRiskScope({
       baseFiles: ["src/a.ts"],
       candidateFiles: ["src/a.ts", "src/newOnly.ts"],
       changedPaths: ["test/new.test.ts"],
@@ -959,7 +981,7 @@ describe("mutationScope scanner, enclosing units, diff, scope, and selector muta
     expect(mappedNewOnly.broadened).toBe(true);
     expect(mappedNewOnly.broadenedReasons).toEqual(["unknown-test-impact"]);
 
-    const mappedRemovedOnly = selectRisk({
+    const mappedRemovedOnly = selectProvedNarrowedRiskScope({
       baseFiles: ["src/a.ts", "src/remOnly.ts"],
       candidateFiles: ["src/a.ts"],
       changedPaths: ["test/rem.test.ts"],
@@ -969,8 +991,7 @@ describe("mutationScope scanner, enclosing units, diff, scope, and selector muta
     expect(mappedRemovedOnly.broadened).toBe(true);
     expect(mappedRemovedOnly.broadenedReasons).toEqual(["unknown-test-impact"]);
 
-    // New-only source path does NOT propagate reverse dependents; test path present in baseFiles still broadens as test
-    const newWithGraph = selectRisk({
+    const newWithGraph = selectProvedNarrowedRiskScope({
       baseFiles: ["src/a.ts"],
       candidateFiles: ["src/a.ts", "src/newMod.ts"],
       changedPaths: ["src/newMod.ts"],
@@ -979,7 +1000,7 @@ describe("mutationScope scanner, enclosing units, diff, scope, and selector muta
     });
     expect(newWithGraph.existingFiles).toEqual([]);
 
-    const testInBaseFiles = selectRisk({
+    const testInBaseFiles = selectProvedNarrowedRiskScope({
       baseFiles: ["src/a.ts", "test/a.test.ts"],
       candidateFiles: ["src/a.ts", "test/a.test.ts"],
       changedPaths: ["test/a.test.ts"],
@@ -987,10 +1008,11 @@ describe("mutationScope scanner, enclosing units, diff, scope, and selector muta
     });
     expect(testInBaseFiles.broadened).toBe(true);
     expect(testInBaseFiles.broadenedReasons).toEqual(["unknown-test-impact"]);
+  });
 
-    // Sorting of existingFiles, newFiles, removedFiles, categories, broadenedReasons, and filtering of non-equivalent dependents
+  it("selectMutationFromChangeModel sorts output arrays deterministically and buildStrykerArgs validates range selectors and --since pins", () => {
     const fnSource = "export function f() {\n  return 1;\n}";
-    const sortedBroad = selectRisk({
+    const sortedBroad = selectProvedNarrowedRiskScope({
       baseFiles: ["src/z.ts", "src/a.ts", "src/rem2.ts", "src/rem1.ts"],
       candidateFiles: ["src/new2.ts", "src/new1.ts", "src/z.ts", "src/a.ts"],
       changedPaths: ["src/z.ts", "README.md"],
@@ -1005,7 +1027,7 @@ describe("mutationScope scanner, enclosing units, diff, scope, and selector muta
     expect(sortedBroad.selectors).toEqual(["src/a.ts", "src/z.ts"]);
     expect(sortedBroad.enclosingUnits).toEqual([]);
 
-    const narrowedFiltered = selectRisk({
+    const narrowedFiltered = selectProvedNarrowedRiskScope({
       baseFiles: ["src/z.ts", "src/a.ts", "src/rem1.ts"],
       candidateFiles: ["src/z.ts", "src/a.ts", "src/new1.ts"],
       changedPaths: ["src/z.ts", "src/a.ts"],
@@ -1014,7 +1036,7 @@ describe("mutationScope scanner, enclosing units, diff, scope, and selector muta
     });
     expect(narrowedFiltered.existingFiles).toEqual(["src/a.ts", "src/z.ts"]);
 
-    const broadenedSkipsEnclosing = selectRisk({
+    const broadenedSkipsEnclosing = selectProvedNarrowedRiskScope({
       baseFiles: ["src/a.ts"],
       candidateFiles: ["src/a.ts"],
       changedPaths: ["scripts/x.mjs", "pnpm-lock.yaml", "src/a.ts"],
@@ -1027,7 +1049,6 @@ describe("mutationScope scanner, enclosing units, diff, scope, and selector muta
     expect(broadenedSkipsEnclosing.selectors).toEqual(["src/a.ts"]);
     expect(broadenedSkipsEnclosing.enclosingUnits).toEqual([]);
 
-    // Range selector regex anchors/multi-digit bounds and mismatched --since pin
     expect(buildStrykerArgs({ selectors: ["src/a.ts:12:34-56:78"], allowRangeSelectors: true })).toContain(
       "src/a.ts:12:34-56:78",
     );
