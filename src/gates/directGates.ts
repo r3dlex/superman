@@ -187,16 +187,62 @@ function nonNegNumber(value: unknown): number | undefined {
   return typeof value === "number" && value >= 0 ? value : undefined;
 }
 
-function archgateViolationCount(report: Record<string, unknown>): number | undefined {
+type ArchgateCounts = {
+  violations: number;
+  total: number;
+};
+
+function archgateCounts(report: Record<string, unknown>): ArchgateCounts | undefined {
   const direct = nonNegNumber(report.totalViolations);
-  if (direct !== undefined) return direct;
+  if (direct !== undefined) return { violations: direct, total: direct };
   const failed = nonNegNumber(report.failed);
   const errors = nonNegNumber(report.errors);
   const ruleErrors = nonNegNumber(report.ruleErrors);
   if (failed !== undefined && errors !== undefined && ruleErrors !== undefined) {
-    return failed + errors + ruleErrors;
+    const violations = failed + errors;
+    return { violations, total: violations + ruleErrors };
   }
   return undefined;
+}
+
+function archgateUnfinishedRules(report: Record<string, unknown>): string[] {
+  if (!Array.isArray(report.results)) return [];
+  const unfinished: string[] = [];
+  for (const item of report.results) {
+    const entry = asObject(item);
+    if (!entry) continue;
+    const adrId = nonEmptyText(entry.adrId);
+    const ruleId = nonEmptyText(entry.ruleId);
+    const error = nonEmptyText(entry.error);
+    if (adrId && ruleId && error) unfinished.push(`${adrId}/${ruleId}: ${error}`);
+  }
+  return unfinished;
+}
+
+function archgateFailure(
+  report: Record<string, unknown>,
+  counts: ArchgateCounts,
+  toolVersion: string,
+): ReceiptResultInput {
+  const unfinished = archgateUnfinishedRules(report);
+  if (unfinished.length === 0) {
+    return failResult(
+      "G1",
+      "failed-command",
+      `G1: archgate check --strict reported pass=${String(report.pass)}, totalViolations=${counts.total}`,
+      toolVersion,
+    );
+  }
+  const detail = `archgate did not finish ${unfinished.join("; ")}`;
+  if (counts.violations === 0) {
+    return failResult("G1", "incomplete-report", `G1: ${detail}`, toolVersion);
+  }
+  return failResult(
+    "G1",
+    "failed-command",
+    `G1: archgate check --strict reported pass=${String(report.pass)}, totalViolations=${counts.violations}; ${detail}`,
+    toolVersion,
+  );
 }
 
 function adrsWithRules(root: string): string[] {
@@ -227,8 +273,8 @@ function evaluateArchgateReport(check: ExecResult, ctx: DirectGateContext, toolV
     return failResult("G1", "incomplete-report", "G1: archgate produced no valid JSON report", toolVersion);
   }
   const report = parsed.value;
-  const violations = archgateViolationCount(report);
-  if (typeof report.pass !== "boolean" || violations === undefined) {
+  const counts = archgateCounts(report);
+  if (typeof report.pass !== "boolean" || counts === undefined) {
     return failResult("G1", "incomplete-report", "G1: archgate produced no valid JSON report", toolVersion);
   }
   if (report.total === 0) {
@@ -239,13 +285,8 @@ function evaluateArchgateReport(check: ExecResult, ctx: DirectGateContext, toolV
       toolVersion,
     );
   }
-  if (report.pass !== true || violations > 0) {
-    return failResult(
-      "G1",
-      "failed-command",
-      `G1: archgate check --strict reported pass=${String(report.pass)}, totalViolations=${violations}`,
-      toolVersion,
-    );
+  if (report.pass !== true || counts.total > 0) {
+    return archgateFailure(report, counts, toolVersion);
   }
   if (check.status !== 0) {
     return failResult(
