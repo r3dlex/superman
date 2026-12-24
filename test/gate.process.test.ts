@@ -4,13 +4,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
 
-/**
- * The carried ticket-02 real-process suite, now bound to the first real gate
- * command. The driver runs under actual Deno, so `src/exec.ts` resolves the
- * real `Deno.Command` host; the fixture tools are real child processes. The
- * assertions are the command's argv/cwd/child env, bounded output,
- * timeout/signal/descendant cleanup and two concurrent fixtures.
- */
 const directories: string[] = [];
 afterEach(() => {
   for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true });
@@ -148,17 +141,10 @@ test("the real Deno gate command keeps argv, env, bounds, cleanup and worker iso
         cwd: directory,
         encoding: "utf8",
         timeout: 120_000,
-        // Capture both streams: `execFileSync` otherwise forwards the child's
-        // stderr to the parent, which would turn the base's expected missing
-        // module into unclassifiable stderr instead of a completed assertion.
         stdio: ["ignore", "pipe", "pipe"],
       },
     );
   } catch (error) {
-    // On the approved base the driver's `src/gates/preCommit.ts` import is
-    // missing. That is the expected missing-behavior red, so it must surface
-    // as a completed assertion, not an unhandled child-process error. The
-    // boolean form keeps the child's stderr out of the report.
     const failure = error as { stderr?: Buffer | string };
     expect(String(failure.stderr ?? "").includes("Module not found")).toBe(false);
     throw error;

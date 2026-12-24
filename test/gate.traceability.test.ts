@@ -254,7 +254,7 @@ describe("resolveTicketTraceability (responderHost)", () => {
     );
   });
 
-  test("resolves normal approved-base ticket with exact spelling, rejects spelling mismatch, reads Kind from baseSha, and uses three-dot diff", async () => {
+  const createApprovedBaseAlphaFixture = () => {
     const baseTree: TreeEntry[] = [
       { mode: "100644", path: ".scratch/demo/spec.md" },
       { mode: "100644", path: ".scratch/demo/issues/01-alpha.md" },
@@ -273,6 +273,18 @@ describe("resolveTicketTraceability (responderHost)", () => {
         },
       },
     });
+    const expected: TicketResolution = {
+      ticket: ".scratch/demo/issues/01-alpha.md",
+      kind: "knowledge",
+      brought: false,
+      slug: "demo",
+      number: 1,
+    };
+    return { fake, expected };
+  };
+
+  test("resolveTicketTraceability resolves an approved-base ticket with exact spelling, reads Kind from baseSha, uses a three-dot diff, and rejects spelling mismatches", async () => {
+    const { fake, expected } = createApprovedBaseAlphaFixture();
 
     expectFailure(
       await resolveTicketTraceability({
@@ -293,13 +305,6 @@ describe("resolveTicketTraceability (responderHost)", () => {
       target: { host: fake.host, env: { SUPERMAN_TEST_ENV: "yes" } },
     });
 
-    const expected: TicketResolution = {
-      ticket: ".scratch/demo/issues/01-alpha.md",
-      kind: "knowledge",
-      brought: false,
-      slug: "demo",
-      number: 1,
-    };
     expect(result).toEqual({ ok: true, resolution: expected });
     expect(fake.calls[0]?.env?.SUPERMAN_TEST_ENV).toBe("yes");
     expect(
@@ -308,8 +313,10 @@ describe("resolveTicketTraceability (responderHost)", () => {
           call.args.join(" ") === `diff -U0 --no-ext-diff ${BASE}...${CAND} -- .scratch/demo/issues/01-alpha.md`,
       ),
     ).toBe(true);
+  });
 
-    // GitOptions without env inherits process.env; omitting target uses default host.
+  test("resolveTicketTraceability resolves a ticket when GitOptions omits env, and through the default host when target is omitted", async () => {
+    const { fake, expected } = createApprovedBaseAlphaFixture();
     const withOptionsNoEnv = await resolveTicketTraceability({
       cwd: "/repo",
       branch: "ticket/demo-01",
@@ -455,14 +462,13 @@ describe("resolveTicketTraceability (responderHost)", () => {
     );
   });
 
-  test("rejects normal ticket deletion, candidate non-regular mode, non-Status edit, other tracker edits, and diff errors", async () => {
-    const baseTree: TreeEntry[] = [
-      { mode: "100644", path: ".scratch/demo/spec.md" },
-      { mode: "100644", path: ".scratch/demo/issues/01-a.md" },
-    ];
-    const baseBlobs = { [`${BASE}:.scratch/demo/issues/01-a.md`]: { stdout: "**Kind:** behavior\n" } };
+  const approvedBaseTree: TreeEntry[] = [
+    { mode: "100644", path: ".scratch/demo/spec.md" },
+    { mode: "100644", path: ".scratch/demo/issues/01-a.md" },
+  ];
+  const approvedBaseBlobs = { [`${BASE}:.scratch/demo/issues/01-a.md`]: { stdout: "**Kind:** behavior\n" } };
 
-    // Deleted on candidate (even with empty changedTracker to prove tree-existence check)
+  test("resolveTicketTraceability rejects deletion of an approved-base ticket on candidate", async () => {
     expectFailure(
       await resolveTicketTraceability({
         cwd: "/repo",
@@ -471,17 +477,18 @@ describe("resolveTicketTraceability (responderHost)", () => {
         candidateSha: CAND,
         target: fakeGitHost({
           trees: {
-            [BASE]: { stdout: lsTreeStdout(baseTree) },
+            [BASE]: { stdout: lsTreeStdout(approvedBaseTree) },
             [CAND]: { stdout: lsTreeStdout([{ mode: "100644", path: ".scratch/demo/spec.md" }]) },
           },
-          blobs: baseBlobs,
+          blobs: approvedBaseBlobs,
           changedTracker: { stdout: "" },
         }).host,
       }),
       /deleted or renamed on candidate/u,
     );
+  });
 
-    // Non-regular mode on candidate
+  test("resolveTicketTraceability rejects non-regular candidate modes on an approved-base ticket", async () => {
     for (const mode of ["100755", "120000", "160000"]) {
       const badCandTree: TreeEntry[] = [
         { mode: "100644", path: ".scratch/demo/spec.md" },
@@ -494,16 +501,20 @@ describe("resolveTicketTraceability (responderHost)", () => {
           baseSha: BASE,
           candidateSha: CAND,
           target: fakeGitHost({
-            trees: { [BASE]: { stdout: lsTreeStdout(baseTree) }, [CAND]: { stdout: lsTreeStdout(badCandTree) } },
-            blobs: baseBlobs,
+            trees: {
+              [BASE]: { stdout: lsTreeStdout(approvedBaseTree) },
+              [CAND]: { stdout: lsTreeStdout(badCandTree) },
+            },
+            blobs: approvedBaseBlobs,
             changedTracker: { stdout: "" },
           }).host,
         }),
         /candidate ticket .* must have mode 100644/u,
       );
     }
+  });
 
-    // diff --name-only fails
+  test("resolveTicketTraceability rejects git diff --name-only failure and edits to other tracker files", async () => {
     expectFailure(
       await resolveTicketTraceability({
         cwd: "/repo",
@@ -511,15 +522,17 @@ describe("resolveTicketTraceability (responderHost)", () => {
         baseSha: BASE,
         candidateSha: CAND,
         target: fakeGitHost({
-          trees: { [BASE]: { stdout: lsTreeStdout(baseTree) }, [CAND]: { stdout: lsTreeStdout(baseTree) } },
-          blobs: baseBlobs,
+          trees: {
+            [BASE]: { stdout: lsTreeStdout(approvedBaseTree) },
+            [CAND]: { stdout: lsTreeStdout(approvedBaseTree) },
+          },
+          blobs: approvedBaseBlobs,
           changedTracker: { status: 1 },
         }).host,
       }),
       /cannot diff \.scratch/u,
     );
 
-    // Other tracker path edited
     expectFailure(
       await resolveTicketTraceability({
         cwd: "/repo",
@@ -527,15 +540,19 @@ describe("resolveTicketTraceability (responderHost)", () => {
         baseSha: BASE,
         candidateSha: CAND,
         target: fakeGitHost({
-          trees: { [BASE]: { stdout: lsTreeStdout(baseTree) }, [CAND]: { stdout: lsTreeStdout(baseTree) } },
-          blobs: baseBlobs,
+          trees: {
+            [BASE]: { stdout: lsTreeStdout(approvedBaseTree) },
+            [CAND]: { stdout: lsTreeStdout(approvedBaseTree) },
+          },
+          blobs: approvedBaseBlobs,
           changedTracker: { stdout: ".scratch/demo/spec.md\0" },
         }).host,
       }),
       /may not change tracker path \.scratch\/demo\/spec\.md/u,
     );
+  });
 
-    // diff -U0 fails
+  test("resolveTicketTraceability rejects git diff -U0 failure and non-Status edits to the ticket", async () => {
     expectFailure(
       await resolveTicketTraceability({
         cwd: "/repo",
@@ -543,8 +560,11 @@ describe("resolveTicketTraceability (responderHost)", () => {
         baseSha: BASE,
         candidateSha: CAND,
         target: fakeGitHost({
-          trees: { [BASE]: { stdout: lsTreeStdout(baseTree) }, [CAND]: { stdout: lsTreeStdout(baseTree) } },
-          blobs: baseBlobs,
+          trees: {
+            [BASE]: { stdout: lsTreeStdout(approvedBaseTree) },
+            [CAND]: { stdout: lsTreeStdout(approvedBaseTree) },
+          },
+          blobs: approvedBaseBlobs,
           changedTracker: { stdout: ".scratch/demo/issues/01-a.md\0" },
           diffs: { ".scratch/demo/issues/01-a.md": { status: 1 } },
         }).host,
@@ -552,7 +572,6 @@ describe("resolveTicketTraceability (responderHost)", () => {
       /cannot diff \.scratch\/demo\/issues\/01-a\.md/u,
     );
 
-    // Non-Status edit on own ticket
     expectFailure(
       await resolveTicketTraceability({
         cwd: "/repo",
@@ -560,8 +579,11 @@ describe("resolveTicketTraceability (responderHost)", () => {
         baseSha: BASE,
         candidateSha: CAND,
         target: fakeGitHost({
-          trees: { [BASE]: { stdout: lsTreeStdout(baseTree) }, [CAND]: { stdout: lsTreeStdout(baseTree) } },
-          blobs: baseBlobs,
+          trees: {
+            [BASE]: { stdout: lsTreeStdout(approvedBaseTree) },
+            [CAND]: { stdout: lsTreeStdout(approvedBaseTree) },
+          },
+          blobs: approvedBaseBlobs,
           changedTracker: { stdout: ".scratch/demo/issues/01-a.md\0" },
           diffs: {
             ".scratch/demo/issues/01-a.md": { stdout: "-**Kind:** behavior\n+**Kind:** refactor\n" },
@@ -572,16 +594,15 @@ describe("resolveTicketTraceability (responderHost)", () => {
     );
   });
 
-  test("resolves valid brought tickets (same and different merge-base) and rejects brought-ticket violations", async () => {
-    const baseTree: TreeEntry[] = [{ mode: "100644", path: ".scratch/demo/spec.md" }];
-    const candTree: TreeEntry[] = [
-      { mode: "100644", path: ".scratch/demo/spec.md" },
-      { mode: "100644", path: ".scratch/demo/issues/02-fix.md" },
-    ];
+  const broughtBaseTree: TreeEntry[] = [{ mode: "100644", path: ".scratch/demo/spec.md" }];
+  const broughtCandTree: TreeEntry[] = [
+    { mode: "100644", path: ".scratch/demo/spec.md" },
+    { mode: "100644", path: ".scratch/demo/issues/02-fix.md" },
+  ];
 
-    // Valid brought ticket when merge-base === baseSha (reuses base tree without extra ls-tree!)
+  test("resolveTicketTraceability resolves a valid brought ticket when merge-base equals baseSha without an extra ls-tree", async () => {
     const sameMb = fakeGitHost({
-      trees: { [BASE]: { stdout: lsTreeStdout(baseTree) }, [CAND]: { stdout: lsTreeStdout(candTree) } },
+      trees: { [BASE]: { stdout: lsTreeStdout(broughtBaseTree) }, [CAND]: { stdout: lsTreeStdout(broughtCandTree) } },
       mergeBase: { stdout: `${BASE}\n` },
       blobs: { [`${CAND}:.scratch/demo/issues/02-fix.md`]: { stdout: "# 02\n**Kind:** behavior\n" } },
       changedTracker: { stdout: ".scratch/demo/issues/02-fix.md\0" },
@@ -605,13 +626,14 @@ describe("resolveTicketTraceability (responderHost)", () => {
       },
     });
     expect(sameMb.calls.filter((call) => call.args[0] === "ls-tree")).toHaveLength(2);
+  });
 
-    // Valid brought ticket when merge-base !== baseSha (refactor)
+  test("resolveTicketTraceability resolves a valid refactor brought ticket when merge-base differs from baseSha", async () => {
     const diffMb = fakeGitHost({
       trees: {
-        [BASE]: { stdout: lsTreeStdout(baseTree) },
-        [MBASE]: { stdout: lsTreeStdout(baseTree) },
-        [CAND]: { stdout: lsTreeStdout(candTree) },
+        [BASE]: { stdout: lsTreeStdout(broughtBaseTree) },
+        [MBASE]: { stdout: lsTreeStdout(broughtBaseTree) },
+        [CAND]: { stdout: lsTreeStdout(broughtCandTree) },
       },
       mergeBase: { stdout: `${MBASE}\n` },
       blobs: { [`${CAND}:.scratch/demo/issues/02-fix.md`]: { stdout: "# 02\n**Kind:** refactor\n" } },
@@ -636,8 +658,9 @@ describe("resolveTicketTraceability (responderHost)", () => {
       },
     });
     expect(diffMb.calls.filter((call) => call.args[0] === "ls-tree")).toHaveLength(3);
+  });
 
-    // merge-base fails or returns empty (must short-circuit without extra brought errors)
+  test("resolveTicketTraceability short-circuits when merge-base fails, returns empty, or merge-base ls-tree fails", async () => {
     for (const mb of [{ status: 1 }, { stdout: "   \n" }]) {
       const mbFail = await resolveTicketTraceability({
         cwd: "/repo",
@@ -645,7 +668,10 @@ describe("resolveTicketTraceability (responderHost)", () => {
         baseSha: BASE,
         candidateSha: CAND,
         target: fakeGitHost({
-          trees: { [BASE]: { stdout: lsTreeStdout(baseTree) }, [CAND]: { stdout: lsTreeStdout(candTree) } },
+          trees: {
+            [BASE]: { stdout: lsTreeStdout(broughtBaseTree) },
+            [CAND]: { stdout: lsTreeStdout(broughtCandTree) },
+          },
           mergeBase: mb,
         }).host,
       });
@@ -653,21 +679,21 @@ describe("resolveTicketTraceability (responderHost)", () => {
       if (!mbFail.ok) expect(mbFail.errors).toHaveLength(1);
     }
 
-    // merge-base ls-tree fails when mergeBase !== baseSha (must short-circuit)
     const mbTreeFail = await resolveTicketTraceability({
       cwd: "/repo",
       branch: "ticket/demo-02",
       baseSha: BASE,
       candidateSha: CAND,
       target: fakeGitHost({
-        trees: { [BASE]: { stdout: lsTreeStdout(baseTree) }, [CAND]: { stdout: lsTreeStdout(candTree) } },
+        trees: { [BASE]: { stdout: lsTreeStdout(broughtBaseTree) }, [CAND]: { stdout: lsTreeStdout(broughtCandTree) } },
         mergeBase: { stdout: `${MBASE}\n` },
       }).host,
     });
     expectFailure(mbTreeFail, /cannot read tree for merge-base/u);
     if (!mbTreeFail.ok) expect(mbTreeFail.errors).toHaveLength(1);
+  });
 
-    // merge-base already held ticket 02
+  test("resolveTicketTraceability rejects a brought ticket whose number already existed at merge-base, whose zero-padding disagrees, or when 0 or 2 issue files are added", async () => {
     expectFailure(
       await resolveTicketTraceability({
         cwd: "/repo",
@@ -676,9 +702,9 @@ describe("resolveTicketTraceability (responderHost)", () => {
         candidateSha: CAND,
         target: fakeGitHost({
           trees: {
-            [BASE]: { stdout: lsTreeStdout(baseTree) },
-            [MBASE]: { stdout: lsTreeStdout(candTree) },
-            [CAND]: { stdout: lsTreeStdout(candTree) },
+            [BASE]: { stdout: lsTreeStdout(broughtBaseTree) },
+            [MBASE]: { stdout: lsTreeStdout(broughtCandTree) },
+            [CAND]: { stdout: lsTreeStdout(broughtCandTree) },
           },
           mergeBase: { stdout: `${MBASE}\n` },
           blobs: { [`${CAND}:.scratch/demo/issues/02-fix.md`]: { stdout: "**Kind:** behavior\n" } },
@@ -688,7 +714,6 @@ describe("resolveTicketTraceability (responderHost)", () => {
       /merge-base already holds ticket 2/u,
     );
 
-    // Candidate adds a brought ticket whose zero-padding disagrees with the branch
     expectFailure(
       await resolveTicketTraceability({
         cwd: "/repo",
@@ -697,9 +722,9 @@ describe("resolveTicketTraceability (responderHost)", () => {
         candidateSha: CAND,
         target: fakeGitHost({
           trees: {
-            [BASE]: { stdout: lsTreeStdout(baseTree) },
+            [BASE]: { stdout: lsTreeStdout(broughtBaseTree) },
             [CAND]: {
-              stdout: lsTreeStdout([...baseTree, { mode: "100644", path: ".scratch/demo/issues/002-fix.md" }]),
+              stdout: lsTreeStdout([...broughtBaseTree, { mode: "100644", path: ".scratch/demo/issues/002-fix.md" }]),
             },
           },
           mergeBase: { stdout: `${BASE}\n` },
@@ -710,7 +735,6 @@ describe("resolveTicketTraceability (responderHost)", () => {
       /does not match branch spelling 02/u,
     );
 
-    // Candidate adds 0 or 2 issue files
     expectFailure(
       await resolveTicketTraceability({
         cwd: "/repo",
@@ -718,7 +742,10 @@ describe("resolveTicketTraceability (responderHost)", () => {
         baseSha: BASE,
         candidateSha: CAND,
         target: fakeGitHost({
-          trees: { [BASE]: { stdout: lsTreeStdout(baseTree) }, [CAND]: { stdout: lsTreeStdout(baseTree) } },
+          trees: {
+            [BASE]: { stdout: lsTreeStdout(broughtBaseTree) },
+            [CAND]: { stdout: lsTreeStdout(broughtBaseTree) },
+          },
           mergeBase: { stdout: `${BASE}\n` },
           changedTracker: { stdout: "" },
         }).host,
@@ -734,10 +761,10 @@ describe("resolveTicketTraceability (responderHost)", () => {
         candidateSha: CAND,
         target: fakeGitHost({
           trees: {
-            [BASE]: { stdout: lsTreeStdout(baseTree) },
+            [BASE]: { stdout: lsTreeStdout(broughtBaseTree) },
             [CAND]: {
               stdout: lsTreeStdout([
-                ...baseTree,
+                ...broughtBaseTree,
                 { mode: "100644", path: ".scratch/demo/issues/02-a.md" },
                 { mode: "100644", path: ".scratch/demo/issues/002-b.md" },
               ]),
@@ -749,13 +776,14 @@ describe("resolveTicketTraceability (responderHost)", () => {
       }),
       /expected exactly one brought ticket file.*found 2/u,
     );
+  });
 
-    // Non-regular modes rejected for brought ticket (never reads blob!)
+  test("resolveTicketTraceability rejects non-regular brought ticket modes without reading blobs, an unreadable blob, a missing or knowledge Kind, spec.md edits, and diff errors", async () => {
     for (const mode of ["100755", "120000", "160000"]) {
       const badMode = fakeGitHost({
         trees: {
-          [BASE]: { stdout: lsTreeStdout(baseTree) },
-          [CAND]: { stdout: lsTreeStdout([...baseTree, { mode, path: ".scratch/demo/issues/02-fix.md" }]) },
+          [BASE]: { stdout: lsTreeStdout(broughtBaseTree) },
+          [CAND]: { stdout: lsTreeStdout([...broughtBaseTree, { mode, path: ".scratch/demo/issues/02-fix.md" }]) },
         },
         mergeBase: { stdout: `${BASE}\n` },
         changedTracker: { stdout: ".scratch/demo/issues/02-fix.md\0" },
@@ -773,7 +801,6 @@ describe("resolveTicketTraceability (responderHost)", () => {
       expect(badMode.calls.some((call) => call.args[0] === "show")).toBe(false);
     }
 
-    // Brought ticket blob unreadable, missing Kind, or Kind: knowledge
     const badBroughtBlobs: readonly [Record<string, Reply>, RegExp][] = [
       [{}, /cannot read brought ticket/u],
       [{ [`${CAND}:.scratch/demo/issues/02-fix.md`]: { stdout: "# No kind\n" } }, /missing Kind line/u],
@@ -790,7 +817,10 @@ describe("resolveTicketTraceability (responderHost)", () => {
           baseSha: BASE,
           candidateSha: CAND,
           target: fakeGitHost({
-            trees: { [BASE]: { stdout: lsTreeStdout(baseTree) }, [CAND]: { stdout: lsTreeStdout(candTree) } },
+            trees: {
+              [BASE]: { stdout: lsTreeStdout(broughtBaseTree) },
+              [CAND]: { stdout: lsTreeStdout(broughtCandTree) },
+            },
             mergeBase: { stdout: `${BASE}\n` },
             blobs,
             changedTracker: { stdout: ".scratch/demo/issues/02-fix.md\0" },
@@ -800,7 +830,6 @@ describe("resolveTicketTraceability (responderHost)", () => {
       );
     }
 
-    // Brought ticket touches spec.md or diff --name-only fails
     expectFailure(
       await resolveTicketTraceability({
         cwd: "/repo",
@@ -808,7 +837,10 @@ describe("resolveTicketTraceability (responderHost)", () => {
         baseSha: BASE,
         candidateSha: CAND,
         target: fakeGitHost({
-          trees: { [BASE]: { stdout: lsTreeStdout(baseTree) }, [CAND]: { stdout: lsTreeStdout(candTree) } },
+          trees: {
+            [BASE]: { stdout: lsTreeStdout(broughtBaseTree) },
+            [CAND]: { stdout: lsTreeStdout(broughtCandTree) },
+          },
           mergeBase: { stdout: `${BASE}\n` },
           blobs: { [`${CAND}:.scratch/demo/issues/02-fix.md`]: { stdout: "**Kind:** behavior\n" } },
           changedTracker: { stdout: ".scratch/demo/issues/02-fix.md\0.scratch/demo/spec.md\0" },
@@ -824,7 +856,10 @@ describe("resolveTicketTraceability (responderHost)", () => {
         baseSha: BASE,
         candidateSha: CAND,
         target: fakeGitHost({
-          trees: { [BASE]: { stdout: lsTreeStdout(baseTree) }, [CAND]: { stdout: lsTreeStdout(candTree) } },
+          trees: {
+            [BASE]: { stdout: lsTreeStdout(broughtBaseTree) },
+            [CAND]: { stdout: lsTreeStdout(broughtCandTree) },
+          },
           mergeBase: { stdout: `${BASE}\n` },
           blobs: { [`${CAND}:.scratch/demo/issues/02-fix.md`]: { stdout: "**Kind:** behavior\n" } },
           changedTracker: { status: 1 },
@@ -984,7 +1019,7 @@ function ticketDoc(status: TicketStatus | string, blockedBy: string, bold = true
     : `# Ticket\r\nBlocked by: ${blockedBy}\r\nStatus: ${status}\r\n`;
 }
 
-describe("checkDerivedReadiness (GC09)", () => {
+describe("checkDerivedReadiness", () => {
   test("passes when declared statuses agree with computed readiness across all grammar forms and optional ticketMap", () => {
     const tickets: ReadinessTicket[] = [
       { number: 1, path: ".scratch/demo/issues/01-boot.md", content: ticketDoc("resolved", "Gate 1 bootstrap") },
@@ -1021,7 +1056,7 @@ describe("checkDerivedReadiness (GC09)", () => {
     expect(result).toEqual({ ok: true, findings: [] });
   });
 
-  test("fails when declared Status disagrees with computed readiness", () => {
+  test("checkDerivedReadiness fails when declared Status disagrees with computed readiness", () => {
     const tickets: ReadinessTicket[] = [
       { number: 1, path: "01.md", content: ticketDoc("ready-for-agent", "Gate 1 bootstrap") },
       { number: 2, path: "02.md", content: ticketDoc("ready-for-agent", "01") },
@@ -1046,9 +1081,9 @@ describe("checkDerivedReadiness (GC09)", () => {
     expect(result.findings[0]?.message).toContain("unsatisfied blockers");
     expect(result.findings[3]?.message).toContain("all blockers are satisfied");
     expect(result.findings[4]?.message).toContain("declared Status: resolved");
+  });
 
-    // Ticket ID and spec selector must NOT fall back to gate1Satisfied when gate1Satisfied is true;
-    // blocked ticket with non-empty satisfied blockers must fail too.
+  test("checkDerivedReadiness does not fall back to gate1Satisfied and fails a blocked ticket whose blockers are satisfied", () => {
     const gate1True = checkDerivedReadiness({
       tickets: [
         { number: 1, path: "t-id.md", content: ticketDoc("ready-for-agent", "09") },
@@ -1172,7 +1207,7 @@ describe("checkDerivedReadiness (GC09)", () => {
   });
 });
 
-describe("checkRequirementOwnership (GC09)", () => {
+describe("checkRequirementOwnership", () => {
   test("passes valid disposition and requirement tables while ignoring unrelated tables and fenced code blocks", () => {
     const spec = [
       "# Spec",
@@ -1342,7 +1377,7 @@ describe("checkRequirementOwnership (GC09)", () => {
   });
 });
 
-describe("checkMarkdownCitations (GC09 / C4)", () => {
+describe("checkMarkdownCitations", () => {
   test("passes valid relative links, GitHub heading anchors, duplicate headings, directory links, external URLs, and valid path:line citations", () => {
     const files = new Map<string, string>([
       [
@@ -1399,7 +1434,7 @@ describe("checkMarkdownCitations (GC09 / C4)", () => {
     expect(checkMarkdownCitations(files)).toEqual({ ok: true, findings: [] });
   });
 
-  test("flags broken links, escaped paths, missing dirs, invalid/fenced anchors, missing files, out-of-range lines, and C4 blank/table-separator lines", () => {
+  test("checkMarkdownCitations flags broken links, escaped paths, missing directories, invalid or fenced anchors, missing files, out-of-range lines, and blank or table-separator lines", () => {
     const files = new Map<string, string>([
       [
         ".scratch/demo/spec.md",

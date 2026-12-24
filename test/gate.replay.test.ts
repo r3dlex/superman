@@ -282,11 +282,9 @@ test("green behavior commit whose test fails with AssertionError on base and pas
   expect(receipt.verdict).toBe("pass");
 });
 
-test("broken-test counterexamples fail closed: passing on base, runtime/syntax error on base, and failing candidate", async () => {
+test("runBehaviorReplay fails closed when the changed behavior test passes on base", async () => {
   const testFile = "test/feature.test.ts";
   const tree = new Map([[testFile, `100644 blob ${"1".repeat(40)}`]]);
-
-  // 1. Passing on base
   const passOnBase = responderHost([
     ...gitSnapshotRows(),
     [
@@ -316,8 +314,11 @@ test("broken-test counterexamples fail closed: passing on base, runtime/syntax e
   expect(r1.ok).toBe(false);
   expect(r1.reason).toContain("already pass on base");
   expect(r1.behaviorReplay?.baseOutcome.status).toBe("pass");
+});
 
-  // 2. Broken test (ReferenceError / syntax failure on base is blocked, NEVER feature-red)
+test("runBehaviorReplay reports base as blocked, not feature-red, when the changed behavior test throws a ReferenceError there", async () => {
+  const testFile = "test/feature.test.ts";
+  const tree = new Map([[testFile, `100644 blob ${"1".repeat(40)}`]]);
   const brokenOnBase = responderHost([
     ...gitSnapshotRows(),
     [
@@ -352,8 +353,11 @@ test("broken-test counterexamples fail closed: passing on base, runtime/syntax e
   });
   expect(r2.ok).toBe(false);
   expect(r2.behaviorReplay?.baseOutcome.status).toBe("blocked");
+});
 
-  // 3. Candidate test fails
+test("runBehaviorReplay fails closed when the changed behavior test fails on candidate", async () => {
+  const testFile = "test/feature.test.ts";
+  const tree = new Map([[testFile, `100644 blob ${"1".repeat(40)}`]]);
   const failOnCandidate = responderHost([
     ...gitSnapshotRows(),
     [
@@ -391,7 +395,7 @@ test("broken-test counterexamples fail closed: passing on base, runtime/syntax e
   expect(r3.behaviorReplay?.candidateOutcome.status).toBe("feature-red");
 });
 
-test("GC03: non-Vitest or unconfigured test runners return distinct unimplemented failure", async () => {
+test("runBehaviorReplay returns unimplemented for non-Vitest or unconfigured test runners", async () => {
   const unsupported: string[][] = [
     ["mix", "test"],
     ["cargo", "test"],
@@ -429,8 +433,9 @@ test("GC03: non-Vitest or unconfigured test runners return distinct unimplemente
     expect(receipt.verdict).toBe("fail");
     expect(receipt.results[0]).toMatchObject({ gate: "G9", status: "fail", kind: "unimplemented" });
   }
+});
 
-  // Accepted Vitest argv shapes pass the GC03 check (and fail later on empty tests, not unimplemented)
+test("runBehaviorReplay accepts valid Vitest runner argv shapes past runner validation", async () => {
   for (const runner of [
     ["vitest", "run"],
     ["./node_modules/.bin/vitest", "run"],
@@ -453,7 +458,7 @@ test("GC03: non-Vitest or unconfigured test runners return distinct unimplemente
   }
 });
 
-test("discovery rejects missing tests, includes deleted testSupport in testInputsHash, and loads trees via git", async () => {
+test("runBehaviorReplay discovers changed tests, includes deleted testSupport in testInputsHash, and loads trees via git", async () => {
   const testFile = "test/b.test.ts";
   const supportKeep = "test/support/helper.ts";
   const supportDel = "test/support/old.ts";
@@ -521,8 +526,10 @@ test("discovery rejects missing tests, includes deleted testSupport in testInput
   expect(restoreCall?.args).toContain(testFile);
   expect(restoreCall?.args).toContain(supportKeep);
   expect(restoreCall?.args).not.toContain(supportDel);
+});
 
-  // Deleted test file alone does not qualify as an added or changed test file
+test("runBehaviorReplay rejects a PR whose only test change is a deleted test file", async () => {
+  const blobOld = `100644 blob ${"5".repeat(40)}`;
   const deletedOnly = await runBehaviorReplay({
     cwd: "/repo",
     baseSha: BASE,
@@ -535,8 +542,10 @@ test("discovery rejects missing tests, includes deleted testSupport in testInput
   });
   expect(deletedOnly.ok).toBe(false);
   expect(deletedOnly.reason).toBe("G9: no added or changed test files");
+});
 
-  // Git ls-tree failure or malformed output fails closed
+test("runBehaviorReplay fails closed on git ls-tree failure or malformed output", async () => {
+  const testFile = "test/b.test.ts";
   const badLsTree = await runBehaviorReplay({
     cwd: "/repo",
     baseSha: BASE,
@@ -559,13 +568,9 @@ test("discovery rejects missing tests, includes deleted testSupport in testInput
   expect(malformedLsTree.ok).toBe(false);
 });
 
-test("test-support inputs reject symlinks and submodules at base or candidate, including plain-OID trees", async () => {
+test("runBehaviorReplay rejects a symlinked test-support input on candidate", async () => {
   const testFile = "test/a.test.ts";
-  const regular = `100644 blob ${"1".repeat(40)}`;
   const symlink = `120000 blob ${"2".repeat(40)}`;
-  const submodule = `160000 commit ${"3".repeat(40)}`;
-
-  // Symlink on candidate
   const symCand = await runBehaviorReplay({
     cwd: "/repo",
     baseSha: BASE,
@@ -578,8 +583,12 @@ test("test-support inputs reject symlinks and submodules at base or candidate, i
   });
   expect(symCand.ok).toBe(false);
   expect(symCand.reason).toContain("regular files");
+});
 
-  // Submodule on base
+test("runBehaviorReplay rejects a submodule test-support input on base", async () => {
+  const testFile = "test/a.test.ts";
+  const regular = `100644 blob ${"1".repeat(40)}`;
+  const submodule = `160000 commit ${"3".repeat(40)}`;
   const subBase = await runBehaviorReplay({
     cwd: "/repo",
     baseSha: BASE,
@@ -595,8 +604,11 @@ test("test-support inputs reject symlinks and submodules at base or candidate, i
   });
   expect(subBase.ok).toBe(false);
   expect(subBase.reason).toContain("test/sub");
+});
 
-  // Plain-OID candidateTree resolves mode through git ls-tree -z and rejects symlink
+test("runBehaviorReplay resolves plain-OID candidateTree modes via git ls-tree and rejects symlinks", async () => {
+  const testFile = "test/a.test.ts";
+  const symlink = `120000 blob ${"2".repeat(40)}`;
   const plainOid = await runBehaviorReplay({
     cwd: "/repo",
     baseSha: BASE,
@@ -611,8 +623,10 @@ test("test-support inputs reject symlinks and submodules at base or candidate, i
   });
   expect(plainOid.ok).toBe(false);
   expect(plainOid.reason).toContain("regular files");
+});
 
-  // Plain-OID mode lookup git error fails closed
+test("runBehaviorReplay fails closed when plain-OID mode lookup git ls-tree errors", async () => {
+  const testFile = "test/a.test.ts";
   const plainOidErr = await runBehaviorReplay({
     cwd: "/repo",
     baseSha: BASE,
@@ -627,14 +641,11 @@ test("test-support inputs reject symlinks and submodules at base or candidate, i
   expect(plainOidErr.reason).toContain("regular files");
 });
 
-test("policyInputs immutability rejects modified, missing, aliased, or invalid policy paths", async () => {
+test("runBehaviorReplay fails when a policyInput is modified between base and candidate", async () => {
   const testFile = "test/a.test.ts";
   const regular = `100644 blob ${"1".repeat(40)}`;
   const policyA = `100644 blob ${"a".repeat(40)}`;
   const policyB = `100644 blob ${"b".repeat(40)}`;
-  const symlink = `120000 blob ${"c".repeat(40)}`;
-
-  // Modified policy input fails
   const modified = await runBehaviorReplay({
     cwd: "/repo",
     baseSha: BASE,
@@ -651,8 +662,12 @@ test("policyInputs immutability rejects modified, missing, aliased, or invalid p
   });
   expect(modified.ok).toBe(false);
   expect(modified.reason).toContain("policy input");
+});
 
-  // Missing policy input on base fails
+test("runBehaviorReplay fails when a policyInput is missing on base", async () => {
+  const testFile = "test/a.test.ts";
+  const regular = `100644 blob ${"1".repeat(40)}`;
+  const policyA = `100644 blob ${"a".repeat(40)}`;
   const missingBase = await runBehaviorReplay({
     cwd: "/repo",
     baseSha: BASE,
@@ -669,8 +684,12 @@ test("policyInputs immutability rejects modified, missing, aliased, or invalid p
   });
   expect(missingBase.ok).toBe(false);
   expect(missingBase.reason).toContain("tsconfig.json");
+});
 
-  // Symlinked policy input fails even when unchanged
+test("runBehaviorReplay rejects a symlinked policyInput even when unchanged", async () => {
+  const testFile = "test/a.test.ts";
+  const regular = `100644 blob ${"1".repeat(40)}`;
+  const symlink = `120000 blob ${"c".repeat(40)}`;
   const aliased = await runBehaviorReplay({
     cwd: "/repo",
     baseSha: BASE,
@@ -687,8 +706,12 @@ test("policyInputs immutability rejects modified, missing, aliased, or invalid p
   });
   expect(aliased.ok).toBe(false);
   expect(aliased.reason).toContain("tsconfig.json");
+});
 
-  // Invalid traversal path fails
+test("runBehaviorReplay rejects traversal and unsafe policyInput paths", async () => {
+  const testFile = "test/a.test.ts";
+  const regular = `100644 blob ${"1".repeat(40)}`;
+  const policyA = `100644 blob ${"a".repeat(40)}`;
   for (const badPath of ["", "/etc/passwd", "../outside.json", "./tsconfig.json"]) {
     const invalid = await runBehaviorReplay({
       cwd: "/repo",
@@ -707,8 +730,12 @@ test("policyInputs immutability rejects modified, missing, aliased, or invalid p
     expect(invalid.ok).toBe(false);
     expect(invalid.reason).toContain("policy input");
   }
+});
 
-  // Unchanged regular policy inputs succeed
+test("runBehaviorReplay passes when all regular policyInputs are unchanged", async () => {
+  const testFile = "test/a.test.ts";
+  const regular = `100644 blob ${"1".repeat(40)}`;
+  const policyA = `100644 blob ${"a".repeat(40)}`;
   const okHost = responderHost([
     ...gitSnapshotRows(),
     [
@@ -891,11 +918,13 @@ test("compiler-confirmed TS2307 missing product module classifies base as missin
   });
 });
 
-/**
- * A behaviour replay of `test/sym.test.ts` against `src/newMod.ts` whose typecheck answers with the given
- * replies: the base compile's, then the candidate's (a function picks a reply per compiled project).
- */
-async function replayWithTypecheck(
+function catchReplayRejectionAsFailure(
+  promise: ReturnType<typeof runBehaviorReplay>,
+): Promise<Awaited<ReturnType<typeof runBehaviorReplay>>> {
+  return promise.catch((error: unknown) => ({ ok: false, reason: String(error) }));
+}
+
+async function replayBehaviorWithTypecheckReplies(
   baseTypeReply: Reply | ((call: Call) => Reply),
   candTypeReply: Reply | ((call: Call) => Reply),
   options: {
@@ -952,22 +981,23 @@ async function replayWithTypecheck(
   ]);
   const config = makeConfig();
   if (options.typecheck) (config.gates as { typecheck: unknown }).typecheck = options.typecheck;
-  // A replay that throws is a failed result, so an assertion, not the error, reports it
-  const result: Awaited<ReturnType<typeof runBehaviorReplay>> = await runBehaviorReplay({
-    cwd: "/repo",
-    baseSha: BASE,
-    candidateSha: CANDIDATE,
-    config,
-    changedFiles: ["src/newMod.ts", testFile],
-    baseTree: new Map(),
-    candidateTree:
-      options.candidateTree ??
-      new Map([
-        ["src/newMod.ts", regular],
-        [testFile, regular],
-      ]),
-    host,
-  }).catch((error: unknown) => ({ ok: false, reason: String(error) }));
+  const result = await catchReplayRejectionAsFailure(
+    runBehaviorReplay({
+      cwd: "/repo",
+      baseSha: BASE,
+      candidateSha: CANDIDATE,
+      config,
+      changedFiles: ["src/newMod.ts", testFile],
+      baseTree: new Map(),
+      candidateTree:
+        options.candidateTree ??
+        new Map([
+          ["src/newMod.ts", regular],
+          [testFile, regular],
+        ]),
+      host,
+    }),
+  );
   return { result, tsrs: calls.filter((call) => call.args.includes("tsrs")) };
 }
 
@@ -981,11 +1011,12 @@ test("a typecheck configured as a list compiles base and candidate with every co
     stdout: "test/sym.test.ts(1,1): error TS2305: Module '\"../src/newMod.ts\"' has no exported member 'missingFn'.\n",
   };
   const clean = { status: 0, stdout: "" };
-  /** `core` answers `core`; `app` answers `app`. */
-  const byProject = (core: Reply, app: Reply) => (call: Call) =>
+  const replyByProjectConfig = (core: Reply, app: Reply) => (call: Call) =>
     call.args.includes("packages/core/tsconfig.json") ? core : app;
 
-  const confirmed = await replayWithTypecheck(byProject(clean, missing), clean, { typecheck: list });
+  const confirmed = await replayBehaviorWithTypecheckReplies(replyByProjectConfig(clean, missing), clean, {
+    typecheck: list,
+  });
   expect(confirmed.result.ok, confirmed.result.reason).toBe(true);
   expect(confirmed.result.behaviorReplay?.baseOutcome).toMatchObject({ classification: "missing-symbol" });
   expect(confirmed.tsrs.map((call) => call.args.join(" ")).sort()).toEqual([
@@ -998,13 +1029,17 @@ test("a typecheck configured as a list compiles base and candidate with every co
   for (const [label, base, candidate] of [
     [
       "a failing candidate project",
-      byProject(clean, missing),
-      byProject(clean, { status: 2, stdout: "x(1,1): error TS2322: bad\n" }),
+      replyByProjectConfig(clean, missing),
+      replyByProjectConfig(clean, { status: 2, stdout: "x(1,1): error TS2322: bad\n" }),
     ],
-    ["a base project that crashes", byProject({ status: 1, stdout: "" }, missing), clean],
-    ["a base project with stderr", byProject({ status: 0, stdout: "", stderr: "warning\n" }, missing), clean],
+    ["a base project that crashes", replyByProjectConfig({ status: 1, stdout: "" }, missing), clean],
+    [
+      "a base project with stderr",
+      replyByProjectConfig({ status: 0, stdout: "", stderr: "warning\n" }, missing),
+      clean,
+    ],
   ] as const) {
-    const blocked = await replayWithTypecheck(base, candidate, { typecheck: list });
+    const blocked = await replayBehaviorWithTypecheckReplies(base, candidate, { typecheck: list });
     expect(blocked.result.ok, label).toBe(false);
     expect(blocked.result.reason, label).toContain(
       "missing symbol or module compiler evidence unavailable or candidate compilation failed",
@@ -1022,7 +1057,7 @@ test("a typecheck configured as a list compiles the base with every command befo
     stdout: "test/sym.test.ts(1,1): error TS2305: Module '\"../src/newMod.ts\"' has no exported member 'missingFn'.\n",
   };
   const clean = { status: 0, stdout: "" };
-  const { result, tsrs } = await replayWithTypecheck(
+  const { result, tsrs } = await replayBehaviorWithTypecheckReplies(
     (call) => (call.args.includes("packages/core/tsconfig.json") ? clean : missing),
     clean,
     { typecheck: list },
@@ -1038,23 +1073,18 @@ test("a typecheck configured as a list compiles the base with every command befo
 });
 
 test("a clean base typecheck is missing compiler evidence, never the fallback diagnostic refusal", async () => {
-  // The base compile exits 0 with no stderr: there is no compiler evidence for the base failure at all, so G6
-  // must refuse as unavailable (baseErrors.length === 0) instead of falling through to the diagnostics check
-  // with an empty line list.
-  const cleanBase = await replayWithTypecheck({ status: 0, stdout: "" }, { status: 0, stdout: "" });
+  const cleanBase = await replayBehaviorWithTypecheckReplies({ status: 0, stdout: "" }, { status: 0, stdout: "" });
   expect(cleanBase.result.ok).toBe(false);
   expect(cleanBase.result.reason).toContain("missing symbol or module compiler evidence unavailable");
   expect(cleanBase.result.reason).not.toContain("not a compiler-confirmed");
 });
 
-test("unconfirmed missing-symbol/module or failing candidate typecheck is blocked, never feature-red", async () => {
-  const testFile = "test/sym.test.ts";
-  const regular = `100644 blob ${"1".repeat(40)}`;
-  const runWithTypecheck = async (...args: Parameters<typeof replayWithTypecheck>) =>
-    (await replayWithTypecheck(...args)).result;
+const runBehaviorReplayWithTypecheck = async (...args: Parameters<typeof replayBehaviorWithTypecheckReplies>) =>
+  (await replayBehaviorWithTypecheckReplies(...args)).result;
 
-  // Candidate fails typecheck
-  const candFail = await runWithTypecheck(
+test("runBehaviorReplay blocks when candidate typecheck fails", async () => {
+  const testFile = "test/sym.test.ts";
+  const candFail = await runBehaviorReplayWithTypecheck(
     {
       status: 2,
       stdout: `${testFile}(1,1): error TS2305: Module '"../src/newMod.ts"' has no exported member 'missingFn'.\n`,
@@ -1063,9 +1093,11 @@ test("unconfirmed missing-symbol/module or failing candidate typecheck is blocke
   );
   expect(candFail.ok).toBe(false);
   expect(candFail.behaviorReplay?.baseOutcome.status).toBe("blocked");
+});
 
-  // Unrelated diagnostic in base typecheck (TS2322)
-  const unrelatedDiag = await runWithTypecheck(
+test("runBehaviorReplay blocks on unrelated base typecheck diagnostics such as TS2322", async () => {
+  const testFile = "test/sym.test.ts";
+  const unrelatedDiag = await runBehaviorReplayWithTypecheck(
     {
       status: 2,
       stdout: `${testFile}(1,1): error TS2305: Module '"../src/newMod.ts"' has no exported member 'missingFn'.\n${testFile}(2,1): error TS2322: Type 'number' is not assignable to type 'string'.\n`,
@@ -1074,9 +1106,11 @@ test("unconfirmed missing-symbol/module or failing candidate typecheck is blocke
   );
   expect(unrelatedDiag.ok).toBe(false);
   expect(unrelatedDiag.behaviorReplay?.baseOutcome.status).toBe("blocked");
+});
 
-  // TS2305 targeting non-src/ module
-  const nonProductSym = await runWithTypecheck(
+test("runBehaviorReplay blocks when TS2305 targets a non-src module", async () => {
+  const testFile = "test/sym.test.ts";
+  const nonProductSym = await runBehaviorReplayWithTypecheck(
     {
       status: 2,
       stdout: `${testFile}(1,1): error TS2305: Module '"./helper.ts"' has no exported member 'missingFn'.\n`,
@@ -1085,9 +1119,11 @@ test("unconfirmed missing-symbol/module or failing candidate typecheck is blocke
   );
   expect(nonProductSym.ok).toBe(false);
   expect(nonProductSym.behaviorReplay?.baseOutcome.status).toBe("blocked");
+});
 
-  // TS2305 targeting wrong symbol name
-  const wrongSym = await runWithTypecheck(
+test("runBehaviorReplay blocks when TS2305 names a different symbol than runtime", async () => {
+  const testFile = "test/sym.test.ts";
+  const wrongSym = await runBehaviorReplayWithTypecheck(
     {
       status: 2,
       stdout: `${testFile}(1,1): error TS2305: Module '"../src/newMod.ts"' has no exported member 'otherFn'.\n`,
@@ -1096,9 +1132,12 @@ test("unconfirmed missing-symbol/module or failing candidate typecheck is blocke
   );
   expect(wrongSym.ok).toBe(false);
   expect(wrongSym.behaviorReplay?.baseOutcome.status).toBe("blocked");
+});
 
-  // TS2307 targeting module absent in candidateTree
-  const missingInCand = await runWithTypecheck(
+test("runBehaviorReplay blocks when TS2307 targets a module absent from candidateTree", async () => {
+  const testFile = "test/sym.test.ts";
+  const regular = `100644 blob ${"1".repeat(40)}`;
+  const missingInCand = await runBehaviorReplayWithTypecheck(
     {
       status: 2,
       stdout: `${testFile}(1,1): error TS2307: Cannot find module '../src/newMod.ts' or its corresponding type declarations.\n`,
@@ -1108,9 +1147,12 @@ test("unconfirmed missing-symbol/module or failing candidate typecheck is blocke
   );
   expect(missingInCand.ok).toBe(false);
   expect(missingInCand.behaviorReplay?.baseOutcome.status).toBe("blocked");
+});
 
-  // TS2307 targeting a src/**/*.test.ts file (not product code!)
-  const srcTestTarget = await runWithTypecheck(
+test("runBehaviorReplay blocks when TS2307 targets a src test file rather than product code", async () => {
+  const testFile = "test/sym.test.ts";
+  const regular = `100644 blob ${"1".repeat(40)}`;
+  const srcTestTarget = await runBehaviorReplayWithTypecheck(
     {
       status: 2,
       stdout: `${testFile}(1,1): error TS2307: Cannot find module '../src/foo.test.ts' or its corresponding type declarations.\n`,
@@ -1126,45 +1168,46 @@ test("unconfirmed missing-symbol/module or failing candidate typecheck is blocke
   );
   expect(srcTestTarget.ok).toBe(false);
   expect(srcTestTarget.behaviorReplay?.baseOutcome.status).toBe("blocked");
+});
 
-  // Empty config.gates.typecheck
-  const noTypecheck = await runWithTypecheck({ status: 0 }, { status: 0 }, { typecheck: [] });
+test("runBehaviorReplay blocks when config.gates.typecheck is empty", async () => {
+  const noTypecheck = await runBehaviorReplayWithTypecheck({ status: 0 }, { status: 0 }, { typecheck: [] });
   expect(noTypecheck.ok).toBe(false);
   expect(noTypecheck.behaviorReplay?.baseOutcome.status).toBe("blocked");
 });
 
-test("report and completion hardening rejects tool errors, corrupt reports, hooks, unhandled errors, stderr, skipped tests, mismatches, and identity drift", async () => {
+const runCustomBehaviorVitest = async (vitestHandler: (call: Call) => Reply) => {
   const testFile = "test/a.test.ts";
   const regular = `100644 blob ${"1".repeat(40)}`;
-  const runCustom = async (vitestHandler: (call: Call) => Reply) => {
-    const { host } = responderHost([
-      ...gitSnapshotRows(),
-      [(call) => call.program === "pnpm" && call.args.includes("vitest"), vitestHandler],
-    ]);
-    return runBehaviorReplay({
-      cwd: "/repo",
-      baseSha: BASE,
-      candidateSha: CANDIDATE,
-      config: makeConfig(),
-      changedFiles: [testFile],
-      baseTree: new Map(),
-      candidateTree: new Map([[testFile, regular]]),
-      host,
-    });
-  };
+  const { host } = responderHost([
+    ...gitSnapshotRows(),
+    [(call) => call.program === "pnpm" && call.args.includes("vitest"), vitestHandler],
+  ]);
+  return runBehaviorReplay({
+    cwd: "/repo",
+    baseSha: BASE,
+    candidateSha: CANDIDATE,
+    config: makeConfig(),
+    changedFiles: [testFile],
+    baseTree: new Map(),
+    candidateTree: new Map([[testFile, regular]]),
+    host,
+  });
+};
 
-  // ENOENT tool failure
-  const enoent = await runCustom(() => ({ throwNotFound: true }));
+test("runBehaviorReplay fails closed on Vitest ENOENT and missing JSON reports", async () => {
+  const enoent = await runCustomBehaviorVitest(() => ({ throwNotFound: true }));
   expect(enoent.ok).toBe(false);
   expect(enoent.reason).toContain("tool failure");
 
-  // Missing JSON report
-  const noReport = await runCustom(() => ({ status: 1, stdout: "", stderr: "" }));
+  const noReport = await runCustomBehaviorVitest(() => ({ status: 1, stdout: "", stderr: "" }));
   expect(noReport.ok).toBe(false);
   expect(noReport.reason).toContain("missing JSON report");
+});
 
-  // Noisy stderr even on pass
-  const noisyStderr = await runCustom((call) =>
+test("runBehaviorReplay fails closed on noisy stderr even when tests pass and on unexpected stdout", async () => {
+  const testFile = "test/a.test.ts";
+  const noisyStderr = await runCustomBehaviorVitest((call) =>
     writeVitestReports(
       call,
       [
@@ -1189,8 +1232,7 @@ test("report and completion hardening rejects tool errors, corrupt reports, hook
   expect(noisyStderr.reason).toContain("stderr");
   expect(noisyStderr.behaviorReplay?.candidateOutcome.status).toBe("blocked");
 
-  // Unexpected stdout
-  const badStdout = await runCustom((call) =>
+  const badStdout = await runCustomBehaviorVitest((call) =>
     writeVitestReports(
       call,
       [
@@ -1207,9 +1249,11 @@ test("report and completion hardening rejects tool errors, corrupt reports, hook
   );
   expect(badStdout.ok).toBe(false);
   expect(badStdout.reason).toContain("unknown tool output");
+});
 
-  // Missing completion evidence
-  const noCompletion = await runCustom((call) => {
+test("runBehaviorReplay fails closed on missing or corrupt completion evidence and malformed completion entries", async () => {
+  const testFile = "test/a.test.ts";
+  const noCompletion = await runCustomBehaviorVitest((call) => {
     const out = call.args[call.args.indexOf("--outputFile") + 1];
     writeFileSync(out, "{}");
     return { status: 1, stdout: `JSON report written to ${out}\n` };
@@ -1217,8 +1261,7 @@ test("report and completion hardening rejects tool errors, corrupt reports, hook
   expect(noCompletion.ok).toBe(false);
   expect(noCompletion.reason).toContain("missing completion evidence");
 
-  // Corrupt completion JSON & malformed completion test entry
-  const corruptComp = await runCustom((call) => {
+  const corruptComp = await runCustomBehaviorVitest((call) => {
     const out = call.args[call.args.indexOf("--outputFile") + 1];
     writeFileSync(out, "{}");
     writeFileSync(String(call.env?.SUPERMAN_REPLAY_COMPLETION), "{broken");
@@ -1227,7 +1270,7 @@ test("report and completion hardening rejects tool errors, corrupt reports, hook
   expect(corruptComp.ok).toBe(false);
   expect(corruptComp.reason).toContain("corrupt completion");
 
-  const badCompEntry = await runCustom((call) => {
+  const badCompEntry = await runCustomBehaviorVitest((call) => {
     const reply = writeVitestReports(call, [
       {
         file: testFile,
@@ -1254,15 +1297,17 @@ test("report and completion hardening rejects tool errors, corrupt reports, hook
   });
   expect(badCompEntry.ok).toBe(false);
   expect(badCompEntry.reason).toContain("corrupt completion");
+});
 
-  // hookFailures, unfinishedHooks, unhandledErrors, suiteErrors
+test("runBehaviorReplay fails closed on hookFailures, unfinishedHooks, unhandledErrors, and suiteErrors", async () => {
+  const testFile = "test/a.test.ts";
   for (const [opts, expected] of [
     [{ hookFailures: 1 }, "fixture/hook failure"],
     [{ unfinishedHooks: 1 }, "fixture/hook failure"],
     [{ unhandledErrors: 1 }, "unhandled error"],
     [{ suiteErrors: 1 }, "fixture/setup or import failure"],
   ] as const) {
-    const r = await runCustom((call) =>
+    const r = await runCustomBehaviorVitest((call) =>
       writeVitestReports(
         call,
         [
@@ -1286,9 +1331,11 @@ test("report and completion hardening rejects tool errors, corrupt reports, hook
     expect(r.ok).toBe(false);
     expect(r.reason).toContain(expected);
   }
+});
 
-  // Corrupt JSON report
-  const corruptReport = await runCustom((call) => {
+test("runBehaviorReplay fails closed on corrupt JSON reports and skipped, pending, or todo tests", async () => {
+  const testFile = "test/a.test.ts";
+  const corruptReport = await runCustomBehaviorVitest((call) => {
     const out = call.args[call.args.indexOf("--outputFile") + 1];
     writeFileSync(out, "not-json");
     writeFileSync(
@@ -1309,9 +1356,8 @@ test("report and completion hardening rejects tool errors, corrupt reports, hook
   expect(corruptReport.ok).toBe(false);
   expect(corruptReport.reason).toContain("invalid report");
 
-  // Skipped / pending / todo tests rejected explicitly
   for (const status of ["skipped", "pending", "todo"]) {
-    const r = await runCustom((call) =>
+    const r = await runCustomBehaviorVitest((call) =>
       writeVitestReports(call, [
         {
           file: testFile,
@@ -1323,9 +1369,11 @@ test("report and completion hardening rejects tool errors, corrupt reports, hook
     expect(r.ok).toBe(false);
     expect(r.reason).toContain("skipped/pending/todo");
   }
+});
 
-  // Bad assertion identity (fullName mismatch), bad file status, completion disagreement, counter mismatch
-  const badId = await runCustom((call) =>
+test("runBehaviorReplay rejects assertion fullName mismatches, invalid file statuses, completion disagreements, and counter mismatches", async () => {
+  const testFile = "test/a.test.ts";
+  const badId = await runCustomBehaviorVitest((call) =>
     writeVitestReports(call, [
       {
         file: testFile,
@@ -1345,7 +1393,7 @@ test("report and completion hardening rejects tool errors, corrupt reports, hook
   expect(badId.ok).toBe(false);
   expect(badId.reason).toContain("unknown report test identity");
 
-  const badFileStatus = await runCustom((call) =>
+  const badFileStatus = await runCustomBehaviorVitest((call) =>
     writeVitestReports(call, [
       {
         file: testFile,
@@ -1359,7 +1407,7 @@ test("report and completion hardening rejects tool errors, corrupt reports, hook
   expect(badFileStatus.ok).toBe(false);
   expect(badFileStatus.reason).toContain("inconsistent report file status");
 
-  const disagreeComp = await runCustom((call) => {
+  const disagreeComp = await runCustomBehaviorVitest((call) => {
     const reply = writeVitestReports(call, [
       {
         file: testFile,
@@ -1387,7 +1435,7 @@ test("report and completion hardening rejects tool errors, corrupt reports, hook
   expect(disagreeComp.ok).toBe(false);
   expect(disagreeComp.reason).toContain("disagree with completion");
 
-  const badCounter = await runCustom((call) => {
+  const badCounter = await runCustomBehaviorVitest((call) => {
     const reply = writeVitestReports(call, [
       {
         file: testFile,
@@ -1433,9 +1481,11 @@ test("report and completion hardening rejects tool errors, corrupt reports, hook
   });
   expect(badCounter.ok).toBe(false);
   expect(badCounter.reason).toContain("inconsistent report counters");
+});
 
-  // Base and candidate test identities differ
-  const idDrift = await runCustom((call) => {
+test("runBehaviorReplay fails closed when base and candidate test identities diverge", async () => {
+  const testFile = "test/a.test.ts";
+  const idDrift = await runCustomBehaviorVitest((call) => {
     const isBase = call.cwd?.endsWith("/base");
     return writeVitestReports(call, [
       {
@@ -1455,8 +1505,11 @@ test("report and completion hardening rejects tool errors, corrupt reports, hook
   });
   expect(idDrift.ok).toBe(false);
   expect(idDrift.reason).toContain("test identities differ");
+});
 
-  // Snapshot and overlay git failures
+test("runBehaviorReplay fails closed on snapshot and overlay git failures", async () => {
+  const testFile = "test/a.test.ts";
+  const regular = `100644 blob ${"1".repeat(40)}`;
   const candSnapFail = await runBehaviorReplay({
     cwd: "/repo",
     baseSha: BASE,
@@ -1490,12 +1543,8 @@ test("report and completion hardening rejects tool errors, corrupt reports, hook
   expect(overlayFail.reason).toContain("overlay");
 });
 
-test("refactor replay verifies every commit uncached and fails closed on the first red intermediate commit", async () => {
-  const c1 = "1".repeat(40);
-  const c2 = "2".repeat(40);
+test("runRefactorReplay without a configured test runner and runBehaviorReplay with a non-Vitest runner return unimplemented", async () => {
   const c3 = "3".repeat(40);
-
-  // Unconfigured test runner -> unimplemented
   const unimplInput: RefactorReplayInput = {
     cwd: "/repo",
     baseSha: BASE,
@@ -1508,7 +1557,20 @@ test("refactor replay verifies every commit uncached and fails closed on the fir
   expect(unimpl.kind).toBe("unimplemented");
   expect(unimpl.reason).toContain("refactor replay");
 
-  // rev-list git failure and empty commit range fail closed
+  const sampleInput: BehaviorReplayInput = {
+    cwd: "/repo",
+    baseSha: BASE,
+    candidateSha: CANDIDATE,
+    config: makeConfig({ test: ["mix", "test"] }),
+    changedFiles: [],
+    host: responderHost([]).host,
+  };
+  const sampleRes: BehaviorReplayResult = await runBehaviorReplay(sampleInput);
+  expect(sampleRes.kind).toBe("unimplemented");
+});
+
+test("runRefactorReplay fails closed on git rev-list errors and empty commit ranges", async () => {
+  const c3 = "3".repeat(40);
   const revErr = await runRefactorReplay({
     cwd: "/repo",
     baseSha: BASE,
@@ -1530,8 +1592,12 @@ test("refactor replay verifies every commit uncached and fails closed on the fir
   });
   expect(emptyRange.ok).toBe(false);
   expect(emptyRange.reason).toContain("no refactor commits");
+});
 
-  // All-green 3-commit refactor passes with --no-cache and sanitized env
+test("runRefactorReplay passes an all-green three-commit history with --no-cache and sanitized env", async () => {
+  const c1 = "1".repeat(40);
+  const c2 = "2".repeat(40);
+  const c3 = "3".repeat(40);
   const greenHost = responderHost([
     [(c) => c.program === "git" && c.args.includes("rev-list"), { stdout: `${c1}\n${c2}\n${c3}\n` }],
     ...gitSnapshotRows(),
@@ -1579,8 +1645,10 @@ test("refactor replay verifies every commit uncached and fails closed on the fir
     ),
   );
   expect(receipt.verdict).toBe("pass");
+});
 
-  // Custom non-Vitest runner runs exact argv without appending --no-cache
+test("runRefactorReplay runs custom non-Vitest runners without appending --no-cache", async () => {
+  const c1 = "1".repeat(40);
   const customHost = responderHost([
     [(c) => c.program === "git" && c.args.includes("rev-list"), { stdout: `${c1}\n` }],
     ...gitSnapshotRows(),
@@ -1595,8 +1663,12 @@ test("refactor replay verifies every commit uncached and fails closed on the fir
   });
   expect(customOk.ok).toBe(true);
   expect(customHost.calls.find((c) => c.program === "cargo")?.args).toEqual(["test"]);
+});
 
-  // Red intermediate commit (c2) stops early, names c2, records [c1 pass, c2 fail]
+test("runRefactorReplay stops on the first red intermediate commit and records its SHA", async () => {
+  const c1 = "1".repeat(40);
+  const c2 = "2".repeat(40);
+  const c3 = "3".repeat(40);
   const redHost = responderHost([
     [(c) => c.program === "git" && c.args.includes("rev-list"), { stdout: `${c1}\n${c2}\n${c3}\n` }],
     ...gitSnapshotRows(),
@@ -1623,8 +1695,10 @@ test("refactor replay verifies every commit uncached and fails closed on the fir
     ],
   });
   expect(redHost.calls.filter((c) => c.program === "pnpm" && c.args.includes("vitest"))).toHaveLength(2);
+});
 
-  // Tool ENOENT or snapshot failure on a refactor commit fails closed with commit SHA
+test("runRefactorReplay fails closed with commit SHA and error details on ENOENT or snapshot clone failure", async () => {
+  const c1 = "1".repeat(40);
   const enoentRef = await runRefactorReplay({
     cwd: "/repo",
     baseSha: BASE,
@@ -1639,6 +1713,7 @@ test("refactor replay verifies every commit uncached and fails closed on the fir
   expect(enoentRef.ok).toBe(false);
   expect(enoentRef.reason).toContain(c1);
   expect(enoentRef.refactorReplay?.commits[0]).toMatchObject({ sha: c1, status: "fail" });
+  expect(enoentRef.refactorReplay?.commits[0].reason).toContain("ENOENT");
 
   const snapFailRef = await runRefactorReplay({
     cwd: "/repo",
@@ -1652,21 +1727,6 @@ test("refactor replay verifies every commit uncached and fails closed on the fir
   });
   expect(snapFailRef.ok).toBe(false);
   expect(snapFailRef.reason).toContain(c1);
-
-  // Ensure exported BehaviorReplayInput / BehaviorReplayResult types are referenced cleanly
-  const sampleInput: BehaviorReplayInput = {
-    cwd: "/repo",
-    baseSha: BASE,
-    candidateSha: CANDIDATE,
-    config: makeConfig({ test: ["mix", "test"] }),
-    changedFiles: [],
-    host: responderHost([]).host,
-  };
-  const sampleRes: BehaviorReplayResult = await runBehaviorReplay(sampleInput);
-  expect(sampleRes.kind).toBe("unimplemented");
-
-  // Extra exact assertions on refactor replay error details and cleanup
-  expect(enoentRef.refactorReplay?.commits[0].reason).toContain("ENOENT");
   expect(snapFailRef.refactorReplay?.commits).toEqual([
     { sha: c1, status: "fail", reason: "G9: failed to materialize commit-0 snapshot: clone boom" },
   ]);
@@ -1773,11 +1833,8 @@ function signalHost(onProgram: string, signal: string): ExecHost {
   };
 }
 
-test("edge-case validation covers signals, malformed entries, mode lookups, and git error details", async () => {
+test("runBehaviorReplay treats incomplete Vitest runner prefixes as unimplemented", async () => {
   const testFile = "test/a.test.ts";
-  const regular = `100644 blob ${"1".repeat(40)}`;
-
-  // Incomplete Vitest runner prefixes -> unimplemented
   for (const runner of [["pnpm", "exec"], ["node"]]) {
     const r = await runBehaviorReplay({
       cwd: "/repo",
@@ -1789,8 +1846,11 @@ test("edge-case validation covers signals, malformed entries, mode lookups, and 
     });
     expect(r.kind).toBe("unimplemented");
   }
+});
 
-  // Signal termination on both behavior replay and refactor replay
+test("runBehaviorReplay and runRefactorReplay fail closed on signal termination", async () => {
+  const testFile = "test/a.test.ts";
+  const regular = `100644 blob ${"1".repeat(40)}`;
   const sigBehavior = await runBehaviorReplay({
     cwd: "/repo",
     baseSha: BASE,
@@ -1813,8 +1873,11 @@ test("edge-case validation covers signals, malformed entries, mode lookups, and 
   });
   expect(sigRefactor.ok).toBe(false);
   expect(sigRefactor.reason).toContain("signal SIGKILL");
+});
 
-  // Malformed ls-tree with tab + invalid meta, and missing candidateTree after baseTree succeeds
+test("runBehaviorReplay rejects malformed ls-tree metadata when candidateTree is omitted, a plain-OID lookup that lists only another file, and an unsafe testSupport path", async () => {
+  const testFile = "test/a.test.ts";
+  const regular = `100644 blob ${"1".repeat(40)}`;
   const badMeta = await runBehaviorReplay({
     cwd: "/repo",
     baseSha: BASE,
@@ -1829,7 +1892,6 @@ test("edge-case validation covers signals, malformed entries, mode lookups, and 
   expect(badMeta.ok).toBe(false);
   expect(badMeta.reason).toContain("cannot read candidate tree");
 
-  // Plain-OID mode lookup: valid regular mode succeeds, missing match or mismatched path fails closed
   const plainMissing = await runBehaviorReplay({
     cwd: "/repo",
     baseSha: BASE,
@@ -1845,7 +1907,6 @@ test("edge-case validation covers signals, malformed entries, mode lookups, and 
   expect(plainMissing.ok).toBe(false);
   expect(plainMissing.reason).toContain("regular files");
 
-  // Unsafe path in testSupport fails regular-file verification
   const unsafeSupport = await runBehaviorReplay({
     cwd: "/repo",
     baseSha: BASE,
@@ -1861,8 +1922,11 @@ test("edge-case validation covers signals, malformed entries, mode lookups, and 
   });
   expect(unsafeSupport.ok).toBe(false);
   expect(unsafeSupport.reason).toContain("regular files");
+});
 
-  // Base snapshot clone ENOENT & rev-list ENOENT / empty stderr
+test("runBehaviorReplay and runRefactorReplay surface base snapshot clone ENOENT and rev-list ENOENT or empty stderr", async () => {
+  const testFile = "test/a.test.ts";
+  const regular = `100644 blob ${"1".repeat(40)}`;
   const baseCloneEnoent = await runBehaviorReplay({
     cwd: "/repo",
     baseSha: BASE,
@@ -1895,8 +1959,11 @@ test("edge-case validation covers signals, malformed entries, mode lookups, and 
   });
   expect(revEnoent.ok).toBe(false);
   expect(revEnoent.reason).toContain("ENOENT");
+});
 
-  // JSON report & completion structural edge cases
+test("runBehaviorReplay rejects array JSON, negative counters, non-boolean success, null completion items, a non-string file name, a file that failed to load, null failureMessages, and duplicate test identities", async () => {
+  const testFile = "test/a.test.ts";
+  const regular = `100644 blob ${"1".repeat(40)}`;
   const runReportCase = async (reportJson: string, completionJson: string, status = 1) => {
     const { host } = responderHost([
       ...gitSnapshotRows(),
@@ -1945,7 +2012,6 @@ test("edge-case validation covers signals, malformed entries, mode lookups, and 
     success: false,
   };
 
-  // Array JSON, negative counter, non-boolean success, null completion test item
   expect((await runReportCase("[]", validComp)).reason).toContain("invalid report");
   expect(
     (await runReportCase(JSON.stringify({ ...baseObj, numTotalTests: -1, testResults: [] }), validComp)).reason,
@@ -1955,7 +2021,6 @@ test("edge-case validation covers signals, malformed entries, mode lookups, and 
   ).toContain("invalid report");
   expect((await runReportCase("{}", JSON.stringify({ tests: [null] }))).reason).toContain("corrupt completion");
 
-  // Non-string file.name (with valid string message), setup failure message, candidate non-assertion failure, non-array failureMessages
   expect(
     (
       await runReportCase(
@@ -1999,7 +2064,6 @@ test("edge-case validation covers signals, malformed entries, mode lookups, and 
     ).reason,
   ).toContain("not a completed behavior assertion");
 
-  // Duplicate test identity within a single file hits comparePath equal branch and duplicate identity check
   const dupComp = JSON.stringify({
     schema: 1,
     modules: 1,
@@ -2046,8 +2110,11 @@ test("edge-case validation covers signals, malformed entries, mode lookups, and 
   );
   expect(dupRes.ok).toBe(false);
   expect(dupRes.reason).toContain("inconsistent report counters");
+});
 
-  // Runtime missing symbol when tsrs only confirms a different missing module (hits missingSymbols unconfirmed branch)
+test("runBehaviorReplay blocks when runtime reports a missing symbol but tsrs only confirms a different missing module", async () => {
+  const testFile = "test/a.test.ts";
+  const regular = `100644 blob ${"1".repeat(40)}`;
   const unconfirmedSym = await runBehaviorReplay({
     cwd: "/repo",
     baseSha: BASE,
@@ -2096,12 +2163,11 @@ test("edge-case validation covers signals, malformed entries, mode lookups, and 
   expect(unconfirmedSym.reason).toContain("compiler-confirmed");
 });
 
-test("mutation killers: runner prefixes, paths, git env, HOME/cleanup, plain-OID pass, sorting, and timeouts", async () => {
+test("runBehaviorReplay enforces strict Vitest runner prefix detection and unsafe path rejection", async () => {
   const testFile = "test/a.test.ts";
   const oid = "1".repeat(40);
   const regular = `100644 blob ${oid}`;
 
-  // Runner detection strictness
   for (const runner of [
     ["yarn", "exec", "vitest"],
     ["pnpm", "run", "vitest"],
@@ -2118,7 +2184,6 @@ test("mutation killers: runner prefixes, paths, git env, HOME/cleanup, plain-OID
     expect(r.kind).toBe("unimplemented");
   }
 
-  // Path safety strictness (backslash, trailing slash, empty segment, dot segment)
   for (const badPath of ["test\\a.ts", "test/a/", "test//a.ts", "test/./a.ts"]) {
     const r = await runBehaviorReplay({
       cwd: "/repo",
@@ -2137,8 +2202,13 @@ test("mutation killers: runner prefixes, paths, git env, HOME/cleanup, plain-OID
     expect(r.ok).toBe(false);
     expect(r.reason).toContain("policy input");
   }
+});
 
-  // TREE_RECORD anchors (^ and $) including newline injection, tab === 0, and baseTree error reason
+test("runBehaviorReplay enforces anchored TREE_RECORD and TREE_META formats and plain-OID lookup fallback", async () => {
+  const testFile = "test/a.test.ts";
+  const oid = "1".repeat(40);
+  const regular = `100644 blob ${oid}`;
+
   for (const badTree of [
     `x${regular}\t${testFile}\0`,
     `${regular}x\t${testFile}\0`,
@@ -2157,7 +2227,6 @@ test("mutation killers: runner prefixes, paths, git env, HOME/cleanup, plain-OID
     expect(r.reason).toBe("G9: cannot read base tree");
   }
 
-  // TREE_META anchors (^ and $) on provided candidateTree fall back to git ls-tree mode lookup
   for (const badMeta of [`x${regular}`, `${regular}x`]) {
     const r = await runBehaviorReplay({
       cwd: "/repo",
@@ -2174,8 +2243,12 @@ test("mutation killers: runner prefixes, paths, git env, HOME/cleanup, plain-OID
     expect(r.ok).toBe(false);
     expect(r.reason).toContain("regular files");
   }
+});
 
-  // gitEnv passes isolated git vars + custom env (and process.env fallback), HOME exists, linkNodeModules handles absent snapshot
+test("runBehaviorReplay runs Git without user or system config, gives Vitest a temporary HOME, passes when the snapshot folder that node_modules is linked into is absent, and inherits PATH when env is omitted", async () => {
+  const testFile = "test/a.test.ts";
+  const oid = "1".repeat(40);
+  const regular = `100644 blob ${oid}`;
   const fakeCwdWithModules = initRepo("superman-g9-mod-");
   directories.push(fakeCwdWithModules);
   mkdirSync(join(fakeCwdWithModules, "node_modules"), { recursive: true });
@@ -2238,7 +2311,6 @@ test("mutation killers: runner prefixes, paths, git env, HOME/cleanup, plain-OID
   expect(gitCall?.env?.GIT_CONFIG_NOSYSTEM).toBe("1");
   expect(gitCall?.env?.CUSTOM_GIT).toBe("yes");
 
-  // gitEnv default (no env option) inherits process.env.PATH
   const defaultEnvHost = responderHost([[(c) => c.program === "git", { status: 1 }]]);
   await runBehaviorReplay({
     cwd: "/repo",
@@ -2249,8 +2321,11 @@ test("mutation killers: runner prefixes, paths, git env, HOME/cleanup, plain-OID
     host: defaultEnvHost.host,
   });
   expect(defaultEnvHost.calls[0]?.env?.PATH).toBe(process.env.PATH);
+});
 
-  // Completion tests in reverse order vs report tests -> sorted before comparison
+test("runBehaviorReplay sorts reversed completion test lists before comparing against report identities", async () => {
+  const testFile = "test/a.test.ts";
+  const regular = `100644 blob ${"1".repeat(40)}`;
   const reverseComp = responderHost([
     ...gitSnapshotRows(),
     [
@@ -2308,8 +2383,12 @@ test("mutation killers: runner prefixes, paths, git env, HOME/cleanup, plain-OID
       })
     ).ok,
   ).toBe(true);
+});
 
-  // Clone error details (empty stderr vs padded stderr) & refactor HOME + temp cleanup + trimmed rev-list
+test("runBehaviorReplay and runRefactorReplay format empty vs padded clone stderr, set refactor HOME, trim rev-list, and clean up temp dirs", async () => {
+  const testFile = "test/a.test.ts";
+  const oid = "1".repeat(40);
+  const regular = `100644 blob ${oid}`;
   const emptyCloneErr = await runBehaviorReplay({
     cwd: "/repo",
     baseSha: BASE,
@@ -2368,8 +2447,13 @@ test("mutation killers: runner prefixes, paths, git env, HOME/cleanup, plain-OID
   expect(refClean.ok).toBe(true);
   expect(refClean.refactorReplay?.commits[0].sha).toBe(oid);
   expect(existsSync(dirname(refactorHome))).toBe(false);
+});
 
-  // Policy input: missing on candidate, modified in tree even if omitted from changedFiles, and symlink on candidate with plain OIDs
+test("runBehaviorReplay rejects candidate-missing, modified-unlisted, and plain-OID symlinked policyInputs and fails on plain-OID lookup errors", async () => {
+  const testFile = "test/a.test.ts";
+  const oid = "1".repeat(40);
+  const regular = `100644 blob ${oid}`;
+
   const polMissCand = await runBehaviorReplay({
     cwd: "/repo",
     baseSha: BASE,
@@ -2427,7 +2511,6 @@ test("mutation killers: runner prefixes, paths, git env, HOME/cleanup, plain-OID
   expect(polCandSym.ok).toBe(false);
   expect(polCandSym.reason).toContain("policy input");
 
-  // Plain-OID mode lookup non-zero exit WITH valid stdout still fails closed
   const plainStatusErr = await runBehaviorReplay({
     cwd: "/repo",
     baseSha: BASE,
@@ -2443,7 +2526,6 @@ test("mutation killers: runner prefixes, paths, git env, HOME/cleanup, plain-OID
   expect(plainStatusErr.ok).toBe(false);
   expect(plainStatusErr.reason).toContain("regular files");
 
-  // Plain-OID mode lookup git error (ENOENT)
   const plainEnoent = await runBehaviorReplay({
     cwd: "/repo",
     baseSha: BASE,
@@ -2455,8 +2537,13 @@ test("mutation killers: runner prefixes, paths, git env, HOME/cleanup, plain-OID
     host: responderHost([[(c) => c.program === "git" && c.args.includes("ls-tree"), { throwNotFound: true }]]).host,
   });
   expect(plainEnoent.ok).toBe(false);
+});
 
-  // Timeouts: input.timeoutMs honored by behavior replay, refactor replay, and typecheck Math.min
+test("runBehaviorReplay and runRefactorReplay honor explicit timeoutMs including typecheck capping", async () => {
+  const testFile = "test/a.test.ts";
+  const oid = "1".repeat(40);
+  const regular = `100644 blob ${oid}`;
+
   const timeoutBeh = await runBehaviorReplay({
     cwd: "/repo",
     baseSha: BASE,
@@ -2533,7 +2620,7 @@ test("mutation killers: runner prefixes, paths, git env, HOME/cleanup, plain-OID
   expect(timeoutTs.reason).toContain("compiler evidence unavailable");
 });
 
-test("mutation killers: every report field, counter, assertion edge, and compiler diagnostic branch", async () => {
+const createRawBehaviorReportHarness = () => {
   const testFile = "test/a.test.ts";
   const testFileB = "test/b.test.ts";
   const regular = `100644 blob ${"1".repeat(40)}`;
@@ -2607,12 +2694,16 @@ test("mutation killers: every report field, counter, assertion edge, and compile
     ],
   };
 
-  // Trimmed stderr in error reason
+  return { testFile, testFileB, regular, runRaw, okComp, okReport };
+};
+
+test("runBehaviorReplay trims stderr in failure reasons and validates JSON primitives, report fields, completion entries, and assertion edges", async () => {
+  const { runRaw, okComp, okReport } = createRawBehaviorReportHarness();
+
   expect((await runRaw(okReport, okComp, { stderr: "  boom  \n" })).reason).toBe(
     "G9: base stderr/unhandled error: boom",
   );
 
-  // parseJsonObject primitives + parseVitestReport fields + isCompletionTestEntry fields
   for (const raw of ["null", "42", '"str"', "true"]) {
     expect((await runRaw(raw, okComp)).reason).toContain("invalid report");
   }
@@ -2643,7 +2734,6 @@ test("mutation killers: every report field, counter, assertion edge, and compile
     expect((await runRaw(okReport, badComp)).reason).toContain("incomplete execution");
   }
 
-  // Assertion identity & classification edges
   for (const badAssert of [
     { ancestorTitles: "no", title: "t", fullName: "t", status: "failed", failureMessages: ["AssertionError: x"] },
     { ancestorTitles: [1], title: "t", fullName: "1 t", status: "failed", failureMessages: ["AssertionError: x"] },
@@ -2704,8 +2794,11 @@ test("mutation killers: every report field, counter, assertion edge, and compile
     );
     expect(r.reason).toContain("not a completed behavior assertion");
   }
+});
 
-  // File-level edges: non-string message, prefixed Cannot find module, passed status on unloaded, non-empty assertions on unloaded, unknown file, non-array assertionResults, empty assertionResults
+test("runBehaviorReplay rejects malformed file-level report entries, candidate missing-symbol or unloaded-module errors, counter mismatches, and duplicate reported files", async () => {
+  const { testFile, testFileB, regular, runRaw, okComp, okReport } = createRawBehaviorReportHarness();
+
   expect(
     (await runRaw({ ...okReport, testResults: [{ ...okReport.testResults[0], message: 123 }] }, okComp)).reason,
   ).toContain("invalid report file entry");
@@ -2740,7 +2833,6 @@ test("mutation killers: every report field, counter, assertion edge, and compile
     expect((await runRaw({ ...okReport, testResults: [badFile] }, okComp)).reason).toContain("setup/import failure");
   }
 
-  // Unloaded module and missing-symbol on candidate are rejected (never allowed on candidate)
   const candMissingSym = await runBehaviorReplay({
     cwd: "/repo",
     baseSha: BASE,
@@ -2826,7 +2918,6 @@ test("mutation killers: every report field, counter, assertion edge, and compile
   expect(candUnloaded.reason).toContain("setup/import failure");
   expect(candUnloaded.behaviorReplay?.candidateOutcome.status).toBe("blocked");
 
-  // Every single counter mismatch in countersMatch
   for (const [override, exitStatus] of [
     [{ numTotalTestSuites: 2 }, 1],
     [{ numFailedTestSuites: 0 }, 1],
@@ -2844,7 +2935,6 @@ test("mutation killers: every report field, counter, assertion edge, and compile
     expect(r.reason).toContain("inconsistent report counters");
   }
 
-  // Duplicate reported test file (2 files requested, report repeats test/a.test.ts twice)
   const dupFile = await runRaw(
     {
       ...okReport,
@@ -2880,8 +2970,13 @@ test("mutation killers: every report field, counter, assertion edge, and compile
   );
   expect(dupFile.ok).toBe(false);
   expect(dupFile.reason).toContain("inconsistent report counters");
+});
 
-  // Multi-symbol valid 2-line tsrs (\n split, multi-digit line/import index) AND mixed unloaded + executed sort order
+test("runBehaviorReplay confirms multi-symbol TS2305 diagnostics, sorts mixed unloaded and executed identities, and confirms combined TS2305 plus TS2307", async () => {
+  const testFile = "test/a.test.ts";
+  const testFileB = "test/b.test.ts";
+  const regular = `100644 blob ${"1".repeat(40)}`;
+
   const twoSym = await runBehaviorReplay({
     cwd: "/repo",
     baseSha: BASE,
@@ -2943,7 +3038,6 @@ test("mutation killers: every report field, counter, assertion edge, and compile
   });
   expect(twoSym.ok, twoSym.reason).toBe(true);
 
-  // Mixed unloaded test/a.test.ts + executed test/b.test.ts exercises sorting [...baseRun.identities, ...unrun]
   const mixedMod = await runBehaviorReplay({
     cwd: "/repo",
     baseSha: BASE,
@@ -3018,7 +3112,91 @@ test("mutation killers: every report field, counter, assertion edge, and compile
     classification: "missing-module",
   });
 
-  // Compiler confirmation negative edges: every baseTypes/candidateTypes failure + TS2305/TS2307 anchor & mismatch cases
+  const combo = await runBehaviorReplay({
+    cwd: "/repo",
+    baseSha: BASE,
+    candidateSha: CANDIDATE,
+    config: makeConfig(),
+    changedFiles: ["src/m.ts", "src/h.ts", testFile, testFileB],
+    baseTree: new Map([["src/h.ts", regular]]),
+    candidateTree: new Map([
+      ["src/m.ts", regular],
+      ["src/h.ts", regular],
+      [testFile, regular],
+      [testFileB, regular],
+    ]),
+    host: responderHost([
+      ...gitSnapshotRows(),
+      [
+        (c) => c.program === "pnpm" && c.args.includes("vitest"),
+        (c) =>
+          c.cwd?.endsWith("/base")
+            ? writeVitestReports(
+                c,
+                [
+                  {
+                    file: testFile,
+                    status: "failed",
+                    message: `Cannot find module '../src/m.ts' imported from '${testFile}'`,
+                    assertions: [],
+                  },
+                  {
+                    file: testFileB,
+                    status: "failed",
+                    assertions: [
+                      {
+                        ancestorTitles: [],
+                        title: "sym",
+                        fullName: "sym",
+                        status: "failed",
+                        failureMessages: ["TypeError: (0 , __vite_ssr_import_0__.fn0) is not a function"],
+                      },
+                    ],
+                  },
+                ],
+                { suiteErrors: 1, exitCode: 1, reason: "failed" },
+              )
+            : writeVitestReports(c, [
+                {
+                  file: testFile,
+                  status: "passed",
+                  assertions: [
+                    { ancestorTitles: [], title: "mod", fullName: "mod", status: "passed", failureMessages: [] },
+                  ],
+                },
+                {
+                  file: testFileB,
+                  status: "passed",
+                  assertions: [
+                    { ancestorTitles: [], title: "sym", fullName: "sym", status: "passed", failureMessages: [] },
+                  ],
+                },
+              ]),
+      ],
+      [
+        (c) => c.program === "pnpm" && c.args.includes("tsrs"),
+        (c) =>
+          c.cwd?.endsWith("/base")
+            ? {
+                status: 2,
+                stdout: [
+                  `${testFileB}(12,10): error TS2305: Module '"../src/h.ts"' has no exported member 'fn0'.`,
+                  `${testFile}(12,10): error TS2307: Cannot find module '../src/m.ts' or its corresponding type declarations.`,
+                  "",
+                ].join("\n"),
+              }
+            : { status: 0, stdout: "" },
+      ],
+    ]).host,
+  });
+  expect(combo.ok, combo.reason).toBe(true);
+});
+
+test("runBehaviorReplay enforces empty typecheck messaging, base/candidate typecheck failure and signal modes, TS2305/TS2307 regex anchors, partial confirmation rejection, whitespace-only stderr pass, and whitespace-only baseTypes stdout refusal", async () => {
+  const testFile = "test/a.test.ts";
+  const testFileB = "test/b.test.ts";
+  const regular = `100644 blob ${"1".repeat(40)}`;
+
   const runTsNeg = async (
     baseTs: Reply,
     candTs: Reply,
@@ -3089,7 +3267,6 @@ test("mutation killers: every report field, counter, assertion edge, and compile
     });
   };
 
-  // Exact empty typecheck message
   const emptyTc = await runBehaviorReplay({
     cwd: "/repo",
     baseSha: BASE,
@@ -3126,7 +3303,6 @@ test("mutation killers: every report field, counter, assertion edge, and compile
   const validSymOut = `${testFile}(12,10): error TS2305: Module '"../src/m.ts"' has no exported member 'fn0'.\n`;
   const validModOut = `${testFile}(12,10): error TS2307: Cannot find module '../src/m.ts' or its corresponding type declarations.\n`;
 
-  // baseTypes & candidateTypes individual failure modes
   for (const [b, c] of [
     [{ throwNotFound: true }, { status: 0, stdout: "" }],
     [
@@ -3157,7 +3333,6 @@ test("mutation killers: every report field, counter, assertion edge, and compile
   ] as const) {
     expect((await runTsNeg(b, c)).ok).toBe(false);
   }
-  // Signal on baseTypes and candidateTypes (candidate vitest passes cleanly!)
   const makeTsSignalHost = (targetSide: "/base" | "/candidate") => {
     const base = responderHost([
       ...gitSnapshotRows(),
@@ -3239,7 +3414,6 @@ test("mutation killers: every report field, counter, assertion edge, and compile
     expect(sigTs.ok).toBe(false);
   }
 
-  // Regex anchor/mismatch cases for TS2305 & TS2307
   for (const badOut of [
     `prefix ${validSymOut}`,
     `${validSymOut.trim()} trailing\n`,
@@ -3248,11 +3422,9 @@ test("mutation killers: every report field, counter, assertion edge, and compile
   ]) {
     expect((await runTsNeg({ status: 2, stdout: badOut }, { status: 0, stdout: "" })).ok).toBe(false);
   }
-  // 2 runtime symbols where only 1 is confirmed
   expect((await runTsNeg({ status: 2, stdout: validSymOut }, { status: 0, stdout: "" }, { symCount: 2 })).ok).toBe(
     false,
   );
-  // TS2307 anchor, extra non-test file, wrong specifier, and 2 unloaded files with only 1 confirmed
   for (const badMod of [
     `prefix ${validModOut}`,
     `${validModOut.trim()} trailing\n`,
@@ -3272,94 +3444,13 @@ test("mutation killers: every report field, counter, assertion edge, and compile
       )
     ).ok,
   ).toBe(false);
-  // Also test valid whitespace-only stderr on baseTypes/candidateTypes succeeds (kills .trim() removal!)
   expect(
     (await runTsNeg({ status: 2, stdout: validSymOut, stderr: "   \n" }, { status: 0, stdout: "  \n", stderr: "  \n" }))
       .ok,
   ).toBe(true);
-  // Whitespace-only baseTypes stdout reports compiler evidence unavailable (kills !baseTypes.stdout.trim())
   expect((await runTsNeg({ status: 2, stdout: "   \n" }, { status: 0, stdout: "" })).reason).toContain(
     "compiler evidence unavailable",
   );
-  // Combined TS2305 + TS2307 in one base run succeeds (kills modules.every and item?.[1] -> item[1])
-  const combo = await runBehaviorReplay({
-    cwd: "/repo",
-    baseSha: BASE,
-    candidateSha: CANDIDATE,
-    config: makeConfig(),
-    changedFiles: ["src/m.ts", "src/h.ts", testFile, testFileB],
-    baseTree: new Map([["src/h.ts", regular]]),
-    candidateTree: new Map([
-      ["src/m.ts", regular],
-      ["src/h.ts", regular],
-      [testFile, regular],
-      [testFileB, regular],
-    ]),
-    host: responderHost([
-      ...gitSnapshotRows(),
-      [
-        (c) => c.program === "pnpm" && c.args.includes("vitest"),
-        (c) =>
-          c.cwd?.endsWith("/base")
-            ? writeVitestReports(
-                c,
-                [
-                  {
-                    file: testFile,
-                    status: "failed",
-                    message: `Cannot find module '../src/m.ts' imported from '${testFile}'`,
-                    assertions: [],
-                  },
-                  {
-                    file: testFileB,
-                    status: "failed",
-                    assertions: [
-                      {
-                        ancestorTitles: [],
-                        title: "sym",
-                        fullName: "sym",
-                        status: "failed",
-                        failureMessages: ["TypeError: (0 , __vite_ssr_import_0__.fn0) is not a function"],
-                      },
-                    ],
-                  },
-                ],
-                { suiteErrors: 1, exitCode: 1, reason: "failed" },
-              )
-            : writeVitestReports(c, [
-                {
-                  file: testFile,
-                  status: "passed",
-                  assertions: [
-                    { ancestorTitles: [], title: "mod", fullName: "mod", status: "passed", failureMessages: [] },
-                  ],
-                },
-                {
-                  file: testFileB,
-                  status: "passed",
-                  assertions: [
-                    { ancestorTitles: [], title: "sym", fullName: "sym", status: "passed", failureMessages: [] },
-                  ],
-                },
-              ]),
-      ],
-      [
-        (c) => c.program === "pnpm" && c.args.includes("tsrs"),
-        (c) =>
-          c.cwd?.endsWith("/base")
-            ? {
-                status: 2,
-                stdout: [
-                  `${testFileB}(12,10): error TS2305: Module '"../src/h.ts"' has no exported member 'fn0'.`,
-                  `${testFile}(12,10): error TS2307: Cannot find module '../src/m.ts' or its corresponding type declarations.`,
-                  "",
-                ].join("\n"),
-              }
-            : { status: 0, stdout: "" },
-      ],
-    ]).host,
-  });
-  expect(combo.ok, combo.reason).toBe(true);
 });
 
 test("nodeHost real-git fixture isolates owned snapshots, overlays only testInputs (including deletions), and cleans up", async () => {
@@ -3384,7 +3475,6 @@ test("nodeHost real-git fixture isolates owned snapshots, overlays only testInpu
   git(repo, "commit", "-qm", "candidate");
   const candidateSha = git(repo, "rev-parse", "HEAD");
 
-  // Dirty caller working copy must never affect owned-snapshot replay
   writeFileSync(join(repo, "src", "math.ts"), "BROKEN UNCOMMITTED WORKTREE\n");
 
   const observedDirs: string[] = [];
@@ -3466,7 +3556,6 @@ test("nodeHost real-git fixture isolates owned snapshots, overlays only testInpu
     "test/support/stale.ts",
   ]);
 
-  // Verify the temporary directory created during replay was cleaned up in finally
   const vitestCmd = recorded.find((cmd) => cmd.startsWith("vitest run "));
   expect(vitestCmd).toBeDefined();
   const outMatch = /--outputFile (\S+)/u.exec(vitestCmd ?? "");
@@ -3475,7 +3564,7 @@ test("nodeHost real-git fixture isolates owned snapshots, overlays only testInpu
   expect(existsSync(observedDirs[0])).toBe(false);
 });
 
-test("nodeHost real-git refactor fixture catches red intermediate commit and accepts all-green history", async () => {
+function createRealGitRefactorFixtureRepo() {
   const repo = initRepo("superman-g9-refactor-fixture-");
   directories.push(repo);
   mkdirSync(join(repo, "src"), { recursive: true });
@@ -3496,8 +3585,12 @@ test("nodeHost real-git refactor fixture catches red intermediate commit and acc
   git(repo, "add", "src/state.txt");
   git(repo, "commit", "-qm", "base");
   const baseSha = git(repo, "rev-parse", "HEAD");
+  return { repo, baseSha };
+}
 
-  // Branch 1: red intermediate commit
+test("runRefactorReplay catches a red intermediate commit in a real git repository", async () => {
+  const { repo, baseSha } = createRealGitRefactorFixtureRepo();
+
   git(repo, "checkout", "-qb", "refactor-red");
   writeFileSync(join(repo, "src", "a.ts"), "export const a = 1;\n");
   git(repo, "add", "src/a.ts");
@@ -3531,8 +3624,11 @@ test("nodeHost real-git refactor fixture catches red intermediate commit and acc
       { sha: step2, status: "fail", reason: "exit 1" },
     ],
   });
+});
 
-  // Branch 2: all-green refactor history
+test("runRefactorReplay passes an all-green refactor history in a real git repository", async () => {
+  const { repo, baseSha } = createRealGitRefactorFixtureRepo();
+
   git(repo, "checkout", "-qb", "refactor-green", baseSha);
   writeFileSync(join(repo, "src", "b.ts"), "export const b = 1;\n");
   git(repo, "add", "src/b.ts");
@@ -3562,7 +3658,7 @@ test("nodeHost real-git refactor fixture catches red intermediate commit and acc
   });
 });
 
-test("real Vitest 5.0.5 E2E behavior replay validates JSON report, completion reporter, and receipt schema", async () => {
+test("runBehaviorReplay validates Vitest JSON report, completion reporter, and receipt schema end-to-end", async () => {
   const repo = initRepo("superman-g9-vitest-e2e-");
   directories.push(repo);
   mkdirSync(join(repo, "src"), { recursive: true });

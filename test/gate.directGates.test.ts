@@ -93,8 +93,9 @@ function makeConsumerSkillsRepo(lockSha: string, onDrift = "warn", extraFiles: R
   });
 }
 
-/** G2's typecheck commands for a context, as the stage resolves or plans them. */
-function g2Typecheck(...commands: [string[], ...string[][]]): { typecheckCommands: [string[], ...string[][]] } {
+function stageResolvedG2Typecheck(...commands: [string[], ...string[][]]): {
+  typecheckCommands: [string[], ...string[][]];
+} {
   return { typecheckCommands: commands };
 }
 
@@ -142,14 +143,13 @@ function baseCtx(
       { gate: "G7", stage: "pre-pr", leg: "darwin-arm64", status: "n/a", reason: "skills catalog not activated" },
       { gate: "G2", stage: "pre-pr", leg: "darwin-arm64", status: "n/a", reason: "no product tests yet" },
     ],
-    // The stage resolves G2's typecheck; these contexts stand in for it with the default command.
-    ...g2Typecheck(["pnpm", "exec", "tsrs", "--noEmit"]),
+    ...stageResolvedG2Typecheck(["pnpm", "exec", "tsrs", "--noEmit"]),
     ...overrides,
   };
 }
 
-describe("G11 Trivy, G10 Biome, G1 Archgate (M1 amendment + GC02 + advisories)", () => {
-  test("G11 fails on HIGH-severity vulnerable lockfile entry with tool version, refuses missing Trivy, and refuses .trivyignore", async () => {
+describe("G11 Trivy, G10 Biome, and G1 Archgate direct gates", () => {
+  test("runG11Trivy fails on HIGH-severity lockfile vulnerabilities and records toolVersion", async () => {
     const root = makeRepo({ "pnpm-lock.yaml": "lockfileVersion: '9.0'\n" });
     const vulnReport = JSON.stringify({
       CreatedAt: "2026-12-07T12:00:00.000Z",
@@ -171,14 +171,18 @@ describe("G11 Trivy, G10 Biome, G1 Archgate (M1 amendment + GC02 + advisories)",
     expect(highRes.status).toBe("fail");
     expect(highRes.toolVersion).toBe("0.76.1");
     expect(highRes.reason).toContain("HIGH");
+  });
 
-    // Missing local Trivy blocks with missing-tool, never n/a!
+  test("runG11Trivy fails with missing-tool when local Trivy is absent", async () => {
+    const root = makeRepo({ "pnpm-lock.yaml": "lockfileVersion: '9.0'\n" });
     const missingHost = responderHost([[() => true, { throwNotFound: true }]], root).host;
     const missingRes = await runG11Trivy(baseCtx(root, missingHost));
     expect(missingRes.status).toBe("fail");
     expect(missingRes.kind).toBe("missing-tool");
+  });
 
-    // Stale report rejected
+  test("runG11Trivy rejects stale Trivy reports", async () => {
+    const root = makeRepo({ "pnpm-lock.yaml": "lockfileVersion: '9.0'\n" });
     const staleHost = responderHost(
       [
         [({ args }) => args.includes("--version"), { stdout: "Version: 0.76.1\n" }],
@@ -192,9 +196,11 @@ describe("G11 Trivy, G10 Biome, G1 Archgate (M1 amendment + GC02 + advisories)",
     const staleRes = await runG11Trivy(baseCtx(root, staleHost));
     expect(staleRes.status).toBe("fail");
     expect(staleRes.kind).toBe("stale-report");
+  });
 
-    // .trivyignore fails G11 and G1 (SUP-007)
+  test("runG11Trivy and runG1Archgate refuse .trivyignore files under SUP-007", async () => {
     const ignoreRoot = makeRepo({ "pnpm-lock.yaml": "lockfileVersion: '9.0'\n", ".trivyignore": "CVE-2026-9999\n" });
+    const { host } = responderHost([], ignoreRoot);
     const g11Ignore = await runG11Trivy(baseCtx(ignoreRoot, host));
     expect(g11Ignore.status).toBe("fail");
     expect(g11Ignore.reason).toContain("SUP-007");
@@ -218,7 +224,7 @@ describe("G11 Trivy, G10 Biome, G1 Archgate (M1 amendment + GC02 + advisories)",
     expect(undeclared.reason).toContain("undeclared G11 delegation");
   });
 
-  test("G10 fails on Biome correctness error with tool version and keeps 15/50/4 structural findings cohort-separated", async () => {
+  test("runG10Biome fails on Biome correctness errors and records toolVersion", async () => {
     const root = makeRepo({ "biome.json": VALID_BIOME });
     const errorReport = JSON.stringify({
       diagnostics: [
@@ -241,8 +247,10 @@ describe("G11 Trivy, G10 Biome, G1 Archgate (M1 amendment + GC02 + advisories)",
     expect(errRes.status).toBe("fail");
     expect(errRes.toolVersion).toBe("2.6.4");
     expect(errRes.reason).toContain("noExplicitAny");
+  });
 
-    // Passing run with cohort-separated 15/50/4 advisories (non-blocking)
+  test("runG10Biome passes while recording cohort-separated structural advisories", async () => {
+    const root = makeRepo({ "biome.json": VALID_BIOME });
     const advisoryReport = JSON.stringify({
       diagnostics: [
         {
@@ -310,7 +318,7 @@ describe("G11 Trivy, G10 Biome, G1 Archgate (M1 amendment + GC02 + advisories)",
     });
   });
 
-  test("G1 and G11 recursively catch nested and case-variant Trivy ignore/config files while skipping .git and node_modules", async () => {
+  test("runG1Archgate and runG11Trivy refuse nested Trivy files in any letter case, and runG1Archgate names none from .git or node_modules", async () => {
     const nested = makeRepo({
       "pnpm-lock.yaml": "lockfileVersion: '9.0'\n",
       "packages/sub/TRIVY.YAML": "severity: LOW\n",
@@ -337,8 +345,9 @@ describe("G11 Trivy, G10 Biome, G1 Archgate (M1 amendment + GC02 + advisories)",
     const g1Case = await runG1Archgate(baseCtx(nestedIgnore, host));
     expect(g1Case.status).toBe("fail");
     expect(g1Case.reason).toContain("deep/dir/.TrivyIgnore");
+  });
 
-    // Only inside .git and node_modules must NOT trigger refusal
+  test("runG1Archgate passes when the only Trivy files lie inside .git and node_modules", async () => {
     const skippedOnly = makeRepo({
       "pnpm-lock.yaml": "lockfileVersion: '9.0'\n",
       ".git/.trivyignore": "ok\n",
@@ -358,10 +367,8 @@ describe("G11 Trivy, G10 Biome, G1 Archgate (M1 amendment + GC02 + advisories)",
     expect(g1Ok.status).toBe("pass");
   });
 
-  test("G1 parses and validates Archgate JSON stdout, enforces exact version pin, and checks unarmed rules via GC01", async () => {
+  test("runG1Archgate refuses an Archgate version that only ends with the pinned one", async () => {
     const root = makeRepo({});
-
-    // Exact pin mismatch: 10.61.0 must NOT match 0.61.0
     const badPinHost = responderHost(
       [[({ args }) => args.includes("archgate") && args.includes("--version"), { stdout: "10.61.0\n" }]],
       root,
@@ -369,8 +376,10 @@ describe("G11 Trivy, G10 Biome, G1 Archgate (M1 amendment + GC02 + advisories)",
     const badPin = await runG1Archgate(baseCtx(root, badPinHost));
     expect(badPin.status).toBe("fail");
     expect(badPin.kind).toBe("policy-refusal");
+  });
 
-    // Empty stdout / malformed JSON fails closed as incomplete-report
+  test("runG1Archgate fails closed as incomplete-report when archgate check prints nothing", async () => {
+    const root = makeRepo({});
     const emptyHost = responderHost(
       [
         [({ args }) => args.includes("archgate") && args.includes("--version"), { stdout: "0.61.0\n" }],
@@ -381,8 +390,10 @@ describe("G11 Trivy, G10 Biome, G1 Archgate (M1 amendment + GC02 + advisories)",
     const emptyRes = await runG1Archgate(baseCtx(root, emptyHost));
     expect(emptyRes.status).toBe("fail");
     expect(emptyRes.kind).toBe("incomplete-report");
+  });
 
-    // pass: false or totalViolations > 0 fails closed even on exit 0
+  test("runG1Archgate fails when totalViolations exceeds zero even with pass true and exit 0", async () => {
+    const root = makeRepo({});
     const violHost = responderHost(
       [
         [({ args }) => args.includes("archgate") && args.includes("--version"), { stdout: "0.61.0\n" }],
@@ -395,8 +406,10 @@ describe("G11 Trivy, G10 Biome, G1 Archgate (M1 amendment + GC02 + advisories)",
     ).host;
     const violRes = await runG1Archgate(baseCtx(root, violHost));
     expect(violRes.status).toBe("fail");
+  });
 
-    // Undeclared unarmed rule fails as policy-refusal
+  test("runG1Archgate fails closed as policy-refusal on an undeclared unarmed rule", async () => {
+    const root = makeRepo({});
     const unarmedHost = responderHost(
       [
         [({ args }) => args.includes("archgate") && args.includes("--version"), { stdout: "0.61.0\n" }],
@@ -410,8 +423,20 @@ describe("G11 Trivy, G10 Biome, G1 Archgate (M1 amendment + GC02 + advisories)",
     const undeclaredUnarmed = await runG1Archgate(baseCtx(root, unarmedHost));
     expect(undeclaredUnarmed.status).toBe("fail");
     expect(undeclaredUnarmed.kind).toBe("policy-refusal");
+  });
 
-    // Declared unarmed rule passes and attaches verified unarmed evidence
+  test("runG1Archgate passes and attaches unarmed evidence when an unarmed rule is declared", async () => {
+    const root = makeRepo({});
+    const unarmedHost = responderHost(
+      [
+        [({ args }) => args.includes("archgate") && args.includes("--version"), { stdout: "0.61.0\n" }],
+        [
+          ({ args }) => args.includes("archgate") && args.includes("check"),
+          { status: 0, stdout: JSON.stringify({ pass: true, totalViolations: 0, unarmed: ["SUP-009"] }) },
+        ],
+      ],
+      root,
+    ).host;
     const declaredUnarmed = await runG1Archgate(
       baseCtx(root, unarmedHost, {
         ruleDeclarations: [{ rule: "SUP-009", stage: "pre-pr", leg: "darwin-arm64", reason: "activates in ticket 12" }],
@@ -423,10 +448,8 @@ describe("G11 Trivy, G10 Biome, G1 Archgate (M1 amendment + GC02 + advisories)",
     });
   });
 
-  test("G11 requires Results array, rejects future-dated CreatedAt, and accepts empty Results array", async () => {
+  test("runG11Trivy fails closed as incomplete-report when Results is missing", async () => {
     const root = makeRepo({ "pnpm-lock.yaml": "lockfileVersion: '9.0'\n" });
-
-    // Missing Results fails closed as incomplete-report
     const noResultsHost = responderHost(
       [
         [({ args }) => args.includes("--version"), { stdout: "Version: 0.76.1\n" }],
@@ -440,8 +463,10 @@ describe("G11 Trivy, G10 Biome, G1 Archgate (M1 amendment + GC02 + advisories)",
     const noResults = await runG11Trivy(baseCtx(root, noResultsHost));
     expect(noResults.status).toBe("fail");
     expect(noResults.kind).toBe("incomplete-report");
+  });
 
-    // Future-dated CreatedAt > startedMs + 60_000 fails as stale-report
+  test("runG11Trivy fails closed as stale-report when CreatedAt is more than 60s in the future", async () => {
+    const root = makeRepo({ "pnpm-lock.yaml": "lockfileVersion: '9.0'\n" });
     const futureHost = responderHost(
       [
         [({ args }) => args.includes("--version"), { stdout: "Version: 0.76.1\n" }],
@@ -455,8 +480,10 @@ describe("G11 Trivy, G10 Biome, G1 Archgate (M1 amendment + GC02 + advisories)",
     const futureRes = await runG11Trivy(baseCtx(root, futureHost));
     expect(futureRes.status).toBe("fail");
     expect(futureRes.kind).toBe("stale-report");
+  });
 
-    // Empty Results array passes cleanly
+  test("runG11Trivy passes when Results is an empty array", async () => {
+    const root = makeRepo({ "pnpm-lock.yaml": "lockfileVersion: '9.0'\n" });
     const cleanHost = responderHost(
       [
         [({ args }) => args.includes("--version"), { stdout: "Version: 0.76.1\n" }],
@@ -471,8 +498,7 @@ describe("G11 Trivy, G10 Biome, G1 Archgate (M1 amendment + GC02 + advisories)",
     expect(cleanRes.status).toBe("pass");
   });
 
-  test("G10 enforces level === 'info', fails on fatal severity, rejects non-object diagnostics, and uses scanRoot + exact pin", async () => {
-    // level: "off" on 15/50/4 rule must be refused
+  test("runG10Biome refuses a biome.json that sets a required advisory rule to off", async () => {
     const offBiome = JSON.stringify({
       linter: {
         enabled: true,
@@ -494,8 +520,9 @@ describe("G11 Trivy, G10 Biome, G1 Archgate (M1 amendment + GC02 + advisories)",
     const offRes = await runG10Biome(baseCtx(offRoot, dummyHost));
     expect(offRes.status).toBe("fail");
     expect(offRes.kind).toBe("policy-refusal");
+  });
 
-    // Exact pin mismatch: 12.6.4 must NOT match 2.6.4
+  test("runG10Biome refuses a Biome version that only ends with the pinned one", async () => {
     const scanRoot = makeRepo({ "biome.json": VALID_BIOME });
     const otherRoot = makeRepo({});
     const badPinHost = responderHost(
@@ -505,8 +532,11 @@ describe("G11 Trivy, G10 Biome, G1 Archgate (M1 amendment + GC02 + advisories)",
     const badPin = await runG10Biome(baseCtx(otherRoot, badPinHost, { scanRoot }));
     expect(badPin.status).toBe("fail");
     expect(badPin.kind).toBe("policy-refusal");
+  });
 
-    // Fatal severity fails G10 and runs in scanRoot
+  test("runG10Biome fails on fatal severity diagnostics and executes inside scanRoot", async () => {
+    const scanRoot = makeRepo({ "biome.json": VALID_BIOME });
+    const otherRoot = makeRepo({});
     const fatalHost = responderHost(
       [
         [({ args }) => args.includes("--version"), { stdout: "Version: 2.6.4\n" }],
@@ -527,8 +557,11 @@ describe("G11 Trivy, G10 Biome, G1 Archgate (M1 amendment + GC02 + advisories)",
     const fatalRes = await runG10Biome(baseCtx(otherRoot, fatalHost.host, { scanRoot }));
     expect(fatalRes.status).toBe("fail");
     expect(fatalHost.calls.every((c) => c.cwd === scanRoot)).toBe(true);
+  });
 
-    // Non-object diagnostic entry fails closed as incomplete-report
+  test("runG10Biome fails closed as incomplete-report on non-object diagnostic entries", async () => {
+    const scanRoot = makeRepo({ "biome.json": VALID_BIOME });
+    const otherRoot = makeRepo({});
     const nonObjHost = responderHost(
       [
         [({ args }) => args.includes("--version"), { stdout: "Version: 2.6.4\n" }],
@@ -541,24 +574,25 @@ describe("G11 Trivy, G10 Biome, G1 Archgate (M1 amendment + GC02 + advisories)",
     expect(nonObjRes.kind).toBe("incomplete-report");
   });
 
-  test("G2 catches --fast=true, runs deno when pinned without SUPERMAN_DENO_BIN, enforces Vitest JSON report, and uses scanRoot", async () => {
+  test("runG2TypecheckAndTests refuses --fast=true in typecheck argv", async () => {
     const root = makeRepo({});
     const scanRoot = makeRepo({ "src/main.ts": "export const x = 1;\n", "test/main.test.ts": "export {};\n" });
-
-    // --fast=true caught by SUP-006 regex
     const emptyHost = responderHost([], scanRoot).host;
     const fastEq = await runG2TypecheckAndTests(
       baseCtx(root, emptyHost, {
         scanRoot,
-        ...g2Typecheck(["pnpm", "exec", "tsrs", "--noEmit", "--fast=true"]),
+        ...stageResolvedG2Typecheck(["pnpm", "exec", "tsrs", "--noEmit", "--fast=true"]),
         sourceFiles: ["src/main.ts"],
         testFiles: ["test/main.test.ts"],
       }),
     );
     expect(fastEq.status).toBe("fail");
     expect(fastEq.kind).toBe("policy-refusal");
+  });
 
-    // Pinned tools.deno without SUPERMAN_DENO_BIN runs deno check instead of skipping
+  test("runG2TypecheckAndTests runs deno check and Vitest with --reporter=json inside scanRoot when tools.deno is pinned without SUPERMAN_DENO_BIN", async () => {
+    const root = makeRepo({});
+    const scanRoot = makeRepo({ "src/main.ts": "export const x = 1;\n", "test/main.test.ts": "export {};\n" });
     const denoRunHost = responderHost(
       [
         [({ args }) => args.includes("tsrs") && args.includes("--noEmit"), { status: 0 }],
@@ -585,8 +619,11 @@ describe("G11 Trivy, G10 Biome, G1 Archgate (M1 amendment + GC02 + advisories)",
     expect(denoRunHost.calls.some((c) => c.program.includes("deno") && c.args.includes("check"))).toBe(true);
     expect(denoRunHost.calls.some((c) => c.args.includes("vitest") && c.args.includes("--reporter=json"))).toBe(true);
     expect(denoRunHost.calls.every((c) => c.cwd === scanRoot)).toBe(true);
+  });
 
-    // Pending tests or success !== true fails closed
+  test("runG2TypecheckAndTests fails closed when Vitest reports pending tests or success false", async () => {
+    const root = makeRepo({});
+    const scanRoot = makeRepo({ "src/main.ts": "export const x = 1;\n", "test/main.test.ts": "export {};\n" });
     const pendingHost = responderHost(
       [
         [({ args }) => args.includes("tsrs"), { status: 0 }],
@@ -635,11 +672,9 @@ describe("G11 Trivy, G10 Biome, G1 Archgate (M1 amendment + GC02 + advisories)",
     expect(notSuccessRes.status).toBe("fail");
   });
 
-  test("G3 inspects top-level report.files, rejects non-object issues and invalid entry elements, and enforces exact pin + scanRoot", async () => {
+  test("runG3Knip runs inside scanRoot and fails when top-level report.files lists unused files", async () => {
     const root = makeRepo({});
     const scanRoot = makeRepo({ "knip.json": VALID_KNIP, "src/main.ts": "export const x = 1;\n" });
-
-    // Top-level report.files fails G3
     const unusedFilesHost = responderHost(
       [
         [({ args }) => args.includes("knip") && args.includes("--version"), { stdout: "6.43.0\n" }],
@@ -656,8 +691,11 @@ describe("G11 Trivy, G10 Biome, G1 Archgate (M1 amendment + GC02 + advisories)",
     expect(unusedFilesRes.status).toBe("fail");
     expect(unusedFilesRes.reason).toContain("src/orphan.ts");
     expect(unusedFilesHost.calls.every((c) => c.cwd === scanRoot)).toBe(true);
+  });
 
-    // Non-object entry in report.issues fails as incomplete-report
+  test("runG3Knip fails closed as incomplete-report on non-object entries in report.issues", async () => {
+    const root = makeRepo({});
+    const scanRoot = makeRepo({ "knip.json": VALID_KNIP, "src/main.ts": "export const x = 1;\n" });
     const badIssueHost = responderHost(
       [
         [({ args }) => args.includes("knip") && args.includes("--version"), { stdout: "6.43.0\n" }],
@@ -671,8 +709,11 @@ describe("G11 Trivy, G10 Biome, G1 Archgate (M1 amendment + GC02 + advisories)",
     const badIssueRes = await runG3Knip(baseCtx(root, badIssueHost, { scanRoot, sourceFiles: ["src/main.ts"] }));
     expect(badIssueRes.status).toBe("fail");
     expect(badIssueRes.kind).toBe("incomplete-report");
+  });
 
-    // Exact pin mismatch: 16.43.0 must NOT match 6.43.0
+  test("runG3Knip refuses a Knip version that only ends with the pinned one", async () => {
+    const root = makeRepo({});
+    const scanRoot = makeRepo({ "knip.json": VALID_KNIP, "src/main.ts": "export const x = 1;\n" });
     const badPinHost = responderHost(
       [[({ args }) => args.includes("knip") && args.includes("--version"), { stdout: "16.43.0\n" }]],
       scanRoot,
@@ -680,17 +721,18 @@ describe("G11 Trivy, G10 Biome, G1 Archgate (M1 amendment + GC02 + advisories)",
     const badPinRes = await runG3Knip(baseCtx(root, badPinHost, { scanRoot, sourceFiles: ["src/main.ts"] }));
     expect(badPinRes.status).toBe("fail");
     expect(badPinRes.kind).toBe("policy-refusal");
+  });
 
-    // Non-string/empty model.entry fails closed as incomplete-report
+  test("runG3Knip fails closed as incomplete-report on empty or non-string knip.json entry elements", async () => {
     const badEntryRoot = makeRepo({ "knip.json": JSON.stringify({ entry: ["", 42] }) });
-    const badEntryRes = await runG3Knip(baseCtx(badEntryRoot, badPinHost, { sourceFiles: ["src/main.ts"] }));
+    const dummyHost = responderHost([], badEntryRoot).host;
+    const badEntryRes = await runG3Knip(baseCtx(badEntryRoot, dummyHost, { sourceFiles: ["src/main.ts"] }));
     expect(badEntryRes.status).toBe("fail");
     expect(badEntryRes.kind).toBe("incomplete-report");
   });
 
-  test("G2 enforces tsrs without TSRS_FAST, supplemental deno check, Vitest, and refuses zero-test pass", async () => {
-    const root = makeRepo({ "src/main.ts": "export const x = 1;\n", "test/main.test.ts": "export {};\n" });
-    const { host } = responderHost(
+  const makeG2PassingHost = (root: string) =>
+    responderHost(
       [
         [({ args }) => args.includes("tsrs") && args.includes("--version"), { stdout: "0.20.1-ts7.1.0-beta\n" }],
         [({ args }) => args.includes("tsrs") && args.includes("--noEmit"), { status: 0 }],
@@ -712,19 +754,24 @@ describe("G11 Trivy, G10 Biome, G1 Archgate (M1 amendment + GC02 + advisories)",
         ],
       ],
       root,
-    );
+    ).host;
+
+  test("runG2TypecheckAndTests passes when tsrs, the supplemental deno check, and Vitest pass", async () => {
+    const root = makeRepo({ "src/main.ts": "export const x = 1;\n", "test/main.test.ts": "export {};\n" });
     const passRes = await runG2TypecheckAndTests(
-      baseCtx(root, host, {
+      baseCtx(root, makeG2PassingHost(root), {
         env: { PATH: "/usr/bin", SUPERMAN_DENO_BIN: "/bin/deno" },
         sourceFiles: ["src/main.ts"],
         testFiles: ["test/main.test.ts"],
       }),
     );
     expect(passRes.status).toBe("pass");
+  });
 
-    // TSRS_FAST set fails G2 immediately
+  test("runG2TypecheckAndTests refuses TSRS_FAST in the environment", async () => {
+    const root = makeRepo({ "src/main.ts": "export const x = 1;\n", "test/main.test.ts": "export {};\n" });
     const fastRes = await runG2TypecheckAndTests(
-      baseCtx(root, host, {
+      baseCtx(root, makeG2PassingHost(root), {
         env: { PATH: "/usr/bin", TSRS_FAST: "1" },
         sourceFiles: ["src/main.ts"],
         testFiles: ["test/main.test.ts"],
@@ -732,10 +779,12 @@ describe("G11 Trivy, G10 Biome, G1 Archgate (M1 amendment + GC02 + advisories)",
     );
     expect(fastRes.status).toBe("fail");
     expect(fastRes.reason).toContain("TSRS_FAST");
+  });
 
-    // Zero tests with source fails closed (never reports pass!)
+  test("runG2TypecheckAndTests fails closed when there are source files but no test files", async () => {
+    const root = makeRepo({ "src/main.ts": "export const x = 1;\n", "test/main.test.ts": "export {};\n" });
     const zeroTests = await runG2TypecheckAndTests(
-      baseCtx(root, host, {
+      baseCtx(root, makeG2PassingHost(root), {
         env: { PATH: "/usr/bin", SUPERMAN_DENO_BIN: "/bin/deno" },
         sourceFiles: ["src/main.ts"],
         testFiles: [],
@@ -745,7 +794,7 @@ describe("G11 Trivy, G10 Biome, G1 Archgate (M1 amendment + GC02 + advisories)",
     expect(zeroTests.reason).toContain("without tests");
   });
 
-  test("G3 Knip, G7 Skills, and G12 Wiki enforce fail-closed reporting and GC01 declarations", async () => {
+  test("runG3Knip passes a clean report and fails closed on a non-JSON one, runG7Skills and runG12Wiki return their declared status, and runG12Wiki refuses an undeclared one", async () => {
     const root = makeRepo({ "knip.json": VALID_KNIP, "src/main.ts": "export const x = 1;\n" });
     const knipOkHost = responderHost(
       [
@@ -785,20 +834,22 @@ describe("G11 Trivy, G10 Biome, G1 Archgate (M1 amendment + GC02 + advisories)",
 });
 
 describe("directGates exhaustive branch and error-path coverage", () => {
-  test("G1 handles missing scanRoot, ARCHGATE_BIN, tool errors, bad JSON, exit mismatch, and unarmed rule object forms", async () => {
+  test("runG1Archgate reports missing-tool on ENOENT even when scanRoot is missing", async () => {
     const missingDir = join(tmpdir(), "superman-nonexistent-scanroot-9999");
     const root = makeRepo({});
-
-    // Missing scanRoot -> findTrivyIgnoreFiles returns [], then ENOENT on archgate --version
     const missingToolHost = responderHost([[() => true, { throwNotFound: true }]], root).host;
     const missingRes = await runG1Archgate(baseCtx(root, missingToolHost, { scanRoot: missingDir }));
     expect(missingRes).toMatchObject({ status: "fail", kind: "missing-tool" });
+  });
 
-    // Non-zero archgate --version -> failed-command
+  test("runG1Archgate reports failed-command on non-zero archgate --version", async () => {
+    const root = makeRepo({});
     const verFailHost = responderHost([[() => true, { status: 2 }]], root).host;
     expect((await runG1Archgate(baseCtx(root, verFailHost))).kind).toBe("failed-command");
+  });
 
-    // ARCHGATE_BIN + unpinned version + check spawn error
+  test("runG1Archgate uses ARCHGATE_BIN without a pin and reports check spawn errors", async () => {
+    const root = makeRepo({});
     const spawnErrHost = responderHost(
       [
         [
@@ -813,8 +864,10 @@ describe("directGates exhaustive branch and error-path coverage", () => {
       baseCtx(root, spawnErrHost, { env: { PATH: "/usr/bin", ARCHGATE_BIN: "/bin/archgate" }, tools: {} }),
     );
     expect(spawnErrRes).toMatchObject({ status: "fail", kind: "failed-command", toolVersion: "0.61.0" });
+  });
 
-    // Malformed JSON inside braces -> incomplete-report
+  test("runG1Archgate fails as incomplete-report on malformed JSON inside braces", async () => {
+    const root = makeRepo({});
     const badJsonHost = responderHost(
       [
         [({ args }) => args.includes("--version"), { stdout: "0.61.0\n" }],
@@ -823,8 +876,10 @@ describe("directGates exhaustive branch and error-path coverage", () => {
       root,
     ).host;
     expect((await runG1Archgate(baseCtx(root, badJsonHost))).kind).toBe("incomplete-report");
+  });
 
-    // pass: true, totalViolations: 0, but non-zero exit status -> failed-command
+  test("runG1Archgate fails as failed-command on non-zero exit even when JSON reports pass", async () => {
+    const root = makeRepo({});
     const exitOneHost = responderHost(
       [
         [({ args }) => args.includes("--version"), { stdout: "0.61.0\n" }],
@@ -836,8 +891,10 @@ describe("directGates exhaustive branch and error-path coverage", () => {
       root,
     ).host;
     expect((await runG1Archgate(baseCtx(root, exitOneHost))).kind).toBe("failed-command");
+  });
 
-    // Non-array unarmed -> incomplete-report; invalid unarmed element -> incomplete-report
+  test("runG1Archgate fails as incomplete-report on non-array or invalid unarmed entries", async () => {
+    const root = makeRepo({});
     for (const unarmed of ["bad", [{}], [42]]) {
       const h = responderHost(
         [
@@ -851,8 +908,10 @@ describe("directGates exhaustive branch and error-path coverage", () => {
       ).host;
       expect((await runG1Archgate(baseCtx(root, h))).kind).toBe("incomplete-report");
     }
+  });
 
-    // Object unarmed entries with { rule } and { ruleId } pass when declared
+  test("runG1Archgate accepts declared object unarmed entries with rule or ruleId fields", async () => {
+    const root = makeRepo({});
     const objUnarmedHost = responderHost(
       [
         [({ args }) => args.includes("--version"), { stdout: "0.61.0\n" }],
@@ -889,14 +948,14 @@ describe("directGates exhaustive branch and error-path coverage", () => {
     });
   });
 
-  test("G10 covers config policy rejections, biome tool errors, and advisory path/line/message extractors", async () => {
+  test("runG10Biome fails as policy-refusal on missing or malformed biome.json", async () => {
     const dummy = responderHost([], tmpdir()).host;
-
-    // Missing biome.json and malformed biome.json
     expect((await runG10Biome(baseCtx(makeRepo({}), dummy))).kind).toBe("policy-refusal");
     expect((await runG10Biome(baseCtx(makeRepo({ "biome.json": "{" }), dummy))).kind).toBe("policy-refusal");
+  });
 
-    // Missing suspicious, wrong suspicious rule, missing complexity, missing rule, wrong max, wrong skipBlankLines
+  test("runG10Biome refuses biome.json configs violating suspicious or complexity rules", async () => {
+    const dummy = responderHost([], tmpdir()).host;
     const badConfigs = [
       { linter: { rules: {} } },
       { linter: { rules: { suspicious: { noExplicitAny: "warn", noTsIgnore: "error", noImportCycles: "error" } } } },
@@ -944,7 +1003,9 @@ describe("directGates exhaustive branch and error-path coverage", () => {
       const r = makeRepo({ "biome.json": JSON.stringify(cfg) });
       expect((await runG10Biome(baseCtx(r, dummy))).kind).toBe("policy-refusal");
     }
+  });
 
+  test("runG10Biome fails as missing-tool without Biome and as failed-command on a non-zero biome --version", async () => {
     const root = makeRepo({ "biome.json": VALID_BIOME });
     expect(
       (await runG10Biome(baseCtx(root, responderHost([[() => true, { throwNotFound: true }]], root).host))).kind,
@@ -952,8 +1013,10 @@ describe("directGates exhaustive branch and error-path coverage", () => {
     expect((await runG10Biome(baseCtx(root, responderHost([[() => true, { status: 2 }]], root).host))).kind).toBe(
       "failed-command",
     );
+  });
 
-    // Spawn error on ci, non-JSON on ci, non-zero exit with zero errors
+  test("runG10Biome fails on ci spawn errors, non-JSON output, and non-zero exits with zero error diagnostics", async () => {
+    const root = makeRepo({ "biome.json": VALID_BIOME });
     const ciErrHost = responderHost(
       [
         [({ args }) => args.includes("--version"), { stdout: "2.6.4\n" }],
@@ -980,8 +1043,10 @@ describe("directGates exhaustive branch and error-path coverage", () => {
       root,
     ).host;
     expect((await runG10Biome(baseCtx(root, nonzeroCleanHost))).kind).toBe("failed-command");
+  });
 
-    // Rich advisory shapes: object path.file + line, start.line + /test/ path, span+sourceCode, description, markup array, empty message, non-advisory skipped
+  test("runG10Biome extracts advisory paths, lines, spans, descriptions, and markup arrays while skipping non-advisories", async () => {
+    const root = makeRepo({ "biome.json": VALID_BIOME });
     const richHost = responderHost(
       [
         [({ args }) => args.includes("--version"), { stdout: "2.6.4\n" }],
@@ -1047,7 +1112,7 @@ describe("directGates exhaustive branch and error-path coverage", () => {
     });
   });
 
-  test("G11 covers missing lockfile, env filtering, version/pin failures, spawn error, bad JSON, non-object Results, unknown severity, and exit mismatch", async () => {
+  test("runG11Trivy fails on missing lockfile, version command errors, and pin mismatches", async () => {
     const noLock = makeRepo({});
     expect((await runG11Trivy(baseCtx(noLock, responderHost([], noLock).host))).kind).toBe("policy-refusal");
 
@@ -1059,8 +1124,10 @@ describe("directGates exhaustive branch and error-path coverage", () => {
       (await runG11Trivy(baseCtx(root, responderHost([[() => true, { stdout: "Version: 0.99.0\n" }]], root).host)))
         .kind,
     ).toBe("policy-refusal");
+  });
 
-    // TRIVY_SKIP_DIRS stripped, TRIVY_CACHE_DIR preserved, TRIVY_BIN used, spawn error on fs
+  test("runG11Trivy strips TRIVY_SKIP_DIRS, preserves TRIVY_CACHE_DIR, honors TRIVY_BIN, and reports fs spawn errors", async () => {
+    const root = makeRepo({ "pnpm-lock.yaml": "lockfileVersion: '9.0'\n" });
     const envCheck = responderHost(
       [
         [
@@ -1079,8 +1146,10 @@ describe("directGates exhaustive branch and error-path coverage", () => {
     expect(fsErr.kind).toBe("failed-command");
     expect(envCheck.calls[0].env?.TRIVY_CACHE_DIR).toBe("/cache");
     expect(envCheck.calls[0].env?.TRIVY_SKIP_DIRS).toBeUndefined();
+  });
 
-    // Non-JSON, missing CreatedAt, non-object Results entry, unknown severity, non-zero exit on empty Results
+  test("runG11Trivy rejects non-JSON output, missing CreatedAt, non-object Results entries, unknown severity, and non-zero exit on empty Results", async () => {
+    const root = makeRepo({ "pnpm-lock.yaml": "lockfileVersion: '9.0'\n" });
     const cases: Array<[number, string, string]> = [
       [0, "not-json", "incomplete-report"],
       [0, JSON.stringify({ Results: [] }), "incomplete-report"],
@@ -1100,10 +1169,8 @@ describe("directGates exhaustive branch and error-path coverage", () => {
     }
   });
 
-  test("G2 covers tsrs/deno/vitest failures, deno pin mismatch, n/a declaration, custom test runner, and zero passed tests", async () => {
+  test("runG2TypecheckAndTests fails on tsrs ENOENT and non-zero exits", async () => {
     const root = makeRepo({ "src/main.ts": "export const x = 1;\n", "test/main.test.ts": "export {};\n" });
-
-    // tsrs ENOENT and non-zero
     expect(
       (
         await runG2TypecheckAndTests(
@@ -1124,8 +1191,10 @@ describe("directGates exhaustive branch and error-path coverage", () => {
         )
       ).kind,
     ).toBe("failed-command");
+  });
 
-    // deno ENOENT, --version failure, prerelease pin mismatch, deno check failure
+  test("runG2TypecheckAndTests fails on deno ENOENT, --version errors, prerelease pin mismatch, and deno check failures", async () => {
+    const root = makeRepo({ "src/main.ts": "export const x = 1;\n", "test/main.test.ts": "export {};\n" });
     for (const [verReply, checkReply, expectedKind] of [
       [{ throwNotFound: true }, { status: 0 }, "missing-tool"],
       [{ status: 1 }, { status: 0 }, "failed-command"],
@@ -1152,8 +1221,10 @@ describe("directGates exhaustive branch and error-path coverage", () => {
         ).kind,
       ).toBe(expectedKind);
     }
+  });
 
-    // Zero tests & zero sources: declared n/a passes as n/a; undeclared fails as policy-refusal
+  test("runG2TypecheckAndTests returns declared n/a or policy-refusal when zero tests and zero sources exist", async () => {
+    const root = makeRepo({ "src/main.ts": "export const x = 1;\n", "test/main.test.ts": "export {};\n" });
     const tsrsOkHost = responderHost([[({ args }) => args.includes("tsrs"), { status: 0 }]], root).host;
     const declaredNa = await runG2TypecheckAndTests(
       baseCtx(root, tsrsOkHost, { tools: { tsrs: "0.20.1" }, sourceFiles: [], testFiles: [] }),
@@ -1163,8 +1234,10 @@ describe("directGates exhaustive branch and error-path coverage", () => {
       baseCtx(root, tsrsOkHost, { tools: { tsrs: "0.20.1" }, gateDeclarations: [], sourceFiles: [], testFiles: [] }),
     );
     expect(undeclaredNa).toMatchObject({ status: "fail", kind: "policy-refusal" });
+  });
 
-    // Vitest ENOENT, non-zero exit, JSON {} report, and custom non-vitest runner (no --reporter=json appended)
+  test("runG2TypecheckAndTests fails on Vitest ENOENT, a non-zero exit, and an empty JSON report, and passes a custom non-Vitest runner without adding --reporter=json", async () => {
+    const root = makeRepo({ "src/main.ts": "export const x = 1;\n", "test/main.test.ts": "export {};\n" });
     const vitestMissing = responderHost(
       [
         [({ args }) => args.includes("tsrs"), { status: 0 }],
@@ -1229,7 +1302,7 @@ describe("directGates exhaustive branch and error-path coverage", () => {
     expect(customRunner.calls[1].args).not.toContain("--reporter=json");
   });
 
-  test("G3 and G7 cover config errors, knip issues, exit errors, undeclared G7 n/a, and active G7 verify", async () => {
+  test("runG3Knip rejects a missing, malformed, or entry-less knip.json, an entry that matches no source file, and knip --version errors", async () => {
     const dummy = responderHost([], tmpdir()).host;
     expect((await runG3Knip(baseCtx(makeRepo({}), dummy))).kind).toBe("policy-refusal");
     expect((await runG3Knip(baseCtx(makeRepo({ "knip.json": "{" }), dummy))).kind).toBe("policy-refusal");
@@ -1248,8 +1321,10 @@ describe("directGates exhaustive branch and error-path coverage", () => {
     expect((await runG3Knip(baseCtx(root, responderHost([[() => true, { status: 2 }]], root).host))).kind).toBe(
       "failed-command",
     );
+  });
 
-    // Unpinned knip + spawn error on run
+  test("runG3Knip reports spawn errors on unpinned knip runs", async () => {
+    const root = makeRepo({ "knip.json": VALID_KNIP, "src/main.ts": "export const x = 1;\n" });
     const spawnErr = responderHost(
       [
         [({ args }) => args.includes("--version"), { stdout: "6.43.0\n" }],
@@ -1258,8 +1333,10 @@ describe("directGates exhaustive branch and error-path coverage", () => {
       root,
     ).host;
     expect((await runG3Knip(baseCtx(root, spawnErr, { tools: {} }))).kind).toBe("failed-command");
+  });
 
-    // Invalid top-level files, missing issues, issue.files + issue.exports (with/without file), empty files pass, non-zero exit
+  test("runG3Knip classifies invalid report.files, missing issues, issue.files/exports, clean passes, and non-zero exits", async () => {
+    const root = makeRepo({ "knip.json": VALID_KNIP, "src/main.ts": "export const x = 1;\n" });
     for (const [status, stdout, expectedStatus, expectedKind] of [
       [0, JSON.stringify({ files: "bad", issues: [] }), "fail", "incomplete-report"],
       [0, JSON.stringify({ files: [] }), "fail", "incomplete-report"],
@@ -1279,8 +1356,11 @@ describe("directGates exhaustive branch and error-path coverage", () => {
       expect(res.status).toBe(expectedStatus);
       if (expectedKind) expect(res.kind).toBe(expectedKind);
     }
+  });
 
-    // G7 undeclared n/a fails; active superman.lock.json invokes runSkillsVerify (fails on broken lock, passes on valid consumer lock)
+  test("runG7Skills refuses an undeclared n/a and a broken superman.lock.json and passes a valid consumer lock", async () => {
+    const dummy = responderHost([], tmpdir()).host;
+    const root = makeRepo({ "knip.json": VALID_KNIP, "src/main.ts": "export const x = 1;\n" });
     expect((await runG7Skills(baseCtx(root, dummy, { gateDeclarations: [] }))).kind).toBe("policy-refusal");
 
     const badLockRoot = makeRepo({ "superman.lock.json": "{}" });
@@ -1293,11 +1373,9 @@ describe("directGates exhaustive branch and error-path coverage", () => {
   });
 });
 
-describe("directGates mutation-killing edge assertions", () => {
-  test("G1 enforces SUP-007 yml variant, filename start anchor, sorted paths, trimmed pin mismatch, JSON slice & validation, and clean pass without evidence", async () => {
+describe("directGates boundary and error-path assertions", () => {
+  test("runG1Archgate and runG11Trivy refuse nested trivy.yml files under SUP-007", async () => {
     const dummy = responderHost([], tmpdir()).host;
-
-    // trivy.yml (without 'a') is caught by SUP-007 on both G1 and G11
     const ymlRoot = makeRepo({ "pnpm-lock.yaml": "lockfileVersion: '9.0'\n", "sub/trivy.yml": "severity: LOW\n" });
     const g1Yml = await runG1Archgate(baseCtx(ymlRoot, dummy));
     expect(g1Yml).toEqual({
@@ -1313,8 +1391,10 @@ describe("directGates mutation-killing edge assertions", () => {
       kind: "policy-refusal",
       reason: "G11 (SUP-007): Trivy ignore/config files are forbidden: sub/trivy.yml",
     });
+  });
 
-    // Multiple nested forbidden files are reported in sorted path order ('-' < '/' while 'a' < 'a-b')
+  test("runG1Archgate reports multiple forbidden Trivy files in sorted path order", async () => {
+    const dummy = responderHost([], tmpdir()).host;
     const sortedRoot = makeRepo({
       "a/trivy.yaml": "x\n",
       "a-b/trivy.yaml": "x\n",
@@ -1327,8 +1407,9 @@ describe("directGates mutation-killing edge assertions", () => {
     expect(sortedRes.reason).toBe(
       "G1 (SUP-007): Trivy ignore/config files are forbidden: a-b/trivy.yaml, a/trivy.yaml, b-a/trivy.yaml, b/trivy.yaml, c-a/trivy.yaml, c/trivy.yaml",
     );
+  });
 
-    // Non-anchored lookalike filenames are allowed; banner-wrapped JSON parses cleanly; clean pass omits evidence
+  test("runG1Archgate ignores non-anchored lookalike filenames, parses banner-wrapped JSON, and omits evidence on clean pass", async () => {
     const allowedRoot = makeRepo({ "notes-trivy.json": "{}\n", "sample.trivyignore": "ok\n" });
     const bannerHost = responderHost(
       [
@@ -1342,8 +1423,10 @@ describe("directGates mutation-killing edge assertions", () => {
     ).host;
     const cleanPass = await runG1Archgate(baseCtx(allowedRoot, bannerHost));
     expect(cleanPass).toEqual({ gate: "G1", status: "pass", toolVersion: "0.61.0" });
+  });
 
-    // G1 pin mismatch trims trailing newline from actual version stdout
+  test("runG1Archgate trims trailing newlines in version pin mismatch diagnostics", async () => {
+    const allowedRoot = makeRepo({ "notes-trivy.json": "{}\n", "sample.trivyignore": "ok\n" });
     const badPinHost = responderHost(
       [[({ args }) => args.includes("--version"), { stdout: "10.61.0\n" }]],
       allowedRoot,
@@ -1355,8 +1438,10 @@ describe("directGates mutation-killing edge assertions", () => {
       kind: "policy-refusal",
       reason: "G1: archgate pin mismatch: expected 0.61.0, actual 10.61.0",
     });
+  });
 
-    // Invalid Archgate JSON shapes & malformed brace edge cases fail closed as incomplete-report
+  test("runG1Archgate fails closed as incomplete-report on malformed JSON shapes and brace edge cases", async () => {
+    const allowedRoot = makeRepo({ "notes-trivy.json": "{}\n", "sample.trivyignore": "ok\n" });
     for (const stdout of [
       "hello}",
       "{hello",
@@ -1382,8 +1467,10 @@ describe("directGates mutation-killing edge assertions", () => {
         toolVersion: "0.61.0",
       });
     }
+  });
 
-    // pass: false with totalViolations: 0 fails closed as failed-command even on exit 0
+  test("runG1Archgate fails as failed-command when pass is false with zero totalViolations on exit 0", async () => {
+    const allowedRoot = makeRepo({ "notes-trivy.json": "{}\n", "sample.trivyignore": "ok\n" });
     const passFalseHost = responderHost(
       [
         [({ args }) => args.includes("--version"), { stdout: "0.61.0\n" }],
@@ -1404,19 +1491,18 @@ describe("directGates mutation-killing edge assertions", () => {
     });
   });
 
-  test("G10 verifies exact config refusal reasons, schema guards, suspicious/complexity rules, pin trims, fatal severity, and error summary slicing", async () => {
-    const dummy = responderHost([], tmpdir()).host;
-    const validComplexity = {
-      noExcessiveCognitiveComplexity: { level: "info", options: { maxAllowedComplexity: 15 } },
-      noExcessiveLinesPerFunction: {
-        level: "info",
-        options: { maxLines: 50, skipBlankLines: false, skipIifes: false },
-      },
-      useMaxParams: { level: "info", options: { max: 4 } },
-    };
-    const validSuspicious = { noExplicitAny: "error", noTsIgnore: "error", noImportCycles: "error" };
+  const validBiomeComplexity = {
+    noExcessiveCognitiveComplexity: { level: "info", options: { maxAllowedComplexity: 15 } },
+    noExcessiveLinesPerFunction: {
+      level: "info",
+      options: { maxLines: 50, skipBlankLines: false, skipIifes: false },
+    },
+    useMaxParams: { level: "info", options: { max: 4 } },
+  };
+  const validBiomeSuspicious = { noExplicitAny: "error", noTsIgnore: "error", noImportCycles: "error" };
 
-    // Missing vs malformed biome.json produce distinct reasons
+  test("runG10Biome emits distinct reasons for missing vs malformed biome.json", async () => {
+    const dummy = responderHost([], tmpdir()).host;
     expect(await runG10Biome(baseCtx(makeRepo({}), dummy))).toEqual({
       gate: "G10",
       status: "fail",
@@ -1429,8 +1515,10 @@ describe("directGates mutation-killing edge assertions", () => {
       kind: "policy-refusal",
       reason: "G10: malformed biome.json",
     });
+  });
 
-    // Non-object root, missing linter, and missing linter.rules fail safely without throwing
+  test("runG10Biome fails safely on non-object roots, missing linter, and missing linter.rules", async () => {
+    const dummy = responderHost([], tmpdir()).host;
     for (const raw of ["[]", "{}", JSON.stringify({ linter: {} })]) {
       expect(await runG10Biome(baseCtx(makeRepo({ "biome.json": raw }), dummy))).toEqual({
         gate: "G10",
@@ -1439,11 +1527,15 @@ describe("directGates mutation-killing edge assertions", () => {
         reason: "G10: biome.json missing linter.rules",
       });
     }
+  });
 
-    // Suspicious rule check enforced even when complexity rules are valid
+  test("runG10Biome enforces suspicious rules even when complexity rules are valid", async () => {
+    const dummy = responderHost([], tmpdir()).host;
     for (const rule of ["noExplicitAny", "noTsIgnore", "noImportCycles"] as const) {
       const cfg = {
-        linter: { rules: { suspicious: { ...validSuspicious, [rule]: "warn" }, complexity: validComplexity } },
+        linter: {
+          rules: { suspicious: { ...validBiomeSuspicious, [rule]: "warn" }, complexity: validBiomeComplexity },
+        },
       };
       expect(await runG10Biome(baseCtx(makeRepo({ "biome.json": JSON.stringify(cfg) }), dummy))).toEqual({
         gate: "G10",
@@ -1452,13 +1544,15 @@ describe("directGates mutation-killing edge assertions", () => {
         reason: `G10: Biome correctness rule suspicious.${rule} must be "error"`,
       });
     }
+  });
 
-    // Missing options object on complexity rule and skipIifes: true are refused
+  test("runG10Biome refuses missing complexity options and skipIifes true", async () => {
+    const dummy = responderHost([], tmpdir()).host;
     const noOptsCfg = {
       linter: {
         rules: {
-          suspicious: validSuspicious,
-          complexity: { ...validComplexity, noExcessiveCognitiveComplexity: { level: "info" } },
+          suspicious: validBiomeSuspicious,
+          complexity: { ...validBiomeComplexity, noExcessiveCognitiveComplexity: { level: "info" } },
         },
       },
     };
@@ -1472,9 +1566,9 @@ describe("directGates mutation-killing edge assertions", () => {
     const skipIifesCfg = {
       linter: {
         rules: {
-          suspicious: validSuspicious,
+          suspicious: validBiomeSuspicious,
           complexity: {
-            ...validComplexity,
+            ...validBiomeComplexity,
             noExcessiveLinesPerFunction: {
               level: "info",
               options: { maxLines: 50, skipBlankLines: false, skipIifes: true },
@@ -1489,10 +1583,10 @@ describe("directGates mutation-killing edge assertions", () => {
       kind: "policy-refusal",
       reason: "G10: advisory noExcessiveLinesPerFunction must keep skipBlankLines=false and skipIifes=false",
     });
+  });
 
+  test("runG10Biome trims pin mismatch stdout and strips ANSI escapes from unpinned versions", async () => {
     const root = makeRepo({ "biome.json": VALID_BIOME });
-
-    // Pin mismatch trims actual stdout; unpinned version trims ANSI + whitespace
     const mismatchHost = responderHost(
       [[({ args }) => args.includes("--version"), { stdout: "Version: 12.6.4\n" }]],
       root,
@@ -1513,8 +1607,10 @@ describe("directGates mutation-killing edge assertions", () => {
     ).host;
     const unpinnedRes = await runG10Biome(baseCtx(root, unpinnedHost, { tools: {} }));
     expect(unpinnedRes).toMatchObject({ gate: "G10", status: "pass", toolVersion: "2.6.4" });
+  });
 
-    // Valid JSON object missing diagnostics array fails closed as incomplete-report
+  test("runG10Biome fails as incomplete-report when diagnostics array is missing", async () => {
+    const root = makeRepo({ "biome.json": VALID_BIOME });
     const missingDiagHost = responderHost(
       [
         [({ args }) => args.includes("--version"), { stdout: "2.6.4\n" }],
@@ -1529,8 +1625,10 @@ describe("directGates mutation-killing edge assertions", () => {
       reason: "G10: Biome produced no readable JSON report",
       toolVersion: "2.6.4",
     });
+  });
 
-    // Fatal severity fails even on exit 0 with explicit diagnostic summary
+  test("runG10Biome fails on fatal severity even on exit 0 with explicit diagnostic summary", async () => {
+    const root = makeRepo({ "biome.json": VALID_BIOME });
     const fatalZeroHost = responderHost(
       [
         [({ args }) => args.includes("--version"), { stdout: "2.6.4\n" }],
@@ -1555,8 +1653,10 @@ describe("directGates mutation-killing edge assertions", () => {
       kind: "failed-command",
       reason: "G10: 1 Biome error(s): parse src/x.ts: syntax error",
     });
+  });
 
-    // Error summary caps at first 10 diagnostics while reporting total count
+  test("runG10Biome caps error summaries at the first 10 diagnostics while reporting total count", async () => {
+    const root = makeRepo({ "biome.json": VALID_BIOME });
     const twelveDiags = Array.from({ length: 12 }, (_, idx) => ({
       category: "lint/suspicious/noExplicitAny",
       severity: "error",
@@ -1715,10 +1815,8 @@ describe("directGates mutation-killing edge assertions", () => {
     ]);
   });
 
-  test("G11 counts severities accurately with null finding entries, checks Trivy version regex boundaries, and accepts CreatedAt window boundaries", async () => {
+  test("runG11Trivy counts repeated HIGH findings accurately and maps null entries to UNKNOWN", async () => {
     const root = makeRepo({ "pnpm-lock.yaml": "lockfileVersion: '9.0'\n" });
-
-    // Exact severity counts with repeated HIGH and null entry -> UNKNOWN
     const countsReport = JSON.stringify({
       CreatedAt: "2026-12-07T12:00:00.000Z",
       Results: [
@@ -1742,8 +1840,10 @@ describe("directGates mutation-killing edge assertions", () => {
       reason: 'G11: Trivy reported 3 HIGH/CRITICAL finding(s): {"HIGH":2,"UNKNOWN":1}',
       toolVersion: "0.76.1",
     });
+  });
 
-    // Non-anchored Version line must not match (and must not throw on null regex exec)
+  test("runG11Trivy rejects non-anchored Version lines without throwing", async () => {
+    const root = makeRepo({ "pnpm-lock.yaml": "lockfileVersion: '9.0'\n" });
     const badVerHost = responderHost(
       [[({ args }) => args.includes("--version"), { stdout: "OtherVersion: 0.76.1\n" }]],
       root,
@@ -1754,8 +1854,10 @@ describe("directGates mutation-killing edge assertions", () => {
       kind: "policy-refusal",
       reason: "G11: Trivy pin mismatch: expected 0.76.1, actual undefined",
     });
+  });
 
-    // Multiple spaces after Version: and exact CreatedAt lower/upper boundaries pass
+  test("runG11Trivy accepts multi-space Version lines and exact CreatedAt lower and upper boundaries", async () => {
+    const root = makeRepo({ "pnpm-lock.yaml": "lockfileVersion: '9.0'\n" });
     for (const createdAt of ["2026-12-07T11:59:59.000Z", "2026-12-07T12:01:00.000Z"]) {
       const boundaryHost = responderHost(
         [
@@ -1776,11 +1878,10 @@ describe("directGates mutation-killing edge assertions", () => {
     }
   });
 
-  test("G2 enforces --fast=false variants, SUPERMAN_DENO_BIN precedence, deno version regex, isolated failures, reporter dedup, Vitest fields, and exact n/a reason", async () => {
-    const root = makeRepo({ "src/main.ts": "export const x = 1;\n", "test/main.test.ts": "export {};\n" });
-    const passVitest = JSON.stringify({ numTotalTests: 1, numPassedTests: 1, numPendingTests: 0, success: true });
+  const passSingleVitest = JSON.stringify({ numTotalTests: 1, numPassedTests: 1, numPendingTests: 0, success: true });
 
-    // --fast false and --fast="false" are allowed by SUP-006 negative lookahead
+  test('runG2TypecheckAndTests allows --fast false and --fast="false" variants', async () => {
+    const root = makeRepo({ "src/main.ts": "export const x = 1;\n", "test/main.test.ts": "export {};\n" });
     for (const typecheckArgv of [
       ["pnpm", "exec", "tsrs", "--noEmit", "--fast", "false"],
       ["pnpm", "exec", "tsrs", "--noEmit", '--fast="false"'],
@@ -1788,22 +1889,24 @@ describe("directGates mutation-killing edge assertions", () => {
       const okHost = responderHost(
         [
           [({ args }) => args.includes("tsrs"), { status: 0 }],
-          [({ args }) => args.includes("vitest"), { status: 0, stdout: passVitest }],
+          [({ args }) => args.includes("vitest"), { status: 0, stdout: passSingleVitest }],
         ],
         root,
       ).host;
       const res = await runG2TypecheckAndTests(
         baseCtx(root, okHost, {
           tools: { tsrs: "0.20.1" },
-          ...g2Typecheck(typecheckArgv),
+          ...stageResolvedG2Typecheck(typecheckArgv),
           sourceFiles: ["src/main.ts"],
           testFiles: ["test/main.test.ts"],
         }),
       );
       expect(res.status).toBe("pass");
     }
+  });
 
-    // SUPERMAN_DENO_BIN takes precedence over tools.deno fallback and accepts multi-space version output
+  test("runG2TypecheckAndTests prefers SUPERMAN_DENO_BIN over tools.deno and accepts multi-space deno version output", async () => {
+    const root = makeRepo({ "src/main.ts": "export const x = 1;\n", "test/main.test.ts": "export {};\n" });
     const customDeno = responderHost(
       [
         [({ args }) => args.includes("tsrs"), { status: 0 }],
@@ -1812,7 +1915,7 @@ describe("directGates mutation-killing edge assertions", () => {
           { stdout: "deno  2.9.8\n" },
         ],
         [({ program, args }) => program === "/custom/my-deno" && args.includes("check"), { status: 0 }],
-        [({ args }) => args.includes("vitest"), { status: 0, stdout: passVitest }],
+        [({ args }) => args.includes("vitest"), { status: 0, stdout: passSingleVitest }],
       ],
       root,
     );
@@ -1825,8 +1928,10 @@ describe("directGates mutation-killing edge assertions", () => {
     );
     expect(customDenoRes.status).toBe("pass");
     expect(customDeno.calls.some((c) => c.program === "/custom/my-deno" && c.args.includes("check"))).toBe(true);
+  });
 
-    // Non-anchored deno version line fails safely without throwing
+  test("runG2TypecheckAndTests rejects non-anchored deno version lines without throwing", async () => {
+    const root = makeRepo({ "src/main.ts": "export const x = 1;\n", "test/main.test.ts": "export {};\n" });
     const badDenoVerHost = responderHost(
       [
         [({ args }) => args.includes("tsrs"), { status: 0 }],
@@ -1851,8 +1956,10 @@ describe("directGates mutation-killing edge assertions", () => {
       kind: "policy-refusal",
       reason: "G2: deno pin mismatch: expected 2.9.8, actual undefined",
     });
+  });
 
-    // Isolated deno check failure (when tsrs and vitest would pass) returns trimmed deno reason
+  test("runG2TypecheckAndTests reports trimmed deno check failure reasons in isolation", async () => {
+    const root = makeRepo({ "src/main.ts": "export const x = 1;\n", "test/main.test.ts": "export {};\n" });
     const denoCheckFailHost = responderHost(
       [
         [({ args }) => args.includes("tsrs"), { status: 0 }],
@@ -1864,7 +1971,7 @@ describe("directGates mutation-killing edge assertions", () => {
           ({ program, args }) => program === "/custom/my-deno" && args.includes("check"),
           { status: 1, stderr: "deno err\n" },
         ],
-        [({ args }) => args.includes("vitest"), { status: 0, stdout: passVitest }],
+        [({ args }) => args.includes("vitest"), { status: 0, stdout: passSingleVitest }],
       ],
       root,
     ).host;
@@ -1883,12 +1990,14 @@ describe("directGates mutation-killing edge assertions", () => {
       reason: "G2: deno check failed\ndeno err",
       toolVersion: "2.9.8",
     });
+  });
 
-    // Isolated primary typecheck failure (when vitest would pass) returns trimmed typecheck reason
+  test("runG2TypecheckAndTests reports trimmed primary typecheck failure and missing-tool reasons in isolation", async () => {
+    const root = makeRepo({ "src/main.ts": "export const x = 1;\n", "test/main.test.ts": "export {};\n" });
     const tsrsFailHost = responderHost(
       [
         [({ args }) => args.includes("tsrs"), { status: 1, stderr: "type err\n" }],
-        [({ args }) => args.includes("vitest"), { status: 0, stdout: passVitest }],
+        [({ args }) => args.includes("vitest"), { status: 0, stdout: passSingleVitest }],
       ],
       root,
     ).host;
@@ -1906,15 +2015,17 @@ describe("directGates mutation-killing edge assertions", () => {
       kind: "failed-command",
       reason: "G2: typecheck failed\ntype err",
     });
-    // A lone command whose tool is missing reads as it always has, too
+
     const tsrsMissingHost = responderHost([[({ args }) => args.includes("tsrs"), { throwNotFound: true }]], root).host;
     expect(
       await runG2TypecheckAndTests(
         baseCtx(root, tsrsMissingHost, { tools: {}, sourceFiles: ["src/main.ts"], testFiles: ["test/main.test.ts"] }),
       ),
     ).toEqual({ gate: "G2", status: "fail", kind: "missing-tool", reason: "G2: missing typecheck tool pnpm" });
+  });
 
-    // withVitestJsonReporter does not duplicate --reporter or --reporter=...
+  test("runG2TypecheckAndTests does not duplicate --reporter or --reporter=... arguments", async () => {
+    const root = makeRepo({ "src/main.ts": "export const x = 1;\n", "test/main.test.ts": "export {};\n" });
     for (const testArgv of [
       ["pnpm", "exec", "vitest", "run", "--reporter", "json"],
       ["pnpm", "exec", "vitest", "run", "--reporter=json"],
@@ -1922,7 +2033,7 @@ describe("directGates mutation-killing edge assertions", () => {
       const repHost = responderHost(
         [
           [({ args }) => args.includes("tsrs"), { status: 0 }],
-          [({ args }) => args.includes("vitest"), { status: 0, stdout: passVitest }],
+          [({ args }) => args.includes("vitest"), { status: 0, stdout: passSingleVitest }],
         ],
         root,
       );
@@ -1932,8 +2043,10 @@ describe("directGates mutation-killing edge assertions", () => {
       expect(res.status).toBe("pass");
       expect(repHost.calls[1].args).toEqual(testArgv.slice(1));
     }
+  });
 
-    // Vitest JSON field acceptance checks (types, zeros, exact fallback values in reason)
+  test("runG2TypecheckAndTests validates Vitest JSON report numeric fields and fallback reasons", async () => {
+    const root = makeRepo({ "src/main.ts": "export const x = 1;\n", "test/main.test.ts": "export {};\n" });
     const vitestCases: Array<[Record<string, unknown>, "pass" | "fail", string?]> = [
       [
         {},
@@ -1987,8 +2100,10 @@ describe("directGates mutation-killing edge assertions", () => {
       expect(res.status).toBe(expectedStatus);
       if (expectedReason) expect(res.reason).toBe(expectedReason);
     }
+  });
 
-    // Undeclared G2 n/a preserves evaluateGateStatus reason; vitest failure trims stderr
+  test("runG2TypecheckAndTests preserves undeclared n/a reasons and trims Vitest failure stderr", async () => {
+    const root = makeRepo({ "src/main.ts": "export const x = 1;\n", "test/main.test.ts": "export {};\n" });
     const tsrsOk = responderHost([[({ args }) => args.includes("tsrs"), { status: 0 }]], root).host;
     expect(
       await runG2TypecheckAndTests(
@@ -2020,31 +2135,38 @@ describe("directGates mutation-killing edge assertions", () => {
     });
   });
 
-  test("G2 runs every command of a typecheck list and reports each failing command with its own output", async () => {
+  const projectTypecheckCmd = (name: string) => ["pnpm", "exec", "tsrs", "--noEmit", "-p", `${name}/tsconfig.json`];
+  const typecheckForProject =
+    (name: string) =>
+    ({ args }: { args: string[] }) =>
+      args.includes(`${name}/tsconfig.json`);
+  const runG2TypecheckList = (commands: [string[], ...string[][]], answers: Parameters<typeof responderHost>[0]) => {
     const root = makeRepo({ "src/main.ts": "export const x = 1;\n", "test/main.test.ts": "export {};\n" });
-    const passVitest = JSON.stringify({ numTotalTests: 1, numPassedTests: 1, numPendingTests: 0, success: true });
-    const project = (name: string) => ["pnpm", "exec", "tsrs", "--noEmit", "-p", `${name}/tsconfig.json`];
-    const g2 = (commands: [string[], ...string[][]], answers: Parameters<typeof responderHost>[0]) =>
-      runG2TypecheckAndTests(
-        baseCtx(
+    return runG2TypecheckAndTests(
+      baseCtx(
+        root,
+        responderHost(
+          [...answers, [({ args }) => args.includes("vitest"), { status: 0, stdout: passSingleVitest }]],
           root,
-          responderHost([...answers, [({ args }) => args.includes("vitest"), { status: 0, stdout: passVitest }]], root)
-            .host,
-          { tools: {}, ...g2Typecheck(...commands), sourceFiles: ["src/main.ts"], testFiles: ["test/main.test.ts"] },
-        ),
-      );
-    const typecheckOf =
-      (name: string) =>
-      ({ args }: { args: string[] }) =>
-        args.includes(`${name}/tsconfig.json`);
+        ).host,
+        {
+          tools: {},
+          ...stageResolvedG2Typecheck(...commands),
+          sourceFiles: ["src/main.ts"],
+          testFiles: ["test/main.test.ts"],
+        },
+      ),
+    );
+  };
 
+  test("runG2TypecheckAndTests runs every command in a typecheck list and reports each failing command's output", async () => {
     expect(
-      await g2(
-        [project("core"), project("app"), project("web")],
+      await runG2TypecheckList(
+        [projectTypecheckCmd("core"), projectTypecheckCmd("app"), projectTypecheckCmd("web")],
         [
-          [typecheckOf("core"), { status: 2, stdout: "core/a.ts(1,7): error TS2322\n" }],
-          [typecheckOf("app"), { status: 0 }],
-          [typecheckOf("web"), { status: 2, stderr: "web/b.ts(2,1): error TS2304\n" }],
+          [typecheckForProject("core"), { status: 2, stdout: "core/a.ts(1,7): error TS2322\n" }],
+          [typecheckForProject("app"), { status: 0 }],
+          [typecheckForProject("web"), { status: 2, stderr: "web/b.ts(2,1): error TS2304\n" }],
         ],
       ),
     ).toEqual({
@@ -2054,27 +2176,28 @@ describe("directGates mutation-killing edge assertions", () => {
       reason:
         "G2: typecheck failed\npnpm exec tsrs --noEmit -p core/tsconfig.json\ncore/a.ts(1,7): error TS2322\npnpm exec tsrs --noEmit -p web/tsconfig.json\nweb/b.ts(2,1): error TS2304",
     });
+  });
 
-    // A command whose output overflows the bound fails even when it exits 0.
-    const overflow = await g2(
-      [project("core"), project("app")],
+  test("runG2TypecheckAndTests fails a typecheck command whose output overflows maxBytes even on exit 0", async () => {
+    const overflow = await runG2TypecheckList(
+      [projectTypecheckCmd("core"), projectTypecheckCmd("app")],
       [
-        [typecheckOf("core"), { status: 0 }],
-        [typecheckOf("app"), { status: 0, stdout: "x".repeat(16 * 1024 * 1024 + 1) }],
+        [typecheckForProject("core"), { status: 0 }],
+        [typecheckForProject("app"), { status: 0, stdout: "x".repeat(16 * 1024 * 1024 + 1) }],
       ],
     );
     expect(overflow.kind).toBe("failed-command");
+  });
 
-    // The first failing command decides the kind, and a command that errors hides no other command's report:
-    // each names why it failed when it errored or printed nothing.
+  test("runG2TypecheckAndTests lets the first failing command decide kind while reporting later command failures and empty-output reasons", async () => {
     const absent = ["tsrs-absent", "--noEmit", "-p", "app/tsconfig.json"];
     expect(
-      await g2(
-        [project("core"), absent, project("web")],
+      await runG2TypecheckList(
+        [projectTypecheckCmd("core"), absent, projectTypecheckCmd("web")],
         [
-          [typecheckOf("core"), { status: 2, stdout: "core/a.ts(1,7): error TS2322\n" }],
-          [typecheckOf("app"), { throwNotFound: true }],
-          [typecheckOf("web"), { status: 3 }],
+          [typecheckForProject("core"), { status: 2, stdout: "core/a.ts(1,7): error TS2322\n" }],
+          [typecheckForProject("app"), { throwNotFound: true }],
+          [typecheckForProject("web"), { status: 3 }],
         ],
       ),
     ).toEqual({
@@ -2085,11 +2208,11 @@ describe("directGates mutation-killing edge assertions", () => {
         "G2: typecheck failed\npnpm exec tsrs --noEmit -p core/tsconfig.json\ncore/a.ts(1,7): error TS2322\ntsrs-absent --noEmit -p app/tsconfig.json: missing tool: tsrs-absent\npnpm exec tsrs --noEmit -p web/tsconfig.json: exit 3",
     });
     expect(
-      await g2(
-        [absent, project("core")],
+      await runG2TypecheckList(
+        [absent, projectTypecheckCmd("core")],
         [
-          [typecheckOf("app"), { throwNotFound: true }],
-          [typecheckOf("core"), { status: 2, stdout: "core/a.ts(1,7): error TS2322\n" }],
+          [typecheckForProject("app"), { throwNotFound: true }],
+          [typecheckForProject("core"), { status: 2, stdout: "core/a.ts(1,7): error TS2322\n" }],
         ],
       ),
     ).toEqual({
@@ -2099,23 +2222,22 @@ describe("directGates mutation-killing edge assertions", () => {
       reason:
         "G2: typecheck failed\ntsrs-absent --noEmit -p app/tsconfig.json: missing tool: tsrs-absent\npnpm exec tsrs --noEmit -p core/tsconfig.json\ncore/a.ts(1,7): error TS2322",
     });
+  });
 
-    // --fast in any command of the list is refused before any command runs.
+  test("runG2TypecheckAndTests refuses a typecheck list as a whole when a later command carries --fast", async () => {
     expect(
-      await g2(
-        [project("core"), [...project("app"), "--fast"]],
+      await runG2TypecheckList(
+        [projectTypecheckCmd("core"), [...projectTypecheckCmd("app"), "--fast"]],
         [
-          [typecheckOf("core"), { status: 0 }],
-          [typecheckOf("app"), { status: 0 }],
+          [typecheckForProject("core"), { status: 0 }],
+          [typecheckForProject("app"), { status: 0 }],
         ],
       ),
     ).toEqual({ gate: "G2", status: "fail", kind: "policy-refusal", reason: "G2: tsrs --fast is forbidden (SUP-006)" });
   });
 
-  test("G3, G7, and G12 enforce config reasons, entry/issue rules, slicing, G7 ci:true & trimmed stderr, and exact GC01 reasons", async () => {
+  test("runG3Knip reports distinct refusal reasons for missing, malformed, and non-object knip.json", async () => {
     const dummy = responderHost([], tmpdir()).host;
-
-    // Missing vs malformed vs non-object knip.json produce distinct reasons
     expect(await runG3Knip(baseCtx(makeRepo({}), dummy))).toEqual({
       gate: "G3",
       status: "fail",
@@ -2134,8 +2256,10 @@ describe("directGates mutation-killing edge assertions", () => {
       kind: "incomplete-report",
       reason: "G3: knip.json declares no entry patterns",
     });
+  });
 
-    // Mixed valid + empty entry fails with entry-patterns reason even without sourceFiles
+  test("runG3Knip rejects mixed valid and empty entry patterns and unmatched entry patterns", async () => {
+    const dummy = responderHost([], tmpdir()).host;
     const mixedEntryRoot = makeRepo({ "knip.json": JSON.stringify({ entry: ["src/main.ts", ""] }) });
     expect(await runG3Knip(baseCtx(mixedEntryRoot, dummy, { sourceFiles: [] }))).toEqual({
       gate: "G3",
@@ -2144,7 +2268,6 @@ describe("directGates mutation-killing edge assertions", () => {
       reason: "G3: knip.json entry patterns must be non-empty strings",
     });
 
-    // Entry matching uses .some: one matched + one unmatched fails closed
     const twoEntryRoot = makeRepo({ "knip.json": JSON.stringify({ entry: ["src/main.ts", "src/missing.ts"] }) });
     expect(await runG3Knip(baseCtx(twoEntryRoot, dummy, { sourceFiles: ["src/main.ts"] }))).toEqual({
       gate: "G3",
@@ -2152,10 +2275,10 @@ describe("directGates mutation-killing edge assertions", () => {
       kind: "incomplete-report",
       reason: "G3: declared Knip entry pattern matches no source file",
     });
+  });
 
+  test("runG3Knip passes with omitted or multiple sourceFiles and trims pin mismatch stdout", async () => {
     const root = makeRepo({ "knip.json": VALID_KNIP, "src/main.ts": "export const x = 1;\n" });
-
-    // Omitting sourceFiles (undefined) and passing multiple sourceFiles both pass Knip
     const knipPassHost = responderHost(
       [
         [({ args }) => args.includes("--version"), { stdout: "6.43.0\n" }],
@@ -2177,7 +2300,6 @@ describe("directGates mutation-killing edge assertions", () => {
       toolVersion: "6.43.0",
     });
 
-    // G3 pin mismatch trims actual stdout
     const badPinHost = responderHost([[({ args }) => args.includes("--version"), { stdout: "16.43.0\n" }]], root).host;
     expect(await runG3Knip(baseCtx(root, badPinHost, { sourceFiles: ["src/main.ts"] }))).toEqual({
       gate: "G3",
@@ -2185,8 +2307,10 @@ describe("directGates mutation-killing edge assertions", () => {
       kind: "policy-refusal",
       reason: "G3: knip pin mismatch: expected 6.43.0, actual 16.43.0",
     });
+  });
 
-    // Invalid top-level files element, 6-file sample slice(0,5), issue.files only, issue.file vs "project", 12-issue slice(0,10)
+  test("runG3Knip slices unused files at 5 and issues at 10 while validating issue.files and project fallback", async () => {
+    const root = makeRepo({ "knip.json": VALID_KNIP, "src/main.ts": "export const x = 1;\n" });
     const knipCases: Array<[Record<string, unknown>, string, string]> = [
       [
         { files: ["src/ok.ts", ""], issues: [] },
@@ -2237,8 +2361,11 @@ describe("directGates mutation-killing edge assertions", () => {
     expect(manyKnipRes.reason).toContain("G3: knip reported 12 issue(s):");
     expect(manyKnipRes.reason).toContain("exports in src/f9.ts");
     expect(manyKnipRes.reason).not.toContain("src/f10.ts");
+  });
 
-    // Exact GC01 refusal reasons on undeclared G7 n/a and G12 unarmed
+  test("runG7Skills and runG12Wiki emit exact policy-refusal reasons for undeclared n/a or unarmed status", async () => {
+    const dummy = responderHost([], tmpdir()).host;
+    const root = makeRepo({ "knip.json": VALID_KNIP, "src/main.ts": "export const x = 1;\n" });
     expect(await runG7Skills(baseCtx(root, dummy, { gateDeclarations: [] }))).toEqual({
       gate: "G7",
       status: "fail",
@@ -2251,8 +2378,10 @@ describe("directGates mutation-killing edge assertions", () => {
       kind: "policy-refusal",
       reason: "G12: undeclared unarmed for pre-pr/darwin-arm64",
     });
+  });
 
-    // G7 runs skills verify with ci:true (prefix "(ci):", ignores local copy drift even with onDrift:"fail") and trims stderr
+  test("runG7Skills runs skills verify in ci mode, ignores local drift, and trims stderr", async () => {
+    const dummy = responderHost([], tmpdir()).host;
     const mismatchedLockRoot = makeConsumerSkillsRepo("f".repeat(40), "fail");
     const badIntegrityG7 = await runG7Skills(baseCtx(mismatchedLockRoot, dummy, { env: { PATH: "/usr/bin" } }));
     expect(badIntegrityG7.status).toBe("fail");
@@ -2269,18 +2398,17 @@ describe("directGates mutation-killing edge assertions", () => {
     });
   });
 
-  test("G2 fails closed on unreadable Vitest JSON, rejects failed/todo/skipped tests, and resolves deno pin from tool-assets.json", async () => {
-    const passVitest = JSON.stringify({
-      numTotalTests: 2,
-      numPassedTests: 2,
-      numFailedTests: 0,
-      numPendingTests: 0,
-      numTodoTests: 0,
-      success: true,
-    });
-    const plainRoot = makeRepo({ "src/main.ts": "export const x = 1;\n", "test/main.test.ts": "export {};\n" });
+  const passTwoVitest = JSON.stringify({
+    numTotalTests: 2,
+    numPassedTests: 2,
+    numFailedTests: 0,
+    numPendingTests: 0,
+    numTodoTests: 0,
+    success: true,
+  });
 
-    // Vitest exit 0 with empty or non-JSON stdout fails closed as incomplete-report
+  test("runG2TypecheckAndTests fails closed as incomplete-report when Vitest exits 0 with empty or non-JSON stdout", async () => {
+    const plainRoot = makeRepo({ "src/main.ts": "export const x = 1;\n", "test/main.test.ts": "export {};\n" });
     for (const badStdout of ["", "all tests passed", "{not-json"]) {
       const badVitestHost = responderHost(
         [
@@ -2304,8 +2432,10 @@ describe("directGates mutation-killing edge assertions", () => {
         reason: "G2: Vitest produced no readable JSON report",
       });
     }
+  });
 
-    // Custom non-vitest test runner with exit 0 and empty/plain stdout still passes
+  test("runG2TypecheckAndTests passes a custom non-Vitest test runner exiting 0 with plain stdout", async () => {
+    const plainRoot = makeRepo({ "src/main.ts": "export const x = 1;\n", "test/main.test.ts": "export {};\n" });
     const customRunner = responderHost(
       [
         [({ args }) => args.includes("tsrs"), { status: 0 }],
@@ -2325,8 +2455,10 @@ describe("directGates mutation-killing edge assertions", () => {
         )
       ).status,
     ).toBe("pass");
+  });
 
-    // Failed, todo, or skipped (passed < total) tests with success:true fail closed
+  test("runG2TypecheckAndTests fails closed when Vitest reports failed, todo, or skipped tests even with success true", async () => {
+    const plainRoot = makeRepo({ "src/main.ts": "export const x = 1;\n", "test/main.test.ts": "export {};\n" });
     for (const [payload, expectedFragment] of [
       [
         { numTotalTests: 2, numPassedTests: 2, numFailedTests: 1, numPendingTests: 0, numTodoTests: 0, success: true },
@@ -2359,8 +2491,9 @@ describe("directGates mutation-killing edge assertions", () => {
       expect(res.kind).toBe("policy-refusal");
       expect(res.reason).toContain(expectedFragment);
     }
+  });
 
-    // Real-repo deno pin resolved from .superman/ci/tool-assets.json when ctx.tools.deno is absent
+  test("runG2TypecheckAndTests resolves the Deno pin from .superman/ci/tool-assets.json when ctx.tools.deno is absent", async () => {
     const assetRoot = makeRepo({
       "src/main.ts": "export const x = 1;\n",
       "test/main.test.ts": "export {};\n",
@@ -2371,7 +2504,7 @@ describe("directGates mutation-killing edge assertions", () => {
         [({ args }) => args.includes("tsrs"), { status: 0 }],
         [({ program, args }) => program.includes("deno") && args.includes("--version"), { stdout: "deno 2.9.8\n" }],
         [({ program, args }) => program.includes("deno") && args.includes("check"), { status: 0 }],
-        [({ args }) => args.includes("vitest"), { status: 0, stdout: passVitest }],
+        [({ args }) => args.includes("vitest"), { status: 0, stdout: passTwoVitest }],
       ],
       assetRoot,
     );
@@ -2384,8 +2517,14 @@ describe("directGates mutation-killing edge assertions", () => {
     );
     expect(assetPass.status).toBe("pass");
     expect(assetHost.calls.some((c) => c.program.includes("deno") && c.args.includes("check"))).toBe(true);
+  });
 
-    // Pin mismatch against tool-assets.json fails closed as policy-refusal
+  test("runG2TypecheckAndTests fails closed as policy-refusal on a tool-assets.json Deno pin mismatch", async () => {
+    const assetRoot = makeRepo({
+      "src/main.ts": "export const x = 1;\n",
+      "test/main.test.ts": "export {};\n",
+      ".superman/ci/tool-assets.json": JSON.stringify({ deno: { version: "2.9.8" } }),
+    });
     const mismatchHost = responderHost(
       [
         [({ args }) => args.includes("tsrs"), { status: 0 }],
@@ -2407,8 +2546,9 @@ describe("directGates mutation-killing edge assertions", () => {
       kind: "policy-refusal",
       reason: "G2: deno pin mismatch: expected 2.9.8, actual 2.9.7",
     });
+  });
 
-    // ctx.tools.deno takes precedence over tool-assets.json
+  test("runG2TypecheckAndTests gives ctx.tools.deno precedence over tool-assets.json", async () => {
     const overrideRoot = makeRepo({
       "src/main.ts": "export const x = 1;\n",
       "test/main.test.ts": "export {};\n",
@@ -2419,7 +2559,7 @@ describe("directGates mutation-killing edge assertions", () => {
         [({ args }) => args.includes("tsrs"), { status: 0 }],
         [({ program, args }) => program.includes("deno") && args.includes("--version"), { stdout: "deno 2.9.8\n" }],
         [({ program, args }) => program.includes("deno") && args.includes("check"), { status: 0 }],
-        [({ args }) => args.includes("vitest"), { status: 0, stdout: passVitest }],
+        [({ args }) => args.includes("vitest"), { status: 0, stdout: passTwoVitest }],
       ],
       overrideRoot,
     ).host;
@@ -2434,8 +2574,9 @@ describe("directGates mutation-killing edge assertions", () => {
         )
       ).status,
     ).toBe("pass");
+  });
 
-    // Malformed, non-object, empty, or deno-less tool-assets.json does not invoke deno
+  test("runG2TypecheckAndTests skips deno check on malformed, empty, or deno-less tool-assets.json", async () => {
     for (const rawAsset of ["{bad", "[]", "{}", JSON.stringify({ deno: { version: "   " } })]) {
       const noPinRoot = makeRepo({
         "src/main.ts": "export const x = 1;\n",
@@ -2445,7 +2586,7 @@ describe("directGates mutation-killing edge assertions", () => {
       const noDenoHost = responderHost(
         [
           [({ args }) => args.includes("tsrs"), { status: 0 }],
-          [({ args }) => args.includes("vitest"), { status: 0, stdout: passVitest }],
+          [({ args }) => args.includes("vitest"), { status: 0, stdout: passTwoVitest }],
         ],
         noPinRoot,
       );
@@ -2459,14 +2600,16 @@ describe("directGates mutation-killing edge assertions", () => {
       expect(res.status).toBe("pass");
       expect(noDenoHost.calls.some((c) => c.program.includes("deno"))).toBe(false);
     }
+  });
 
-    // Explicit SUPERMAN_DENO_BIN without any deno pin runs deno and accepts valid version output
+  test("runG2TypecheckAndTests runs explicit SUPERMAN_DENO_BIN without a pin and accepts valid version output", async () => {
+    const plainRoot = makeRepo({ "src/main.ts": "export const x = 1;\n", "test/main.test.ts": "export {};\n" });
     const unpinnedDenoHost = responderHost(
       [
         [({ args }) => args.includes("tsrs"), { status: 0 }],
         [({ program, args }) => program === "/bin/deno" && args.includes("--version"), { stdout: "deno 2.9.8\n" }],
         [({ program, args }) => program === "/bin/deno" && args.includes("check"), { status: 0 }],
-        [({ args }) => args.includes("vitest"), { status: 0, stdout: passVitest }],
+        [({ args }) => args.includes("vitest"), { status: 0, stdout: passTwoVitest }],
       ],
       plainRoot,
     );
