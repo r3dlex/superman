@@ -1,6 +1,6 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { expect, test, vi } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import {
   type ExecHost,
   type ExecOptions,
@@ -10,6 +10,7 @@ import {
   hostRuntimeIdentity,
   hostRuntimeVersion,
   runOwned,
+  type StopHost,
   sanitizeChildToolEnv,
 } from "../src/exec.ts";
 import { nodeHost } from "./support/execHost.ts";
@@ -923,4 +924,289 @@ test("nodeHost refuses to signal pid 0, -1, or unowned pids while allowing spawn
   } finally {
     killSpy.mockRestore();
   }
+});
+
+type StoppableChild = {
+  program: string;
+  pid: number;
+  signals: string[];
+  write: (text: string) => void;
+  exit: (code: number) => void;
+  closeOutput: () => void;
+};
+
+type StoppableHost = {
+  host: StopHost;
+  children: StoppableChild[];
+  groupSignals: { pid: number; signal: string }[];
+  receive: (signal: string) => void;
+};
+
+function stoppableHost(options: { killError?: unknown } = {}): StoppableHost {
+  const children: StoppableChild[] = [];
+  const groupSignals: { pid: number; signal: string }[] = [];
+  const listeners = new Map<string, () => void>();
+
+  class Command {
+    constructor(private readonly program: string) {}
+
+    spawn() {
+      const status = Promise.withResolvers<{ code: number; signal: string | null }>();
+      const outputs: ReadableStreamDefaultController<Uint8Array>[] = [];
+      const openStream = () =>
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            outputs.push(controller);
+          },
+        });
+      const child: StoppableChild = {
+        program: this.program,
+        pid: 1000 + children.length,
+        signals: [],
+        write: (text) => outputs[0]?.enqueue(new TextEncoder().encode(text)),
+        exit: (code) => status.resolve({ code, signal: null }),
+        closeOutput: () => {
+          for (const output of outputs.splice(0)) output.close();
+        },
+      };
+      children.push(child);
+      return {
+        pid: child.pid,
+        stdout: openStream(),
+        stderr: openStream(),
+        status: status.promise,
+        kill(signal: string) {
+          child.signals.push(signal);
+          if (options.killError) throw options.killError;
+        },
+      };
+    }
+  }
+
+  return {
+    host: {
+      Command: Command as unknown as ExecHost["Command"],
+      kill(pid: number, signal: string) {
+        groupSignals.push({ pid, signal });
+        if (options.killError) throw options.killError;
+      },
+      cwd: () => "/fake/cwd",
+      addSignalListener(signal, listener) {
+        listeners.set(signal, listener);
+      },
+    },
+    children,
+    groupSignals,
+    receive(signal) {
+      listeners.get(signal)?.();
+    },
+  };
+}
+
+async function freshExec(): Promise<typeof import("../src/exec.ts")> {
+  vi.resetModules();
+  const fresh = await import("../src/exec.ts");
+  expect(fresh.listenForStop).toBeTypeOf("function");
+  return fresh;
+}
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+test.each([
+  ["SIGINT", 130],
+  ["SIGTERM", 143],
+  ["SIGHUP", 129],
+])(
+  "the first signal %s sends SIGTERM to an owned child's group and to any other child itself",
+  async (signal, exitCode) => {
+    vi.useFakeTimers();
+    const { exec, listenForStop, requestedStop, runOwned } = await freshExec();
+    const fake = stoppableHost();
+    listenForStop(fake.host, () => {});
+    void runOwned(["owned"], {}, fake.host);
+    void exec(["plain"], {}, fake.host);
+    expect(requestedStop()).toBeUndefined();
+
+    fake.receive(signal);
+
+    expect(requestedStop()).toEqual({ signal, exitCode });
+    expect(fake.groupSignals).toEqual([{ pid: -1000, signal: "SIGTERM" }]);
+    expect(fake.children.map((child) => child.signals)).toEqual([[], ["SIGTERM"]]);
+  },
+);
+
+test("three seconds after the first signal SIGKILL goes to the calls that have not returned, and to no other", async () => {
+  vi.useFakeTimers();
+  const { exec, listenForStop, runOwned } = await freshExec();
+  const fake = stoppableHost();
+  listenForStop(fake.host, () => {});
+  void runOwned(["ended-but-output-is-held"], {}, fake.host);
+  void exec(["ignores-sigterm"], {}, fake.host);
+  const returned = exec(["obeys"], {}, fake.host);
+
+  fake.receive("SIGINT");
+  fake.children[0]?.exit(0);
+  fake.children[2]?.exit(0);
+  fake.children[2]?.closeOutput();
+  await returned;
+  await vi.advanceTimersByTimeAsync(2_999);
+  expect(fake.groupSignals).toEqual([{ pid: -1000, signal: "SIGTERM" }]);
+  expect(fake.children[1]?.signals).toEqual(["SIGTERM"]);
+
+  await vi.advanceTimersByTimeAsync(1);
+  expect(fake.groupSignals).toEqual([
+    { pid: -1000, signal: "SIGTERM" },
+    { pid: -1000, signal: "SIGKILL" },
+  ]);
+  expect(fake.children[1]?.signals).toEqual(["SIGTERM", "SIGKILL"]);
+  expect(fake.children[2]?.signals).toEqual(["SIGTERM"]);
+});
+
+test.each(["SIGINT", "SIGTERM", "SIGHUP"])(
+  "a further signal %s sends SIGKILL at once, and the first signal stays the one that counts",
+  async (further) => {
+    vi.useFakeTimers();
+    const { exec, listenForStop, requestedStop } = await freshExec();
+    const fake = stoppableHost();
+    listenForStop(fake.host, () => {});
+    void exec(["ignores-sigterm"], {}, fake.host);
+
+    fake.receive("SIGHUP");
+    fake.receive(further);
+
+    expect(fake.children[0]?.signals).toEqual(["SIGTERM", "SIGKILL"]);
+    expect(requestedStop()).toEqual({ signal: "SIGHUP", exitCode: 129 });
+  },
+);
+
+test("a call that something still holds open returns one second after SIGKILL", async () => {
+  vi.useFakeTimers();
+  const { exec, listenForStop } = await freshExec();
+  const fake = stoppableHost();
+  listenForStop(fake.host, () => {});
+  const held = vi.fn();
+  void exec(["held"], {}, fake.host).then(held);
+
+  fake.receive("SIGTERM");
+  fake.receive("SIGTERM");
+  await vi.advanceTimersByTimeAsync(999);
+  expect(held).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+
+  expect(held).toHaveBeenCalledExactlyOnceWith({
+    status: null,
+    signal: null,
+    stdout: "",
+    stderr: "",
+    pid: 1000,
+    error: { code: "ECANCELED", message: "spawn held ECANCELED: superman was stopped by SIGTERM" },
+  });
+});
+
+test("a call that was open at the signal fails although its child ends with 0, and a later call starts nothing", async () => {
+  const { exec, listenForStop, runOwned } = await freshExec();
+  const fake = stoppableHost();
+  listenForStop(fake.host, () => {});
+  const open = exec(["open"], {}, fake.host);
+  fake.receive("SIGINT");
+  fake.children[0]?.exit(0);
+  fake.children[0]?.closeOutput();
+
+  const canceled = (program: string) => ({
+    status: null,
+    error: { code: "ECANCELED", message: `spawn ${program} ECANCELED: superman was stopped by SIGINT` },
+  });
+  expect(await open).toMatchObject(canceled("open"));
+  expect(await exec(["later"], {}, fake.host)).toMatchObject(canceled("later"));
+  expect(await runOwned(["later-owned"], {}, fake.host)).toMatchObject(canceled("later-owned"));
+  expect(fake.children.map((child) => child.program)).toEqual(["open"]);
+  expect(fake.groupSignals).toEqual([]);
+});
+
+test("a child that is already gone at the signal does not keep the others from getting theirs", async () => {
+  vi.useFakeTimers();
+  const { exec, listenForStop, runOwned } = await freshExec();
+  const fake = stoppableHost({ killError: Object.assign(new Error("no such process"), { code: "ESRCH" }) });
+  listenForStop(fake.host, () => {});
+  void runOwned(["first"], {}, fake.host);
+  void exec(["second"], {}, fake.host);
+  void exec(["third"], {}, fake.host);
+
+  fake.receive("SIGINT");
+
+  expect(fake.groupSignals).toEqual([{ pid: -1000, signal: "SIGTERM" }]);
+  expect(fake.children.map((child) => child.signals)).toEqual([[], ["SIGTERM"], ["SIGTERM"]]);
+});
+
+test("superman ends one second after its last open call has returned", async () => {
+  vi.useFakeTimers();
+  const { exec, listenForStop } = await freshExec();
+  const fake = stoppableHost();
+  const end = vi.fn();
+  listenForStop(fake.host, end);
+  const first = exec(["first"], {}, fake.host);
+  const last = exec(["last"], {}, fake.host);
+  const finish = async (index: number, call: Promise<unknown>) => {
+    fake.children[index]?.exit(0);
+    fake.children[index]?.closeOutput();
+    await call;
+  };
+
+  fake.receive("SIGTERM");
+  await finish(0, first);
+  await vi.advanceTimersByTimeAsync(1_500);
+  await finish(1, last);
+  await vi.advanceTimersByTimeAsync(999);
+  expect(end).not.toHaveBeenCalled();
+
+  await vi.advanceTimersByTimeAsync(1);
+  expect(end).toHaveBeenCalledExactlyOnceWith({ signal: "SIGTERM", exitCode: 143 });
+});
+
+test("superman ends one second after the signal when no call is open", async () => {
+  vi.useFakeTimers();
+  const { exec, listenForStop } = await freshExec();
+  const fake = stoppableHost();
+  const end = vi.fn();
+  listenForStop(fake.host, end);
+  const returned = exec(["returned"], {}, fake.host);
+  fake.children[0]?.exit(0);
+  fake.children[0]?.closeOutput();
+  await returned;
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(end).not.toHaveBeenCalled();
+
+  fake.receive("SIGINT");
+  await vi.advanceTimersByTimeAsync(999);
+  expect(end).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(end).toHaveBeenCalledExactlyOnceWith({ signal: "SIGINT", exitCode: 130 });
+  expect(fake.children[0]?.signals).toEqual([]);
+});
+
+test("a call that failed with an exception is not open any more at the signal", async () => {
+  vi.useFakeTimers();
+  const { exec, listenForStop } = await freshExec();
+  const fake = stoppableHost();
+  const end = vi.fn();
+  listenForStop(fake.host, end);
+  const failing = exec(
+    ["fails"],
+    {
+      stopOnStdoutLine: () => {
+        throw new Error("unreadable line");
+      },
+    },
+    fake.host,
+  );
+  fake.children[0]?.write("line\n");
+  await expect(failing).rejects.toThrow("unreadable line");
+
+  fake.receive("SIGHUP");
+  await vi.advanceTimersByTimeAsync(1_000);
+
+  expect(fake.children[0]?.signals).toEqual([]);
+  expect(end).toHaveBeenCalledExactlyOnceWith({ signal: "SIGHUP", exitCode: 129 });
 });

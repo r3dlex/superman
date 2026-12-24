@@ -330,6 +330,31 @@ test("adoption fixture with non-default ADR dir and signed-but-stale safety ledg
   expect(plan.execution.uncachedFullRequired).toBe(true);
 });
 
+test("a repository that init has just set up, with the first ADR that GEN-001 asks for, passes every rule that init generated for it", async () => {
+  const cwd = makeFixtureRepo({
+    "package.json": '{"name":"fixture"}\n',
+    "docs/adr/0001-record-decisions.md": "# Record decisions\n",
+  });
+  expect((await runInit(cwd)).code).toBe(0);
+  git(cwd, "add", "-A");
+  const files = Object.fromEntries(
+    git(cwd, "ls-files")
+      .split("\n")
+      .filter(Boolean)
+      .map((path) => [path, readFileSync(join(cwd, path), "utf8")]),
+  );
+  const rules = Object.keys(files).filter((path) => path.endsWith(".rules.ts"));
+  expect(rules).toEqual([
+    ".archgate/adrs/GEN-001-adr-source.rules.ts",
+    ".archgate/adrs/GEN-002-tests-through-superman.rules.ts",
+  ]);
+  const adrs = Object.keys(files).filter((path) => /^\.archgate\/adrs\/[^/]+\.md$/u.test(path));
+  const findings = await Promise.all(
+    rules.map((path) => runRuleSetOnFiles(loadRuleModuleFromSource(files[path] as string), files, adrs)),
+  );
+  expect(findings.flat()).toEqual([]);
+});
+
 test("init on a TS + Rust + Elixir polyglot fixture writes providers [ts, rust, elixir] and reruns with zero diff", async () => {
   const cwd = makeFixtureRepo({
     "package.json": '{"name":"polyglot"}\n',
