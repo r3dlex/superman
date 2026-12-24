@@ -1513,7 +1513,6 @@ describe("collectProtectedRevisions", () => {
       expect(res.errors.map((e: { message: string }) => e.message).join("\n"), label).toMatch(pattern);
     }
   });
-
   test("live repository HEAD configs and Deno runtime manifests pass cleanly", async () => {
     const liveRoot = process.env.SUPERMAN_REPO_ROOT?.trim() || process.cwd();
     const manifest = JSON.parse(
@@ -1524,5 +1523,42 @@ describe("collectProtectedRevisions", () => {
     expect(live.paths).toContain("vitest.config.ts");
     expect(live.paths).toContain("vitest.config.stryker.ts");
     expect(live.paths).toContain(manifest.toolchain.runtimeManifests.declaration);
+  });
+
+  test("fixture HEAD configs and Deno runtime manifests pass cleanly without reading live repository files", async () => {
+    const runtimeDeclaration = "config/runtime-declaration.json";
+    const { host } = revHost({
+      HEAD: {
+        "superman.config.json": { text: JSON.stringify({ paths: { protected: [] } }) },
+        ".superman/ci/bootstrap.json": {
+          text: JSON.stringify({
+            version: 1,
+            tools: { vitest: "5.1.2" },
+            policyInputs: [
+              "vitest.config.ts",
+              "vitest.config.stryker.ts",
+              "knip.json",
+              ".superman/ci/mutation-dispositions.json",
+            ],
+          }),
+        },
+        ".superman/runtime.json": {
+          text: JSON.stringify({
+            manifests: { declaration: runtimeDeclaration },
+          }),
+        },
+        [runtimeDeclaration]: { text: JSON.stringify({ version: 1, deno: "2.9.8" }) },
+        "vitest.config.ts": { text: "export default {};\n" },
+        "vitest.config.stryker.ts": { text: "export default {};\n" },
+        "knip.json": { text: JSON.stringify({ entry: ["src/main.ts"] }) },
+        ".superman/ci/mutation-dispositions.json": { text: JSON.stringify({ version: 1, dispositions: [] }) },
+        "pnpm-lock.yaml": { text: "lockfileVersion: '9.0'\n" },
+      },
+    });
+    const res = await collectProtectedRevisions("/virtual-fixture", ["HEAD"], undefined, host);
+    expect(res.errors).toEqual([]);
+    expect(res.paths).toContain("vitest.config.ts");
+    expect(res.paths).toContain("vitest.config.stryker.ts");
+    expect(res.paths).toContain(runtimeDeclaration);
   });
 });

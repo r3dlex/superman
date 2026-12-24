@@ -54,6 +54,7 @@ function computeDailyNightlyQualityInputsHash(cwd: string, tools: Record<string,
   return computeCanonicalTestHash(
     Object.fromEntries(bootstrapFixed.map((p) => [p, readFileSync(join(cwd, p), "utf8")])),
     tools,
+    4,
   );
 }
 
@@ -1043,18 +1044,52 @@ const VALID_BIOME_CONFIG = JSON.stringify({
   },
 });
 
-function computeCanonicalTestHash(files: Record<string, string>, tools: Record<string, string> = {}): string {
+function projectTestFileForV4(path: string, text: string): string {
+  if (path === ".superman/ci/bootstrap.json") {
+    const parsed = JSON.parse(text) as Record<string, unknown>;
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      if (["stages", "requiredChecks", "declarations", "delegations", "broadAudit"].includes(k)) continue;
+      if (k === "tools" && v && typeof v === "object" && !Array.isArray(v)) {
+        out[k] = Object.fromEntries(
+          Object.entries(v as Record<string, unknown>).filter(([tk]) => !["knip", "c8", "trivy"].includes(tk)),
+        );
+      } else {
+        out[k] = v;
+      }
+    }
+    return JSON.stringify(out);
+  }
+  if (path === "stryker.config.json") {
+    const parsed = JSON.parse(text) as Record<string, unknown>;
+    const out = Object.fromEntries(Object.entries(parsed).filter(([k]) => k !== "timeoutFactor"));
+    return JSON.stringify(out);
+  }
+  return text;
+}
+
+function computeCanonicalTestHash(
+  files: Record<string, string>,
+  tools: Record<string, string> = {},
+  recipe: 3 | 4 = 3,
+): string {
   const policies = Object.keys(files)
     .sort()
+    .filter((p) => recipe === 3 || (p !== "knip.json" && p !== ".superman/ci/mutation-dispositions.json"))
     .map((p): [string, string] => {
-      const bytes = Buffer.from(files[p], "utf8");
+      const content = recipe === 4 ? projectTestFileForV4(p, files[p]) : files[p];
+      const bytes = Buffer.from(content, "utf8");
       const oid = createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
       return [p, `100644 blob ${oid}\t${p}\0`];
     });
+  const effectiveTools =
+    recipe === 4
+      ? Object.fromEntries(Object.entries(tools).filter(([k]) => !["knip", "c8", "trivy"].includes(k)))
+      : tools;
   return sha256(
     JSON.stringify({
-      schema: "superman.bootstrap-quality/3",
-      tools,
+      schema: recipe === 3 ? "superman.bootstrap-quality/3" : "superman.bootstrap-quality/4",
+      tools: effectiveTools,
       policies,
       scopes: {
         duplication: ["src/**/*.ts"],
@@ -1064,13 +1099,12 @@ function computeCanonicalTestHash(files: Record<string, string>, tools: Record<s
       },
       execution: { duplication: "jscpd explicit full corpus", mutation: "stryker inPlace force explicit files" },
       critical: [],
-      checker: "superman-cli",
-      snapshotRunner: "superman-cli",
+      ...(recipe === 3 ? { checker: "superman-cli", snapshotRunner: "superman-cli" } : {}),
     }),
   );
 }
 
-const VIRTUAL_STAGE_HASH = computeCanonicalTestHash({
+const VIRTUAL_STAGE_FILES = {
   ".jscpd.json": JSON.stringify({ minTokens: 50, minLines: 5 }),
   "biome.json": VALID_BIOME_CONFIG,
   "knip.json": JSON.stringify({ entry: ["src/feature.ts"] }),
@@ -1080,7 +1114,9 @@ const VIRTUAL_STAGE_HASH = computeCanonicalTestHash({
     incremental: false,
     mutator: { excludedMutations: ["StringLiteral"] },
   }),
-});
+};
+const VIRTUAL_STAGE_HASH = computeCanonicalTestHash(VIRTUAL_STAGE_FILES, {}, 3);
+const VIRTUAL_STAGE_HASH_V4 = computeCanonicalTestHash(VIRTUAL_STAGE_FILES, {}, 4);
 
 function makeRatchetProfile(profile: "product" | "broad", filesMap: Record<string, string>, jscpdPct?: number) {
   const files = Object.fromEntries(Object.entries(filesMap).map(([k, v]) => [k, sha256(v)]));
@@ -3527,7 +3563,11 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
     expect(badCandRes.code).toBe(1);
     expect(badCandRes.stderr).toContain("malformed candidate superman.ratchet.json");
 
-    const forgedLegacyJson = JSON.stringify({ jscpdPct: 5, mutationScore: 95, qualityInputsHash: VIRTUAL_STAGE_HASH });
+    const forgedLegacyJson = JSON.stringify({
+      jscpdPct: 5,
+      mutationScore: 95,
+      qualityInputsHash: VIRTUAL_STAGE_HASH_V4,
+    });
     const forgedLegacy = setupVirtualStage({ candBlobs: { "superman.ratchet.json": forgedLegacyJson } });
     writeFile(forgedLegacy.root, "superman.ratchet.json", forgedLegacyJson);
     const forgedLegacyRes = await evaluateFullStageQuality({
@@ -3986,16 +4026,20 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
       policyInputs: [".jscpd.json"],
       declarations: { G6: { nightly: { status: "n/a", reason: "daily-skip" } } },
     });
-    const expectedInputsHash = computeCanonicalTestHash({
-      ".jscpd.json": jscpdText,
-      ".superman/ci/bootstrap.json": nightlyBootstrap,
-      "pnpm-lock.yaml": "lockfileVersion: '9.0'\n",
-      "stryker.config.json": JSON.stringify({
-        testRunner: "vitest",
-        incremental: false,
-        mutator: { excludedMutations: ["StringLiteral"] },
-      }),
-    });
+    const expectedInputsHash = computeCanonicalTestHash(
+      {
+        ".jscpd.json": jscpdText,
+        ".superman/ci/bootstrap.json": nightlyBootstrap,
+        "pnpm-lock.yaml": "lockfileVersion: '9.0'\n",
+        "stryker.config.json": JSON.stringify({
+          testRunner: "vitest",
+          incremental: false,
+          mutator: { excludedMutations: ["StringLiteral"] },
+        }),
+      },
+      {},
+      4,
+    );
     const nightlyHashRepo = setupVirtualStage({
       files: {
         ".jscpd.json": jscpdText,
@@ -4646,5 +4690,35 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
       now: FIXED_NOW,
     });
     expect(fileNmRes.code, fileNmRes.stderr).toBe(0);
+  });
+
+  test("ticket 109: re-key passes G5 when base holds /3, candidate holds /4 with cited decision, and metrics are unchanged", async () => {
+    const baseRatchet = JSON.stringify({ jscpdPct: 0, mutationScore: 95, qualityInputsHash: VIRTUAL_STAGE_HASH });
+    const candRatchet = JSON.stringify({
+      jscpdPct: 0,
+      mutationScore: 95,
+      qualityInputsHash: VIRTUAL_STAGE_HASH_V4,
+      decision: "spec#28",
+    });
+    const repo = setupVirtualStage({
+      changedFiles: ["superman.ratchet.json"],
+      baseBlobs: { "superman.ratchet.json": baseRatchet },
+      candBlobs: { "superman.ratchet.json": candRatchet },
+    });
+    writeFile(repo.root, "superman.ratchet.json", candRatchet);
+    const res = await evaluateFullStageQuality({
+      root: repo.root,
+      stage: "ci",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_HEAD,
+      branch: "spec/superman-v0-quality-identity-rekey",
+      leg: "linux-x64",
+      gate: "G5",
+      host: repo.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    expect(res.code, res.stderr).toBe(0);
+    expect(res.results[0]).toMatchObject({ gate: "G5", status: "pass" });
   });
 });

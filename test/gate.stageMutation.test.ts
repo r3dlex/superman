@@ -501,7 +501,7 @@ function expectedNightlySortedPolicyHash(): string {
   };
   return sha256(
     JSON.stringify({
-      schema: "superman.bootstrap-quality/3",
+      schema: "superman.bootstrap-quality/4",
       tools: { stryker: "10.1.1", typescript: "5.9.3" },
       policies: [blobLine("a.json", '{"ok":true}'), blobLine("z.json", '{"z":1}')],
       scopes: {
@@ -512,8 +512,6 @@ function expectedNightlySortedPolicyHash(): string {
       },
       execution: { duplication: "jscpd explicit full corpus", mutation: "stryker inPlace force explicit files" },
       critical: [],
-      checker: "superman-cli",
-      snapshotRunner: "superman-cli",
     }),
   );
 }
@@ -3593,11 +3591,13 @@ test("executeStageG6 preserves quality on changed-hunks measurement failure and 
 function computeTestRatchetHash(overrides?: {
   pullRequestSelection?: "changed-files" | "changed-hunks";
   critical?: StageMutationContext["mutationPolicy"]["critical"];
+  recipe?: 3 | 4;
 }): string {
+  const recipe = overrides?.recipe ?? 4;
   return createHash("sha256")
     .update(
       JSON.stringify({
-        schema: "superman.bootstrap-quality/3",
+        schema: recipe === 3 ? "superman.bootstrap-quality/3" : "superman.bootstrap-quality/4",
         tools: { stryker: "10.1.1", typescript: "5.9.3" },
         policies: [],
         scopes: {
@@ -3608,8 +3608,7 @@ function computeTestRatchetHash(overrides?: {
         },
         execution: { duplication: "jscpd explicit full corpus", mutation: "stryker inPlace force explicit files" },
         critical: overrides?.critical ?? [],
-        checker: "superman-cli",
-        snapshotRunner: "superman-cli",
+        ...(recipe === 3 ? { checker: "superman-cli", snapshotRunner: "superman-cli" } : {}),
       }),
     )
     .digest("hex");
@@ -4853,8 +4852,9 @@ function ownedFilesOf({ quality }: Awaited<ReturnType<typeof executeStageG6>>): 
 function byOwnershipOfF0<Shard extends { ownedFiles: string[] }>(shards: Shard[]) {
   const owner = shards.find((shard) => shard.ownedFiles.includes("src/f0.ts"));
   const neighbour = shards.find((shard) => !shard.ownedFiles.includes("src/f0.ts"));
-  if (!owner || !neighbour) throw new Error("src/f0.ts must belong to exactly one of the two shards");
-  return { owner, neighbour };
+  expect(owner).toBeDefined();
+  expect(neighbour).toBeDefined();
+  return { owner: owner as Shard, neighbour: neighbour as Shard };
 }
 
 async function runTwoShards(
@@ -8232,7 +8232,7 @@ test("inspectStrykerSlowLane reads the ratchet and scope from the evaluated Git 
   const hash = createHash("sha256")
     .update(
       JSON.stringify({
-        schema: "superman.bootstrap-quality/3",
+        schema: "superman.bootstrap-quality/4",
         tools: { stryker: "10.1.1", typescript: "5.9.3" },
         policies: [identity(".superman/ci/bootstrap.json", bootstrap), identity("stryker.config.json", strykerCfg)],
         scopes: {
@@ -8243,8 +8243,6 @@ test("inspectStrykerSlowLane reads the ratchet and scope from the evaluated Git 
         },
         execution: { duplication: "jscpd explicit full corpus", mutation: "stryker inPlace force explicit files" },
         critical: [],
-        checker: "superman-cli",
-        snapshotRunner: "superman-cli",
       }),
     )
     .digest("hex");
@@ -8430,7 +8428,9 @@ function slowLaneHash(opts: {
   critical?: unknown[];
   checker?: string;
   snapshotRunner?: string;
+  recipe?: 3 | 4;
 }): string {
+  const recipe = opts.recipe ?? (opts.checker !== undefined || opts.snapshotRunner !== undefined ? 3 : 4);
   const policies = Object.keys(opts.policies ?? {})
     .sort()
     .map((path) => [path, slowBlobIdentity(path, (opts.policies ?? {})[path], opts.policyModes?.[path] ?? "100644")]);
@@ -8438,7 +8438,7 @@ function slowLaneHash(opts: {
   return createHash("sha256")
     .update(
       JSON.stringify({
-        schema: "superman.bootstrap-quality/3",
+        schema: recipe === 3 ? "superman.bootstrap-quality/3" : "superman.bootstrap-quality/4",
         tools: opts.tools ?? {},
         policies,
         scopes: {
@@ -8449,8 +8449,9 @@ function slowLaneHash(opts: {
         },
         execution: { duplication: "jscpd explicit full corpus", mutation: "stryker inPlace force explicit files" },
         critical: opts.critical ?? [],
-        checker: opts.checker ?? "superman-cli",
-        snapshotRunner: opts.snapshotRunner ?? "superman-cli",
+        ...(recipe === 3
+          ? { checker: opts.checker ?? "superman-cli", snapshotRunner: opts.snapshotRunner ?? "superman-cli" }
+          : {}),
       }),
     )
     .digest("hex");
@@ -10177,5 +10178,419 @@ test("evaluateFullStageQuality rejects malformed bootstrap mutation policy in pr
     status: "fail",
     kind: "policy-refusal",
     reason: "policy-refusal: quality.mutation.critical must be an array",
+  });
+});
+
+test("ticket 109: re-key passes G6 without Stryker, names both hashes in receipt, and refuses invalid re-keys or /3 refreshes", async () => {
+  const dir = setupRepo();
+  const hashV3 = computeTestRatchetHash({ pullRequestSelection: "changed-hunks", recipe: 3 });
+  const hashV4 = computeTestRatchetHash({ pullRequestSelection: "changed-hunks", recipe: 4 });
+  let strykerCalls = 0;
+  const host = makeHost(dir, {
+    onDryRun: () => {
+      strykerCalls += 1;
+      return {};
+    },
+    onRun: () => {
+      strykerCalls += 1;
+      return { mutantsByFile: { "src/a.ts": [makeMutant(1, { status: "Killed" })] } };
+    },
+  }).host;
+
+  const rekeyHunks = await executeStageG6(
+    makeCtx(dir, host, {
+      branch: "spec/superman-v0-quality-identity-rekey",
+      policyInputs: [],
+      baseFiles: ["src/a.ts", "superman.ratchet.json"],
+      candidateFiles: ["src/a.ts", "superman.ratchet.json"],
+      changedFiles: ["superman.ratchet.json"],
+      mutationPolicy: {
+        scope: ["src/**/*.ts", "!**/*.test.ts"],
+        pullRequestScope: ["src/**/*.ts", "!**/*.test.ts"],
+        pullRequestSelection: "changed-hunks",
+        budget: 40,
+        critical: [],
+      },
+      readGitBlob: ratchetBlobReader(
+        { jscpdPct: 0, mutationScore: 95, qualityInputsHash: hashV3 },
+        { jscpdPct: 0, mutationScore: 95, qualityInputsHash: hashV4, decision: "spec#28" },
+      ),
+    }),
+  );
+  expect(strykerCalls).toBe(0);
+  expect(rekeyHunks.result.status, rekeyHunks.result.reason).toBe("pass");
+  expect(rekeyHunks.result.reason).toContain(hashV3);
+  expect(rekeyHunks.result.reason).toContain(hashV4);
+  expect(rekeyHunks.quality).toMatchObject({
+    qualityInputsHash: hashV4,
+    ratchetRekey: {
+      fromSchema: "superman.bootstrap-quality/3",
+      toSchema: "superman.bootstrap-quality/4",
+      fromHash: hashV3,
+      toHash: hashV4,
+      decision: "spec#28",
+    },
+  });
+
+  const riskHashV3 = computeTestRatchetHash({ recipe: 3 });
+  const riskHashV4 = computeTestRatchetHash({ recipe: 4 });
+  const rekeyRisk = await executeStageG6(
+    makeCtx(dir, host, {
+      branch: "spec/superman-v0-quality-identity-rekey",
+      policyInputs: [],
+      baseFiles: ["src/a.ts", "superman.ratchet.json"],
+      candidateFiles: ["src/a.ts", "superman.ratchet.json"],
+      changedFiles: ["superman.ratchet.json"],
+      readGitBlob: ratchetBlobReader(
+        { jscpdPct: 0, mutationScore: 95, qualityInputsHash: riskHashV3 },
+        { jscpdPct: 0, mutationScore: 95, qualityInputsHash: riskHashV4, decision: "spec#28" },
+      ),
+    }),
+  );
+  expect(strykerCalls).toBe(0);
+  expect(rekeyRisk.result.status, rekeyRisk.result.reason).toBe("pass");
+  expect(rekeyRisk.quality).toMatchObject({
+    qualityInputsHash: riskHashV4,
+    ratchetRekey: { fromHash: riskHashV3, toHash: riskHashV4, decision: "spec#28" },
+  });
+
+  const rekeyTicket = await executeStageG6(
+    makeCtx(dir, host, {
+      branch: "ticket/demo-109",
+      policyInputs: [],
+      baseFiles: ["src/a.ts", "superman.ratchet.json"],
+      candidateFiles: ["src/a.ts", "superman.ratchet.json"],
+      changedFiles: ["superman.ratchet.json"],
+      readGitBlob: ratchetBlobReader(
+        { jscpdPct: 0, mutationScore: 95, qualityInputsHash: riskHashV3 },
+        { jscpdPct: 0, mutationScore: 95, qualityInputsHash: riskHashV4, decision: "spec#28" },
+      ),
+    }),
+  );
+  expect(rekeyTicket.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+  expect(strykerCalls).toBe(0);
+
+  const rekeyNoDecision = await executeStageG6(
+    makeCtx(dir, host, {
+      branch: "spec/superman-v0-quality-identity-rekey",
+      policyInputs: [],
+      baseFiles: ["src/a.ts", "superman.ratchet.json"],
+      candidateFiles: ["src/a.ts", "superman.ratchet.json"],
+      changedFiles: ["superman.ratchet.json"],
+      readGitBlob: ratchetBlobReader(
+        { jscpdPct: 0, mutationScore: 95, qualityInputsHash: riskHashV3 },
+        { jscpdPct: 0, mutationScore: 95, qualityInputsHash: riskHashV4 },
+      ),
+    }),
+  );
+  expect(rekeyNoDecision.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+  expect(strykerCalls).toBe(0);
+
+  const refreshWithV3 = await executeStageG6(
+    makeCtx(dir, host, {
+      branch: "spec/superman-v0-refresh-v3",
+      policyInputs: [],
+      baseFiles: ["src/a.ts", "superman.ratchet.json"],
+      candidateFiles: ["src/a.ts", "superman.ratchet.json"],
+      changedFiles: ["superman.ratchet.json"],
+      readGitBlob: ratchetBlobReader(
+        { jscpdPct: 0, mutationScore: 95, qualityInputsHash: "0".repeat(64) },
+        { jscpdPct: 0, mutationScore: 95, qualityInputsHash: riskHashV3, decision: "spec#28" },
+      ),
+    }),
+  );
+  expect(refreshWithV3.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+  expect(refreshWithV3.result.reason).toContain(riskHashV4);
+  expect(strykerCalls).toBe(0);
+
+  const firstBaselineWithV3 = await executeStageG6(
+    makeCtx(dir, host, {
+      branch: "spec/superman-v0-init-v3",
+      policyInputs: [],
+      baseFiles: ["src/a.ts"],
+      candidateFiles: ["src/a.ts", "superman.ratchet.json"],
+      changedFiles: ["superman.ratchet.json"],
+      readGitBlob: async (sha: string, path: string) =>
+        path === "superman.ratchet.json" && sha !== BASE_SHA
+          ? JSON.stringify({ jscpdPct: 0, mutationScore: 95, qualityInputsHash: riskHashV3 })
+          : undefined,
+    }),
+  );
+  expect(firstBaselineWithV3.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+  expect(firstBaselineWithV3.result.reason).toContain(riskHashV4);
+  expect(strykerCalls).toBe(0);
+
+  const rekeyScoreMoved = await executeStageG6(
+    makeCtx(dir, host, {
+      branch: "spec/superman-v0-quality-identity-rekey",
+      policyInputs: [],
+      baseFiles: ["src/a.ts", "superman.ratchet.json"],
+      candidateFiles: ["src/a.ts", "superman.ratchet.json"],
+      changedFiles: ["superman.ratchet.json"],
+      readGitBlob: ratchetBlobReader(
+        { jscpdPct: 0, mutationScore: 95, qualityInputsHash: riskHashV3 },
+        { jscpdPct: 0, mutationScore: 96, qualityInputsHash: riskHashV4, decision: "spec#28" },
+      ),
+    }),
+  );
+  expect(strykerCalls).toBeGreaterThan(0);
+  expect(rekeyScoreMoved.result.status, rekeyScoreMoved.result.reason).toBe("pass");
+  expect(rekeyScoreMoved.quality).toMatchObject({
+    qualityInputsHash: riskHashV4,
+    baseline: { mutationScore: 96, qualityInputsHash: riskHashV4 },
+  });
+  expect(rekeyScoreMoved.quality?.ratchetRekey).toBeUndefined();
+});
+
+test("ticket 109: receipts and nightly broad audit use the record's recipe (/4 or /3) and /4 without a record", async () => {
+  const dir = setupRepo();
+  const knipV1 = JSON.stringify({ entry: ["src/a.ts"] });
+  const knipV2 = JSON.stringify({ entry: ["src/b.ts"] });
+  const policies = ["knip.json"];
+  const hashV3 = slowLaneHash({
+    tools: { stryker: "10.1.1", typescript: "5.9.3", knip: "6.56.0" },
+    policies: { "knip.json": knipV1 },
+    recipe: 3,
+  });
+  const hashV4 = slowLaneHash({
+    tools: { stryker: "10.1.1", typescript: "5.9.3" },
+    policies: {},
+    recipe: 4,
+  });
+
+  writeFile(
+    dir,
+    ".superman/ci/broad-audit-state.json",
+    JSON.stringify({
+      lastAccepted: { sha: BASE_SHA, completedAt: "2026-12-05T00:00:00.000Z", qualityInputsHash: hashV4 },
+    }),
+  );
+  const { host } = makeHost(dir);
+  const v4AuditAfterKnipBump = await executeStageG6(
+    makeCtx(dir, host, {
+      stage: "nightly",
+      policyInputs: policies,
+      tools: { stryker: "10.1.1", typescript: "5.9.3", knip: "6.57.0" },
+      baseFiles: ["src/a.ts", "knip.json", "superman.ratchet.json"],
+      candidateFiles: ["src/a.ts", "knip.json", "superman.ratchet.json"],
+      gateDeclarations: [{ gate: "G6", stage: "nightly", leg: "linux-x64", status: "n/a", reason: "daily" }],
+      readGitBlob: async (_sha: string, path: string) => {
+        if (path === "knip.json") return knipV2;
+        if (path === "superman.ratchet.json") {
+          return JSON.stringify({ jscpdPct: 0, mutationScore: 95, qualityInputsHash: hashV4 });
+        }
+        return undefined;
+      },
+    }),
+  );
+  expect(v4AuditAfterKnipBump.result).toMatchObject({ gate: "G6", status: "n/a" });
+  expect(v4AuditAfterKnipBump.broadAudit).toMatchObject({
+    applicability: { required: false, requiredQualityInputsHash: hashV4 },
+  });
+
+  writeFile(
+    dir,
+    ".superman/ci/broad-audit-state.json",
+    JSON.stringify({
+      lastAccepted: { sha: BASE_SHA, completedAt: "2026-12-05T00:00:00.000Z", qualityInputsHash: hashV3 },
+    }),
+  );
+  const v3Audit = await executeStageG6(
+    makeCtx(dir, host, {
+      stage: "nightly",
+      policyInputs: policies,
+      tools: { stryker: "10.1.1", typescript: "5.9.3", knip: "6.56.0" },
+      baseFiles: ["src/a.ts", "knip.json", "superman.ratchet.json"],
+      candidateFiles: ["src/a.ts", "knip.json", "superman.ratchet.json"],
+      gateDeclarations: [{ gate: "G6", stage: "nightly", leg: "linux-x64", status: "n/a", reason: "daily" }],
+      readGitBlob: async (_sha: string, path: string) => {
+        if (path === "knip.json") return knipV1;
+        if (path === "superman.ratchet.json") {
+          return JSON.stringify({ jscpdPct: 0, mutationScore: 95, qualityInputsHash: hashV3 });
+        }
+        return undefined;
+      },
+    }),
+  );
+  expect(v3Audit.result).toMatchObject({ gate: "G6", status: "n/a" });
+  expect(v3Audit.broadAudit).toMatchObject({
+    applicability: { required: false, requiredQualityInputsHash: hashV3 },
+  });
+
+  const v3Measured = await executeStageG6(
+    makeCtx(dir, host, {
+      stage: "ci",
+      policyInputs: policies,
+      tools: { stryker: "10.1.1", typescript: "5.9.3", knip: "6.56.0" },
+      baseFiles: ["src/a.ts", "knip.json", "superman.ratchet.json"],
+      candidateFiles: ["src/a.ts", "knip.json", "superman.ratchet.json"],
+      changedFiles: ["src/a.ts"],
+      readGitBlob: async (_sha: string, path: string) => {
+        if (path === "knip.json") return knipV1;
+        if (path === "superman.ratchet.json") {
+          return JSON.stringify({ jscpdPct: 0, mutationScore: 95, qualityInputsHash: hashV3 });
+        }
+        return undefined;
+      },
+    }),
+  );
+  expect(v3Measured.result.status, v3Measured.result.reason).toBe("pass");
+  expect(v3Measured.quality?.qualityInputsHash).toBe(hashV3);
+
+  writeFile(
+    dir,
+    ".superman/ci/broad-audit-state.json",
+    JSON.stringify({
+      lastAccepted: { sha: BASE_SHA, completedAt: "2026-12-05T00:00:00.000Z", qualityInputsHash: hashV4 },
+    }),
+  );
+  const noRecordAudit = await executeStageG6(
+    makeCtx(dir, host, {
+      stage: "nightly",
+      policyInputs: policies,
+      tools: { stryker: "10.1.1", typescript: "5.9.3", knip: "6.56.0" },
+      baseFiles: ["src/a.ts", "knip.json"],
+      candidateFiles: ["src/a.ts", "knip.json"],
+      gateDeclarations: [{ gate: "G6", stage: "nightly", leg: "linux-x64", status: "n/a", reason: "daily" }],
+      readGitBlob: async (_sha: string, path: string) => (path === "knip.json" ? knipV1 : undefined),
+    }),
+  );
+  expect(noRecordAudit.result).toMatchObject({ gate: "G6", status: "n/a" });
+  expect(noRecordAudit.broadAudit).toMatchObject({
+    applicability: { required: false, requiredQualityInputsHash: hashV4 },
+  });
+
+  const noRecordMissingPolicy = await executeStageG6(
+    makeCtx(dir, host, {
+      stage: "nightly",
+      policyInputs: ["missing-policy.json"],
+      tools: { stryker: "10.1.1", typescript: "5.9.3" },
+      baseFiles: ["src/a.ts"],
+      candidateFiles: ["src/a.ts"],
+      readGitBlob: async () => undefined,
+    }),
+  );
+  expect(noRecordMissingPolicy.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+  expect(noRecordMissingPolicy.result.reason).toContain("missing from the candidate: missing-policy.json");
+});
+
+test("ticket 109: re-key with changed src runs changed-line lane with receipt metadata and handles zero-hunk or deleted-file selectors", async () => {
+  const dir = setupRepo();
+  const hunksV3 = computeTestRatchetHash({ pullRequestSelection: "changed-hunks", recipe: 3 });
+  const hunksV4 = computeTestRatchetHash({ pullRequestSelection: "changed-hunks", recipe: 4 });
+  let dryCalls = 0;
+  let runCalls = 0;
+  const host = makeHost(dir, {
+    onDryRun: () => {
+      dryCalls += 1;
+      return {};
+    },
+    onRun: () => {
+      runCalls += 1;
+      return { mutantsByFile: { "src/a.ts": [makeMutant(1, { status: "Killed" })] } };
+    },
+  }).host;
+
+  const mixedRekey = await executeStageG6(
+    makeCtx(dir, host, {
+      branch: "spec/rekey-with-src-edit",
+      policyInputs: [],
+      baseFiles: ["src/a.ts", "superman.ratchet.json"],
+      candidateFiles: ["src/a.ts", "superman.ratchet.json"],
+      changedFiles: ["src/a.ts", "superman.ratchet.json"],
+      mutationPolicy: {
+        scope: ["src/**/*.ts", "!**/*.test.ts"],
+        pullRequestSelection: "changed-hunks",
+        budget: 40,
+        critical: [],
+      },
+      readGitBlob: ratchetBlobReader(
+        { jscpdPct: 0, mutationScore: 95, qualityInputsHash: hunksV3 },
+        { jscpdPct: 0, mutationScore: 95, qualityInputsHash: hunksV4, decision: "spec#28" },
+      ),
+      readUnifiedDiff: async () => "@@ -2,1 +2,1 @@\n-  return a;\n+  return a + b;\n",
+    }),
+  );
+  expect(mixedRekey.result.status, mixedRekey.result.reason).toBe("pass");
+  expect(mixedRekey.result.selectionRule).toBe("changed-line (D15)");
+  expect(dryCalls).toBeGreaterThan(0);
+  expect(runCalls).toBe(1);
+  expect(mixedRekey.quality).toMatchObject({
+    qualityInputsHash: hunksV4,
+    ratchetRekey: { fromHash: hunksV3, toHash: hunksV4, decision: "spec#28" },
+  });
+
+  dryCalls = 0;
+  runCalls = 0;
+  const zeroHunkRekey = await executeStageG6(
+    makeCtx(dir, host, {
+      branch: "spec/rekey-zero-hunk",
+      policyInputs: [],
+      baseFiles: ["src/a.ts", "superman.ratchet.json"],
+      candidateFiles: ["src/a.ts", "superman.ratchet.json"],
+      changedFiles: ["src/a.ts", "superman.ratchet.json"],
+      mutationPolicy: {
+        scope: ["src/**/*.ts", "!**/*.test.ts"],
+        pullRequestSelection: "changed-hunks",
+        budget: 40,
+        critical: [],
+      },
+      readGitBlob: ratchetBlobReader(
+        { jscpdPct: 0, mutationScore: 95, qualityInputsHash: hunksV3 },
+        { jscpdPct: 0, mutationScore: 95, qualityInputsHash: hunksV4, decision: "spec#28" },
+      ),
+      readUnifiedDiff: async () => "@@ -1,1 +0,0 @@\n-export const removed = 1;\n",
+    }),
+  );
+  expect(zeroHunkRekey.result.status, zeroHunkRekey.result.reason).toBe("pass");
+  expect(dryCalls).toBe(0);
+  expect(runCalls).toBe(0);
+  expect(zeroHunkRekey.quality).toMatchObject({
+    qualityInputsHash: hunksV4,
+    ratchetRekey: { fromHash: hunksV3, toHash: hunksV4, decision: "spec#28" },
+  });
+
+  const riskV3 = computeTestRatchetHash({ recipe: 3 });
+  const riskV4 = computeTestRatchetHash({ recipe: 4 });
+  const deletedOnlyRiskRekey = await executeStageG6(
+    makeCtx(dir, host, {
+      branch: "spec/rekey-deleted-risk",
+      policyInputs: [],
+      baseFiles: ["src/deleted.ts", "superman.ratchet.json"],
+      candidateFiles: ["superman.ratchet.json"],
+      changedFiles: ["src/deleted.ts", "superman.ratchet.json"],
+      readGitBlob: ratchetBlobReader(
+        { jscpdPct: 0, mutationScore: 95, qualityInputsHash: riskV3 },
+        { jscpdPct: 0, mutationScore: 95, qualityInputsHash: riskV4, decision: "spec#28" },
+      ),
+    }),
+  );
+  expect(deletedOnlyRiskRekey.result.status, deletedOnlyRiskRekey.result.reason).toBe("pass");
+  expect(dryCalls).toBe(0);
+  expect(runCalls).toBe(0);
+  expect(deletedOnlyRiskRekey.quality).toMatchObject({
+    qualityInputsHash: riskV4,
+    ratchetRekey: { fromHash: riskV3, toHash: riskV4, decision: "spec#28" },
+  });
+
+  const negatedTestFileRekey = await executeStageG6(
+    makeCtx(dir, host, {
+      branch: "spec/rekey-negated-test",
+      policyInputs: [],
+      baseFiles: ["src/a.ts", "src/a.test.ts", "superman.ratchet.json"],
+      candidateFiles: ["src/a.ts", "src/a.test.ts", "superman.ratchet.json"],
+      changedFiles: ["src/a.test.ts", "superman.ratchet.json"],
+      readGitBlob: ratchetBlobReader(
+        { jscpdPct: 0, mutationScore: 95, qualityInputsHash: riskV3 },
+        { jscpdPct: 0, mutationScore: 95, qualityInputsHash: riskV4, decision: "spec#28" },
+      ),
+    }),
+  );
+  expect(negatedTestFileRekey.result.status, negatedTestFileRekey.result.reason).toBe("pass");
+  expect(dryCalls).toBe(0);
+  expect(runCalls).toBe(0);
+  expect(negatedTestFileRekey.quality).toMatchObject({
+    qualityInputsHash: riskV4,
+    ratchetRekey: { fromHash: riskV3, toHash: riskV4, decision: "spec#28" },
   });
 });

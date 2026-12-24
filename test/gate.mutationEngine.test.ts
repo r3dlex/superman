@@ -1389,6 +1389,159 @@ test("policy inventory validator accepts valid engine-scoped mutation dispositio
   expect(res).toEqual({ ok: true, errors: [] });
 });
 
+function makePureFixtureInventoryFiles(
+  dispositions: unknown[],
+  overrides: Record<string, string | undefined> = {},
+): Record<string, Buffer> {
+  const sourceA = "defmodule A do def f(x), do: x + 0 end\n";
+  const denoGuard = "export function guard(x: number): boolean {\n  return x > 0;\n}\n";
+  const critCase = 'import { expect, it } from "vitest";\nit("ok", () => expect(true).toBe(true));\n';
+  const baseFiles: Record<string, string> = {
+    ".superman/ci/bootstrap.json": JSON.stringify({
+      version: 1,
+      policyInputs: [
+        "biome.json",
+        ".superman/ci/coverage.json",
+        ".superman/ci/critical-campaign.json",
+        ".superman/ci/mutation-dispositions.json",
+      ],
+      stages: {
+        "pre-commit": { feedback: "partial", scope: "staged", gates: ["G1", "G2", "G4", "G10"] },
+        "pre-pr": {
+          feedback: "full",
+          scope: "full",
+          gates: ["G1", "G2", "G3", "G4", "G5", "G6", "G7", "G8", "G9", "G10", "G11"],
+        },
+        ci: {
+          feedback: "full",
+          scope: "full",
+          gates: ["G1", "G2", "G3", "G4", "G5", "G6", "G7", "G8", "G9", "G10", "G11"],
+        },
+        nightly: {
+          feedback: "full",
+          scope: "full",
+          gates: ["G1", "G2", "G3", "G4", "G5", "G6", "G7", "G8", "G9", "G10", "G11"],
+        },
+      },
+      quality: {
+        advisories: { cognitiveComplexity: 15, functionLines: 50, parameters: 4 },
+        duplication: { corpus: "src/**/*.ts", minTokens: 50, minLines: 5 },
+        mutation: {
+          scope: ["src/**/*.ts", "!**/*.test.ts"],
+          critical: [
+            {
+              id: "guard-decision",
+              module: ".superman/deno-bootstrap/guard.ts",
+              case: ".superman/deno-bootstrap/critical/guard.critical.test.ts",
+              runner: "vitest",
+            },
+          ],
+        },
+      },
+    }),
+    ".superman/ci/coverage.json": JSON.stringify({
+      version: 1,
+      minimum: { lines: 90, statements: 90, branches: 90, functions: 90 },
+      target: 100,
+      node: [".superman/ci/**/*.ts"],
+      product: ["src/**/*.ts"],
+      deno: {
+        root: ".superman/deno-bootstrap",
+        patterns: [".superman/deno-bootstrap/**/*.ts"],
+        members: [".superman/deno-bootstrap/guard.ts"],
+        collector: ".superman/deno-bootstrap/guard.ts",
+      },
+      exclude: ["**/*.test.ts"],
+      tests: [".superman/ci/*.test.ts"],
+    }),
+    ".superman/ci/critical-campaign.json": JSON.stringify({
+      version: 1,
+      root: ".superman/deno-bootstrap",
+      groups: [
+        {
+          id: "guard-decision",
+          case: ".superman/deno-bootstrap/critical/guard.critical.test.ts",
+          name: "guard",
+          platform: "canonical-linux-x64",
+          spans: [
+            {
+              module: "guard.ts",
+              anchor: "return x > 0;",
+              faults: [
+                {
+                  replaced: "x > 0",
+                  mutatorName: "ConditionalExpression",
+                  replacement: "true",
+                  case: "guard",
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    }),
+    "biome.json": JSON.stringify({
+      linter: {
+        enabled: true,
+        rules: {
+          suspicious: {
+            noExplicitAny: "error",
+            noTsIgnore: "error",
+            noImportCycles: "error",
+          },
+          complexity: {
+            noExcessiveCognitiveComplexity: { level: "info", options: { maxAllowedComplexity: 15 } },
+            noExcessiveLinesPerFunction: {
+              level: "info",
+              options: { maxLines: 50, skipBlankLines: false, skipIifes: false },
+            },
+            useMaxParams: { level: "info", options: { max: 4 } },
+          },
+        },
+      },
+    }),
+    ".superman/ci/mutation-dispositions.json": JSON.stringify({ version: 1, dispositions }),
+    ".superman/deno-bootstrap/guard.ts": denoGuard,
+    ".superman/deno-bootstrap/critical/guard.critical.test.ts": critCase,
+    "lib/a.ex": sourceA,
+  };
+  const out: Record<string, Buffer> = {};
+  for (const [key, value] of Object.entries(baseFiles)) {
+    if (Object.hasOwn(overrides, key)) {
+      const override = overrides[key];
+      if (override !== undefined) out[key] = Buffer.from(override, "utf8");
+    } else {
+      out[key] = Buffer.from(value, "utf8");
+    }
+  }
+  return out;
+}
+
+test("policy inventory validator enforces engine-scoped mutation dispositions purely on fixture files", () => {
+  const validFiles = makePureFixtureInventoryFiles([validEngineInventoryDisposition()]);
+  expect(validatePolicyInventories({ root: "/virtual-fixture", readFile: (rel) => validFiles[rel] })).toEqual({
+    ok: true,
+    errors: [],
+  });
+
+  const malformedFiles = makePureFixtureInventoryFiles([{ engine: "muex", version: "" }]);
+  const malformedRes = validatePolicyInventories({ root: "/virtual-fixture", readFile: (rel) => malformedFiles[rel] });
+  expect(malformedRes.ok).toBe(false);
+  expect(malformedRes.errors.some((e) => e.includes("engine disposition"))).toBe(true);
+
+  const missingFiles = makePureFixtureInventoryFiles([validEngineInventoryDisposition()], { "lib/a.ex": undefined });
+  const missingRes = validatePolicyInventories({ root: "/virtual-fixture", readFile: (rel) => missingFiles[rel] });
+  expect(missingRes.ok).toBe(false);
+  expect(missingRes.errors.some((e) => e.includes("missing file lib/a.ex"))).toBe(true);
+
+  const staleFiles = makePureFixtureInventoryFiles([validEngineInventoryDisposition()], {
+    "lib/a.ex": "defmodule A do def f(x), do: x + 1 end\n",
+  });
+  const staleRes = validatePolicyInventories({ root: "/virtual-fixture", readFile: (rel) => staleFiles[rel] });
+  expect(staleRes.ok).toBe(false);
+  expect(staleRes.errors.some((e) => e.includes("stale fileSha256"))).toBe(true);
+});
+
 test("policy inventory validator rejects malformed engine-scoped mutation disposition", () => {
   const files = makeInventoryFiles([{ engine: "muex", version: "" }]);
   const res = validatePolicyInventories({ root: "/virtual", readFile: (rel) => files[rel] });

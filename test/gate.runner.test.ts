@@ -3448,7 +3448,7 @@ function slowPlanQualityInputsHash(params: {
   return createHash("sha256")
     .update(
       JSON.stringify({
-        schema: "superman.bootstrap-quality/3",
+        schema: "superman.bootstrap-quality/4",
         tools: SLOW_PLAN_TOOLS,
         policies: identities,
         scopes: {
@@ -3459,8 +3459,6 @@ function slowPlanQualityInputsHash(params: {
         },
         execution: { duplication: "jscpd explicit full corpus", mutation: "stryker inPlace force explicit files" },
         critical: params.critical ?? [],
-        checker: "superman-cli",
-        snapshotRunner: "superman-cli",
       }),
     )
     .digest("hex");
@@ -5098,5 +5096,130 @@ describe("runStageGate — scoped ci policy gate leg and verdict", () => {
     };
     expect(receipt.verdict).toBe("partial-feedback");
     expect(receipt.executionIdentity.leg).toBe(leg);
+  });
+
+  test("ticket 109: slow-plan prints mode=single for a re-key, mode=sharded-refresh for a /4 refresh, and refuses a /3 refresh", async () => {
+    const fixture = slowPlanRepoFiles();
+    const hashV4 = fixture.hash;
+    const identity = (path: string, text: string): [string, string] => {
+      const bytes = Buffer.from(text, "utf8");
+      const oid = createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
+      return [path, `100644 blob ${oid}\t${path}\0`];
+    };
+    const hashV3 = createHash("sha256")
+      .update(
+        JSON.stringify({
+          schema: "superman.bootstrap-quality/3",
+          tools: SLOW_PLAN_TOOLS,
+          policies: [
+            identity(".superman/ci/bootstrap.json", fixture.bootstrapText),
+            identity("stryker.config.json", fixture.strykerText),
+          ],
+          scopes: {
+            duplication: ["src/**/*.ts"],
+            mutation: ["src/**/*.ts", "!**/*.test.ts"],
+            pullRequest: ["src/**/*.ts", "!**/*.test.ts"],
+            pullRequestSelection: "changed-files",
+          },
+          execution: { duplication: "jscpd explicit full corpus", mutation: "stryker inPlace force explicit files" },
+          critical: [],
+          checker: "superman-cli",
+          snapshotRunner: "superman-cli",
+        }),
+      )
+      .digest("hex");
+
+    const rekeyRepo = slowPlanTwoCommitRepo(
+      {
+        ...fixture.files,
+        "superman.ratchet.json": JSON.stringify({ jscpdPct: 0, mutationScore: 90, qualityInputsHash: hashV3 }),
+      },
+      {
+        ...fixture.files,
+        "superman.ratchet.json": JSON.stringify({
+          jscpdPct: 0,
+          mutationScore: 90,
+          qualityInputsHash: hashV4,
+          decision: "spec#28",
+        }),
+      },
+      "spec/superman-v0-quality-identity-rekey",
+    );
+    const rekeyRes = await run(["gate", "slow-plan", "--base", rekeyRepo.baseSha], {
+      cwd: rekeyRepo.cwd,
+      host: nodeHost(),
+      env: slowPlanCleanEnv(),
+    });
+    expect(rekeyRes).toEqual({ code: 0, stdout: "mode=single\n", stderr: "" });
+
+    const refreshV4Repo = slowPlanTwoCommitRepo(
+      {
+        ...fixture.files,
+        "superman.ratchet.json": JSON.stringify({ jscpdPct: 0, mutationScore: 90, qualityInputsHash: "0".repeat(64) }),
+      },
+      {
+        ...fixture.files,
+        "superman.ratchet.json": JSON.stringify({
+          jscpdPct: 0,
+          mutationScore: 90,
+          qualityInputsHash: hashV4,
+          decision: "spec#28",
+        }),
+      },
+      "spec/superman-v0-refresh-v4",
+    );
+    const refreshV4Res = await run(["gate", "slow-plan", "--base", refreshV4Repo.baseSha], {
+      cwd: refreshV4Repo.cwd,
+      host: nodeHost(),
+      env: slowPlanCleanEnv(),
+    });
+    expect(refreshV4Res).toEqual({ code: 0, stdout: "mode=sharded-refresh\n", stderr: "" });
+
+    const refreshV3Repo = slowPlanTwoCommitRepo(
+      {
+        ...fixture.files,
+        "superman.ratchet.json": JSON.stringify({ jscpdPct: 0, mutationScore: 90, qualityInputsHash: "0".repeat(64) }),
+      },
+      {
+        ...fixture.files,
+        "superman.ratchet.json": JSON.stringify({
+          jscpdPct: 0,
+          mutationScore: 90,
+          qualityInputsHash: hashV3,
+          decision: "spec#28",
+        }),
+      },
+      "spec/superman-v0-refresh-v3",
+    );
+    const refreshV3Res = await run(["gate", "slow-plan", "--base", refreshV3Repo.baseSha], {
+      cwd: refreshV3Repo.cwd,
+      host: nodeHost(),
+      env: slowPlanCleanEnv(),
+    });
+    expect(refreshV3Res.code).toBe(1);
+    expect(refreshV3Res.stderr).toContain(hashV4);
+
+    const changedScoreRekeyRepo = slowPlanTwoCommitRepo(
+      {
+        ...fixture.files,
+        "superman.ratchet.json": JSON.stringify({ jscpdPct: 0, mutationScore: 90, qualityInputsHash: hashV3 }),
+      },
+      {
+        ...fixture.files,
+        "superman.ratchet.json": JSON.stringify({
+          jscpdPct: 0,
+          mutationScore: 91,
+          qualityInputsHash: hashV4,
+          decision: "spec#28",
+        }),
+      },
+      "spec/superman-v0-rekey-score",
+    );
+    const changedScoreRes = await run(["gate", "slow-plan", "--base", changedScoreRekeyRepo.baseSha], {
+      cwd: changedScoreRekeyRepo.cwd,
+      host: nodeHost(),
+      env: slowPlanCleanEnv(),
+    });
+    expect(changedScoreRes).toEqual({ code: 0, stdout: "mode=sharded-refresh\n", stderr: "" });
   });
 });
