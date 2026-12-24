@@ -929,6 +929,42 @@ describe("merge-ready quality accounting for superman.config.json comments gate"
     expect(reasons).toEqual(["execution identity: job bootstrap (ubuntu-24.04): duplicate gate result recorded: G13"]);
   });
 
+  test("quality accounting with fixture superman.config.json and bootstrap.json enforces exactly one passing G13", () => {
+    const fixtureBootstrap = makeBootstrap(BASE_STAGE_GATES);
+    const fixtureCommentsConfig: CommentsGateConfig = { enabled: true };
+    expect(
+      evaluateQualityAccounting({
+        bootstrap: fixtureBootstrap,
+        coveragePolicy: absentCoverage,
+        commentsConfig: fixtureCommentsConfig,
+        paired: makeDirectPaired(passingBaseGateResults()),
+        legPlatforms: legs,
+      }),
+    ).toEqual(["execution identity: job bootstrap (ubuntu-24.04): missing required gate result: G13"]);
+    expect(
+      evaluateQualityAccounting({
+        bootstrap: fixtureBootstrap,
+        coveragePolicy: absentCoverage,
+        commentsConfig: fixtureCommentsConfig,
+        paired: makeDirectPaired([...passingBaseGateResults(), { gate: "G13", status: "pass" }]),
+        legPlatforms: legs,
+      }),
+    ).toEqual([]);
+    expect(
+      evaluateQualityAccounting({
+        bootstrap: fixtureBootstrap,
+        coveragePolicy: absentCoverage,
+        commentsConfig: fixtureCommentsConfig,
+        paired: makeDirectPaired([
+          ...passingBaseGateResults(),
+          { gate: "G13", status: "pass" },
+          { gate: "G13", status: "pass" },
+        ]),
+        legPlatforms: legs,
+      }),
+    ).toEqual(["execution identity: job bootstrap (ubuntu-24.04): duplicate gate result recorded: G13"]);
+  });
+
   test("quality accounting reports exactly one missing G13 error when both ci stage list and superman.config.json enable G13", () => {
     const reasons = evaluateQualityAccounting({
       bootstrap: makeBootstrap([...BASE_STAGE_GATES, "G13"]),

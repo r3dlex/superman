@@ -24,7 +24,7 @@ import { mutantIdentity, sourceShape } from "../src/gates/mutationScope.ts";
 import { computeSourceDigest } from "../src/gates/qualityRecord.ts";
 import { runRefactorReplay } from "../src/gates/replay.ts";
 import * as stageMutationMod from "../src/gates/stageMutation.ts";
-import { executeStageG6, type StageMutationContext } from "../src/gates/stageMutation.ts";
+import { computeQualityInputsHash, executeStageG6, type StageMutationContext } from "../src/gates/stageMutation.ts";
 import * as stageQualityMod from "../src/gates/stageQuality.ts";
 import { evaluateFullStageQuality } from "../src/gates/stageQuality.ts";
 import { runMergeReady } from "../src/merge-ready.ts";
@@ -1823,7 +1823,7 @@ describe("CI, nightly, and g6-slow stage parity", () => {
     const actualHash = createHash("sha256")
       .update(
         JSON.stringify({
-          schema: "superman.bootstrap-quality/3",
+          schema: "superman.bootstrap-quality/4",
           tools: { stryker: "10.1.1", typescript: "7.1.0-beta" },
           policies: [["stryker.config.json", `100644 blob ${strykerOid}\tstryker.config.json\0`]],
           scopes: {
@@ -1834,8 +1834,6 @@ describe("CI, nightly, and g6-slow stage parity", () => {
           },
           execution: { duplication: "jscpd explicit full corpus", mutation: "stryker inPlace force explicit files" },
           critical: [],
-          checker: "superman-cli",
-          snapshotRunner: "superman-cli",
         }),
       )
       .digest("hex");
@@ -2338,6 +2336,8 @@ describe("CI, nightly, and g6-slow stage parity", () => {
     return {
       repoRoot,
       repoSha,
+      tracked,
+      boot,
       resolveLiveBaseSha,
       resolveParityBaseSha,
       runLiveRepoG6,
@@ -2425,7 +2425,8 @@ describe("CI, nightly, and g6-slow stage parity", () => {
   });
 
   test("executeStageG6 refuses a live ratchet refresh on a ticket branch and takes it to whole-scope measurement on a spec branch", async () => {
-    const { resolveLiveBaseSha, runLiveRepoG6, readCandidateRatchet } = createLiveRepoRatchetHarness();
+    const { repoRoot, repoSha, tracked, boot, resolveLiveBaseSha, runLiveRepoG6, readCandidateRatchet } =
+      createLiveRepoRatchetHarness();
     const liveBaseSha = resolveLiveBaseSha();
     const mutateBaseRatchet = (baseSha: string) => {
       let mutated = false;
@@ -2448,8 +2449,49 @@ describe("CI, nightly, and g6-slow stage parity", () => {
       "only a spec-kind PR can initialize or refresh a recorded baseline",
     );
 
+    const liveHashV4Res = await computeQualityInputsHash(
+      {
+        root: repoRoot,
+        scanRoot: repoRoot,
+        evaluatedSha: repoSha,
+        baseFiles: tracked,
+        candidateFiles: tracked,
+        policyInputs: boot.policyInputs,
+        hasDeclaredPolicyInputs: true,
+        duplicationCorpus: boot.quality.duplication.corpus,
+        tools: boot.tools,
+        mutationPolicy: boot.quality.mutation,
+        readGitBlob: async (sha: string, path: string) => {
+          try {
+            return execFileSync("git", ["show", `${sha}:${path}`], {
+              cwd: repoRoot,
+              encoding: "utf8",
+              stdio: ["ignore", "pipe", "pipe"],
+            });
+          } catch {
+            return undefined;
+          }
+        },
+      },
+      4,
+    );
+    expect(liveHashV4Res.ok).toBe(true);
+    const liveHashV4 = liveHashV4Res.ok ? liveHashV4Res.hash : "";
+
+    let specBaseMutated = false;
     const liveSpecKindRefresh = await runLiveRepoG6(
-      mutateBaseRatchet(liveBaseSha),
+      (path, sha) => {
+        if (path !== "superman.ratchet.json") return undefined;
+        const liveRatchet = JSON.parse(readCandidateRatchet()) as { qualityInputsHash: string };
+        if (sha === liveBaseSha && !specBaseMutated) {
+          specBaseMutated = true;
+          liveRatchet.qualityInputsHash =
+            liveRatchet.qualityInputsHash === "f".repeat(64) ? "0".repeat(64) : "f".repeat(64);
+          return JSON.stringify(liveRatchet);
+        }
+        liveRatchet.qualityInputsHash = liveHashV4;
+        return JSON.stringify(liveRatchet);
+      },
       "spec/superman-v0-ratchet-refresh",
       liveBaseSha,
     );
@@ -2759,7 +2801,7 @@ describe("CI, nightly, and g6-slow stage parity", () => {
     const actualHash = createHash("sha256")
       .update(
         JSON.stringify({
-          schema: "superman.bootstrap-quality/3",
+          schema: "superman.bootstrap-quality/4",
           tools: { stryker: "10.1.1", typescript: "7.1.0-beta" },
           policies: [["stryker.config.json", `100644 blob ${strykerOid}\tstryker.config.json\0`]],
           scopes: {
@@ -2770,8 +2812,6 @@ describe("CI, nightly, and g6-slow stage parity", () => {
           },
           execution: { duplication: "jscpd explicit full corpus", mutation: "stryker inPlace force explicit files" },
           critical: [],
-          checker: "superman-cli",
-          snapshotRunner: "superman-cli",
         }),
       )
       .digest("hex");
@@ -3885,11 +3925,12 @@ describe("CI, nightly, and g6-slow stage parity", () => {
 
     const hashFor = (
       policies: [string, string, string?][],
-      opts?: { pullRequestSelection?: string; checker?: string; snapshotRunner?: string },
-    ) =>
-      sha256(
+      opts?: { pullRequestSelection?: string; checker?: string; snapshotRunner?: string; recipe?: 3 | 4 },
+    ) => {
+      const recipe = opts?.recipe ?? (opts?.checker !== undefined || opts?.snapshotRunner !== undefined ? 3 : 4);
+      return sha256(
         JSON.stringify({
-          schema: "superman.bootstrap-quality/3",
+          schema: recipe === 3 ? "superman.bootstrap-quality/3" : "superman.bootstrap-quality/4",
           tools: { stryker: "10.1.1", typescript: "7.1.0-beta" },
           policies: policies
             .slice()
@@ -3907,10 +3948,12 @@ describe("CI, nightly, and g6-slow stage parity", () => {
           },
           execution: { duplication: "jscpd explicit full corpus", mutation: "stryker inPlace force explicit files" },
           critical: [],
-          checker: opts?.checker ?? "superman-cli",
-          snapshotRunner: opts?.snapshotRunner ?? "superman-cli",
+          ...(recipe === 3
+            ? { checker: opts?.checker ?? "superman-cli", snapshotRunner: opts?.snapshotRunner ?? "superman-cli" }
+            : {}),
         }),
       );
+    };
 
     const baseHash = hashFor([["stryker.config.json", strykerCfg]]);
     const validBase = JSON.stringify({ jscpdPct: 2, mutationScore: 80, qualityInputsHash: baseHash });
@@ -5592,11 +5635,13 @@ describe("CI, nightly, and g6-slow stage parity", () => {
         checker?: string;
         snapshotRunner?: string;
         tools?: Record<string, string>;
+        recipe?: 3 | 4;
       },
-    ) =>
-      sha256(
+    ) => {
+      const recipe = opts?.recipe ?? (opts?.checker !== undefined || opts?.snapshotRunner !== undefined ? 3 : 4);
+      return sha256(
         JSON.stringify({
-          schema: "superman.bootstrap-quality/3",
+          schema: recipe === 3 ? "superman.bootstrap-quality/3" : "superman.bootstrap-quality/4",
           tools: opts?.tools ?? { stryker: "10.1.1" },
           policies: [...policies].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)),
           scopes: {
@@ -5607,10 +5652,12 @@ describe("CI, nightly, and g6-slow stage parity", () => {
           },
           execution: { duplication: "jscpd explicit full corpus", mutation: "stryker inPlace force explicit files" },
           critical: [],
-          checker: opts?.checker ?? "superman-cli",
-          snapshotRunner: opts?.snapshotRunner ?? "superman-cli",
+          ...(recipe === 3
+            ? { checker: opts?.checker ?? "superman-cli", snapshotRunner: opts?.snapshotRunner ?? "superman-cli" }
+            : {}),
         }),
       );
+    };
 
     const makeStrykerHost = (opts: {
       dryCount?: number;
@@ -6354,7 +6401,7 @@ describe("CI, nightly, and g6-slow stage parity", () => {
     ) =>
       sha256(
         JSON.stringify({
-          schema: "superman.bootstrap-quality/3",
+          schema: "superman.bootstrap-quality/4",
           tools: { stryker: "10.1.1" },
           policies: [...policies].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)),
           scopes: {
@@ -6365,8 +6412,6 @@ describe("CI, nightly, and g6-slow stage parity", () => {
           },
           execution: { duplication: "jscpd explicit full corpus", mutation: "stryker inPlace force explicit files" },
           critical: opts?.critical ?? [],
-          checker: "superman-cli",
-          snapshotRunner: "superman-cli",
         }),
       );
     const minHash = makeHash([blobId("stryker.config.json", strykerCfg)]);
@@ -7991,7 +8036,7 @@ describe("CI, nightly, and g6-slow stage parity", () => {
       createHash("sha256")
         .update(
           JSON.stringify({
-            schema: "superman.bootstrap-quality/3",
+            schema: "superman.bootstrap-quality/4",
             tools: { stryker: "10.1.1" },
             policies: [blobId("stryker.config.json", strykerCfg)],
             scopes: {
@@ -8002,8 +8047,6 @@ describe("CI, nightly, and g6-slow stage parity", () => {
             },
             execution: { duplication: "jscpd explicit full corpus", mutation: "stryker inPlace force explicit files" },
             critical: [],
-            checker: "superman-cli",
-            snapshotRunner: "superman-cli",
           }),
         )
         .digest("hex");
@@ -8574,7 +8617,7 @@ describe("G6 worker TMPDIR isolation, slow-refresh headroom, nightly single-corp
     const actualHash = createHash("sha256")
       .update(
         JSON.stringify({
-          schema: "superman.bootstrap-quality/3",
+          schema: "superman.bootstrap-quality/4",
           tools: { stryker: "10.1.1", typescript: "5.9.3" },
           policies: [["stryker.config.json", `100644 blob ${blobOid}\tstryker.config.json\0`]],
           scopes: {
@@ -8585,8 +8628,6 @@ describe("G6 worker TMPDIR isolation, slow-refresh headroom, nightly single-corp
           },
           execution: { duplication: "jscpd explicit full corpus", mutation: "stryker inPlace force explicit files" },
           critical: critCases,
-          checker: "superman-cli",
-          snapshotRunner: "superman-cli",
         }),
       )
       .digest("hex");

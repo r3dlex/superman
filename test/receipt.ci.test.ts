@@ -733,8 +733,20 @@ describe("slow g6-slow merge aggregate receipt schema", () => {
     };
     const trackedForHash = new Set(Object.keys(filesForHash));
     const policies = [".superman/ci/bootstrap.json"].filter((path) => trackedForHash.has(path)).sort();
+    const excludedTools = new Set(["knip", "c8", "trivy"]);
+    const excludedBootstrapKeys = new Set(["stages", "requiredChecks", "declarations", "delegations", "broadAudit"]);
+    const filteredTools = Object.fromEntries(
+      Object.entries(bootstrap.tools).filter(([key]) => !excludedTools.has(key)),
+    );
+    const projectedBootstrap = JSON.stringify(
+      Object.fromEntries(
+        Object.entries(bootstrap as Record<string, unknown>)
+          .filter(([key]) => !excludedBootstrapKeys.has(key))
+          .map(([key, value]) => (key === "tools" ? [key, filteredTools] : [key, value])),
+      ),
+    );
     const identities = policies.map((path) => {
-      const text = path === ".superman/ci/bootstrap.json" ? bootstrapText : (filesForHash[path] as string);
+      const text = path === ".superman/ci/bootstrap.json" ? projectedBootstrap : (filesForHash[path] as string);
       const bytes = Buffer.from(text, "utf8");
       const oid = createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
       return [path, `100644 blob ${oid}\t${path}\0`];
@@ -742,8 +754,8 @@ describe("slow g6-slow merge aggregate receipt schema", () => {
     const hash = createHash("sha256")
       .update(
         JSON.stringify({
-          schema: "superman.bootstrap-quality/3",
-          tools: bootstrap.tools,
+          schema: "superman.bootstrap-quality/4",
+          tools: filteredTools,
           policies: identities,
           scopes: {
             duplication: ["src/**/*.ts"],
@@ -753,8 +765,6 @@ describe("slow g6-slow merge aggregate receipt schema", () => {
           },
           execution: { duplication: "jscpd explicit full corpus", mutation: "stryker inPlace force explicit files" },
           critical: [],
-          checker: "superman-cli",
-          snapshotRunner: "superman-cli",
         }),
       )
       .digest("hex");

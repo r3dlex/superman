@@ -201,19 +201,58 @@ function slowQualityHash(files: Record<string, string>, bootstrap: Record<string
   for (const path of rawInputs) {
     if (path !== "superman.ratchet.json") policies.add(path);
   }
-  const identities = [...policies].sort().map((path) => {
-    const text = files[path];
-    if (text === undefined) throw new Error(`missing test policy input ${path}`);
-    const bytes = Buffer.from(text, "utf8");
-    const oid = createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
-    return [path, `100644 blob ${oid}\t${path}\0`];
-  });
+  const excludedTools = new Set(["knip", "c8", "trivy"]);
+  const excludedBootstrapKeys = new Set(["stages", "requiredChecks", "declarations", "delegations", "broadAudit"]);
+  const projectFileForV4 = (path: string, text: string): string => {
+    if (path === ".superman/ci/bootstrap.json") {
+      const parsed = JSON.parse(text) as Record<string, unknown>;
+      const out: Record<string, unknown> = {};
+      for (const [key, value] of Object.entries(parsed)) {
+        if (excludedBootstrapKeys.has(key)) continue;
+        if (key === "tools" && value && typeof value === "object" && !Array.isArray(value)) {
+          out[key] = Object.fromEntries(
+            Object.entries(value as Record<string, unknown>).filter(([tk]) => !excludedTools.has(tk)),
+          );
+        } else if (key === "quality" && value && typeof value === "object" && !Array.isArray(value)) {
+          const q = value as Record<string, unknown>;
+          const m =
+            q.mutation && typeof q.mutation === "object" && !Array.isArray(q.mutation)
+              ? (q.mutation as Record<string, unknown>)
+              : undefined;
+          out[key] =
+            m && Object.hasOwn(m, "concurrency")
+              ? { ...q, mutation: Object.fromEntries(Object.entries(m).filter(([mk]) => mk !== "concurrency")) }
+              : q;
+        } else {
+          out[key] = value;
+        }
+      }
+      return JSON.stringify(out);
+    }
+    if (path === "stryker.config.json") {
+      const parsed = JSON.parse(text) as Record<string, unknown>;
+      return JSON.stringify(Object.fromEntries(Object.entries(parsed).filter(([key]) => key !== "timeoutFactor")));
+    }
+    return text;
+  };
+  const identities = [...policies]
+    .sort()
+    .filter((path) => path !== "knip.json" && path !== ".superman/ci/mutation-dispositions.json")
+    .map((path) => {
+      const text = files[path];
+      if (text === undefined) throw new Error(`missing test policy input ${path}`);
+      const bytes = Buffer.from(projectFileForV4(path, text), "utf8");
+      const oid = createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
+      return [path, `100644 blob ${oid}\t${path}\0`];
+    });
   const quality = (bootstrap.quality ?? {}) as Record<string, unknown>;
   const mutation = (quality.mutation ?? {}) as Record<string, unknown>;
   const duplication = (quality.duplication ?? {}) as Record<string, unknown>;
   const rawTools = (bootstrap.tools ?? {}) as Record<string, unknown>;
   const tools = Object.fromEntries(
-    Object.entries(rawTools).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
+    Object.entries(rawTools).filter(
+      (entry): entry is [string, string] => typeof entry[1] === "string" && !excludedTools.has(entry[0]),
+    ),
   );
   const rawCritical = Array.isArray(mutation.critical) ? mutation.critical : [];
   const critical = rawCritical.map((entry) => {
@@ -224,7 +263,7 @@ function slowQualityHash(files: Record<string, string>, bootstrap: Record<string
   return createHash("sha256")
     .update(
       JSON.stringify({
-        schema: "superman.bootstrap-quality/3",
+        schema: "superman.bootstrap-quality/4",
         tools,
         policies: identities,
         scopes: {
@@ -235,8 +274,6 @@ function slowQualityHash(files: Record<string, string>, bootstrap: Record<string
         },
         execution: { duplication: "jscpd explicit full corpus", mutation: "stryker inPlace force explicit files" },
         critical,
-        checker: "superman-cli",
-        snapshotRunner: "superman-cli",
       }),
     )
     .digest("hex");
