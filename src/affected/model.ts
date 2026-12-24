@@ -1,6 +1,7 @@
 import type { AffectedTargetKind, SupermanConfig } from "../config.ts";
 import type { ExecHost } from "../exec.ts";
 import { asObject, nonEmptyText } from "../json.ts";
+import { RELEASE_VERSION } from "../version.ts";
 import {
   buildForceFullRecord,
   classifyForceFullPath,
@@ -187,7 +188,7 @@ async function runSingleProvider(
   diff: DiffCollection,
   repo: RepoContext,
 ): Promise<ProviderRunResult | undefined> {
-  const version = provider.version ?? "superman 0.0.0";
+  const version = provider.version ?? `superman ${RELEASE_VERSION}`;
   try {
     if (!(await provider.detect(repo))) return undefined;
     const output = await provider.affected({ changed: diff.changedFiles, base: diff.base, head: diff.head, repo });

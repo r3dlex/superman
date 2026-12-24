@@ -280,7 +280,7 @@ export function expectProviderFailure(model: AffectedReceiptBlock, reason: strin
   expect(model.providers).toEqual([
     {
       id: "csharp",
-      version: "superman 0.0.0",
+      version: "superman 0.1.0",
       precision: "project",
       confidence: "heuristic",
       status: "error",

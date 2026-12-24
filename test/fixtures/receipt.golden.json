@@ -45,7 +45,7 @@
   "testedMergeSha": "3333333333333333333333333333333333333333",
   "tools": {
     "node": "26.5.0",
-    "superman": "0.0.0"
+    "superman": "0.1.0"
   },
   "unarmed": [
     {

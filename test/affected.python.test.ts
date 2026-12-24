@@ -179,6 +179,7 @@ describe("Python provider — static import narrowing, miss fixture, and detecti
     expect(model.mode).toBe("affected");
     expect(model.forceFull).toBeNull();
     expect(model.providers.map((p: { id: string }) => p.id)).toContain("python");
+    expect(model.providers.find((p: { id: string }) => p.id === "python")?.version).toBe("superman 0.1.0");
     expect(model.targets.map((t: { id: string }) => t.id)).toEqual(["python:tests/test_b.py"]);
     expect(model.targets[0]?.commands.test).toEqual(["pytest", "tests/test_b.py"]);
     expect(model.targets[0]?.commands.typecheck).toBeUndefined();

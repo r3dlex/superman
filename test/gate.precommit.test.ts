@@ -165,6 +165,7 @@ test("preCommit reports ok and records a bounded non-epoch duration for a passin
   expect(result.code, result.stderr).toBe(0);
   expect(result.stdout).toContain("gate pre-commit: ok");
   const entry = receipt(cwd);
+  expect(entry.tools).toMatchObject({ superman: "0.1.0" });
   expect(entry.durationMs).toBe(25);
   expect(entry.durationMs as number).toBeLessThan(DURATION_ARITHMETIC_CEILING_MS);
   expect(entry.headSha).toBe(git(cwd, "rev-parse", "HEAD"));

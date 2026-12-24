@@ -189,25 +189,25 @@ function makePlatformInput(
   cachedArchives?: Record<ReleasePlatform, CachedPlatformArchive>,
 ): PlatformArtifactInput {
   const target = policy.targetsByPlatform[platform];
-  const version = overrides.archiveVersion ?? "0.1.0";
-  const cached = version === "0.1.0" ? (cachedArchives ?? sharedFixture?.basePlatformArchives)?.[platform] : undefined;
+  const cached = (cachedArchives ?? sharedFixture?.basePlatformArchives)?.[platform];
   let binPath: string;
   let archive: ReturnType<typeof assemblePlatformBundle>;
   if (cached) {
     binPath = cached.binPath;
-    archive = cached.archive;
+    archive = overrides.archiveVersion ? { ...cached.archive, version: overrides.archiveVersion } : cached.archive;
   } else {
     binPath = join(makeTempDir(`superman-prov-${platform}-`), "superman");
     writeFileSync(binPath, Buffer.from(`bin-${platform}`), { mode: 0o755 });
-    archive = assemblePlatformBundle({
+    const assembled = assemblePlatformBundle({
       policy,
-      version,
+      version: "0.1.0",
       platform,
       sourceRoot: REPO_ROOT,
       binaryPath: binPath,
       overlaySkills: ["ship", "adr-rule"],
       expectedEmbeddedSchemaDigests: embeddedSchemaDigests(),
     });
+    archive = overrides.archiveVersion ? { ...assembled, version: overrides.archiveVersion } : assembled;
   }
   const compiled: CompiledBinaryRecord = {
     platform: overrides.compiledPlatform ?? platform,

@@ -24,7 +24,7 @@ function input(): ReceiptInput {
     evaluatedSha: MERGE,
     branch: "ticket/superman-v0-02",
     prKind: "ticket",
-    tools: { superman: "0.0.0", node: "26.5.0" },
+    tools: { superman: "0.1.0", node: "26.5.0" },
     results: [
       { gate: "G1", status: "pass", durationMs: 41 },
       {

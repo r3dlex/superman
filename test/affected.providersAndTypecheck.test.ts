@@ -187,6 +187,7 @@ describe("multi-provider merging and byte stability", () => {
     expect(JSON.stringify(model1)).toBe(JSON.stringify(model2));
     expect(model1.mode).toBe("affected");
     expect(model1.providers.map((p: { id: string }) => p.id)).toEqual(["alpha", "glob", "zeta"]);
+    expect(model1.providers.find((p: { id: string }) => p.id === "glob")?.version).toBe("superman 0.1.0");
     expect(model1.targets.map((t: { id: string }) => t.id)).toEqual(["alpha:unit-a", "glob:shared-e2e", "zeta:unit-z"]);
   });
 });

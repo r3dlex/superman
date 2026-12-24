@@ -10,6 +10,7 @@ import {
   validateCodexPluginManifest,
 } from "./harness.ts";
 import { asObject, text } from "./json.ts";
+import { validateRootPluginManifest, validateSourceTreeReleaseVersion } from "./releaseVersion.ts";
 import {
   FORBIDDEN_SKILL,
   inspectDirectoryRoot,
@@ -29,6 +30,7 @@ const CONTROL_CHARS = /[\p{Cc}]/u;
 const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 const ALLOWED_OVERLAY_NAMES = new Set(["ship", "adr-rule", "wiki-ingest", "wiki-lint", "plan-critic"]);
 const EXACT_ALLOWLIST = new Set([
+  "plugin.json",
   ".claude-plugin/plugin.json",
   ".codex-plugin/plugin.json",
   ".superman/runtime.json",
@@ -44,6 +46,7 @@ const REQUIRED_RELEASE_FILES = [
   "schema/hook.v1.json",
   ".superman/runtime.json",
   ".superman/deno.json",
+  "plugin.json",
   ".claude-plugin/plugin.json",
   ".codex-plugin/plugin.json",
   "README.md",
@@ -172,14 +175,20 @@ function collectOverlayEntries(
   }
 }
 
-function validateManifestBuffer(bytes: Buffer, rel: string, validator: (raw: unknown) => string[]): string[] {
+function validateManifestBuffer(
+  bytes: Buffer,
+  rel: string,
+  validator: (raw: unknown) => string[],
+): { issues: string[]; version?: string } {
   let parsed: unknown;
   try {
     parsed = JSON.parse(bytes.toString("utf8"));
   } catch {
-    return [`${rel} is invalid JSON`];
+    return { issues: [`${rel} is invalid JSON`] };
   }
-  return validator(parsed);
+  const issues = validator(parsed);
+  if (issues.length > 0) return { issues };
+  return { issues, version: (parsed as { version: string }).version };
 }
 
 function assertNoPathCollisions(paths: readonly string[]): void {
@@ -203,7 +212,39 @@ function assertNoPathCollisions(paths: readonly string[]): void {
   }
 }
 
-function assertCompleteReleaseEntries(entries: Record<string, Buffer>, overlaySkills: readonly string[]): void {
+function collectArchiveManifestIssues(entries: Record<string, Buffer>, expectedVersion: string): string[] {
+  const root = validateManifestBuffer(entries["plugin.json"] as Buffer, "plugin.json", validateRootPluginManifest);
+  const claude = validateManifestBuffer(
+    entries[".claude-plugin/plugin.json"] as Buffer,
+    ".claude-plugin/plugin.json",
+    validateClaudePluginManifest,
+  );
+  const codex = validateManifestBuffer(
+    entries[".codex-plugin/plugin.json"] as Buffer,
+    ".codex-plugin/plugin.json",
+    validateCodexPluginManifest,
+  );
+  const issues = [...root.issues, ...claude.issues, ...codex.issues];
+  if (!root.version) return issues;
+  if (root.version !== expectedVersion) {
+    issues.push(`plugin.json version "${root.version}" disagrees with archive version "${expectedVersion}"`);
+  }
+  for (const [rel, manifest] of [
+    [".claude-plugin/plugin.json", claude],
+    [".codex-plugin/plugin.json", codex],
+  ] as const) {
+    if (manifest.version && manifest.version !== root.version) {
+      issues.push(`${rel} version "${manifest.version}" disagrees with plugin.json version "${root.version}"`);
+    }
+  }
+  return issues;
+}
+
+function assertCompleteReleaseEntries(
+  entries: Record<string, Buffer>,
+  overlaySkills: readonly string[],
+  expectedVersion: string,
+): void {
   for (const required of REQUIRED_RELEASE_FILES) {
     if (!Object.hasOwn(entries, required)) {
       throw new SkillsFailure(`release archive is missing required file: ${required}`, 1);
@@ -215,18 +256,7 @@ function assertCompleteReleaseEntries(entries: Record<string, Buffer>, overlaySk
       throw new SkillsFailure(`release archive is missing canonical overlay skill: ${skillDoc}`, 1);
     }
   }
-  const manifestIssues = [
-    ...validateManifestBuffer(
-      entries[".claude-plugin/plugin.json"] as Buffer,
-      ".claude-plugin/plugin.json",
-      validateClaudePluginManifest,
-    ),
-    ...validateManifestBuffer(
-      entries[".codex-plugin/plugin.json"] as Buffer,
-      ".codex-plugin/plugin.json",
-      validateCodexPluginManifest,
-    ),
-  ];
+  const manifestIssues = collectArchiveManifestIssues(entries, expectedVersion);
   if (manifestIssues.length) throw new SkillsFailure(manifestIssues.join("\n"), 1);
 }
 
@@ -244,7 +274,7 @@ function finalizeArchive(version: string, overlaySkills: string[], rawEntries: R
     if (rel.startsWith("skills/")) overlayHashes[rel] = digest;
   }
   assertNoPathCollisions(Object.keys(entries));
-  assertCompleteReleaseEntries(entries, overlaySkills);
+  assertCompleteReleaseEntries(entries, overlaySkills, version);
   return {
     format: RELEASE_ARCHIVE_FORMAT,
     version,
@@ -276,10 +306,15 @@ export function buildFixtureReleaseArchive(input: BuildReleaseArchiveInput): Rel
       ? readFileSync(join(sourceRoot, "LICENSE"))
       : Buffer.from(input.licenseText ?? DEFAULT_FIXTURE_MIT_LICENSE, "utf8");
 
+  const repo = input.repo ?? "r3dlex/superman";
+  const owner = input.owner ?? "r3dlex";
+  const versionCheck = validateSourceTreeReleaseVersion(sourceRoot, input.version, repo, owner);
+  if (!versionCheck.ok) throw new SkillsFailure(versionCheck.issues.join("\n"), 1);
+  entries["plugin.json"] = readFileSync(join(sourceRoot, "plugin.json"));
   const claudeManifest = renderClaudePluginManifest({
     version: input.version,
-    repo: input.repo ?? "r3dlex/superman",
-    owner: input.owner ?? "r3dlex",
+    repo,
+    owner,
   });
   const codexManifest = renderCodexPluginManifest({ version: input.version });
   entries[".claude-plugin/plugin.json"] = Buffer.from(`${JSON.stringify(claudeManifest, null, 2)}\n`, "utf8");
@@ -402,7 +437,7 @@ function prevalidateExtractArchive(archive: ReleaseArchive, root: string): strin
   const entryPaths = Object.keys(archive.entries);
   assertArchiveDigestsMatch(archive, overlaySkills, entryPaths);
   assertNoPathCollisions(entryPaths);
-  assertCompleteReleaseEntries(archive.entries, overlaySkills);
+  assertCompleteReleaseEntries(archive.entries, overlaySkills, archive.version);
   assertSafeExtractTargets(root, entryPaths);
   return entryPaths;
 }
@@ -419,10 +454,6 @@ export function extractReleaseArchive(archive: ReleaseArchive, targetDir: string
     writeFileSync(dest, archive.entries[rel] as Buffer);
   }
   return root;
-}
-
-function validateExtractedManifestJson(root: string, rel: string, validator: (raw: unknown) => string[]): string[] {
-  return validateManifestBuffer(readFileSync(join(root, rel)), rel, validator);
 }
 
 function compareExpectedHashes(
@@ -442,6 +473,32 @@ function compareExpectedHashes(
   return issues;
 }
 
+function collectExtractedManifestIssues(root: string, files: Record<string, string>): string[] {
+  const issues: string[] = [];
+  let rootVersion: string | undefined;
+  if (Object.hasOwn(files, "plugin.json")) {
+    const rootRes = validateManifestBuffer(
+      readFileSync(join(root, "plugin.json")),
+      "plugin.json",
+      validateRootPluginManifest,
+    );
+    issues.push(...rootRes.issues);
+    rootVersion = rootRes.version;
+  }
+  for (const [rel, validator] of [
+    [".claude-plugin/plugin.json", validateClaudePluginManifest],
+    [".codex-plugin/plugin.json", validateCodexPluginManifest],
+  ] as const) {
+    if (!Object.hasOwn(files, rel)) continue;
+    const relRes = validateManifestBuffer(readFileSync(join(root, rel)), rel, validator);
+    issues.push(...relRes.issues);
+    if (rootVersion && relRes.version && relRes.version !== rootVersion) {
+      issues.push(`${rel} version "${relRes.version}" disagrees with plugin.json version "${rootVersion}"`);
+    }
+  }
+  return issues;
+}
+
 function collectRequiredAndSkillIssues(
   root: string,
   files: Record<string, string>,
@@ -451,12 +508,7 @@ function collectRequiredAndSkillIssues(
   for (const required of REQUIRED_RELEASE_FILES) {
     if (!Object.hasOwn(files, required)) issues.push(`release tree is missing required file: ${required}`);
   }
-  if (Object.hasOwn(files, ".claude-plugin/plugin.json")) {
-    issues.push(...validateExtractedManifestJson(root, ".claude-plugin/plugin.json", validateClaudePluginManifest));
-  }
-  if (Object.hasOwn(files, ".codex-plugin/plugin.json")) {
-    issues.push(...validateExtractedManifestJson(root, ".codex-plugin/plugin.json", validateCodexPluginManifest));
-  }
+  issues.push(...collectExtractedManifestIssues(root, files));
   const expectedSkillDocs = new Set(overlaySkills.map((name) => `skills/${name}/SKILL.md`));
   for (const doc of expectedSkillDocs) {
     if (!Object.hasOwn(files, doc)) issues.push(`release tree is missing canonical overlay skill: ${doc}`);

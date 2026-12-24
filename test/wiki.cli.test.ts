@@ -198,9 +198,12 @@ describe("wiki check CLI command execution and receipt safety", () => {
     const res = await runWikiCheckCommand(["--staged"], { cwd: repoDir, host: nodeHost() });
     expect(res.code, res.stderr).toBe(0);
     expect(res.receipt).toMatch(/wiki\.check-staged-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z\.json$/u);
-    const rec = readJsonFile<{ feedback: string; durationMs: number; verdict: string }>(res.receipt as string);
+    const rec = readJsonFile<{ feedback: string; durationMs: number; verdict: string; tools: Record<string, string> }>(
+      res.receipt as string,
+    );
     expect(rec.feedback).toBe("partial");
     expect(rec.verdict).toBe("pass");
+    expect(rec.tools.superman).toBe("0.1.0");
     expect(rec.durationMs).toBeGreaterThanOrEqual(0);
   });
 

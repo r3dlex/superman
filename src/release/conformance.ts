@@ -6,6 +6,7 @@ import { resolveOnDiskSkillsDir, resolveReleaseRoot } from "../harness.ts";
 import { embeddedSchemaDigests } from "../schema.ts";
 import { inspectOptionalRegularFile } from "../skills-policy.ts";
 import { hookTemplate } from "../templates/runtime.ts";
+import { RELEASE_VERSION_LINE } from "../version.ts";
 import { verifyExtractedBundleTree } from "./assemble.ts";
 import {
   type ConformanceCheckOutcome,
@@ -62,7 +63,7 @@ export const REQUIRED_BINARY_CONFORMANCE_CHECKS: readonly string[] = [
 
 const CONFORMANCE_TIMEOUT_MS = 30_000;
 const DEFAULT_TIMEOUT_PROBE_MS = 3_000;
-const EXPECTED_VERSION_LINE = "superman 0.0.0\n";
+const EXPECTED_VERSION_LINE = RELEASE_VERSION_LINE;
 
 type ConformanceRoute =
   | {

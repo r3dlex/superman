@@ -28,7 +28,28 @@ function makeTempDir(prefix: string): string {
   return dir;
 }
 
-function makeMinimalSourceRoot(): string {
+function writeMinimalRootPluginManifest(root: string, version: string): void {
+  writeFileSync(
+    join(root, "plugin.json"),
+    `${JSON.stringify(
+      {
+        $schema: "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json",
+        name: "superman",
+        version,
+        description: "Superman fixture source root.",
+        author: { name: "r3dlex" },
+        homepage: "https://github.com/r3dlex/superman#readme",
+        repository: "https://github.com/r3dlex/superman",
+        license: "MIT",
+        keywords: ["superman"],
+      },
+      null,
+      2,
+    )}\n`,
+  );
+}
+
+function makeMinimalSourceRoot(version = "0.1.0"): string {
   const root = makeTempDir("superman-src-root-");
   mkdirSync(join(root, "src"), { recursive: true });
   mkdirSync(join(root, "schema"), { recursive: true });
@@ -42,6 +63,7 @@ function makeMinimalSourceRoot(): string {
   writeFileSync(join(root, "schema", "extra.txt"), "excluded\n");
   writeFileSync(join(root, "skills", "ship", "SKILL.md"), "---\nname: ship\ndisable-model-invocation: true\n---\n");
   writeFileSync(join(root, "README.md"), "# Superman\n");
+  writeMinimalRootPluginManifest(root, version);
   return root;
 }
 
@@ -219,7 +241,7 @@ test("extractReleaseArchive succeeds idempotently when re-extracting over an exi
 });
 
 test("buildFixtureReleaseArchive uses custom licenseText and excludes non-allowlisted files from sourceRoot", () => {
-  const srcRoot = makeMinimalSourceRoot();
+  const srcRoot = makeMinimalSourceRoot("0.2.0");
   const custom = buildFixtureReleaseArchive({
     sourceRoot: srcRoot,
     version: "0.2.0",
@@ -239,7 +261,7 @@ test("buildFixtureReleaseArchive uses custom licenseText and excludes non-allowl
 });
 
 test("buildFixtureReleaseArchive prefers an existing LICENSE file over default license text", () => {
-  const srcRoot = makeMinimalSourceRoot();
+  const srcRoot = makeMinimalSourceRoot("0.2.0");
   writeFileSync(join(srcRoot, "LICENSE"), "ON-DISK MIT\n");
   const withFileLicense = buildFixtureReleaseArchive({
     sourceRoot: srcRoot,

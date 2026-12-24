@@ -28,6 +28,7 @@ import { type ReceiptInput, receiptDirectory, writeReceipt } from "./receipt.ts"
 import { escapeRegex, normalizeRemote, parseHttpsRemoteUrl } from "./remote.ts";
 import { probeRuntime, RuntimeProbeError } from "./runtime.ts";
 import { archgateNpmShimMessage, findArchgateNpmShim, resolveCommandPath } from "./toolEnv.ts";
+import { RELEASE_VERSION } from "./version.ts";
 
 export type DoctorOptions = {
   cwd: string;
@@ -419,7 +420,7 @@ export async function runDoctor(options: DoctorOptions): Promise<DoctorResult> {
   const failures: string[] = [];
   const diagnostics: string[] = [];
   const results: ReceiptInput["results"] = [];
-  const tools: Record<string, unknown> = { superman: "0.0.0" };
+  const tools: Record<string, unknown> = { superman: RELEASE_VERSION };
   let toolError = false;
 
   const pass = (gate: string) => results.push({ gate, status: "pass" });

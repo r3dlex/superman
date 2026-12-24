@@ -58,7 +58,7 @@ describe("superman gate nightly-merge complete aggregation", () => {
       verdict: "pass",
       inputIntegrity: { status: "pass", scope: "whole-tree" },
     });
-    expect(receipt.tools).toMatchObject({ superman: "0.0.0", stryker: "10.1.1" });
+    expect(receipt.tools).toMatchObject({ superman: "0.1.0", stryker: "10.1.1" });
     expect(receipt.executionIdentity).toMatchObject({
       runId: 42,
       attempt: 1,

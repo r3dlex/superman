@@ -1,5 +1,6 @@
 import { type SupermanConfig, typecheckArgvs } from "../config.ts";
 import { matchesAny } from "../glob.ts";
+import { RELEASE_VERSION } from "../version.ts";
 import { compareText, expandChangedPaths, normalizeRepoPath, type PathTouch } from "./forceFull.ts";
 import {
   isTrivialDefaultSetup,
@@ -10,7 +11,7 @@ import {
 } from "./haskellParsers.ts";
 import type { AffectedProvider, AffectedProviderInput, ProviderOutput, ProviderTarget, RepoContext } from "./types.ts";
 
-const PROVIDER_VERSION = "superman 0.0.0";
+const PROVIDER_VERSION = `superman ${RELEASE_VERSION}`;
 const SAFE_CABAL_BUILD_FLAGS = new Set(["all", "--enable-tests", "--enable-benchmarks"]);
 const SAFE_STACK_BUILD_FLAGS = new Set(["--test", "--no-run-tests", "--bench", "--no-run-benchmarks"]);
 const HASKELL_SOURCE_EXTS = [".hs", ".lhs", ".hs-boot", ".lhs-boot", ".hsig", ".lhsig"];
