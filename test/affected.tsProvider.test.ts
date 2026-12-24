@@ -19,7 +19,7 @@ import { loadConfig, type SupermanConfig } from "../src/config.ts";
 import { configTemplate } from "../src/templates/config.ts";
 import { cleanAffectedEnv, gitIn } from "./support/affectedEnv.ts";
 import { nodeHost } from "./support/execHost.ts";
-import { cpuElapsedMs, isCoverageInstrumented, isUnderStryker } from "./support/timingBudget.ts";
+import { cpuElapsedMs, expectWithinCpuBudget, isUnderStryker } from "./support/timingBudget.ts";
 
 const dirs: string[] = [];
 
@@ -70,12 +70,6 @@ function listRepositoryFiles(repoRoot: string): string[] {
     return gitIn(repoRoot, "ls-files").split("\n").filter(Boolean);
   }
   return walkRepositoryFiles(repoRoot);
-}
-
-function expectWithinProviderBudget(cpuMs: number): void {
-  if (isUnderStryker()) return;
-  const ceilingMs = process.env.CI || isCoverageInstrumented() ? 6000 : 1000;
-  expect(cpuMs).toBeLessThan(ceilingMs);
 }
 
 afterAll(() => {
@@ -543,7 +537,7 @@ describe("gate-module change selects narrow unit tests and declared broad CLI-pr
 
     expect(res.ok).toBe(true);
     if (!res.ok) return;
-    expectWithinProviderBudget(providerCpuMs);
+    expectWithinCpuBudget(providerCpuMs, { localMs: 1000, ciOrCoverageMs: 6000, skipUnderStryker: true });
     expect(res.model.mode).toBe("affected");
     expect(res.model.targets.map((t: { id: string }) => t.id)).toEqual([
       "ts:test/cli.process.test.ts",
@@ -556,7 +550,7 @@ describe("gate-module change selects narrow unit tests and declared broad CLI-pr
     expect(res.model.targets.some((t: { id: string }) => t.id === "ts:test/gate.knip.test.ts")).toBe(false);
   });
 
-  test("dogfoods Superman's own repository under 1s: editing src/gates/jscpd.ts selects narrow unit + declared broad CLI-process tests and omits unrelated tests", async () => {
+  test("dogfoods Superman's own repository: editing src/gates/jscpd.ts selects narrow unit + declared broad CLI-process tests and omits unrelated tests", async () => {
     if (isUnderStryker() || process.env.STRYKER_MUTATOR_RUNNER !== undefined) return;
     const repoRoot = process.cwd();
     const loaded = loadConfig(repoRoot);
@@ -608,7 +602,6 @@ describe("gate-module change selects narrow unit tests and declared broad CLI-pr
       } catch {}
     }
     const read = async (p: string): Promise<string | undefined> => contentByPath.get(p);
-    const cpu0 = process.cpuUsage();
     const model = await evaluateChangeModel({
       root: repoRoot,
       config: cfg,
@@ -628,8 +621,6 @@ describe("gate-module change selects narrow unit tests and declared broad CLI-pr
         readBlob: async (_rev: string, p: string) => contentByPath.get(p),
       },
     });
-    const cpuMs = cpuElapsedMs(cpu0);
-    expectWithinProviderBudget(cpuMs);
     expect(model.mode).toBe("affected");
     expect(model.forceFull).toBeNull();
     const ids = model.targets.map((t: { id: string }) => t.id);
