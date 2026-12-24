@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
 import { run } from "../src/cli.ts";
+import { type Environment, toolEnvironment } from "../src/toolEnv.ts";
 import { nodeHost } from "./support/execHost.ts";
 import { git, initRepo } from "./support/git.ts";
 
@@ -17,8 +18,8 @@ afterEach(() => {
  * shape the product resolves under Deno. The seam itself is unchanged: every
  * call is an argv array with an explicit cwd and child environment.
  */
-function gate(cwd: string) {
-  return run(["gate", "pre-commit"], { cwd, host: nodeHost(), env: { ...process.env, ARCHGATE_BIN: undefined } });
+function gate(cwd: string, env: Environment = { ...process.env, ARCHGATE_BIN: undefined }) {
+  return run(["gate", "pre-commit"], { cwd, host: nodeHost(), env });
 }
 
 type ToolCall = { argv: string[]; cwd: string; env: Record<string, string>; staged: string[] };
@@ -250,7 +251,7 @@ test("G9 says what it checked: the working tree, and a failure is not reported g
   });
   writeFileSync(join(red.cwd, "src", "a.ts"), "export const a = 2;\n");
   stage(red.cwd, "src/a.ts");
-  expect((await gate(red.cwd)).code).toBe(1);
+  expect((await gate(red.cwd, toolEnvironment(red.cwd, { ...process.env, ARCHGATE_BIN: undefined }))).code).toBe(1);
   expect(receiptG9(red.cwd)).toMatchObject({
     gate: "G9",
     status: "fail",
@@ -360,7 +361,7 @@ test("a missing tool is a tool error: exit 2 and the receipt keeps the code", as
   writeFileSync(join(cwd, "src", "a.ts"), "export const a = 2;\n");
   stage(cwd, "src/a.ts");
 
-  const result = await gate(cwd);
+  const result = await gate(cwd, toolEnvironment(cwd, { ...process.env, ARCHGATE_BIN: undefined }));
 
   expect(result.code).toBe(2);
   expect(result.stderr).toContain("missing tool: no-such-tool-for-superman");

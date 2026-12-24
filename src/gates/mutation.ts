@@ -3,9 +3,9 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, posix } from "node:path";
 import { asObject, nonEmptyText } from "../core/json.ts";
-import { type ExecHost, sanitizeChildToolEnv } from "../exec.ts";
+import type { ExecHost } from "../exec.ts";
 import type { ReceiptResultInput, ResultKind } from "../receipt.ts";
-import { runTool } from "../runTool.ts";
+import { explainFailure, runTool } from "../runTool.ts";
 import { validateEngineDispositions } from "./mutationEngine.ts";
 import { type MutantLocation, mutantIdentity, sourceShape } from "./mutationScope.ts";
 import { type ChangedLineRange, mutantWithinSelection } from "./mutationSelection.ts";
@@ -1205,6 +1205,7 @@ export async function executeFreshCriticalCases(options: {
   cases: CriticalCaseSpec[];
   host?: ExecHost;
   env: Record<string, string | undefined>;
+  declaredEnv?: readonly string[];
 }): Promise<
   | { ok: true; outcomes: { id: string; case: string; runner: string; status: "pass" }[] }
   | { ok: false; kind: ResultKind; reason: string }
@@ -1222,17 +1223,19 @@ export async function executeFreshCriticalCases(options: {
         argv,
         {
           host: options.host,
-          env: { ...sanitizeChildToolEnv(options.env), SUPERMAN_CRITICAL_CASE_CHILD: "1" },
+          env: options.env,
+          declared: options.declaredEnv,
+          repositoryCommand: true,
+          sanitized: true,
+          set: { SUPERMAN_CRITICAL_CASE_CHILD: "1" },
         },
         CRITICAL_CASE_TIMEOUT_MS,
         TOOL_MAX_BYTES,
       );
       if (run.error || run.status !== 0) {
-        return {
-          ok: false,
-          kind: "failed-command",
-          reason: `G6: fresh critical case ${entry.id} failed (${entry.case}): ${run.error?.message ?? `exit ${run.status}`}`,
-        };
+        const why = run.error?.message ?? `exit ${run.status}`;
+        const reason = `G6: fresh critical case ${entry.id} failed (${entry.case}): ${why}`;
+        return explainFailure({ ok: false, kind: "failed-command", reason }, run);
       }
       if (outputFile) {
         const reportText = existsSync(outputFile) ? readFileSync(outputFile, "utf8") : run.stdout;

@@ -10,23 +10,135 @@ import {
   symlinkSync,
 } from "node:fs";
 import { delimiter, join, resolve } from "node:path";
+import { sanitizeChildToolEnv } from "./exec.ts";
 
-export function toolEnvironment(
-  root: string,
-  extra: Record<string, string | undefined> | undefined,
-): Record<string, string | undefined> {
-  const source = extra ?? process.env;
-  const path = source.PATH ?? "";
+export type Environment = Record<string, string | undefined>;
+
+export const SYSTEM_NAMES = [
+  "PATH",
+  "HOME",
+  "TMPDIR",
+  "TEMP",
+  "TMP",
+  "USER",
+  "LOGNAME",
+  "LANG",
+  "LC_ALL",
+  "LC_CTYPE",
+  "TERM",
+  "TZ",
+  "SYSTEMROOT",
+  "COMSPEC",
+  "PATHEXT",
+  "WINDIR",
+  "USERPROFILE",
+  "XDG_CACHE_HOME",
+  "XDG_CONFIG_HOME",
+  "XDG_RUNTIME_DIR",
+] as const;
+
+const TOOL_NAMES = {
+  everyTool: [
+    ...SYSTEM_NAMES,
+    "CI",
+    "FORCE_COLOR",
+    "NO_COLOR",
+    "NODE_ENV",
+    "SUPERMAN_DENO_BIN",
+    "SUPERMAN_NODE_BIN",
+    "DENO_BIN",
+    "ARCHGATE_BIN",
+    "TRIVY_BIN",
+    "PROTO_HOME",
+    "PNPM_HOME",
+    "VOLTA_HOME",
+    "NVM_DIR",
+    "ASDF_DIR",
+    "ASDF_DATA_DIR",
+    "MISE_DATA_DIR",
+    "CARGO_HOME",
+    "RUSTUP_HOME",
+    "RUSTUP_TOOLCHAIN",
+    "MIX_HOME",
+    "HEX_HOME",
+    "DOTNET_ROOT",
+    "NUGET_PACKAGES",
+    "STACK_ROOT",
+    "CABAL_DIR",
+    "VIRTUAL_ENV",
+  ],
+  stagedIndex: ["GIT_INDEX_FILE", "GIT_DIR"],
+  trivy: [
+    "TRIVY_CACHE_DIR",
+    "HTTP_PROXY",
+    "http_proxy",
+    "HTTPS_PROXY",
+    "https_proxy",
+    "ALL_PROXY",
+    "all_proxy",
+    "NO_PROXY",
+    "no_proxy",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+  ],
+} as const;
+
+export type ToolNeeds = {
+  also?: "stagedIndex" | "trivy";
+  declared?: readonly string[];
+  set?: Environment;
+  sanitized?: boolean;
+};
+
+function everyToolValues(root: string, callerPath: string | undefined): Environment {
   const local = join(root, "node_modules", ".bin");
   return {
-    ...source,
-    PATH: path ? `${local}:${path}` : local,
+    PATH: callerPath ? `${local}:${callerPath}` : local,
     TSRS_FAST: undefined,
     PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN: "false",
     PNPM_CONFIG_IGNORE_SCRIPTS: "true",
     PNPM_CONFIG_IGNORE_PNPMFILE: "true",
     PNPM_CONFIG_MANAGE_PACKAGE_MANAGER_VERSIONS: "false",
   };
+}
+
+export function pickSet(caller: Environment, names: readonly string[]): Environment {
+  return Object.fromEntries(names.filter((name) => caller[name] !== undefined).map((name) => [name, caller[name]]));
+}
+
+export function toolEnvironment(root: string, caller: Environment | undefined, needs: ToolNeeds = {}): Environment {
+  const source = caller ?? process.env;
+  const names = [...TOOL_NAMES.everyTool, ...(needs.also ? TOOL_NAMES[needs.also] : []), ...(needs.declared ?? [])];
+  return {
+    ...pickSet(needs.sanitized ? sanitizeChildToolEnv(source) : source, names),
+    ...(needs.sanitized ? sanitizeChildToolEnv({}) : {}),
+    ...needs.set,
+    ...everyToolValues(root, source.PATH),
+  };
+}
+
+export function wholeCallerEnvironment(root: string, caller: Environment | undefined): Environment {
+  const source = caller ?? process.env;
+  return { ...source, ...everyToolValues(root, source.PATH) };
+}
+
+export function declaredNameError(name: string): string | undefined {
+  if (!/^[A-Za-z_][A-Za-z0-9_]*$/u.test(name)) return "is not a valid variable name";
+  if (Object.hasOwn(everyToolValues("", undefined), name.toUpperCase())) return "is set by superman for every tool";
+  if (sanitizeChildToolEnv({ [name]: name })[name] !== name) return "belongs to a group no tool receives";
+  return undefined;
+}
+
+export type LeftOut = { leftOut?: number };
+
+export function countLeftOut(caller: Environment | undefined, given: Environment): number {
+  const callerNames = Object.entries(caller ?? process.env).filter(([, value]) => value !== undefined);
+  return callerNames.filter(([name]) => !Object.hasOwn(given, name)).length;
+}
+
+export function withLeftOut(reason: string, { leftOut }: LeftOut): string {
+  if (!leftOut) return reason;
+  return `${reason.trimEnd()}\n${leftOut} variable(s) of the caller were not passed on; declare a needed name in gates.env of superman.config.json`;
 }
 
 const ARCHGATE_NPM_SHIM_TAIL = "/shims/npm/archgate.cjs";

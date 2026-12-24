@@ -2,9 +2,9 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { CommentCanaryComment, CommentSourceCanary } from "../config.ts";
-import type { ExecHost } from "../exec.ts";
+import type { ExecHost, ExecResult } from "../exec.ts";
 import type { ResultKind } from "../receipt.ts";
-import { runTool } from "../runTool.ts";
+import { explainFailure, runTool } from "../runTool.ts";
 import { isRepoRelativePath } from "./commentBaselines.ts";
 import type { ScannedComment } from "./commentScanner.ts";
 
@@ -17,6 +17,7 @@ type CommentSourceFailure = { ok: false; kind: ResultKind; reason: string };
 export type CommentSourceRuntime = {
   host?: ExecHost;
   env?: Record<string, string | undefined>;
+  declaredEnv?: readonly string[];
   timeoutMs?: number;
   maxBytes?: number;
 };
@@ -135,13 +136,21 @@ async function invokeSource(
   cwd: string,
   runtime: CommentSourceRuntime,
 ): Promise<{ ok: true; stdout: string } | CommentSourceFailure> {
+  const { host, env, declaredEnv, timeoutMs, maxBytes } = runtime;
   const run = await runTool(
     cwd,
     [...command, "--", ...paths],
-    { host: runtime.host, env: runtime.env, timeoutMs: runtime.timeoutMs, maxBytes: runtime.maxBytes },
+    { host, env, declared: declaredEnv, repositoryCommand: true, timeoutMs, maxBytes },
     SOURCE_TIMEOUT_MS,
     SOURCE_MAX_BYTES,
   );
+  return explainFailure(judgeSourceRun(command, run), run);
+}
+
+function judgeSourceRun(
+  command: readonly string[],
+  run: ExecResult,
+): { ok: true; stdout: string } | CommentSourceFailure {
   if (run.error?.code === "ENOENT") {
     return { ok: false, kind: "missing-tool", reason: `G13: comment source ${command[0]} is missing from PATH` };
   }

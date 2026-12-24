@@ -22,7 +22,7 @@ const HOOK_GIT_ENV = {
   GIT_PREFIX: "sub/",
 } as const;
 
-function fastPreCommitFixture(): string {
+function fastPreCommitFixture(gates: Record<string, unknown> = {}): string {
   const directory = mkdtempSync(join(tmpdir(), "superman-gate-env-"));
   directories.push(directory);
   mkdirSync(join(directory, ".git"), { recursive: true });
@@ -59,13 +59,14 @@ function fastPreCommitFixture(): string {
       knip: { enabled: false },
       jscpd: { enabled: false },
       archgate: { strict: false },
+      ...gates,
     },
   };
   writeFileSync(join(directory, "superman.config.json"), `${JSON.stringify(config, null, 2)}\n`);
   return directory;
 }
 
-function preCommitHost(cwd: string, staged: string) {
+function preCommitHost(cwd: string, staged: string, failing?: string) {
   const gitCall = (match: (args: string[]) => boolean) => (call: Call) => call.program === "git" && match(call.args);
   return responderHost(
     [
@@ -76,14 +77,15 @@ function preCommitHost(cwd: string, staged: string) {
       [gitCall((args) => args[0] === "rev-parse" && args[1] === "--verify"), { status: 1 }],
       [gitCall((args) => args.includes("superman/receipts")), { stdout: ".git/superman/receipts\n" }],
       [gitCall((args) => args.includes("MERGE_HEAD")), { status: 1 }],
-      [(call) => call.program === "archgate" || call.program === "node", {}],
+      [(call) => failing !== undefined && [call.program, ...call.args].includes(failing), { status: 1 }],
+      [(call) => ["archgate", "node", "knip", "jscpd"].includes(call.program), {}],
     ],
     cwd,
   );
 }
 
 test("preCommit strips Git hook repo-override env vars when running test commands", async () => {
-  const cwd = fastPreCommitFixture();
+  const cwd = fastPreCommitFixture({ env: ["CUSTOM_TEST_KEEP"] });
   const explicit = preCommitHost(cwd, "M\0src/a.ts\0A\0test/a.test.ts\0");
   const result = await preCommit(cwd, {
     host: explicit.host,
@@ -108,7 +110,7 @@ test("preCommit strips Git hook repo-override env vars when running test command
 });
 
 test("preCommit strips inherited process.env GIT_* overrides when options.env is omitted", async () => {
-  const cwd = fastPreCommitFixture();
+  const cwd = fastPreCommitFixture({ env: ["CUSTOM_INHERITED_KEEP"] });
   const previousGitDir = process.env.GIT_DIR;
   const previousKeep = process.env.CUSTOM_INHERITED_KEEP;
   const previousArchgateBin = process.env.ARCHGATE_BIN;
@@ -132,6 +134,98 @@ test("preCommit strips inherited process.env GIT_* overrides when options.env is
     if (previousArchgateBin === undefined) delete process.env.ARCHGATE_BIN;
     else process.env.ARCHGATE_BIN = previousArchgateBin;
   }
+});
+
+const CALLER_ENV = {
+  PATH: process.env.PATH,
+  HOME: "/home/caller",
+  CALLER_SETTING: "made-up",
+  UNDECLARED_SETTING: "made-up",
+  ...HOOK_GIT_ENV,
+};
+const ALL_TOOLS = { knip: { enabled: true }, jscpd: { enabled: true, minTokens: 50 } };
+const TOOL_CALLS = ["archgate", "typecheck", "lint", "testRelated", "test", "knip", "jscpd"];
+
+function namesSeenBy(calls: readonly Call[], names: readonly string[]): Record<string, string[]> {
+  return Object.fromEntries(
+    TOOL_CALLS.map((tool) => {
+      const call = calls.find(({ program, args }) => (program === "node" ? args[1] : program) === tool);
+      expect(call, tool).toBeDefined();
+      return [tool, names.filter((name) => call?.env?.[name] !== undefined)];
+    }),
+  );
+}
+
+test("gate pre-commit hands a declared name to the repository's commands and knip, not to Archgate or jscpd", async () => {
+  const cwd = fastPreCommitFixture({ ...ALL_TOOLS, env: ["CALLER_SETTING"] });
+  const { host, calls } = preCommitHost(cwd, "M\0src/a.ts\0A\0test/a.test.ts\0");
+  const result = await preCommit(cwd, { host, env: CALLER_ENV });
+  expect(result.code, result.stderr).toBe(0);
+  expect(namesSeenBy(calls, ["CALLER_SETTING", "UNDECLARED_SETTING"])).toEqual({
+    archgate: [],
+    typecheck: ["CALLER_SETTING"],
+    lint: ["CALLER_SETTING"],
+    testRelated: ["CALLER_SETTING"],
+    test: ["CALLER_SETTING"],
+    knip: ["CALLER_SETTING"],
+    jscpd: [],
+  });
+});
+
+test("gate pre-commit hands the index and the git directory of the commit to Archgate and the linter only", async () => {
+  const cwd = fastPreCommitFixture(ALL_TOOLS);
+  const { host, calls } = preCommitHost(cwd, "M\0src/a.ts\0A\0test/a.test.ts\0");
+  const result = await preCommit(cwd, { host, env: CALLER_ENV });
+  expect(result.code, result.stderr).toBe(0);
+  expect(namesSeenBy(calls, Object.keys(HOOK_GIT_ENV))).toEqual({
+    archgate: ["GIT_DIR", "GIT_INDEX_FILE"],
+    typecheck: [],
+    lint: ["GIT_DIR", "GIT_INDEX_FILE"],
+    testRelated: [],
+    test: [],
+    knip: [],
+    jscpd: [],
+  });
+});
+
+const NOT_PASSED_ON =
+  /\n(\d+) variable\(s\) of the caller were not passed on; declare a needed name in gates\.env of superman\.config\.json\n$/u;
+
+test.each(["typecheck", "lint", "test", "knip"])(
+  "a failing %s command of gate pre-commit ends with the number of variables left out, without a name or value",
+  async (failing) => {
+    const cwd = fastPreCommitFixture({ ...ALL_TOOLS, env: ["CALLER_SETTING"] });
+    const { host } = preCommitHost(cwd, "A\0test/a.test.ts\0", failing);
+    const caller = { PATH: process.env.PATH, CALLER_SETTING: "made-up", LEFT_ONE: "value-1", LEFT_TWO: "value-2" };
+    const result = await preCommit(cwd, { host, env: caller });
+    expect(result.code).toBe(1);
+    expect(NOT_PASSED_ON.exec(result.stderr)?.[1]).toBe("2");
+    expect(result.stderr).not.toMatch(/LEFT_|value-|CALLER_SETTING|made-up/u);
+  },
+);
+
+test.each(["archgate", "jscpd"])("a failing %s of gate pre-commit says nothing about variables", async (failing) => {
+  const cwd = fastPreCommitFixture(ALL_TOOLS);
+  const { host } = preCommitHost(cwd, "M\0src/a.ts\0", failing);
+  const result = await preCommit(cwd, { host, env: CALLER_ENV });
+  expect(result.code).toBe(1);
+  expect(result.stderr).not.toContain("not passed on");
+});
+
+test.each([
+  ["command", ["node", "tools/fake.mjs", "typecheck"]],
+  [
+    "command list",
+    [
+      ["node", "tools/fake.mjs", "typecheck"],
+      ["node", "tools/fake.mjs", "second"],
+    ],
+  ],
+])("a failing %s that received every variable of the caller says nothing about variables", async (_kind, typecheck) => {
+  const cwd = fastPreCommitFixture({ env: ["CALLER_SETTING"], typecheck });
+  const { host } = preCommitHost(cwd, "M\0src/a.ts\0", "typecheck");
+  const result = await preCommit(cwd, { host, env: { PATH: process.env.PATH, CALLER_SETTING: "made-up" } });
+  expect(result).toEqual({ code: 1, stdout: "", stderr: "node tools/fake.mjs typecheck: exit 1\n" });
 });
 
 async function recordPreCommitTimeouts(cwd: string, timeoutMs?: number): Promise<Map<string, number | undefined>> {

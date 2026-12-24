@@ -161,7 +161,7 @@ describe("the Haskell comment source adapter", () => {
         canary: HASKELL_COMMENT_SOURCE_CANARY,
         files: [],
       },
-      { host: responderHost([[() => true, () => ({ throwNotFound: true })]]).host },
+      { host: responderHost([[() => true, () => ({ throwNotFound: true })]]).host, env: {} },
     );
     expect(outcome).toEqual({
       ok: false,

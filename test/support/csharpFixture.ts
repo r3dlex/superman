@@ -122,7 +122,7 @@ export function fixture(files: Record<string, string>, dotnet: Record<string, Do
   cpSync(emptyGitDir(), join(cwd, ".git"), { recursive: true });
   commitChange(cwd, { "superman.config.json": `${JSON.stringify(CONFIG, null, 2)}\n`, ...files });
   const base = gitIn(cwd, "rev-parse", "HEAD");
-  return { cwd, base, env: cleanAffectedEnv({ PATH: `${bin}:${process.env.PATH ?? ""}` }) };
+  return { cwd, base, env: cleanAffectedEnv({ PATH: `${bin}:${process.env.PATH ?? ""}`, DENO_DIR: undefined }) };
 }
 
 export function coreTestsWith(line: string): string {
@@ -274,7 +274,11 @@ export function expectProviderForceFull(model: AffectedReceiptBlock, reason: str
   expect(model.typecheckFallback).toEqual({ reason, command: CONFIG.gates.typecheck });
 }
 
-export function expectProviderFailure(model: AffectedReceiptBlock, reason: string): void {
+const FIXTURE_GIT_SETTINGS_NOT_PASSED_ON =
+  "\n2 variable(s) of the caller were not passed on; declare a needed name in gates.env of superman.config.json";
+
+export function expectProviderFailure(model: AffectedReceiptBlock, dotnetReason: string): void {
+  const reason = `${dotnetReason}${FIXTURE_GIT_SETTINGS_NOT_PASSED_ON}`;
   const full = `provider csharp failed: ${reason}`;
   expect(model.mode).toBe("full");
   expect(model.providers).toEqual([

@@ -2571,6 +2571,7 @@ test("mutation killers: every report field, counter, assertion edge, and compile
       baseTree: new Map(),
       candidateTree: new Map(files.map((f) => [f, regular])),
       host,
+      env: {},
     });
   };
 
@@ -3098,6 +3099,7 @@ test("mutation killers: every report field, counter, assertion edge, and compile
     changedFiles: [testFile],
     baseTree: new Map(),
     candidateTree: new Map([[testFile, regular]]),
+    env: {},
     host: responderHost([
       ...gitSnapshotRows(),
       [
@@ -3934,6 +3936,161 @@ test("runBehaviorReplay runnerEnv enforces ARCHGATE_TELEMETRY=0 and PNPM_CONFIG_
   for (const call of vitestCalls) assertReplayRunnerEnvParity(call.env);
 });
 
+const DECLARING_CALLER = {
+  PATH: "/usr/bin",
+  DECLARED_SETTING: "declared value",
+  CALLER_SETTING: "made-up",
+  HOME: "/home/dev",
+};
+const ONE_NOT_PASSED_ON =
+  "\n1 variable(s) of the caller were not passed on; declare a needed name in gates.env of superman.config.json";
+
+function configDeclaring(name: string): SupermanConfig {
+  const config = makeConfig();
+  return { ...config, gates: { ...config.gates, env: [name] } };
+}
+
+function replayOneRefactorCommit(vitest: Reply) {
+  const oid = "1".repeat(40);
+  const { host, calls } = responderHost([
+    [(call) => call.program === "git" && call.args.includes("rev-list"), { stdout: `${oid}\n` }],
+    ...gitSnapshotRows(),
+    [(call) => call.program === "pnpm" && call.args.includes("vitest"), vitest],
+  ]);
+  const replayed = runRefactorReplay({
+    cwd: "/repo",
+    baseSha: BASE,
+    candidateSha: oid,
+    config: configDeclaring("DECLARED_SETTING"),
+    host,
+    env: DECLARING_CALLER,
+  });
+  return { calls, replayed };
+}
+
+function replayOneBehaviorTest(outcomeOf: { base: "passed" | "failed"; candidate: "passed" | "failed" }) {
+  const testFile = "test/a.test.ts";
+  const { host, calls } = responderHost([
+    ...gitSnapshotRows(),
+    [
+      (call) => call.program === "pnpm" && call.args.includes("vitest"),
+      (call) => {
+        const status = call.cwd?.endsWith("/base") ? outcomeOf.base : outcomeOf.candidate;
+        const failureMessages = status === "failed" ? ["AssertionError: made up"] : [];
+        const assertion = { ancestorTitles: [], title: "env", fullName: "env", status, failureMessages };
+        return writeVitestReports(call, [{ file: testFile, status, assertions: [assertion] }]);
+      },
+    ],
+  ]);
+  const replayed = runBehaviorReplay({
+    cwd: "/repo",
+    baseSha: BASE,
+    candidateSha: CANDIDATE,
+    config: configDeclaring("DECLARED_SETTING"),
+    changedFiles: [testFile],
+    baseTree: new Map(),
+    candidateTree: new Map([[testFile, `100644 blob ${"1".repeat(40)}`]]),
+    host,
+    env: DECLARING_CALLER,
+  });
+  return { calls, replayed };
+}
+
+test("G9 hands a name in gates.env to the replayed tests of both kinds and keeps its closed environment", async () => {
+  const refactor = replayOneRefactorCommit({ status: 0 });
+  const behavior = replayOneBehaviorTest({ base: "failed", candidate: "passed" });
+  expect((await refactor.replayed).ok).toBe(true);
+  expect((await behavior.replayed).ok).toBe(true);
+
+  const started = [...refactor.calls, ...behavior.calls].filter((call) => call.args.includes("vitest"));
+  expect(started).toHaveLength(3);
+  for (const { env } of started) {
+    expect(env?.DECLARED_SETTING).toBe("declared value");
+    expect(env).not.toHaveProperty("CALLER_SETTING");
+    expect(env?.HOME).not.toBe("/home/dev");
+  }
+});
+
+test("a failed replay tells how many variables of the caller were left out", async () => {
+  const refactor = await replayOneRefactorCommit({ status: 1 }).replayed;
+  const behavior = await replayOneBehaviorTest({ base: "failed", candidate: "failed" }).replayed;
+
+  for (const { ok, reason } of [refactor, behavior]) {
+    expect(ok).toBe(false);
+    expect(reason?.slice(-ONE_NOT_PASSED_ON.length)).toBe(ONE_NOT_PASSED_ON);
+  }
+});
+
+test("behavior replay attaches leftOut on status-0 tool error and omits it on clean status-0 block", async () => {
+  const testFile = "test/a.test.ts";
+  const candidateTree = new Map([[testFile, `100644 blob ${"1".repeat(40)}`]]);
+  const cleanZeroHost = responderHost([
+    ...gitSnapshotRows(),
+    [(call) => call.program === "pnpm" && call.args.includes("vitest"), { status: 0, stdout: "", stderr: "" }],
+  ]).host;
+  const cleanZero = await runBehaviorReplay({
+    cwd: "/repo",
+    baseSha: BASE,
+    candidateSha: CANDIDATE,
+    config: configDeclaring("DECLARED_SETTING"),
+    changedFiles: [testFile],
+    baseTree: new Map(),
+    candidateTree,
+    host: cleanZeroHost,
+    env: DECLARING_CALLER,
+  });
+  expect(cleanZero.ok).toBe(false);
+  expect(cleanZero.reason).not.toContain("not passed on");
+
+  const baseHost = responderHost(gitSnapshotRows()).host;
+  const overflowHost: ExecHost = {
+    ...baseHost,
+    Command: class {
+      constructor(
+        private readonly program: string,
+        private readonly options: { args: string[]; cwd?: string; env?: Record<string, string> },
+      ) {}
+      spawn() {
+        if (this.program === "pnpm" && this.options.args.includes("vitest")) {
+          const chunk = new Uint8Array(1024 * 1024);
+          let emitted = 0;
+          return {
+            pid: 99,
+            stdout: new ReadableStream<Uint8Array>({
+              pull(controller) {
+                if (emitted < 17) {
+                  emitted += 1;
+                  controller.enqueue(chunk);
+                } else {
+                  controller.close();
+                }
+              },
+            }),
+            stderr: new ReadableStream<Uint8Array>({ start: (controller) => controller.close() }),
+            status: Promise.resolve({ code: 0, signal: null }),
+            kill() {},
+          };
+        }
+        return new baseHost.Command(this.program, this.options as never).spawn();
+      }
+    } as unknown as ExecHost["Command"],
+  };
+  const overflowed = await runBehaviorReplay({
+    cwd: "/repo",
+    baseSha: BASE,
+    candidateSha: CANDIDATE,
+    config: configDeclaring("DECLARED_SETTING"),
+    changedFiles: [testFile],
+    baseTree: new Map(),
+    candidateTree,
+    host: overflowHost,
+    env: DECLARING_CALLER,
+  });
+  expect(overflowed.ok).toBe(false);
+  expect(overflowed.reason).toContain("ENOBUFS");
+  expect(overflowed.reason?.slice(-ONE_NOT_PASSED_ON.length)).toBe(ONE_NOT_PASSED_ON);
+});
+
 test("runBehaviorReplay enriches assertion-level non-assertion failure diagnostics with relPath, bounded detail, and hint", async () => {
   const testFile = "test/diag.test.ts";
   const regular = `100644 blob ${"1".repeat(40)}`;
@@ -3946,6 +4103,7 @@ test("runBehaviorReplay enriches assertion-level non-assertion failure diagnosti
       changedFiles: [testFile],
       baseTree: new Map(),
       candidateTree: new Map([[testFile, regular]]),
+      env: {},
       host: responderHost([
         ...gitSnapshotRows(),
         [
@@ -4144,6 +4302,7 @@ test("runBehaviorReplay enriches assertion-level non-assertion failure diagnosti
     changedFiles: [testFile],
     baseTree: new Map(),
     candidateTree: new Map([[testFile, regular]]),
+    env: {},
     host: responderHost([
       ...gitSnapshotRows(),
       [
@@ -4230,6 +4389,7 @@ test("runBehaviorReplay enriches file-level setup, import, transform, and empty 
       changedFiles: [testFile],
       baseTree: new Map(),
       candidateTree: new Map([[testFile, regular]]),
+      env: {},
       host: responderHost([
         ...gitSnapshotRows(),
         [

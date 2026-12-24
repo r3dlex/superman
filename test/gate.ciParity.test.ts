@@ -7389,6 +7389,14 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       HEAD_REF: "ticket/superman-v0-45",
       BASE_REF: "main",
     };
+    const declaredEnv = [
+      "MY_GITHUB_SAFE",
+      "KEEP_GIT_VAL",
+      "X_GH_SAFE",
+      "X_SUPERMAN_APP_SAFE",
+      "X_RUNNER_SAFE",
+      "X_SUPERMAN_SAFE",
+    ];
 
     const assertSanitized = (env: Record<string, string | undefined> | undefined, label: string) => {
       expect(env, label).toBeDefined();
@@ -7489,6 +7497,7 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       leg: "linux-x64",
       host: g2Host.host,
       env: dirtyEnv,
+      declaredEnv,
       now: FIXED_NOW,
       tools: { tsrs: "7.1.0", deno: "2.9.8", vitest: "5.0.5" },
       g11Delegations: [],
@@ -7578,6 +7587,7 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       gateDeclarations: [],
       host: g6Host.host,
       env: dirtyEnv,
+      declaredEnv,
       now: FIXED_NOW,
       readGitBlob: async () => undefined,
       readUnifiedDiff: async () => "@@ -2,1 +2,1 @@\n-  return a;\n+  return a + b;\n",
@@ -7614,6 +7624,7 @@ describe("ticket 45 — live CI/nightly/g6-slow parity", () => {
       cases: [{ id: "c1", module: "src/a.ts", case: "test/a.test.ts", runner: "vitest" }],
       host: critHost.host,
       env: dirtyEnv,
+      declaredEnv,
     });
     expect(critRes.ok).toBe(true);
     assertSanitized(critEnv, "G6 critical case");

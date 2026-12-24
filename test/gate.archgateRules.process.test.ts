@@ -1,12 +1,23 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { afterAll, describe, expect, test } from "vitest";
 import { type DirectGateContext, runG1Archgate } from "../src/gates/directGates.ts";
 import { runStageGate } from "../src/gates/gateRunner.ts";
+import { preCommit } from "../src/gates/preCommit.ts";
 import { configTemplate } from "../src/templates/config.ts";
 import { findArchgateNpmShim } from "../src/toolEnv.ts";
-import { cleanAffectedEnv } from "./support/affectedEnv.ts";
+import { affectedTestConfig, cleanAffectedEnv } from "./support/affectedEnv.ts";
 import { nodeHost } from "./support/execHost.ts";
 import { git, initRepo } from "./support/git.ts";
 
@@ -248,5 +259,89 @@ describe("a whole stage with the real Archgate", () => {
 
     expect(outcome.code).toBe(1);
     expect(g1Of(outcome)).toMatchObject(ONE_VIOLATION);
+  });
+});
+
+describe("gate pre-commit with the real Archgate and the real Biome", () => {
+  const BIOME = join(import.meta.dirname, "..", "node_modules", ".bin", "biome");
+  const BREAKS_RULE_AND_FORMAT = "export const breach=1";
+
+  function repoWithCleanFileStaged(): string {
+    const root = initRepo("superman-staged-index-");
+    directories.push(root);
+    const template = affectedTestConfig({ enabled: false });
+    const gates = {
+      ...template.gates,
+      typecheck: ["true"],
+      test: ["true"],
+      testRelated: ["true"],
+      lint: [BIOME, "ci"],
+      lintStaged: [BIOME, "check", "--staged", "--no-errors-on-unmatched"],
+      knip: { enabled: false },
+      jscpd: { enabled: false },
+      comments: { enabled: false },
+      archgate: { strict: true },
+    };
+    writeFiles(root, {
+      ".gitignore": ".archgate/rules.d.ts\n",
+      ".archgate/config.json": TWO_RULES[".archgate/config.json"],
+      ...adrForbidding("breach", "FIX-001", { files: "docs/**", reads: "docs/**" }),
+      ".scratch/demo/spec.md": "# Demo\n",
+      ".scratch/demo/issues/01-demo.md":
+        "# 01: Demo\n\n**Kind:** behavior\n**Status:** ready-for-agent\n**Blocked by:** none\n",
+      "superman.config.json": `${JSON.stringify({ ...template, gates }, null, 2)}\n`,
+      "biome.json": JSON.stringify({ vcs: { enabled: true, clientKind: "git" } }),
+      "src/clean.ts": "export const clean = 1;\n",
+    });
+    git(root, "add", "-A");
+    git(root, "commit", "-qm", "the rule holds");
+    git(root, "update-ref", "refs/remotes/origin/main", "HEAD");
+    git(root, "checkout", "-qb", "ticket/demo-01");
+    writeFiles(root, { "src/clean.ts": "export const clean = 2;\n", "docs/bad.ts": BREAKS_RULE_AND_FORMAT });
+    git(root, "add", "src/clean.ts");
+    return root;
+  }
+
+  async function failedGates(root: string, gitDir: string, named: Record<string, string>): Promise<string[]> {
+    const env = cleanAffectedEnv({ ARCHGATE_BIN: nativeArchgate(), ...named });
+    await preCommit(root, { host: nodeHost(), env });
+    const receipts = join(gitDir, "superman", "receipts");
+    const [receipt] = readdirSync(receipts);
+    const { results } = JSON.parse(readFileSync(join(receipts, receipt), "utf8")) as {
+      results: { gate: string; status: string }[];
+    };
+    return results.filter(({ status }) => status === "fail").map(({ gate }) => gate);
+  }
+
+  test("both pass when the index of the running commit holds only a clean file", async () => {
+    const root = repoWithCleanFileStaged();
+
+    expect(await failedGates(root, join(root, ".git"), {})).toEqual([]);
+  });
+
+  test("both fail on a file that only the index named by GIT_INDEX_FILE holds", async () => {
+    const root = repoWithCleanFileStaged();
+    const gitDir = join(root, ".git");
+    const ordinaryIndex = join(gitDir, "index");
+    const cleanIndex = join(gitDir, "index-with-clean-file");
+    const indexOfCommit = join(gitDir, "index-of-the-running-commit");
+    copyFileSync(ordinaryIndex, cleanIndex);
+    git(root, "add", "docs/bad.ts");
+    renameSync(ordinaryIndex, indexOfCommit);
+    renameSync(cleanIndex, ordinaryIndex);
+
+    expect(await failedGates(root, gitDir, { GIT_INDEX_FILE: indexOfCommit })).toEqual(["G1", "G10"]);
+  });
+
+  test("both fail in a checkout without .git whose Git directory only GIT_DIR names", async () => {
+    const root = repoWithCleanFileStaged();
+    git(root, "add", "docs/bad.ts");
+    const elsewhere = mkdtempSync(join(tmpdir(), "superman-git-directory-"));
+    directories.push(elsewhere);
+    const gitDir = join(elsewhere, "repository.git");
+    renameSync(join(root, ".git"), gitDir);
+
+    const named = { GIT_DIR: gitDir, GIT_INDEX_FILE: join(gitDir, "index") };
+    expect(await failedGates(root, gitDir, named)).toEqual(["G1", "G10"]);
   });
 });

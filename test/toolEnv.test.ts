@@ -13,7 +13,15 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
-import { linkSnapshotNodeModules, toolEnvironment } from "../src/toolEnv.ts";
+import { sanitizeChildToolEnv } from "../src/exec.ts";
+import {
+  countLeftOut,
+  declaredNameError,
+  linkSnapshotNodeModules,
+  toolEnvironment,
+  wholeCallerEnvironment,
+  withLeftOut,
+} from "../src/toolEnv.ts";
 import { inheritedEnvironment } from "./support/execHost.ts";
 
 const tempDirs: string[] = [];
@@ -51,6 +59,160 @@ test("toolEnvironment overrides conflicting caller-supplied PNPM_CONFIG_* values
 
 test("without an explicit environment a tool starts from the caller's", () => {
   expect(toolEnvironment("/repo", undefined).HOME).toBe(process.env.HOME);
+});
+
+const EVERY_TOOL = [
+  "HOME",
+  "TMPDIR",
+  "TEMP",
+  "TMP",
+  "USER",
+  "LOGNAME",
+  "LANG",
+  "LC_ALL",
+  "LC_CTYPE",
+  "TERM",
+  "TZ",
+  "SYSTEMROOT",
+  "COMSPEC",
+  "PATHEXT",
+  "WINDIR",
+  "USERPROFILE",
+  "XDG_CACHE_HOME",
+  "XDG_CONFIG_HOME",
+  "XDG_RUNTIME_DIR",
+  "CI",
+  "FORCE_COLOR",
+  "NO_COLOR",
+  "NODE_ENV",
+  "SUPERMAN_DENO_BIN",
+  "SUPERMAN_NODE_BIN",
+  "DENO_BIN",
+  "ARCHGATE_BIN",
+  "TRIVY_BIN",
+  "PROTO_HOME",
+  "PNPM_HOME",
+  "VOLTA_HOME",
+  "NVM_DIR",
+  "ASDF_DIR",
+  "ASDF_DATA_DIR",
+  "MISE_DATA_DIR",
+  "CARGO_HOME",
+  "RUSTUP_HOME",
+  "RUSTUP_TOOLCHAIN",
+  "MIX_HOME",
+  "HEX_HOME",
+  "DOTNET_ROOT",
+  "NUGET_PACKAGES",
+  "STACK_ROOT",
+  "CABAL_DIR",
+  "VIRTUAL_ENV",
+];
+const STAGED_INDEX = ["GIT_INDEX_FILE", "GIT_DIR"];
+const TRIVY = [
+  "TRIVY_CACHE_DIR",
+  "HTTP_PROXY",
+  "http_proxy",
+  "HTTPS_PROXY",
+  "https_proxy",
+  "ALL_PROXY",
+  "all_proxy",
+  "NO_PROXY",
+  "no_proxy",
+  "SSL_CERT_FILE",
+  "SSL_CERT_DIR",
+];
+const UNLISTED = [
+  "CALLER_SETTING",
+  "NODE_OPTIONS",
+  "GIT_WORK_TREE",
+  "GIT_COMMON_DIR",
+  "GIT_OBJECT_DIRECTORY",
+  "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+  "GIT_PREFIX",
+  "TRIVY_SEVERITY",
+];
+const SET_BY_SUPERMAN = {
+  PATH: "/repo/node_modules/.bin:/usr/bin",
+  PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN: "false",
+  PNPM_CONFIG_IGNORE_SCRIPTS: "true",
+  PNPM_CONFIG_IGNORE_PNPMFILE: "true",
+  PNPM_CONFIG_MANAGE_PACKAGE_MANAGER_VERSIONS: "false",
+};
+const CALLER = {
+  PATH: "/usr/bin",
+  ...Object.fromEntries([...EVERY_TOOL, ...STAGED_INDEX, ...TRIVY, ...UNLISTED].map((name) => [name, `of ${name}`])),
+};
+
+function valuesOf(names: readonly string[]): Record<string, string> {
+  return Object.fromEntries(names.map((name) => [name, `of ${name}`]));
+}
+
+test("a tool receives the listed names the caller set and superman's values, nothing else", () => {
+  expect(toolEnvironment("/repo", CALLER)).toEqual({ ...valuesOf(EVERY_TOOL), ...SET_BY_SUPERMAN });
+});
+
+test("a tool that reads the staged index also receives the index and the git directory", () => {
+  expect(toolEnvironment("/repo", CALLER, { also: "stagedIndex" })).toEqual({
+    ...valuesOf([...EVERY_TOOL, ...STAGED_INDEX]),
+    ...SET_BY_SUPERMAN,
+  });
+});
+
+test("Trivy also receives its cache folder, the proxies and the certificates", () => {
+  expect(toolEnvironment("/repo", CALLER, { also: "trivy" })).toEqual({
+    ...valuesOf([...EVERY_TOOL, ...TRIVY]),
+    ...SET_BY_SUPERMAN,
+  });
+});
+
+test("a listed name the caller did not set is absent", () => {
+  const result = toolEnvironment("/repo", { PATH: "/usr/bin" }, { also: "trivy", declared: ["CALLER_SETTING"] });
+  expect(result).toStrictEqual({ ...SET_BY_SUPERMAN, TSRS_FAST: undefined });
+  expect(Object.hasOwn(result, "HOME")).toBe(false);
+});
+
+test("a declared name reaches the tool, and a value superman sets for that tool stands over it", () => {
+  const needs = { declared: ["CALLER_SETTING", "NODE_OPTIONS"], set: { NODE_OPTIONS: "superman's" } };
+  expect(toolEnvironment("/repo", CALLER, needs)).toEqual({
+    ...valuesOf([...EVERY_TOOL, "CALLER_SETTING"]),
+    NODE_OPTIONS: "superman's",
+    ...SET_BY_SUPERMAN,
+  });
+});
+
+test("a sanitized tool also receives the git values that ignore the user's git configuration", () => {
+  const caller = { ...CALLER, GIT_CONFIG_GLOBAL: "/caller/gitconfig", GH_TOKEN: "secret" };
+  const result = toolEnvironment("/repo", caller, { sanitized: true, declared: ["GH_TOKEN"] });
+  expect(result).toEqual({
+    ...valuesOf(EVERY_TOOL),
+    ...sanitizeChildToolEnv({}),
+    ...SET_BY_SUPERMAN,
+  });
+  expect(Object.hasOwn(result, "GH_TOKEN")).toBe(false);
+});
+
+test("a tool that keeps the caller's environment receives every name and superman's values", () => {
+  expect(wholeCallerEnvironment).toBeTypeOf("function");
+  expect(wholeCallerEnvironment("/repo", CALLER)).toEqual({ ...CALLER, ...SET_BY_SUPERMAN });
+  expect(wholeCallerEnvironment("/repo", undefined).HOME).toBe(process.env.HOME);
+});
+
+test("countLeftOut skips undefined caller entries and withLeftOut separates with one newline", () => {
+  expect(countLeftOut).toBeTypeOf("function");
+  expect(withLeftOut).toBeTypeOf("function");
+  const caller = { PATH: "/usr/bin", UNSET: undefined, EXTRA: "1" };
+  expect(countLeftOut(caller, { PATH: "/repo/node_modules/.bin:/usr/bin" })).toBe(1);
+  expect(withLeftOut("failed\n\n", { leftOut: 2 })).toBe(
+    "failed\n2 variable(s) of the caller were not passed on; declare a needed name in gates.env of superman.config.json",
+  );
+});
+
+test("declaredNameError validates leading digits, underscores, and single-letter names", () => {
+  expect(declaredNameError).toBeTypeOf("function");
+  expect(declaredNameError("1BAD")).toBe("is not a valid variable name");
+  expect(declaredNameError("_a1")).toBeUndefined();
+  expect(declaredNameError("A")).toBeUndefined();
 });
 
 test("the test host's inherited PATH rule is toolEnvironment's", () => {

@@ -20,11 +20,11 @@ import type { AffectedReceiptBlock } from "../affected/types.ts";
 import { detectPlantedNonEligibleEntry } from "../cache/store.ts";
 import { SHA256_HEX, sha256Hex } from "../core/hash.ts";
 import { asObject, nonEmptyText } from "../core/json.ts";
-import { type ExecHost, type ExecResult, sanitizeChildToolEnv } from "../exec.ts";
+import type { ExecHost } from "../exec.ts";
 import { showBlob } from "../git.ts";
 import { matchesAny } from "../glob.ts";
 import type { ReceiptResult, ReceiptResultInput } from "../receipt.ts";
-import { runTool } from "../runTool.ts";
+import { explainFailure, runTool, type ToolRun, type ToolRunOptions } from "../runTool.ts";
 import {
   type BroadAuditAttempt,
   type BroadAuditFinding,
@@ -151,6 +151,7 @@ export type StageMutationContext = MutationShardControls & {
   cacheDirs?: { localDir?: string; actionsDir?: string; namespaces?: readonly string[] };
   host?: ExecHost;
   env: Record<string, string | undefined>;
+  declaredEnv?: readonly string[];
   now: () => Date;
   timeoutMs?: number;
   readGitBlob: (sha: string, path: string) => Promise<string | undefined>;
@@ -1205,7 +1206,19 @@ function readOriginals(snapshotDir: string, files: readonly string[]): Map<strin
   return originals;
 }
 
-type StrykerRunOutput = Pick<ExecResult, "error" | "status" | "signal" | "stdout" | "stderr">;
+type StrykerRunOutput = Pick<ToolRun, "error" | "status" | "signal" | "stdout" | "stderr" | "leftOut">;
+
+function strykerCommand(ctx: StageMutationContext, strykerEnv: Record<string, string>): ToolRunOptions {
+  return {
+    host: ctx.host,
+    env: ctx.env,
+    declared: ctx.declaredEnv,
+    repositoryCommand: true,
+    sanitized: true,
+    set: strykerEnv,
+    timeoutMs: ctx.timeoutMs,
+  };
+}
 
 function isOriginalIntact(full: string, original: string): boolean {
   try {
@@ -1315,7 +1328,7 @@ function buildStrykerFailureResult(
   const msg = run.error ? `${run.error.message} (${run.error.code})` : errHeadline || exitDetail;
   const detail = dryRunSummary ? `${msg}; ${dryRunSummary}` : msg;
   const tail = sanitizeStrykerTail(outLines, errLines, dryRunIdx);
-  return {
+  const failure: ReceiptResultInput = {
     gate: "G6",
     status: "fail",
     kind: "failed-command",
@@ -1323,6 +1336,7 @@ function buildStrykerFailureResult(
     toolVersion: ctx.tools.stryker,
     ...(tail ? { evidence: { strykerTail: tail } } : {}),
   };
+  return explainFailure(failure, run);
 }
 
 function restoreFileContent(target: string, original: Buffer): string | undefined {
@@ -1654,7 +1668,7 @@ async function runSingleStrykerMeasurement(
     const run = await runTool(
       params.snapshotDir,
       ["pnpm", "exec", ...args],
-      { host: ctx.host, env: { ...sanitizeChildToolEnv(ctx.env), ...params.strykerEnv }, timeoutMs: ctx.timeoutMs },
+      strykerCommand(ctx, params.strykerEnv),
       runTimeoutMs,
       STRYKER_MAX_BYTES,
     );
@@ -1896,7 +1910,7 @@ async function runDryRunCount(
     const dryRun = await runTool(
       ctx.scanRoot,
       ["pnpm", "exec", ...dryArgs],
-      { host: ctx.host, env: { ...sanitizeChildToolEnv(ctx.env), ...strykerEnv }, timeoutMs: ctx.timeoutMs },
+      strykerCommand(ctx, strykerEnv),
       fallbackTimeoutMs,
       STRYKER_MAX_BYTES,
     );
@@ -4036,6 +4050,7 @@ async function executeStrykerStageG6(ctx: StageMutationContext): Promise<StageMu
     cases: ctx.mutationPolicy.critical,
     host: ctx.host,
     env: ctx.env,
+    declaredEnv: ctx.declaredEnv,
   });
   const critMs = ctx.now().getTime() - critBegan;
   if (!criticalRes.ok) {
@@ -4317,6 +4332,7 @@ export async function executeStageG6(ctx: StageMutationContext): Promise<StageMu
       materializeBaseSnapshot: ctx.materializeBaseSnapshot,
       host: ctx.host,
       env: ctx.env,
+      declaredEnv: ctx.declaredEnv,
       now: ctx.now,
       runStrykerEngine: (entry, options) =>
         executeStrykerStageG6({

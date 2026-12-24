@@ -315,6 +315,17 @@ test("the adapter validates then runs the one static Lefthook argv", async () =>
   expect(joined).not.toMatch(/(?:^|\s)--stage-fixed(?:\s|$)/u);
 });
 
+test("Lefthook still receives a caller variable that nobody declared", async () => {
+  const { cwd, calls: callsPath } = fixture();
+  const result = await hook(cwd, { CALLER_SETTING: "made-up" });
+  expect(result.code, result.stdout + result.stderr).toBe(0);
+  expect(calls(callsPath).map(({ argv, env }) => [argv[0], env.CALLER_SETTING])).toEqual([
+    ["version", "made-up"],
+    ["dump", "made-up"],
+    ["run", "made-up"],
+  ]);
+});
+
 test("a wrong or missing Lefthook fails closed before the run", async () => {
   const wrong = fastFixture({ version: "2.2.1" });
   const wrongResult = await wrong.run();
