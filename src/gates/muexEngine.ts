@@ -1,7 +1,7 @@
 import { lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { isSafeElixirPathSegment } from "../affected/elixirMix.ts";
-import { type ExecHost, runOwned, sanitizeChildToolEnv } from "../exec.ts";
+import { type ExecErrorCode, type ExecHost, runOwned, sanitizeChildToolEnv } from "../exec.ts";
 import { asObject, nonEmptyText } from "../json.ts";
 import {
   type AllowedOptionSpec,
@@ -1129,7 +1129,7 @@ function buildMuexRequiredFlags(ctx: {
 }
 
 function mapExecError(
-  error: { code: "ENOENT" | "ENOBUFS" | "ETIMEDOUT"; message: string },
+  error: { code: ExecErrorCode; message: string },
   label: string,
 ): { ok: false; kind: MutationEngineFailureKind; reason: string } {
   if (error.code === "ENOENT") {
@@ -1137,6 +1137,9 @@ function mapExecError(
   }
   if (error.code === "ETIMEDOUT") {
     return { ok: false, kind: "deadline-exceeded", reason: `G6: ${label} timed out` };
+  }
+  if (error.code === "ECANCELED") {
+    return { ok: false, kind: "failed-command", reason: `G6: ${label} failed: ${error.message}` };
   }
   return { ok: false, kind: "incomplete-report", reason: `G6: ${label} output exceeded buffer limit` };
 }
