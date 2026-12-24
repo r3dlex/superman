@@ -34,6 +34,7 @@ import {
 import { createCargoMutantsAdapter } from "./cargoMutantsEngine.ts";
 import { isRegularFileMode, lsTreeEntries, parseStrictJsonObject } from "./effectiveConfig.ts";
 import { type GateScope, withScope } from "./gateScopes.ts";
+import { projectPnpmLockfile } from "./lockfileProjection.ts";
 import { createMuexAdapter } from "./muexEngine.ts";
 import {
   type CampaignSpan,
@@ -242,11 +243,20 @@ type ParsedRatchetState =
   | { status: "ok"; record: ParsedRatchetRecord; hasJscpdPct: boolean }
   | { status: "invalid"; reason: string };
 
+export type RatchetRekeySummary = {
+  fromSchema: "superman.bootstrap-quality/3";
+  toSchema: "superman.bootstrap-quality/4";
+  fromHash: string;
+  toHash: string;
+  decision: string;
+};
+
 export type RatchetInspection = {
   baseRatchet?: ParsedRatchetRecord;
   candidateRatchet?: ParsedRatchetRecord;
   candidateHasJscpdPct?: boolean;
   proposed?: ParsedRatchetRecord;
+  rekey?: RatchetRekeySummary;
   tightening: boolean;
   qualityInputsHash?: string;
 };
@@ -359,25 +369,105 @@ export function normalizedPolicyText(path: string, text: string, _baseText?: str
   return text.replace(field.pattern, (_match, prefix: string) => `${prefix}${field.canonical}`);
 }
 
-async function computeCanonicalQualityInputsHash(
+const V4_EXCLUDED_TOOLS = new Set(["knip", "c8", "trivy"]);
+const V4_EXCLUDED_POLICY_INPUTS = new Set(["knip.json", ".superman/ci/mutation-dispositions.json"]);
+const V4_EXCLUDED_BOOTSTRAP_KEYS = new Set(["stages", "requiredChecks", "declarations", "delegations", "broadAudit"]);
+const V4_EXCLUDED_MUTATION_KEYS = new Set(["concurrency"]);
+const V4_EXCLUDED_STRYKER_KEYS = new Set(["timeoutFactor"]);
+
+function omitRecordKeys<T>(obj: Record<string, T>, excluded: ReadonlySet<string>): Record<string, T> {
+  const out: Record<string, T> = {};
+  for (const [key, value] of Object.entries(obj)) {
+    if (!excluded.has(key)) out[key] = value;
+  }
+  return out;
+}
+
+function projectBootstrapForV4(text: string): string {
+  const parsed = JSON.parse(text) as Record<string, unknown>;
+  const out = omitRecordKeys(parsed, V4_EXCLUDED_BOOTSTRAP_KEYS);
+  const tools = asObject(out.tools);
+  if (tools) out.tools = omitRecordKeys(tools, V4_EXCLUDED_TOOLS);
+  const quality = asObject(out.quality);
+  if (quality) {
+    const mutation = asObject(quality.mutation);
+    if (mutation) out.quality = { ...quality, mutation: omitRecordKeys(mutation, V4_EXCLUDED_MUTATION_KEYS) };
+  }
+  return JSON.stringify(out);
+}
+
+function projectStrykerForV4(text: string): string {
+  const parsed = JSON.parse(text) as Record<string, unknown>;
+  return JSON.stringify(omitRecordKeys(parsed, V4_EXCLUDED_STRYKER_KEYS));
+}
+
+function normalizedPolicyTextV4(path: string, text: string): string {
+  if (path === ".superman/ci/bootstrap.json") return projectBootstrapForV4(text);
+  if (path === "stryker.config.json") return projectStrykerForV4(text);
+  if (path === "pnpm-lock.yaml") return projectPnpmLockfile(text);
+  return text;
+}
+
+async function readPolicyInputEntry(
   params: QualityInputsHashParams,
+  path: string,
+): Promise<{ ok: true; text: string; mode: string } | { ok: false; reason: string }> {
+  let text: string | undefined;
+  let mode: string;
+  if (params.gitOnly) {
+    const info = await params.readGitBlobInfo?.(params.evaluatedSha, path);
+    if (info?.mode === "120000") {
+      return { ok: false, reason: `quality policy input must be a regular file, not a symlink: ${path}` };
+    }
+    if (info && !isRegularFileMode(info.mode)) {
+      return { ok: false, reason: `quality policy input must be a regular file: ${path} (mode ${info.mode})` };
+    }
+    text = info?.content;
+    mode = info?.mode === "100755" ? "100755" : "100644";
+  } else {
+    const diskPath = join(params.scanRoot, path);
+    const st = lstatSync(diskPath, { throwIfNoEntry: false });
+    if (st?.isSymbolicLink()) {
+      return { ok: false, reason: `quality policy input must be a regular file, not a symlink: ${path}` };
+    }
+    text =
+      (await params.readGitBlob(params.evaluatedSha, path)) ??
+      (st?.isFile() ? readFileSync(diskPath, "utf8") : undefined);
+    mode = st?.isFile() && (st.mode & 0o111) !== 0 ? "100755" : "100644";
+  }
+  if (text === undefined) {
+    return {
+      ok: false,
+      reason: `quality policy input is missing from the candidate: ${path}; Gate 1 baseline refresh required`,
+    };
+  }
+  return { ok: true, text, mode };
+}
+
+export async function computeQualityInputsHash(
+  params: QualityInputsHashParams,
+  recipe: 3 | 4 = 4,
 ): Promise<{ ok: true; hash: string } | { ok: false; reason: string }> {
   const allTracked = new Set([...params.baseFiles, ...params.candidateFiles]);
-  const readBootstrapFile = async (rel: string): Promise<Buffer | undefined> => {
-    if (params.gitOnly) {
-      const info = await params.readGitBlobInfo?.(params.evaluatedSha, rel);
-      if (!info || !isRegularFileMode(info.mode)) return undefined;
-      return Buffer.from(info.content, "utf8");
-    }
-    const blob = await params.readGitBlob(params.evaluatedSha, rel);
-    if (blob !== undefined) return Buffer.from(blob, "utf8");
-    const disk = join(params.root, rel);
-    return existsSync(disk) ? readFileSync(disk) : undefined;
-  };
-  const [checkerBytes, replayBytes] = await Promise.all([
-    readBootstrapFile(".superman/deno-bootstrap/quality.ts"),
-    readBootstrapFile(".superman/deno-bootstrap/replay.ts"),
-  ]);
+  let checkerBytes: Buffer | undefined;
+  let replayBytes: Buffer | undefined;
+  if (recipe === 3) {
+    const readBootstrapFile = async (rel: string): Promise<Buffer | undefined> => {
+      if (params.gitOnly) {
+        const info = await params.readGitBlobInfo?.(params.evaluatedSha, rel);
+        if (!info || !isRegularFileMode(info.mode)) return undefined;
+        return Buffer.from(info.content, "utf8");
+      }
+      const blob = await params.readGitBlob(params.evaluatedSha, rel);
+      if (blob !== undefined) return Buffer.from(blob, "utf8");
+      const disk = join(params.root, rel);
+      return existsSync(disk) ? readFileSync(disk) : undefined;
+    };
+    [checkerBytes, replayBytes] = await Promise.all([
+      readBootstrapFile(".superman/deno-bootstrap/quality.ts"),
+      readBootstrapFile(".superman/deno-bootstrap/replay.ts"),
+    ]);
+  }
   const hasBootstrapChecker = checkerBytes !== undefined && replayBytes !== undefined;
   const fixedInputs = hasBootstrapChecker
     ? [...FIXED_QUALITY_POLICY_INPUTS]
@@ -392,68 +482,50 @@ async function computeCanonicalQualityInputsHash(
   const policies = [...new Set([...fixedInputs, ...ignoreInputs, ...declaredInputs])].sort();
   const identities: [string, string][] = [];
   for (const path of policies) {
-    let text: string | undefined;
-    let mode: string;
-    if (params.gitOnly) {
-      const info = await params.readGitBlobInfo?.(params.evaluatedSha, path);
-      if (info?.mode === "120000") {
-        return { ok: false, reason: `quality policy input must be a regular file, not a symlink: ${path}` };
-      }
-      if (info && !isRegularFileMode(info.mode)) {
-        return { ok: false, reason: `quality policy input must be a regular file: ${path} (mode ${info.mode})` };
-      }
-      text = info?.content;
-      mode = info?.mode === "100755" ? "100755" : "100644";
-    } else {
-      const diskPath = join(params.scanRoot, path);
-      const st = lstatSync(diskPath, { throwIfNoEntry: false });
-      if (st?.isSymbolicLink()) {
-        return { ok: false, reason: `quality policy input must be a regular file, not a symlink: ${path}` };
-      }
-      text =
-        (await params.readGitBlob(params.evaluatedSha, path)) ??
-        (st?.isFile() ? readFileSync(diskPath, "utf8") : undefined);
-      mode = st?.isFile() && (st.mode & 0o111) !== 0 ? "100755" : "100644";
-    }
-    if (text === undefined) {
-      return {
-        ok: false,
-        reason: `quality policy input is missing from the candidate: ${path}; Gate 1 baseline refresh required`,
-      };
-    }
-    const includeErr = validatePolicyInputIncludes(path, text, policies);
+    const readRes = await readPolicyInputEntry(params, path);
+    if (!readRes.ok) return readRes;
+    const includeErr = validatePolicyInputIncludes(path, readRes.text, policies);
     if (includeErr) {
       return {
         ok: false,
         reason: `unmodeled quality policy input in ${path}; declare exact includes and refresh the baseline at Gate 1`,
       };
     }
-    const bytes = Buffer.from(normalizedPolicyText(path, text), "utf8");
+    if (recipe === 4 && V4_EXCLUDED_POLICY_INPUTS.has(path)) continue;
+    const projected =
+      recipe === 4 ? normalizedPolicyTextV4(path, readRes.text) : normalizedPolicyText(path, readRes.text);
+    const bytes = Buffer.from(projected, "utf8");
     const oid = createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
-    identities.push([path, `${mode} blob ${oid}\t${path}\0`]);
+    identities.push([path, `${readRes.mode} blob ${oid}\t${path}\0`]);
   }
-  const checker = hasBootstrapChecker ? sha256Hex(checkerBytes) : "superman-cli";
-  const snapshotRunner = hasBootstrapChecker ? sha256Hex(replayBytes) : "superman-cli";
-  const hash = createHash("sha256")
-    .update(
-      JSON.stringify({
-        schema: "superman.bootstrap-quality/3",
-        tools: params.tools,
-        policies: identities,
-        scopes: {
-          duplication: [params.duplicationCorpus ?? "src/**/*.ts"],
-          mutation: params.mutationPolicy.scope,
-          pullRequest: params.mutationPolicy.pullRequestScope ?? params.mutationPolicy.scope,
-          pullRequestSelection: params.mutationPolicy.pullRequestSelection ?? "changed-files",
-        },
-        execution: { duplication: "jscpd explicit full corpus", mutation: "stryker inPlace force explicit files" },
-        critical: params.mutationPolicy.critical,
-        checker,
-        snapshotRunner,
-      }),
-    )
-    .digest("hex");
-  return { ok: true, hash };
+  const scopes = {
+    duplication: [params.duplicationCorpus ?? "src/**/*.ts"],
+    mutation: params.mutationPolicy.scope,
+    pullRequest: params.mutationPolicy.pullRequestScope ?? params.mutationPolicy.scope,
+    pullRequestSelection: params.mutationPolicy.pullRequestSelection ?? "changed-files",
+  };
+  const execution = { duplication: "jscpd explicit full corpus", mutation: "stryker inPlace force explicit files" };
+  const payload =
+    recipe === 4
+      ? {
+          schema: "superman.bootstrap-quality/4",
+          tools: omitRecordKeys(params.tools, V4_EXCLUDED_TOOLS),
+          policies: identities,
+          scopes,
+          execution,
+          critical: params.mutationPolicy.critical,
+        }
+      : {
+          schema: "superman.bootstrap-quality/3",
+          tools: params.tools,
+          policies: identities,
+          scopes,
+          execution,
+          critical: params.mutationPolicy.critical,
+          checker: hasBootstrapChecker ? sha256Hex(checkerBytes as Buffer) : "superman-cli",
+          snapshotRunner: hasBootstrapChecker ? sha256Hex(replayBytes as Buffer) : "superman-cli",
+        };
+  return { ok: true, hash: createHash("sha256").update(JSON.stringify(payload)).digest("hex") };
 }
 
 function parseRatchetObject(raw: string, parsed: unknown): ParsedRatchetState {
@@ -535,6 +607,25 @@ function failRatchetPolicy(
   };
 }
 
+function memoizePairReader<T>(
+  reader: (sha: string, path: string) => Promise<T>,
+): (sha: string, path: string) => Promise<T> {
+  const cache = new Map<string, T>();
+  return async (sha: string, path: string): Promise<T> => {
+    const key = `${sha}\0${path}`;
+    if (cache.has(key)) return cache.get(key) as T;
+    const val = await reader(sha, path);
+    cache.set(key, val);
+    return val;
+  };
+}
+
+function memoizeQualityHashParams(params: QualityInputsHashParams): QualityInputsHashParams {
+  const readGitBlob = memoizePairReader(params.readGitBlob);
+  if (!params.readGitBlobInfo) return { ...params, readGitBlob };
+  return { ...params, readGitBlob, readGitBlobInfo: memoizePairReader(params.readGitBlobInfo) };
+}
+
 export async function inspectQualityRatchet(
   gate: "G5" | "G6",
   params: QualityInputsHashParams & { baseSha: string; branch?: string; toolVersion?: string },
@@ -583,75 +674,119 @@ export async function inspectQualityRatchet(
   const baseRatchet = baseState.record;
   const candidateRatchet = candState.record;
   const candidateHasJscpdPct = candState.hasJscpdPct;
-  const hashRes = await computeCanonicalQualityInputsHash(params);
-  if (!hashRes.ok) return failRatchetPolicy(gate, hashRes.reason, params.toolVersion);
-  const actualHash = hashRes.hash;
+  const hashParams = memoizeQualityHashParams(params);
+  const hashV4Res = await computeQualityInputsHash(hashParams, 4);
+  if (!hashV4Res.ok) return failRatchetPolicy(gate, hashV4Res.reason, params.toolVersion);
+  const hashV4 = hashV4Res.hash;
   const specKind = SPEC_BRANCH.test(params.branch ?? "");
   const isInit = baseRatchet === undefined;
-  const isRefresh = baseRatchet !== undefined && candidateRatchet.qualityInputsHash !== baseRatchet.qualityInputsHash;
-  const proposed = isInit || isRefresh ? candidateRatchet : undefined;
-  if (proposed && !specKind) {
-    return failRatchetPolicy(
-      gate,
-      "only a spec-kind PR can initialize or refresh a recorded baseline",
-      params.toolVersion,
-    );
-  }
-  if (isRefresh && !candidateRatchet.decision) {
-    return failRatchetPolicy(
-      gate,
-      'a baseline refresh must cite the decision that approves it (superman.ratchet.json "decision": "<record>#<number>")',
-      params.toolVersion,
-    );
-  }
-  if (baseRatchet && baseRatchet.qualityInputsHash !== actualHash && proposed?.qualityInputsHash !== actualHash) {
-    return failRatchetPolicy(
-      gate,
-      `changed measurement inputs; qualityInputsHash mismatch (expected ${baseRatchet.qualityInputsHash}, actual ${actualHash}); Gate 1 baseline refresh required`,
-      params.toolVersion,
-    );
-  }
-  if (proposed && proposed.qualityInputsHash !== actualHash) {
-    return failRatchetPolicy(
-      gate,
-      `proposed superman.ratchet.json qualityInputsHash ${proposed.qualityInputsHash} does not match measured ${actualHash}`,
-      params.toolVersion,
-    );
-  }
-  if (!proposed) {
-    const approvedBase = baseRatchet as ParsedRatchetRecord;
-    if (gate === "G6" && candidateRatchet.mutationScore < approvedBase.mutationScore) {
+  const hashChanged = baseRatchet !== undefined && candidateRatchet.qualityInputsHash !== baseRatchet.qualityInputsHash;
+  if (isInit || hashChanged) {
+    if (!specKind) {
       return failRatchetPolicy(
         gate,
-        `candidate baseline mutationScore ${candidateRatchet.mutationScore} lowers approved floor ${approvedBase.mutationScore}; Gate 1 baseline refresh required`,
+        "only a spec-kind PR can initialize or refresh a recorded baseline",
         params.toolVersion,
       );
     }
-    if (gate === "G5" && baseState.hasJscpdPct && !candidateHasJscpdPct) {
+    if (hashChanged && !candidateRatchet.decision) {
       return failRatchetPolicy(
         gate,
-        "candidate superman.ratchet.json removes recorded jscpdPct baseline; Gate 1 baseline refresh required",
+        'a baseline refresh must cite the decision that approves it (superman.ratchet.json "decision": "<record>#<number>")',
         params.toolVersion,
       );
     }
-    if (gate === "G5" && candidateHasJscpdPct && candidateRatchet.jscpdPct > approvedBase.jscpdPct) {
+    if (candidateRatchet.qualityInputsHash !== hashV4) {
       return failRatchetPolicy(
         gate,
-        `candidate baseline jscpdPct ${candidateRatchet.jscpdPct} raises approved floor ${approvedBase.jscpdPct}; Gate 1 baseline refresh required`,
+        `proposed superman.ratchet.json qualityInputsHash ${candidateRatchet.qualityInputsHash} does not match measured ${hashV4}`,
         params.toolVersion,
       );
     }
+    if (hashChanged) {
+      const metricsUnchanged =
+        candidateRatchet.mutationScore === baseRatchet.mutationScore &&
+        baseState.hasJscpdPct === candidateHasJscpdPct &&
+        candidateRatchet.jscpdPct === baseRatchet.jscpdPct;
+      if (metricsUnchanged) {
+        const hashV3Res = await computeQualityInputsHash(hashParams, 3);
+        if ((hashV3Res as { hash?: string }).hash === baseRatchet.qualityInputsHash) {
+          return {
+            ok: true,
+            ratchet: {
+              baseRatchet,
+              candidateRatchet,
+              candidateHasJscpdPct,
+              tightening: false,
+              rekey: {
+                fromSchema: "superman.bootstrap-quality/3",
+                toSchema: "superman.bootstrap-quality/4",
+                fromHash: baseRatchet.qualityInputsHash,
+                toHash: hashV4,
+                decision: candidateRatchet.decision as string,
+              },
+              qualityInputsHash: hashV4,
+            },
+          };
+        }
+      }
+    }
+    return {
+      ok: true,
+      ratchet: {
+        baseRatchet,
+        candidateRatchet,
+        candidateHasJscpdPct,
+        proposed: candidateRatchet,
+        tightening: false,
+        qualityInputsHash: hashV4,
+      },
+    };
   }
-  const tightening = !proposed && candidateRatchet.mutationScore > (baseRatchet as ParsedRatchetRecord).mutationScore;
+  const approvedBase = baseRatchet as ParsedRatchetRecord;
+  let matchedHash = hashV4;
+  if (approvedBase.qualityInputsHash !== hashV4) {
+    const hashV3Res = await computeQualityInputsHash(hashParams, 3);
+    if (!hashV3Res.ok) return failRatchetPolicy(gate, hashV3Res.reason, params.toolVersion);
+    if (approvedBase.qualityInputsHash !== hashV3Res.hash) {
+      return failRatchetPolicy(
+        gate,
+        `changed measurement inputs; qualityInputsHash mismatch (expected ${approvedBase.qualityInputsHash}, actual ${hashV4}); Gate 1 baseline refresh required`,
+        params.toolVersion,
+      );
+    }
+    matchedHash = hashV3Res.hash;
+  }
+  if (gate === "G6" && candidateRatchet.mutationScore < approvedBase.mutationScore) {
+    return failRatchetPolicy(
+      gate,
+      `candidate baseline mutationScore ${candidateRatchet.mutationScore} lowers approved floor ${approvedBase.mutationScore}; Gate 1 baseline refresh required`,
+      params.toolVersion,
+    );
+  }
+  if (gate === "G5" && baseState.hasJscpdPct && !candidateHasJscpdPct) {
+    return failRatchetPolicy(
+      gate,
+      "candidate superman.ratchet.json removes recorded jscpdPct baseline; Gate 1 baseline refresh required",
+      params.toolVersion,
+    );
+  }
+  if (gate === "G5" && candidateHasJscpdPct && candidateRatchet.jscpdPct > approvedBase.jscpdPct) {
+    return failRatchetPolicy(
+      gate,
+      `candidate baseline jscpdPct ${candidateRatchet.jscpdPct} raises approved floor ${approvedBase.jscpdPct}; Gate 1 baseline refresh required`,
+      params.toolVersion,
+    );
+  }
+  const tightening = candidateRatchet.mutationScore > approvedBase.mutationScore;
   return {
     ok: true,
     ratchet: {
       baseRatchet,
       candidateRatchet,
       candidateHasJscpdPct,
-      proposed,
       tightening,
-      qualityInputsHash: actualHash,
+      qualityInputsHash: matchedHash,
     },
   };
 }
@@ -1124,7 +1259,10 @@ function evaluateNightlyAuditStatus(
   return { ok: true, compareBaseSha: app.compareBaseSha, broadAudit };
 }
 
-async function evaluateNightlyBroad(ctx: StageMutationContext): Promise<NightlyBroadOutcome> {
+async function evaluateNightlyBroad(
+  ctx: StageMutationContext,
+  ratchet: RatchetInspection,
+): Promise<NightlyBroadOutcome> {
   if (ctx.releaseRevision && ctx.releaseRevision !== ctx.evaluatedSha) {
     return {
       ok: false,
@@ -1154,12 +1292,16 @@ async function evaluateNightlyBroad(ctx: StageMutationContext): Promise<NightlyB
       },
     };
   }
-  const hashRes = await computeCanonicalQualityInputsHash(ctx);
-  if (!hashRes.ok) {
-    return {
-      ok: false,
-      result: { gate: "G6", status: "fail", kind: "policy-refusal", reason: `G6: ${hashRes.reason}` },
-    };
+  let inputsHash = ratchet.qualityInputsHash;
+  if (inputsHash === undefined) {
+    const hashRes = await computeQualityInputsHash(ctx, 4);
+    if (!hashRes.ok) {
+      return {
+        ok: false,
+        result: { gate: "G6", status: "fail", kind: "policy-refusal", reason: `G6: ${hashRes.reason}` },
+      };
+    }
+    inputsHash = hashRes.hash;
   }
   if (missingState) {
     const deferred = ctx.broadAuditPolicy as { status: "deferred"; until: string; reason: string };
@@ -1169,12 +1311,12 @@ async function evaluateNightlyBroad(ctx: StageMutationContext): Promise<NightlyB
         status: "deferred",
         until: deferred.until,
         reason: deferred.reason,
-        qualityInputsHash: hashRes.hash,
+        qualityInputsHash: inputsHash,
       },
     };
   }
   const effectiveActivatedAt = activatedAt ?? ctx.now().toISOString();
-  return evaluateNightlyAuditStatus(ctx, effectiveActivatedAt, hashRes.hash, state);
+  return evaluateNightlyAuditStatus(ctx, effectiveActivatedAt, inputsHash, state);
 }
 
 function loadCampaignAndDispositions(
@@ -2648,7 +2790,11 @@ function finalizeBudgetOutcome(
     controls: data.controls,
     wallMs: budgetStatus.elapsedMs,
     phases,
-    extraQuality: data.extraQuality,
+    extraQuality: {
+      ...(prep.ratchet.qualityInputsHash ? { qualityInputsHash: prep.ratchet.qualityInputsHash } : {}),
+      ...(prep.ratchet.rekey ? { ratchetRekey: prep.ratchet.rekey } : {}),
+      ...data.extraQuality,
+    },
     performanceDebt: budgetStatus.performanceDebt,
     ...(budgetStatus.targetMs !== undefined
       ? {
@@ -3199,6 +3345,27 @@ async function runNightlyCorpusLane(ctx: StageMutationContext, prep: MeasuredLan
   });
 }
 
+function rekeyPassOutcome(
+  ctx: StageMutationContext,
+  prep: MeasuredLanePrep,
+  rekey: RatchetRekeySummary,
+): StageMutationOutcome {
+  return {
+    result: {
+      gate: "G6",
+      status: "pass",
+      toolVersion: ctx.tools.stryker,
+      reason: `re-key from ${rekey.fromSchema} (${rekey.fromHash}) to ${rekey.toSchema} (${rekey.toHash})`,
+    },
+    quality: {
+      lane: prep.lane,
+      qualityInputsHash: rekey.toHash,
+      ratchetRekey: rekey,
+    },
+    broadAudit: prep.broadAudit,
+  };
+}
+
 async function runChangedLineLane(ctx: StageMutationContext, prep: MeasuredLanePrep): Promise<StageMutationOutcome> {
   const selected = await selectChangedLineScope(ctx);
   if (!selected.ok) return { result: selected.result, broadAudit: prep.broadAudit };
@@ -3211,6 +3378,7 @@ async function runChangedLineLane(ctx: StageMutationContext, prep: MeasuredLaneP
         floor: prep.ratchet.candidateRatchet.mutationScore,
       });
     }
+    if (prep.ratchet.rekey) return rekeyPassOutcome(ctx, prep, prep.ratchet.rekey);
     return { result: checkDeclaredNa(ctx, "no changed product mutation scope"), broadAudit: prep.broadAudit };
   }
   const full = prep.ratchet.tightening ? wholeScopeSelection(ctx) : undefined;
@@ -3883,6 +4051,11 @@ async function runMeasuredLane(ctx: StageMutationContext, prep: MeasuredLanePrep
   if (prep.nightlySingleCorpus) {
     return runNightlyCorpusLane(ctx, prep);
   }
+  if (prep.ratchet.rekey) {
+    const prScope = ctx.mutationPolicy.pullRequestScope ?? ctx.mutationPolicy.scope;
+    const hasChangedProduct = ctx.changedFiles.some((file) => matchesDeclaredScope(prScope, file));
+    if (!hasChangedProduct) return rekeyPassOutcome(ctx, prep, prep.ratchet.rekey);
+  }
   if (prep.lane !== "broad" && ctx.mutationPolicy.pullRequestSelection === "changed-hunks") {
     return runChangedLineLane(ctx, prep);
   }
@@ -3899,6 +4072,7 @@ async function runMeasuredLane(ctx: StageMutationContext, prep: MeasuredLanePrep
   recordSelection(ctx, prep, scope, riskLaneScope(prep.lane, scopePlan));
   if (allSelectors.length === 0) {
     if (prep.ratchet.tightening) return emptyWholeScopeOutcome(ctx, prep);
+    if (prep.ratchet.rekey) return rekeyPassOutcome(ctx, prep, prep.ratchet.rekey);
     return {
       result: checkDeclaredNa(ctx, "no risk-affected product mutation scope; critical cases executed fresh"),
       broadAudit: prep.broadAudit,
@@ -4087,7 +4261,7 @@ async function executeStrykerStageG6(ctx: StageMutationContext): Promise<StageMu
   let compareBaseSha = ctx.baseSha;
   let nightlySingleCorpus = false;
   if (ctx.stage === "nightly" && shardSpec === undefined) {
-    const nightlyRes = await evaluateNightlyBroad(ctx);
+    const nightlyRes = await evaluateNightlyBroad(ctx, ratchetRes.ratchet);
     if (!nightlyRes.ok) {
       return {
         result: stampStrykerIdentity(ctx, nightlyRes.result, selectionRule),

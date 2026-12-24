@@ -21,7 +21,7 @@ A policy file that leaves the hash keeps its other checks: it must exist, be a r
 
 **Blocked by:** 108
 
-**Status:** blocked
+**Status:** resolved
 
 **Kind:** behavior
 

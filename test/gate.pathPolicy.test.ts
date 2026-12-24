@@ -963,6 +963,22 @@ describe("evaluatePathPolicy (ticket/* branches)", () => {
     expect(live.status, JSON.stringify(live.findings)).toBe("n/a");
     expect(live.findings).toEqual([]);
   });
+
+  test("fixture self-check on main reports n/a with zero findings without reading live repository files", async () => {
+    const repo = createVirtualPolicyRepo({
+      ".superman/ci/bootstrap.json": JSON.stringify({
+        version: 1,
+        policyInputs: ["knip.json", ".superman/ci/mutation-dispositions.json"],
+      }),
+      "knip.json": JSON.stringify({ entry: ["src/app.ts"] }),
+      ".superman/ci/mutation-dispositions.json": JSON.stringify({ version: 1, dispositions: [] }),
+      "pnpm-lock.yaml": "lockfileVersion: '9.0'\n",
+      "src/app.ts": "export const app = 1;\n",
+    });
+    const res = await repo.evaluate("main", {});
+    expect(res.status, JSON.stringify(res.findings)).toBe("n/a");
+    expect(res.findings).toEqual([]);
+  });
 });
 
 describe("evaluatePathPolicy (comment baseline ratchet)", () => {
