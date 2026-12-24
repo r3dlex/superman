@@ -13,12 +13,14 @@ export type ExecOptions = {
   shell?: boolean;
 };
 
+export type ExecErrorCode = "ENOENT" | "ENOBUFS" | "ETIMEDOUT" | "ECANCELED";
+
 export type ExecResult = {
   status: number | null;
   signal: string | null;
   stdout: string;
   stderr: string;
-  error?: { code: "ENOENT" | "ENOBUFS" | "ETIMEDOUT"; message: string };
+  error?: { code: ExecErrorCode; message: string };
   stoppedEarly?: boolean;
   pid?: number;
 };
@@ -53,6 +55,16 @@ export type ExecHost = {
   execPath?: () => string;
   build?: { standalone?: boolean };
 };
+
+const STOP_EXIT_CODES = { SIGINT: 130, SIGTERM: 143, SIGHUP: 129 } as const;
+const KILL_AFTER_MS = 3_000;
+const GIVE_UP_AFTER_MS = 1_000;
+const END_AFTER_MS = 1_000;
+type StopSignal = keyof typeof STOP_EXIT_CODES;
+
+export type Stop = { signal: StopSignal; exitCode: number };
+
+export type StopHost = ExecHost & { addSignalListener(signal: StopSignal, listener: () => void): void };
 
 export type HostRuntimeIdentity = {
   mainModule?: string;
@@ -195,6 +207,56 @@ async function writeInput(stream: WritableStream<Uint8Array> | undefined, input:
   }
 }
 
+type OpenCall = { child: Child; detached: boolean; giveUp: () => void };
+
+const openCalls = new Set<OpenCall>();
+let stop: Stop | undefined;
+let endOnceNoCallIsOpen = (): void => {};
+
+function signalOpenCalls(host: ExecHost, signal: "SIGTERM" | "SIGKILL"): void {
+  for (const { child, detached } of openCalls) {
+    try {
+      if (detached) host.kill(-child.pid, signal);
+      else child.kill(signal);
+    } catch {}
+  }
+}
+
+function killOpenCalls(host: ExecHost): void {
+  signalOpenCalls(host, "SIGKILL");
+  setTimeout(() => {
+    for (const call of openCalls) call.giveUp();
+  }, GIVE_UP_AFTER_MS);
+}
+
+export function listenForStop(host: StopHost, end: (by: Stop) => void): void {
+  for (const signal of Object.keys(STOP_EXIT_CODES) as StopSignal[]) {
+    host.addSignalListener(signal, () => {
+      if (stop) {
+        killOpenCalls(host);
+        return;
+      }
+      const by: Stop = { signal, exitCode: STOP_EXIT_CODES[signal] };
+      stop = by;
+      endOnceNoCallIsOpen = () => {
+        if (openCalls.size === 0) setTimeout(() => end(by), END_AFTER_MS);
+      };
+      signalOpenCalls(host, "SIGTERM");
+      setTimeout(() => killOpenCalls(host), KILL_AFTER_MS);
+      endOnceNoCallIsOpen();
+    });
+  }
+}
+
+export function requestedStop(): Stop | undefined {
+  return stop;
+}
+
+function canceled(by: Stop, program: string, pid?: number): ExecResult {
+  const message = `spawn ${program} ECANCELED: superman was stopped by ${by.signal}`;
+  return { status: null, signal: null, stdout: "", stderr: "", pid, error: { code: "ECANCELED", message } };
+}
+
 async function run(
   argv: readonly string[],
   options: ExecOptions,
@@ -211,6 +273,7 @@ async function run(
   if (inputBytes !== undefined && inputBytes.byteLength > limit) {
     throw new Error(`exec input exceeds maxBytes (${String(limit)})`);
   }
+  if (stop) return canceled(stop, argv[0]);
   const killSignal = options.killSignal ?? "SIGTERM";
   const cwd = options.cwd === undefined ? undefined : resolve(options.cwd);
   let child: Child;
@@ -235,6 +298,9 @@ async function run(
       error: { code: "ENOENT", message: `spawn ${argv[0]} ENOENT` },
     };
   }
+  const givenUp = Promise.withResolvers<undefined>();
+  const call: OpenCall = { child, detached, giveUp: () => givenUp.resolve(undefined) };
+  openCalls.add(call);
   let timedOut = false;
   let overflowed = false;
   let stoppedEarly = false;
@@ -263,7 +329,7 @@ async function run(
         },
       }
     : undefined;
-  const [, stdout, stderr, status] = await Promise.all([
+  const outcome = Promise.all([
     inputBytes === undefined ? Promise.resolve() : writeInput(child.stdin, inputBytes),
     read(
       child.stdout,
@@ -282,7 +348,13 @@ async function run(
     }),
     child.status,
   ]);
+  const ended = await Promise.race([outcome, givenUp.promise]).finally(() => {
+    openCalls.delete(call);
+    endOnceNoCallIsOpen();
+  });
   if (timer) clearTimeout(timer);
+  if (stop) return canceled(stop, argv[0], child.pid);
+  const [, stdout, stderr, status] = ended as Awaited<typeof outcome>;
   const result: ExecResult = {
     status: status.signal ? null : status.code,
     signal: status.signal,

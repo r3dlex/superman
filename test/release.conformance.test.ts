@@ -110,6 +110,7 @@ type ConformingHostOpts = {
   omitWtReceipt?: boolean;
   hangSleep?: boolean;
   timeoutChildPid?: string;
+  stopChildPid?: string;
   omitHarnessFiles?: boolean;
   omitOpenCode?: boolean;
   claudePayload?: string;
@@ -135,6 +136,7 @@ type ConformingHostOpts = {
     hook: Reply;
     doctor: Reply;
     wtDoctor: Reply;
+    stoppedDoctor: Reply;
     gitInit: Reply;
     gitAdd: Reply;
     gitCommit: Reply;
@@ -226,6 +228,13 @@ function makeConformingResponderHost(options: ConformingHostOpts): { host: ExecH
             writeFileSync(join(wtRec, "doctor-wt.json"), receiptPayload);
           }
           return ov.wtDoctor ?? { status: 1, stderr: "doctor: superman.lock.json: not found\n" };
+        }
+        if (cwd.endsWith("stop-probe")) {
+          expect(readFileSync(join(cwd, "bin", "gh"), "utf8")).toContain('kill -TERM "$PPID"');
+          expect(c.args).toContainEqual(expect.stringMatching(`^PATH=${join(cwd, "bin")}:.`));
+          const { stopChildPid = "9999999\n" } = options;
+          if (stopChildPid) writeFileSync(join(cwd, "child.pid"), stopChildPid);
+          return ov.stoppedDoctor ?? { status: 143, stderr: "superman: stopped by SIGTERM\n" };
         }
         if (!options.omitReceipt) {
           const recDir = join(cwd, ".git", "superman", "receipts");
@@ -789,7 +798,7 @@ test("runPublicCliConformance passes against an extracted compiled platform bina
   expect(envCalls.length).toBeGreaterThanOrEqual(11);
   for (const call of envCalls) {
     const pathArg = call.args.find((arg: string) => arg.startsWith("PATH="));
-    if (call.cwd?.endsWith("timeout-probe")) {
+    if (call.cwd?.endsWith("timeout-probe") || call.cwd?.endsWith("stop-probe")) {
       expect(pathArg).toBe(`PATH=${join(call.cwd, "bin")}:/custom/safe-bin`);
     } else {
       expect(pathArg).toBe("PATH=/custom/safe-bin");
@@ -1500,6 +1509,18 @@ test("runPublicCliConformance catches every individual CLI check, worktree, harn
       { timeoutChildPid: "not-a-pid\n" },
       "timeout-signal-cleanup",
       "descendant=invalid",
+    ],
+    [
+      "stop probe that exits with doctor's own code",
+      { overrides: { stoppedDoctor: { status: 1 } } },
+      "stop-signal-cleanup",
+      "error=undefined status=1 descendant=cleaned",
+    ],
+    [
+      "stop probe whose gh never ran",
+      { stopChildPid: "" },
+      "stop-signal-cleanup",
+      "error=undefined status=143 descendant=missing",
     ],
     [
       "quarantined macOS binary fails",

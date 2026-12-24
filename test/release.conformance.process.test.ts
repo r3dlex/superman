@@ -82,4 +82,9 @@ test("TDD slice (a): public CLI conformance passes against an extracted source r
   expect(report.checks.find((check: { id: string }) => check.id === "timeout-signal-cleanup")?.detail).toContain(
     "descendant=cleaned",
   );
+  expect(report.checks.find((check: { id: string }) => check.id === "stop-signal-cleanup")).toEqual({
+    id: "stop-signal-cleanup",
+    status: "pass",
+    detail: "error=undefined status=143 descendant=cleaned",
+  });
 });
