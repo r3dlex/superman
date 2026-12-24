@@ -363,7 +363,7 @@ export type StrykerMutantRecord = {
   namedFault?: { replaced: string; case: string; intendedKill: boolean };
   disposition?: { kind: "equivalent" | "temporal"; approved: string; reopened?: string };
   nontermination?: "confirmed";
-  replays?: { attempt: number; durationMs: number; status: string; statusReason?: string }[];
+  replays?: { attempt: number; durationMs: number; status: string; statusReason?: string; static?: true }[];
 };
 
 export type MutationMeasurement = {
@@ -924,7 +924,7 @@ async function replaySingleTimeoutMutant(
   now: () => number,
 ): Promise<{ confirmed: boolean; attempts: number }> {
   const range = replayRange(mutant);
-  const replays: { attempt: number; durationMs: number; status: string; statusReason?: string }[] = [];
+  const replays: NonNullable<StrykerMutantRecord["replays"]> = [];
   for (const attempt of [1, 2]) {
     const remaining = budget.remainingMs();
     if (remaining <= 0) break;
@@ -939,6 +939,7 @@ async function replaySingleTimeoutMutant(
       durationMs,
       status: replayed?.status ?? "not-regenerated",
       ...(replayed?.statusReason ? { statusReason: replayed.statusReason } : {}),
+      ...(mutant.static ? { static: true } : {}),
     });
     if (healthy && replayed?.status === "Timeout" && isHitLimitReason(replayed.statusReason)) {
       mutant.nontermination = "confirmed";
@@ -948,6 +949,9 @@ async function replaySingleTimeoutMutant(
   mutant.replays = replays;
   return { confirmed: mutant.nontermination === "confirmed", attempts: replays.length };
 }
+
+const STATIC_TIMEOUT_ADVICE =
+  "static mutant: its code runs outside a test, usually while the module loads, where Stryker counts no hits; move the call out of the module's top level and let a test run into the loop";
 
 export async function confirmTimeouts(options: {
   mutants: StrykerMutantRecord[];
@@ -976,7 +980,7 @@ export async function confirmTimeouts(options: {
       return {
         ok: false,
         kind: "incomplete-report",
-        reason: `G6: unexplained mutant timeout for ${mutant.file} (${mutant.identity}) after ${replay.attempts} replay(s)`,
+        reason: `G6: unexplained mutant timeout for ${mutant.file} (${mutant.identity}) after ${replay.attempts} replay(s)${mutant.static ? `; ${STATIC_TIMEOUT_ADVICE}` : ""}`,
       };
     }
   }
