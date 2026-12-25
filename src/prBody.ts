@@ -1,5 +1,27 @@
 import { readFileSync } from "node:fs";
+import { canonicalJson } from "./core/canonicalJson.ts";
+import { sha256Hex } from "./core/hash.ts";
 import { asObject } from "./core/json.ts";
+
+export const VERSION_BUMP_CLASSES = ["major", "minor", "patch", "none"] as const;
+export type VersionBumpClass = (typeof VERSION_BUMP_CLASSES)[number];
+
+type ParsedVersionBumpDeclaration = {
+  bumpClass: VersionBumpClass;
+  rationale: string;
+  declarationDigest: string;
+};
+
+export type VersionBumpDeclarationResult =
+  { ok: true; declaration: ParsedVersionBumpDeclaration } | { ok: false; reason: string };
+
+const EXACT_VERSION_BUMP_PREFIX = "Version-Bump:";
+const EXACT_RATIONALE_PREFIX = "Rationale:";
+const CONTROL_CHARS = /\p{Cc}/u;
+const LIST_ITEM_PREFIX = /^\s*(?:[-*+]|\d+[.)])\s/u;
+const BACKTICKED_LIST_VERSION_BUMP = /^\s*(?:[-*+]|\d+[.)])\s+`version-bump[^`]*`/iu;
+const VERSION_BUMP_CANDIDATE = /^\s*(?:(?:[-*+>#]|\d+[.)])\s*)*[*_`]*version-bump[*_`]*\s*(?::[*_`]*(.*)|$)/iu;
+const RATIONALE_CANDIDATE = /^\s*(?:(?:[-*+>#]|\d+[.)])\s*)*[*_`]*rationale[*_`]*\s*:/iu;
 
 const PR_BODY_REQUIRED_SECTIONS = [
   "Summary",
@@ -15,7 +37,7 @@ export type PrBodyValidation = { ok: true } | { ok: false; missing: PrBodySectio
 export type BodySection = { visible: string[]; written: string[]; followed: boolean };
 
 type Heading = { index: number; level: number; title: string; line: string };
-type ParsedBody = { written: string[]; lines: string[]; headings: Heading[] };
+type ParsedBody = { written: string[]; lines: string[]; headings: Heading[]; outsideFence: (string | undefined)[] };
 type Fence = { char: string; length: number; rest: string };
 
 function isBlank(text: string): boolean {
@@ -94,15 +116,17 @@ function parseBody(body: string): ParsedBody {
   const written: string[] = [];
   const lines: string[] = [];
   const headings: Heading[] = [];
+  const outsideFence: (string | undefined)[] = [];
   let fence: Fence | undefined;
   let inComment = false;
   body
-    .replaceAll("\r\n", "\n")
+    .replace(/\r\n?/gu, "\n")
     .split("\n")
     .forEach((raw, index) => {
       written.push(raw);
       if (fence !== undefined) {
         lines.push(raw);
+        outsideFence.push(undefined);
         if (closingFence(raw, fence)) fence = undefined;
         return;
       }
@@ -111,15 +135,17 @@ function parseBody(body: string): ParsedBody {
         if (opener !== undefined) {
           fence = opener;
           lines.push(raw);
+          outsideFence.push(undefined);
           return;
         }
       }
       const stripped = stripComments(raw, inComment);
       inComment = stripped.inComment;
       lines.push(stripped.text);
+      outsideFence.push(stripped.text);
       headings.push(...headingOf(stripped.text, index));
     });
-  return { written, lines, headings };
+  return { written, lines, headings, outsideFence };
 }
 
 function sectionsTitled({ written, lines, headings }: ParsedBody, title: string): BodySection[] {
@@ -133,6 +159,107 @@ function sectionsTitled({ written, lines, headings }: ParsedBody, title: string)
 
 export function bodySections(body: string, title: string): BodySection[] {
   return sectionsTitled(parseBody(body), title);
+}
+
+function isVersionBumpClass(value: string): value is VersionBumpClass {
+  return (VERSION_BUMP_CLASSES as readonly string[]).includes(value);
+}
+
+function maskChoicesSection(
+  outsideFence: readonly (string | undefined)[],
+  headings: readonly Heading[],
+): (string | undefined)[] {
+  const masked = [...outsideFence];
+  headings.forEach((heading, pos) => {
+    if (heading.level === 2 && heading.title.toLowerCase() === "agent's choices for review") {
+      masked.fill(undefined, heading.index, headings[pos + 1]?.index);
+    }
+  });
+  return masked;
+}
+
+function isVersionBumpCandidate(outsideFence: readonly (string | undefined)[], index: number): boolean {
+  const match = outsideFence[index]?.match(VERSION_BUMP_CANDIDATE);
+  if (!match) return false;
+  const line = outsideFence[index] as string;
+  if (!LIST_ITEM_PREFIX.test(line)) return true;
+  if (BACKTICKED_LIST_VERSION_BUMP.test(line)) return false;
+  const afterColon = (match[1] ?? "").trim();
+  if (!/\s/u.test(afterColon)) return true;
+  return Boolean(outsideFence[index + 1]?.match(RATIONALE_CANDIDATE));
+}
+
+function validateDeclarationFromCandidates(
+  masked: readonly (string | undefined)[],
+  candidateIndices: readonly number[],
+): VersionBumpDeclarationResult {
+  if (candidateIndices.length === 0) {
+    return { ok: false, reason: "PR body is missing required Version-Bump: major|minor|patch|none declaration" };
+  }
+  if (candidateIndices.length > 1) {
+    return { ok: false, reason: "PR body contains duplicate Version-Bump declarations" };
+  }
+  const idx = candidateIndices[0] as number;
+  const declLine = masked[idx] as string;
+  if (!declLine.startsWith(EXACT_VERSION_BUMP_PREFIX)) {
+    return {
+      ok: false,
+      reason: 'Version-Bump declaration must use exact "Version-Bump: major|minor|patch|none" line format',
+    };
+  }
+  const rawClass = declLine.slice(EXACT_VERSION_BUMP_PREFIX.length).trim();
+  if (!isVersionBumpClass(rawClass)) {
+    return {
+      ok: false,
+      reason: `invalid Version-Bump class "${rawClass || "(empty)"}"; expected major, minor, patch, or none`,
+    };
+  }
+  const nextLine = masked[idx + 1];
+  if (!nextLine?.startsWith(EXACT_RATIONALE_PREFIX)) {
+    return {
+      ok: false,
+      reason: 'Version-Bump declaration must be followed immediately by a "Rationale: <reason>" line',
+    };
+  }
+  const rationale = nextLine.slice(EXACT_RATIONALE_PREFIX.length).trim();
+  if (rationale.length === 0) {
+    return { ok: false, reason: "Version-Bump Rationale must be non-empty" };
+  }
+  if (CONTROL_CHARS.test(rationale)) {
+    return { ok: false, reason: "Version-Bump Rationale must not contain control characters" };
+  }
+  if (masked[idx + 2]?.match(RATIONALE_CANDIDATE)) {
+    return { ok: false, reason: "Version-Bump declaration contains duplicate Rationale lines" };
+  }
+  const declarationDigest = sha256Hex(canonicalJson({ bumpClass: rawClass, rationale }));
+  return { ok: true, declaration: { bumpClass: rawClass, rationale, declarationDigest } };
+}
+
+export function hasVersionBumpDeclarationCandidate(body: string): boolean {
+  const { outsideFence, headings } = parseBody(body);
+  const masked = maskChoicesSection(outsideFence, headings);
+  return masked.some((_, index) => isVersionBumpCandidate(masked, index));
+}
+
+export function parseVersionBumpDeclaration(body: string): VersionBumpDeclarationResult {
+  const { outsideFence, headings } = parseBody(body);
+  const masked = maskChoicesSection(outsideFence, headings);
+  const candidateIndices: number[] = [];
+  masked.forEach((_, index) => {
+    if (isVersionBumpCandidate(masked, index)) candidateIndices.push(index);
+  });
+  return validateDeclarationFromCandidates(masked, candidateIndices);
+}
+
+export function parseReviewVersionBumpDeclaration(body: string): VersionBumpDeclarationResult | undefined {
+  const { outsideFence, headings } = parseBody(body);
+  const masked = maskChoicesSection(outsideFence, headings);
+  const topLevelIndices: number[] = [];
+  masked.forEach((line, index) => {
+    if (line?.startsWith(EXACT_VERSION_BUMP_PREFIX)) topLevelIndices.push(index);
+  });
+  if (topLevelIndices.length === 0) return undefined;
+  return validateDeclarationFromCandidates(masked, topLevelIndices);
 }
 
 export function prBodyFromEvent(env: Record<string, string | undefined>): string | undefined {

@@ -42,6 +42,18 @@ export type InputIntegrityRecord = {
   scope: "index" | "gate-inputs" | "whole-tree";
   reason?: string;
 };
+export type VersionBumpReceiptRecord = {
+  bumpClass?: "major" | "minor" | "patch" | "none";
+  inferredClass?: "major" | "minor" | "patch" | "none";
+  rationale?: string;
+  declarationDigest?: string;
+  baseVersion?: string;
+  headVersion?: string;
+  expectedHeadVersion?: string;
+  matches?: boolean;
+  derivedSynced: boolean;
+  reviewedDeclarationMatches?: boolean;
+};
 type ReceiptStatus = "pass" | "n/a" | "unarmed" | "fail" | "deferred";
 export type ResultKind =
   | "unimplemented"
@@ -95,6 +107,7 @@ type ReceiptOptionalFields = {
   feedback?: "partial" | "full" | "scoped";
   exitCode?: 0 | 1 | 2;
   mergeReady?: Record<string, unknown>;
+  versionBump?: VersionBumpReceiptRecord;
   behaviorReplay?: BehaviorReplay;
   refactorReplay?: RefactorReplay;
   inputIntegrity?: InputIntegrityRecord;
@@ -243,6 +256,7 @@ const OPTIONAL_RECEIPT_KEYS = [
   "feedback",
   "exitCode",
   "mergeReady",
+  "versionBump",
   "behaviorReplay",
   "refactorReplay",
   "inputIntegrity",

@@ -50,6 +50,7 @@
     "feedback": { "type": "string", "enum": ["partial", "full", "scoped"] },
     "exitCode": { "type": "integer", "enum": [0, 1, 2] },
     "mergeReady": { "$ref": "#/$defs/mergeReady" },
+    "versionBump": { "$ref": "#/$defs/versionBump" },
     "behaviorReplay": { "$ref": "#/$defs/behaviorReplay" },
     "refactorReplay": { "$ref": "#/$defs/refactorReplay" },
     "inputIntegrity": { "$ref": "#/$defs/inputIntegrity" },
@@ -395,7 +396,25 @@
             "until": { "type": "string", "minLength": 1 },
             "checks": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } }
           }
-        }
+        },
+        "versionBump": { "$ref": "#/$defs/versionBump" }
+      }
+    },
+    "versionBump": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["derivedSynced"],
+      "properties": {
+        "bumpClass": { "type": "string", "enum": ["major", "minor", "patch", "none"] },
+        "inferredClass": { "type": "string", "enum": ["major", "minor", "patch", "none"] },
+        "rationale": { "type": "string", "minLength": 1 },
+        "declarationDigest": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+        "baseVersion": { "type": "string", "minLength": 1 },
+        "headVersion": { "type": "string", "minLength": 1 },
+        "expectedHeadVersion": { "type": "string", "minLength": 1 },
+        "matches": { "type": "boolean" },
+        "derivedSynced": { "type": "boolean" },
+        "reviewedDeclarationMatches": { "type": "boolean" }
       }
     },
     "replayOutcome": {

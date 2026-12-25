@@ -21,7 +21,6 @@ export type Review = {
   submitted_at: string;
   body?: string | null;
 };
-
 export type PullComment = {
   id: number;
   user: { login: string } | null;

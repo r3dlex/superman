@@ -2,7 +2,14 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
-import { bodySections, prBodyFromEvent, validatePrBody } from "../src/prBody.ts";
+import {
+  bodySections,
+  hasVersionBumpDeclarationCandidate,
+  parseReviewVersionBumpDeclaration,
+  parseVersionBumpDeclaration,
+  prBodyFromEvent,
+  validatePrBody,
+} from "../src/prBody.ts";
 
 const directories: string[] = [];
 afterEach(() => {
@@ -374,4 +381,329 @@ test("bodySections gives every section of a title with its text as shown, as wri
     { visible: ["Last."], written: ["Last."], followed: false },
   ]);
   expect(bodySections(body, "Summary")).toEqual([]);
+});
+
+test("parseVersionBumpDeclaration parses valid major, minor, patch, and none declarations and binds digest to class and rationale", () => {
+  const seenDigests = new Set<string>();
+  for (const bumpClass of ["major", "minor", "patch", "none"] as const) {
+    const body = `Ticket: .scratch/demo/issues/01-feature.md\nVersion-Bump: ${bumpClass}\nRationale: Applies ${bumpClass} step.\n\n${validBody}`;
+    expect(hasVersionBumpDeclarationCandidate(body)).toBe(true);
+    const parsed = parseVersionBumpDeclaration(body);
+    expect(parsed.ok, bumpClass).toBe(true);
+    if (!parsed.ok) continue;
+    expect(parsed.declaration.bumpClass).toBe(bumpClass);
+    expect(parsed.declaration.rationale).toBe(`Applies ${bumpClass} step.`);
+    expect(parsed.declaration.declarationDigest).toMatch(/^[a-f0-9]{64}$/u);
+    seenDigests.add(parsed.declaration.declarationDigest);
+
+    const crlf = parseVersionBumpDeclaration(body.replaceAll("\n", "\r\n"));
+    expect(crlf).toEqual(parsed);
+
+    const spaced = parseVersionBumpDeclaration(
+      `Version-Bump: \t${bumpClass}   \nRationale:\t  Applies ${bumpClass} step.   \n\n${validBody}`,
+    );
+    expect(spaced).toEqual(parsed);
+  }
+  expect(seenDigests.size).toBe(4);
+
+  const editedRationale = parseVersionBumpDeclaration(
+    `Version-Bump: minor\nRationale: Different rationale text.\n\n${validBody}`,
+  );
+  const originalMinor = parseVersionBumpDeclaration(
+    `Version-Bump: minor\nRationale: Applies minor step.\n\n${validBody}`,
+  );
+  expect(editedRationale.ok && originalMinor.ok).toBe(true);
+  if (editedRationale.ok && originalMinor.ok) {
+    expect(editedRationale.declaration.declarationDigest).not.toBe(originalMinor.declaration.declarationDigest);
+  }
+});
+
+test("parseVersionBumpDeclaration ignores fenced examples, HTML comments, and mid-sentence prose mentions", () => {
+  expect(hasVersionBumpDeclarationCandidate(validBody)).toBe(false);
+  const bodyWithExamples = [
+    "Ticket: .scratch/demo/issues/81-bump.md",
+    "Version-Bump: none",
+    "Rationale: Internal gate protocol change with zero version bump on this PR.",
+    "",
+    "<!--",
+    "Version-Bump: major",
+    "Rationale: Commented out.",
+    "-->",
+    "",
+    "## Summary",
+    "",
+    "Version-Bump protocol overview.",
+    "Enforces the Version-Bump: declaration in CI and merge-ready.",
+    "- `Version-Bump:` grammar requires exact two-line format.",
+    "- `Version-Bump: none`",
+    "  - `Version-Bump: none`",
+    "-  `Version-Bump: minor`",
+    "10. `Version-Bump: patch`",
+    "2) `Version-Bump`",
+    "* `Version-Bump:`",
+    "+ `Version-Bump:`",
+    "1. **Version-Bump:** enforced strict SemVer mapping across all PR kinds.",
+    "  - **Version-Bump:** multi word prose in indented bullet.",
+    "10. **Version-Bump:** multi word prose in two-digit ordered list.",
+    "",
+    "```text",
+    "Version-Bump: minor",
+    "Rationale: Example inside fenced block.",
+    "```",
+    "",
+    "~~~markdown",
+    "Version-Bump: patch",
+    "Rationale: Example inside tilde fence.",
+    "~~~",
+    "",
+    "## Agent's choices for review",
+    "",
+    "- Choice 1. Rationale: Keeps strict grammar.",
+    "- `Version-Bump:` declaration parsed outside fences.",
+    "1. **Version-Bump:** none",
+    "Version-Bump: minor",
+    "Rationale: Discussed inside Agent's choices for review.",
+    "",
+    "## Evidence",
+    "",
+    "Tests pass.",
+    "",
+    "## Merge Danger",
+    "",
+    "Low.",
+    "",
+    "## Rule conflict",
+    "",
+    "None.",
+  ].join("\n");
+
+  const parsed = parseVersionBumpDeclaration(bodyWithExamples);
+  expect(parsed.ok).toBe(true);
+  if (parsed.ok) {
+    expect(parsed.declaration.bumpClass).toBe("none");
+    expect(parsed.declaration.rationale).toBe("Internal gate protocol change with zero version bump on this PR.");
+  }
+
+  const fenceAfterRationale = [
+    "Version-Bump: minor",
+    "Rationale: Valid adjacent rationale.",
+    "```",
+    "code",
+    "```",
+    "Rationale: Unrelated line after fenced block.",
+    "",
+    validBody,
+  ].join("\n");
+  expect(parseVersionBumpDeclaration(fenceAfterRationale).ok).toBe(true);
+
+  const midLineRationaleProse = [
+    "Version-Bump: patch",
+    "Rationale: Valid rationale.",
+    "Note on Rationale: explained further in prose.",
+    "",
+    validBody,
+  ].join("\n");
+  expect(parseVersionBumpDeclaration(midLineRationaleProse).ok).toBe(true);
+
+  const bareCrValid = `Version-Bump: minor\rRationale: Bare carriage return line break.\r\r${validBody.replaceAll("\n", "\r")}`;
+  const bareCrParsed = parseVersionBumpDeclaration(bareCrValid);
+  expect(bareCrParsed.ok).toBe(true);
+  if (bareCrParsed.ok) {
+    expect(bareCrParsed.declaration.bumpClass).toBe("minor");
+    expect(bareCrParsed.declaration.rationale).toBe("Bare carriage return line break.");
+  }
+
+  const levelOneChoicesHeading = `# Agent's choices for review\n\nVersion-Bump: minor\nRationale: Valid after level-1 heading.\n\n${validBody}\n1. **Version-Bump:** prose bullet at EOF`;
+  expect(parseVersionBumpDeclaration(levelOneChoicesHeading).ok).toBe(true);
+
+  const upperChoicesHeading = [
+    "```text",
+    "first fence",
+    "```",
+    "```text",
+    "second fence",
+    "```",
+    validBody.replace(
+      "## Agent's choices for review\n\nnone",
+      "## AGENT'S CHOICES FOR REVIEW\n\nVersion-Bump: major\nRationale: Quoted.",
+    ),
+  ]
+    .join("\n")
+    .replace(
+      "## Evidence\n\nTests pass.",
+      "## Evidence\nVersion-Bump: none\nRationale: Actual declaration right after choices.\n\nTests pass.",
+    );
+  expect(parseVersionBumpDeclaration(upperChoicesHeading).ok).toBe(true);
+});
+
+test("parseReviewVersionBumpDeclaration ignores fenced examples and quoted choices while parsing explicit declarations", () => {
+  expect(parseReviewVersionBumpDeclaration("LGTM!\n\n```text\nVersion-Bump: major\n```\n")).toBeUndefined();
+  expect(
+    parseReviewVersionBumpDeclaration(
+      "Approved.\n\n## Agent's choices for review\n\nVersion-Bump: none\nRationale: Quoted.\n",
+    ),
+  ).toBeUndefined();
+  const validReviewDecl = parseReviewVersionBumpDeclaration(
+    "Approved.\n\nVersion-Bump: patch\nRationale: Confirmed patch scope.\n",
+  );
+  expect(validReviewDecl?.ok).toBe(true);
+  const dupReviewDecl = parseReviewVersionBumpDeclaration(
+    "Version-Bump: patch\nRationale: First.\n\nVersion-Bump: minor\nRationale: Second.\n",
+  );
+  expect(dupReviewDecl?.ok).toBe(false);
+});
+
+test.each<[string, string, string]>([
+  ["missing declaration", validBody, "missing required Version-Bump"],
+  [
+    "duplicate declarations with same class",
+    `Version-Bump: none\nRationale: First.\n\nVersion-Bump: none\nRationale: Second.\n\n${validBody}`,
+    "duplicate Version-Bump",
+  ],
+  [
+    "duplicate declarations with different classes",
+    `Version-Bump: minor\nRationale: First.\n\nversion-bump: patch\nRationale: Second.\n\n${validBody}`,
+    "duplicate Version-Bump",
+  ],
+  ["lowercase header", `version-bump: minor\nRationale: Lowercase.\n\n${validBody}`, "exact"],
+  ["bold markdown header", `**Version-Bump:** minor\nRationale: Bold.\n\n${validBody}`, "exact"],
+  ["underscore markdown header", `__Version-Bump__: minor\nRationale: Underscore.\n\n${validBody}`, "exact"],
+  ["standalone backtick header", `\`Version-Bump\`: minor\nRationale: Backtick.\n\n${validBody}`, "exact"],
+  ["spaces before colon", `Version-Bump  : minor\nRationale: Spaces before colon.\n\n${validBody}`, "exact"],
+  ["bulleted header", `- Version-Bump: minor\nRationale: Bullet.\n\n${validBody}`, "exact"],
+  ["bulleted header without colon", `- Version-Bump\nRationale: Bullet without colon.\n\n${validBody}`, "exact"],
+  ["bulleted header with trailing spaces and no Rationale", `- Version-Bump: minor   \n\n${validBody}`, "exact"],
+  ["unclosed backtick list declaration", `- \`Version-Bump: minor\nRationale: Unclosed.\n\n${validBody}`, "exact"],
+  [
+    "non-backticked list item with later backticked token",
+    `Version-Bump: none\nRationale: Valid.\n\n- Version-Bump: minor - \`Version-Bump\`\nRationale: Duplicate.\n\n${validBody}`,
+    "duplicate Version-Bump",
+  ],
+  [
+    "valid declaration plus multi-word bullet with adjacent Rationale",
+    `Version-Bump: none\nRationale: Valid.\n\n- Version-Bump: minor step\nRationale: Duplicate bullet.\n\n${validBody}`,
+    "duplicate Version-Bump",
+  ],
+  [
+    "duplicate declaration after Agent's choices for review section",
+    `Version-Bump: none\nRationale: Valid.\n\n${validBody}\n\nVersion-Bump: patch\nRationale: Trailing duplicate.`,
+    "duplicate Version-Bump",
+  ],
+  ["ordered dot list header", `1. Version-Bump: minor\nRationale: Ordered.\n\n${validBody}`, "exact"],
+  ["two-digit ordered bold list without Rationale", `10. **Version-Bump:** minor\n\n${validBody}`, "exact"],
+  ["ordered paren list header", `2) Version-Bump: patch\nRationale: Ordered.\n\n${validBody}`, "exact"],
+  ["h2 heading declaration", `## Version-Bump: minor\nRationale: Heading.\n\n${validBody}`, "exact"],
+  ["tight heading declaration", `##Version-Bump: minor\nRationale: Tight heading.\n\n${validBody}`, "exact"],
+  ["wide heading declaration", `##  Version-Bump: minor\nRationale: Wide heading.\n\n${validBody}`, "exact"],
+  ["h3 heading declaration", `### Version-Bump: minor\nRationale: Heading.\n\n${validBody}`, "exact"],
+  ["quoted header", `> Version-Bump: minor\nRationale: Quoted.\n\n${validBody}`, "exact"],
+  ["nested quote and bullet header", `> - Version-Bump: minor\nRationale: Nested.\n\n${validBody}`, "exact"],
+  ["indented header", `  Version-Bump: minor\nRationale: Indented.\n\n${validBody}`, "exact"],
+  ["header without colon", `Version-Bump\nRationale: Missing colon.\n\n${validBody}`, "exact"],
+  ["empty class", `Version-Bump:   \nRationale: Empty class.\n\n${validBody}`, 'invalid Version-Bump class "(empty)"'],
+  [
+    "fenced block between Version-Bump and Rationale",
+    `Version-Bump: minor\n\`\`\`\ncode\n\`\`\`\nRationale: Sneaky non-adjacent rationale.\n\n${validBody}`,
+    "followed immediately",
+  ],
+  [
+    "bare CR smuggled extra line",
+    `Version-Bump: minor\rSneaky: extra\nRationale: Smuggled.\n\n${validBody}`,
+    "followed immediately",
+  ],
+  [
+    "null control char in Rationale",
+    `Version-Bump: minor\nRationale: Bad\u0000char.\n\n${validBody}`,
+    "control characters",
+  ],
+  [
+    "ansi escape control char in Rationale",
+    `Version-Bump: minor\nRationale: Bad\u001b[31mchar.\n\n${validBody}`,
+    "control characters",
+  ],
+  [
+    "internal tab control char in Rationale",
+    `Version-Bump: minor\nRationale: Bad\tchar.\n\n${validBody}`,
+    "control characters",
+  ],
+  ["uppercase class", `Version-Bump: MINOR\nRationale: Uppercase class.\n\n${validBody}`, "invalid Version-Bump class"],
+  [
+    "unknown class",
+    `Version-Bump: prerelease\nRationale: Unsupported class.\n\n${validBody}`,
+    "invalid Version-Bump class",
+  ],
+  [
+    "multiple classes on line",
+    `Version-Bump: minor patch\nRationale: Two classes.\n\n${validBody}`,
+    "invalid Version-Bump class",
+  ],
+  [
+    "inline rationale without Rationale line",
+    `Version-Bump: minor - inline text\n\n${validBody}`,
+    "invalid Version-Bump class",
+  ],
+  ["missing Rationale line", `Version-Bump: minor\n\n${validBody}`, "Rationale:"],
+  ["Version-Bump at end of body", `${validBody}\nVersion-Bump: none`, "Rationale:"],
+  [
+    "blank line before Rationale",
+    `Version-Bump: minor\n\nRationale: Separated by blank line.\n\n${validBody}`,
+    "Rationale:",
+  ],
+  ["lowercase rationale label", `Version-Bump: minor\nrationale: Lowercase label.\n\n${validBody}`, "Rationale:"],
+  ["bold rationale label", `Version-Bump: minor\n**Rationale:** Bold label.\n\n${validBody}`, "Rationale:"],
+  ["empty Rationale text", `Version-Bump: minor\nRationale:   \t  \n\n${validBody}`, "non-empty"],
+  [
+    "duplicate Rationale line",
+    `Version-Bump: minor\nRationale: First reason.\nRationale: Second reason.\n\n${validBody}`,
+    "duplicate Rationale",
+  ],
+  [
+    "indented duplicate Rationale line",
+    `Version-Bump: minor\nRationale: First reason.\n  Rationale: Extra.\n\n${validBody}`,
+    "duplicate Rationale",
+  ],
+  [
+    "two-digit ordered duplicate Rationale line",
+    `Version-Bump: minor\nRationale: First reason.\n10.  Rationale: Extra.\n\n${validBody}`,
+    "duplicate Rationale",
+  ],
+  [
+    "paren ordered duplicate Rationale line",
+    `Version-Bump: minor\nRationale: First reason.\n2) Rationale: Extra.\n\n${validBody}`,
+    "duplicate Rationale",
+  ],
+  [
+    "nested quote bullet duplicate Rationale line",
+    `Version-Bump: minor\nRationale: First reason.\n> - Rationale: Extra.\n\n${validBody}`,
+    "duplicate Rationale",
+  ],
+  [
+    "tight heading duplicate Rationale line",
+    `Version-Bump: minor\nRationale: First reason.\n#Rationale: Extra.\n\n${validBody}`,
+    "duplicate Rationale",
+  ],
+  [
+    "markdown wrapped duplicate Rationale line",
+    `Version-Bump: minor\nRationale: First reason.\n**Rationale**: Extra.\n\n${validBody}`,
+    "duplicate Rationale",
+  ],
+  [
+    "underscore wrapped duplicate Rationale line",
+    `Version-Bump: minor\nRationale: First reason.\n__Rationale__: Extra.\n\n${validBody}`,
+    "duplicate Rationale",
+  ],
+  [
+    "backtick wrapped duplicate Rationale line",
+    `Version-Bump: minor\nRationale: First reason.\n\`Rationale\`: Extra.\n\n${validBody}`,
+    "duplicate Rationale",
+  ],
+  [
+    "spaced colon duplicate Rationale line",
+    `Version-Bump: minor\nRationale: First reason.\nRationale  : Extra.\n\n${validBody}`,
+    "duplicate Rationale",
+  ],
+])("parseVersionBumpDeclaration fails closed on %s", (_label, body, expectedSubstring) => {
+  const result = parseVersionBumpDeclaration(body);
+  expect(result.ok).toBe(false);
+  if (!result.ok) expect(result.reason).toContain(expectedSubstring);
 });
