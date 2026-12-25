@@ -18,6 +18,7 @@ import {
   isWikiChoreBranch,
   isWritableKnowledgePath,
 } from "../vault.ts";
+import { createRevisionTreeView, evaluateAtomicVersionFieldAllowance, type RevisionTreeView } from "../versionBump.ts";
 import { validateCommentBaselineChange } from "./commentBaselines.ts";
 import { resolveCommentBaselinePath } from "./commentGate.ts";
 import {
@@ -419,6 +420,8 @@ async function evaluateSpecFiles(
 
 async function evaluateTicketFiles(
   options: PathPolicyOptions,
+  baseView: RevisionTreeView,
+  candidateView: RevisionTreeView,
   changedFiles: readonly string[],
   protectedGlobs: readonly string[],
   policyPaths: ReadonlySet<string>,
@@ -428,6 +431,15 @@ async function evaluateTicketFiles(
     findings.push({ file: options.ticketPath, message: "G4: a brought ticket cannot declare Kind: knowledge" });
   }
   const knowledgeTicket = !options.broughtTicket && options.ticketKind === "knowledge";
+  const versionAllowance = knowledgeTicket
+    ? { exemptedPaths: new Set<string>(), findings: [] }
+    : await evaluateAtomicVersionFieldAllowance({
+        base: baseView,
+        head: candidateView,
+        changedFiles,
+        prKind: "ticket",
+      });
+  for (const finding of versionAllowance.findings) findings.push(finding);
   const baselinePath = resolveCommentBaselinePath(options.config?.gates.comments);
   const checkOnlyStatus = (file: string): Promise<boolean> =>
     options.onlyStatusChanged !== undefined
@@ -450,6 +462,7 @@ async function evaluateTicketFiles(
       await checkRatchetFile(options, "ticket", findings);
     } else if (file === baselinePath) {
       await checkCommentBaselineFile(options, "ticket", findings);
+    } else if (versionAllowance.exemptedPaths.has(file)) {
     } else if (file === "package.json" && !policyPaths.has(file)) {
     } else if (
       policyPaths.has(file) ||
@@ -580,10 +593,24 @@ export async function evaluatePathPolicy(options: PathPolicyOptions): Promise<Pa
     );
     for (const change of fieldChanges) findings.push(formatFieldChange(change));
 
+    const baseView = createRevisionTreeView(baseEntries, (path) =>
+      showBlob(options.cwd, options.baseSha, path, options.target),
+    );
+    const candidateView = createRevisionTreeView(candidateEntries, (path) =>
+      showBlob(options.cwd, options.candidateSha, path, options.target),
+    );
+
     if (classification.kind === "chore") {
       if (classification.subtype === "skills") {
+        const versionAllowance = await evaluateAtomicVersionFieldAllowance({
+          base: baseView,
+          head: candidateView,
+          changedFiles,
+          prKind: "chore-skills",
+        });
+        for (const finding of versionAllowance.findings) findings.push(finding);
         for (const file of changedFiles) {
-          if (!matchesAnchored(CHORE_SKILLS_PATHS, file)) {
+          if (!versionAllowance.exemptedPaths.has(file) && !matchesAnchored(CHORE_SKILLS_PATHS, file)) {
             findings.push({
               file,
               message:
@@ -604,7 +631,7 @@ export async function evaluatePathPolicy(options: PathPolicyOptions): Promise<Pa
         notes.push("kind: chore/wiki");
       }
     } else {
-      await evaluateTicketFiles(options, changedFiles, policy.globs, policyPathSet, findings);
+      await evaluateTicketFiles(options, baseView, candidateView, changedFiles, policy.globs, policyPathSet, findings);
       notes.push(`kind: ticket (${classification.slug} #${classification.rawNumber})`);
     }
   }
