@@ -15,6 +15,7 @@ import { describe, expect, test, vi } from "vitest";
 import type { ExecHost } from "../src/exec.ts";
 import { collectCoverage } from "../src/gates/coverage/collector.ts";
 import { CONVERSION_HOST, PRODUCT_TEST_HOST } from "../src/gates/coverage/hosts.ts";
+import { affectedTestConfig } from "./support/affectedEnv.ts";
 import {
   type CoverageDocument,
   coverageDocument,
@@ -64,6 +65,7 @@ type Fixture = {
   devDependencies?: Record<string, string>;
   installed?: Record<string, string>;
   sources?: Record<string, string>;
+  declaredEnv?: string[];
 };
 
 const INVENTORIED = { node: [".superman/ci/tool.ts"], product: ["src/a.ts"], deno: ["lib/member.ts"] };
@@ -154,6 +156,12 @@ function createFixture(fixture: Fixture = {}) {
   };
   writeTree(root, tracked);
   writeInstalledPackages(root, { ...PINNED_PACKAGES, ...fixture.installed });
+  if (fixture.declaredEnv) {
+    const { gates, ...config } = affectedTestConfig();
+    writeTree(root, {
+      "superman.config.json": JSON.stringify({ ...config, gates: { ...gates, env: fixture.declaredEnv } }),
+    });
+  }
   const collect = async (
     rows: Row[] = [],
     options: {
@@ -332,9 +340,9 @@ describe("collectCoverage", () => {
       DENO_COVERAGE_DIR: "/ambient",
       DENO_DIR: "/ambient",
     };
-    const { collect } = createFixture();
+    const { root, collect } = createFixture({ declaredEnv: ["KEPT"] });
     const { calls } = await collect([], { env: ambient });
-    const shared = {
+    const git = {
       PATH: "/usr/bin",
       KEPT: "yes",
       SUPERMAN_DENO_BIN: "/opt/deno",
@@ -343,6 +351,15 @@ describe("collectCoverage", () => {
       GIT_CONFIG_NOSYSTEM: "1",
       GIT_OPTIONAL_LOCKS: "0",
     };
+    const shared = {
+      ...git,
+      PATH: `${join(root, "node_modules", ".bin")}:/usr/bin`,
+      PNPM_CONFIG_IGNORE_PNPMFILE: "true",
+      PNPM_CONFIG_IGNORE_SCRIPTS: "true",
+      PNPM_CONFIG_MANAGE_PACKAGE_MANAGER_VERSIONS: "false",
+      PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN: "false",
+    };
+    const { KEPT: _declared, ...versionProbe } = shared;
     const denoStage = { ...shared, DENO_DIR: expect.any(String), DENO_NO_UPDATE_CHECK: "1", DENO_NO_PACKAGE_JSON: "1" };
     for (const call of calls) {
       const expected = isEmit(call)
@@ -351,10 +368,54 @@ describe("collectCoverage", () => {
           ? { ...denoStage, DENO_COVERAGE_DIR: expect.any(String) }
           : isNodeSuite(call)
             ? { ...shared, NODE_V8_COVERAGE: expect.any(String) }
-            : shared;
+            : call.program === "git"
+              ? git
+              : isVersion(call)
+                ? versionProbe
+                : shared;
       expect(call.env, [call.program, ...call.args].join(" ").slice(0, 60)).toEqual(expected);
       expect(Object.values(call.env ?? {})).not.toContain("/ambient");
     }
+  });
+
+  test("starts no measured tool with a caller variable that nobody declared", async () => {
+    const { collect } = createFixture();
+    const { tools } = await collect([], { env: { PATH: "/usr/bin", CALLER_SETTING: "made-up" } });
+
+    expect(tools.length).toBeGreaterThan(0);
+    for (const { program, env } of tools) expect(env, program).not.toHaveProperty("CALLER_SETTING");
+  });
+
+  test("hands declared NODE_OPTIONS to the suites, while the folders of the measurement stay its own", async () => {
+    const { collect } = createFixture({ declaredEnv: ["NODE_OPTIONS", "NODE_V8_COVERAGE", "DENO_DIR"] });
+    const env = { PATH: "/usr/bin", NODE_OPTIONS: "--made-up", NODE_V8_COVERAGE: "/ambient", DENO_DIR: "/ambient" };
+    const { tools } = await collect([], { env });
+
+    const suites = tools.filter((call: Call) => isNodeSuite(call) || isDenoSuite(call) || isProductSuite(call));
+    expect(suites.map((call: Call) => call.env?.NODE_OPTIONS)).toEqual(["--made-up", "--made-up", "--made-up"]);
+    for (const call of tools) expect(Object.values(call.env ?? {})).not.toContain("/ambient");
+  });
+
+  test("tells with a failed stage how many variables were left out", async () => {
+    const { collect } = createFixture({ declaredEnv: ["DECLARED_SETTING"] });
+    const env = { PATH: "/usr/bin", DECLARED_SETTING: "declared value", CALLER_SETTING: "made-up" };
+
+    expect(await collect([[isNodeSuite, { status: 1 }]], { env })).toMatchObject({
+      code: 1,
+      stderr:
+        "Coverage node process tests failed (status=1, signal=null, error.code=null)\n" +
+        "1 variable(s) of the caller were not passed on; declare a needed name in gates.env of superman.config.json\n",
+    });
+  });
+
+  test("refuses a configuration with a name no tool may get before any process starts", async () => {
+    const { collect } = createFixture({ declaredEnv: ["GH_SETTING"] });
+
+    expect(await collect()).toMatchObject({
+      code: 2,
+      stderr: "superman.config.json: /gates/env/0: GH_SETTING belongs to a group no tool receives\n",
+      calls: [],
+    });
   });
 
   test("measures without a deno inventory and starts no deno process", async () => {

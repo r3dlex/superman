@@ -35,7 +35,7 @@ function deno(): string {
   return process.env.SUPERMAN_DENO_BIN ?? "deno";
 }
 
-function driver(): string {
+function fixtureTools(): string {
   return `
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
@@ -51,7 +51,7 @@ function git(cwd, ...args) {
   }).trim();
 }
 
-function fixture(toolSource) {
+function fixture(toolSource, declaredEnv = undefined) {
   const directory = mkdtempSync(join(tmpdir(), "superman-gate-process-"));
   git(directory, "init", "-q", "-b", "main");
   git(directory, "config", "user.email", "fixture@example.test");
@@ -81,6 +81,7 @@ function fixture(toolSource) {
       test: ["node", "tool.mjs", "test"],
       testRelated: ["node", "tool.mjs", "testRelated"],
       knip: { enabled: false }, jscpd: { enabled: false }, archgate: { strict: false },
+      ...(declaredEnv ? { env: declaredEnv } : {}),
     },
   }, null, 2) + "\\n");
   git(directory, "add", "-A");
@@ -102,6 +103,12 @@ process.stdout.write("x".repeat(100000));
 process.exit(0);
 \`;
 
+const readCalls = (path) => existsSync(path) ? readFileSync(path, "utf8").split("\\n").filter(Boolean).map((line) => JSON.parse(line)) : [];
+`;
+}
+
+function driver(): string {
+  return `${fixtureTools()}
 const slow = \`#!/usr/bin/env node
 import { spawn } from "node:child_process";
 import { writeFileSync } from "node:fs";
@@ -120,13 +127,12 @@ const normal = await preCommit(a, { timeoutMs: 5000, env: cleanEnv });
 const overflowResult = await preCommit(fixture(overflow), { maxBytes: 1024, timeoutMs: 5000, env: cleanEnv });
 const marker = join(output, "marker");
 const slowEnv = { ...cleanEnv, MARKER: marker };
-const slowResult = await preCommit(fixture(slow), { timeoutMs: 200, env: slowEnv });
+const slowResult = await preCommit(fixture(slow, ["MARKER"]), { timeoutMs: 200, env: slowEnv });
 await new Promise((resolve) => setTimeout(resolve, 900));
 const concurrent = await Promise.all([
   preCommit(a, { timeoutMs: 5000, env: cleanEnv }),
   preCommit(b, { timeoutMs: 5000, env: cleanEnv }),
 ]);
-const readCalls = (path) => existsSync(path) ? readFileSync(path, "utf8").split("\\n").filter(Boolean).map((line) => JSON.parse(line)) : [];
 console.log(JSON.stringify({
   normal: { code: normal.code, stderr: normal.stderr },
   calls: readCalls(recorded),
@@ -137,11 +143,11 @@ console.log(JSON.stringify({
 `;
 }
 
-test("the real Deno gate command keeps argv, env, bounds, cleanup and worker isolation", async () => {
+function runDriver(source: string): string {
   const directory = mkdtempSync(join(tmpdir(), "superman-gate-process-driver-"));
   directories.push(directory);
   const path = join(directory, "driver.ts");
-  writeFileSync(path, driver());
+  writeFileSync(path, source);
   let stdout: string;
   try {
     stdout = execFileSync(
@@ -171,7 +177,11 @@ test("the real Deno gate command keeps argv, env, bounds, cleanup and worker iso
     expect(String(failure.stderr ?? "").includes("Module not found")).toBe(false);
     throw error;
   }
-  const result = JSON.parse(stdout.trim().split("\n").at(-1) ?? "{}") as {
+  return stdout.trim().split("\n").at(-1) ?? "{}";
+}
+
+test("the real Deno gate command keeps argv, env, bounds, cleanup and worker isolation", async () => {
+  const result = JSON.parse(runDriver(driver())) as {
     normal: { code: number; stderr: string };
     calls: { argv: string[]; cwd: string; env: Record<string, string> }[];
     overflow: { code: number; stderr: string };
@@ -446,3 +456,26 @@ test.each([
     expect(receipt.results[0].reason).toContain("SIGINT");
   },
 );
+
+function callerVariableDriver(): string {
+  return `${fixtureTools()}
+const recorded = join(mkdtempSync(join(tmpdir(), "superman-process-list-")), "recorded.jsonl");
+const outcome = await preCommit(fixture(record(recorded)), {
+  timeoutMs: 5000,
+  env: { ...process.env, ARCHGATE_BIN: undefined, CALLER_SETTING: "made-up" },
+});
+console.log(JSON.stringify({
+  code: outcome.code,
+  stderr: outcome.stderr,
+  seen: Object.fromEntries(readCalls(recorded).map((call) => [call.argv[0], call.env.CALLER_SETTING ?? "absent"])),
+}));
+`;
+}
+
+test("gate pre-commit starts the type check, the linter and the test command without a caller variable nobody declared", () => {
+  const { stderr, ...outcome } = JSON.parse(runDriver(callerVariableDriver())) as { stderr: string };
+  expect(outcome, stderr).toEqual({
+    code: 0,
+    seen: { typecheck: "absent", lint: "absent", testRelated: "absent" },
+  });
+});

@@ -463,6 +463,12 @@ function collectUnitFileInputs(
   };
 }
 
+const GATES_RUNNING_REPOSITORY_COMMANDS: ReadonlySet<string> = new Set(["G2-typecheck", "G2-test", "G3"]);
+
+function declaredEnvOf(gate: string, config: SupermanConfig | undefined): readonly string[] {
+  return GATES_RUNNING_REPOSITORY_COMMANDS.has(gate) ? (config?.gates?.env ?? []) : [];
+}
+
 export function buildUnitKeyInput(
   unit: StageGateCacheUnitInput,
   params: PrepareStageCacheParams,
@@ -523,7 +529,7 @@ export function buildUnitKeyInput(
     os: identities.executionIdentity.os,
     arch: identities.executionIdentity.arch,
     env: params.env,
-    envAllowlist: params.gateCache?.allowlistedEnv,
+    envAllowlist: [...(params.gateCache?.allowlistedEnv ?? []), ...declaredEnvOf(unit.gate, params.config)],
     inputs: fileInputs,
     comparisonInputs,
   };

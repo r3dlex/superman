@@ -3,10 +3,10 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { TypecheckCommands } from "../config.ts";
 import { asObject, nonEmptyText } from "../core/json.ts";
-import { type ExecHost, type ExecResult, sanitizeChildToolEnv } from "../exec.ts";
+import type { ExecHost, ExecResult } from "../exec.ts";
 import { matchesAny } from "../glob.ts";
 import type { ReceiptResultInput } from "../receipt.ts";
-import { listOutcome, runInTurn, runTool } from "../runTool.ts";
+import { explainFailure, listOutcome, runInTurn, runTool, type ToolRunOptions } from "../runTool.ts";
 import { runSkillsVerify } from "../skills.ts";
 import { archgateNpmShimMessage, findArchgateNpmShim, toolEnvironment } from "../toolEnv.ts";
 import { extractFrontmatter, parseYaml } from "../wiki/yaml.ts";
@@ -39,6 +39,7 @@ export type DirectGateContext = {
   leg: string;
   host?: ExecHost;
   env: Record<string, string | undefined>;
+  declaredEnv?: readonly string[];
   now: () => Date;
   tools: Record<string, string>;
   g11Delegations: readonly G11DelegationDeclaration[];
@@ -157,12 +158,14 @@ function failResult(
   return { gate, status: "fail", kind, reason, ...(toolVersion ? { toolVersion } : {}) };
 }
 
-function cleanTrivyEnv(env: Record<string, string | undefined>): Record<string, string | undefined> {
-  const clean: Record<string, string | undefined> = {};
-  for (const [key, value] of Object.entries(env)) {
-    if (!key.startsWith("TRIVY_") || key === "TRIVY_CACHE_DIR") clean[key] = value;
-  }
-  return clean;
+function repositoryCommand(ctx: DirectGateContext): ToolRunOptions {
+  return {
+    host: ctx.host,
+    env: ctx.env,
+    timeoutMs: ctx.timeoutMs,
+    declared: ctx.declaredEnv,
+    repositoryCommand: true,
+  };
 }
 
 function extractUnarmedRules(raw: unknown): string[] | undefined {
@@ -333,9 +336,12 @@ export async function runG1Archgate(ctx: DirectGateContext): Promise<ReceiptResu
     if (shimPath) return failResult("G1", "failed-command", `G1: ${archgateNpmShimMessage(shimPath)}`);
   }
   const cmd = explicitArchgate ? [explicitArchgate] : ["pnpm", "exec", "archgate"];
-  const callerEnv = Object.fromEntries(Object.entries(ctx.env).filter(([name]) => !name.startsWith("GIT_")));
-  const env = { ...callerEnv, ARCHGATE_TELEMETRY: "0", GIT_CEILING_DIRECTORIES: dirname(ctx.scanRoot) };
-  const ver = await runTool(ctx.scanRoot, [...cmd, "--version"], { host: ctx.host, env }, DEFAULT_TIMEOUT_MS);
+  const archgate: ToolRunOptions = {
+    host: ctx.host,
+    env: ctx.env,
+    set: { ARCHGATE_TELEMETRY: "0", GIT_CEILING_DIRECTORIES: dirname(ctx.scanRoot) },
+  };
+  const ver = await runTool(ctx.scanRoot, [...cmd, "--version"], archgate, DEFAULT_TIMEOUT_MS);
   if (ver.error?.code === "ENOENT") return failResult("G1", "missing-tool", "G1: archgate is missing");
   if (ver.error || ver.status !== 0) return failResult("G1", "failed-command", "G1: archgate --version failed");
   const expected = ctx.tools.archgate;
@@ -350,7 +356,7 @@ export async function runG1Archgate(ctx: DirectGateContext): Promise<ReceiptResu
   const check = await runTool(
     ctx.scanRoot,
     [...cmd, "check", "--base", "HEAD", "--strict", "--verbose", "--output", "json"],
-    { host: ctx.host, env, timeoutMs: ctx.timeoutMs },
+    { ...archgate, timeoutMs: ctx.timeoutMs },
     ARCHGATE_TIMEOUT_MS,
     TOOL_MAX_BYTES,
   );
@@ -589,9 +595,13 @@ function countTrivyFindings(results: readonly Record<string, unknown>[]): {
 async function verifyTrivyPin(
   ctx: DirectGateContext,
   cmd: string,
-  env: Record<string, string | undefined>,
 ): Promise<{ ok: true; version: string } | { ok: false; result: ReceiptResultInput }> {
-  const ver = await runTool(ctx.scanRoot, [cmd, "--version"], { host: ctx.host, env }, DEFAULT_TIMEOUT_MS);
+  const ver = await runTool(
+    ctx.scanRoot,
+    [cmd, "--version"],
+    { host: ctx.host, env: ctx.env, also: "trivy" },
+    DEFAULT_TIMEOUT_MS,
+  );
   if (ver.error?.code === "ENOENT") {
     return { ok: false, result: failResult("G11", "missing-tool", `G11: local Trivy is missing (${cmd})`) };
   }
@@ -676,8 +686,7 @@ export async function runG11Trivy(ctx: DirectGateContext): Promise<ReceiptResult
     return { gate: "G11", status: "n/a", delegatedTo: delegation.delegatedTo, reason: delegation.reason };
   }
   const cmd = ctx.env.TRIVY_BIN || "trivy";
-  const env = cleanTrivyEnv(ctx.env);
-  const pin = await verifyTrivyPin(ctx, cmd, env);
+  const pin = await verifyTrivyPin(ctx, cmd);
   if (!pin.ok) return pin.result;
   const startedMs = ctx.now().getTime();
   const scanArgv = [
@@ -699,7 +708,7 @@ export async function runG11Trivy(ctx: DirectGateContext): Promise<ReceiptResult
   const run = await runTool(
     ctx.scanRoot,
     scanArgv,
-    { host: ctx.host, env, timeoutMs: ctx.timeoutMs },
+    { host: ctx.host, env: ctx.env, also: "trivy", timeoutMs: ctx.timeoutMs },
     TRIVY_TIMEOUT_MS,
     TOOL_MAX_BYTES,
   );
@@ -748,7 +757,7 @@ async function runDenoTypecheck(ctx: DirectGateContext): Promise<ReceiptResultIn
   const check = await runTool(
     ctx.scanRoot,
     [denoBin, "check", ...denoFlags, ...sources],
-    { host: ctx.host, env: { ...ctx.env, NO_COLOR: "1" }, timeoutMs: ctx.timeoutMs },
+    { host: ctx.host, env: ctx.env, set: { NO_COLOR: "1" }, timeoutMs: ctx.timeoutMs },
     DEFAULT_TIMEOUT_MS,
     TOOL_MAX_BYTES,
   );
@@ -773,23 +782,19 @@ async function runPrimaryTypecheck(
     }
     const runs = await runInTurn(commands, async (argv) => ({
       argv,
-      ...(await runTool(
-        ctx.scanRoot,
-        argv,
-        { host: ctx.host, env: ctx.env, timeoutMs: ctx.timeoutMs },
-        DEFAULT_TIMEOUT_MS,
-        TOOL_MAX_BYTES,
-      )),
+      ...(await runTool(ctx.scanRoot, argv, repositoryCommand(ctx), DEFAULT_TIMEOUT_MS, TOOL_MAX_BYTES)),
     }));
     const { decisive, report } = listOutcome(runs);
     if (!report) return runDenoTypecheck(ctx);
     const kind = decisive.error?.code === "ENOENT" ? "missing-tool" : "failed-command";
-    if (runs.length > 1) return failResult("G2", kind, `G2: typecheck failed\n${report}`.trimEnd());
+    if (runs.length > 1) {
+      return explainFailure(failResult("G2", kind, `G2: typecheck failed\n${report}`.trimEnd()), decisive);
+    }
     const lone =
       kind === "missing-tool"
         ? `G2: missing typecheck tool ${decisive.argv[0]}`
         : `G2: typecheck failed\n${decisive.stdout}${decisive.stderr}`.trim();
-    return failResult("G2", kind, lone);
+    return explainFailure(failResult("G2", kind, lone), decisive);
   }
   const units = ctx.typecheckUnits?.length
     ? ctx.typecheckUnits
@@ -850,18 +855,13 @@ async function runSingleTypecheckCommand(
   typecheckArgv: readonly string[],
   includeDenoCheck: boolean,
 ): Promise<ReceiptResultInput> {
-  const tcRun = await runTool(
-    ctx.scanRoot,
-    typecheckArgv,
-    { host: ctx.host, env: ctx.env, timeoutMs: ctx.timeoutMs },
-    DEFAULT_TIMEOUT_MS,
-    TOOL_MAX_BYTES,
-  );
+  const tcRun = await runTool(ctx.scanRoot, typecheckArgv, repositoryCommand(ctx), DEFAULT_TIMEOUT_MS, TOOL_MAX_BYTES);
   if (tcRun.error?.code === "ENOENT") {
-    return failResult("G2", "missing-tool", `G2: missing typecheck tool ${typecheckArgv[0]}`);
+    return explainFailure(failResult("G2", "missing-tool", `G2: missing typecheck tool ${typecheckArgv[0]}`), tcRun);
   }
   if (tcRun.error || tcRun.status !== 0) {
-    return failResult("G2", "failed-command", `G2: typecheck failed\n${tcRun.stdout}${tcRun.stderr}`.trim());
+    const reason = `G2: typecheck failed\n${tcRun.stdout}${tcRun.stderr}`.trim();
+    return explainFailure(failResult("G2", "failed-command", reason), tcRun);
   }
   if (includeDenoCheck) {
     const denoFail = await runDenoTypecheck(ctx);
@@ -966,21 +966,21 @@ async function runSingleTestCommand(
   const { argv: testArgv, outputFile } = reportDir
     ? withVitestJsonReporter(baseArgv, join(reportDir, "report.json"))
     : { argv: baseArgv, outputFile: undefined };
-  const sanitized = sanitizeChildToolEnv(ctx.env);
-  const cmdEnv = critical ? { ...sanitized, SUPERMAN_CRITICAL_CASE_CHILD: "1" } : sanitized;
+  const set = critical ? { SUPERMAN_CRITICAL_CASE_CHILD: "1" } : {};
   try {
     const testRun = await runTool(
       ctx.scanRoot,
       testArgv,
-      { host: ctx.host, env: cmdEnv, timeoutMs: ctx.timeoutMs },
+      { ...repositoryCommand(ctx), sanitized: true, set },
       VITEST_TIMEOUT_MS,
       TOOL_MAX_BYTES,
     );
     if (testRun.error?.code === "ENOENT") {
-      return failResult("G2", "missing-tool", `G2: missing test runner ${testArgv[0]}`);
+      return explainFailure(failResult("G2", "missing-tool", `G2: missing test runner ${testArgv[0]}`), testRun);
     }
     if (testRun.error || testRun.status !== 0) {
-      return failResult("G2", "failed-command", `G2: tests failed\n${testRun.stdout}${testRun.stderr}`.trim());
+      const reason = `G2: tests failed\n${testRun.stdout}${testRun.stderr}`.trim();
+      return explainFailure(failResult("G2", "failed-command", reason), testRun);
     }
     const reportText = outputFile && existsSync(outputFile) ? readFileSync(outputFile, "utf8") : testRun.stdout;
     const reportErr = validateVitestJsonReport(reportText, testArgv.includes("vitest"));
@@ -1128,6 +1128,26 @@ function validateKnipConfig(ctx: DirectGateContext): ReceiptResultInput | undefi
   return undefined;
 }
 
+function evaluateKnipRun(run: ExecResult, toolVersion: string): ReceiptResultInput {
+  if (run.error) return failResult("G3", "failed-command", `G3: knip failed: ${run.error.message}`, toolVersion);
+  const parsed = parseJsonObject(run.stdout);
+  if (!parsed.ok) {
+    return failResult("G3", "incomplete-report", "G3: knip produced no readable JSON report", toolVersion);
+  }
+  const collected = collectKnipReportIssues(parsed.value);
+  if (!collected.ok) return failResult("G3", "incomplete-report", collected.reason, toolVersion);
+  if (collected.issues.length) {
+    return failResult(
+      "G3",
+      "failed-command",
+      `G3: knip reported ${collected.issues.length} issue(s): ${collected.issues.slice(0, 10).join("; ")}`,
+      toolVersion,
+    );
+  }
+  if (run.status !== 0) return failResult("G3", "failed-command", `G3: knip exited ${String(run.status)}`, toolVersion);
+  return { gate: "G3", status: "pass", toolVersion };
+}
+
 export async function runG3Knip(ctx: DirectGateContext): Promise<ReceiptResultInput> {
   const cfgFailure = validateKnipConfig(ctx);
   if (cfgFailure) return cfgFailure;
@@ -1151,27 +1171,11 @@ export async function runG3Knip(ctx: DirectGateContext): Promise<ReceiptResultIn
   const run = await runTool(
     ctx.scanRoot,
     ["pnpm", "exec", "knip", "--no-progress", "--reporter", "json"],
-    { host: ctx.host, env: ctx.env, timeoutMs: ctx.timeoutMs },
+    repositoryCommand(ctx),
     DEFAULT_TIMEOUT_MS,
     TOOL_MAX_BYTES,
   );
-  if (run.error) return failResult("G3", "failed-command", `G3: knip failed: ${run.error.message}`, toolVersion);
-  const parsed = parseJsonObject(run.stdout);
-  if (!parsed.ok) {
-    return failResult("G3", "incomplete-report", "G3: knip produced no readable JSON report", toolVersion);
-  }
-  const collected = collectKnipReportIssues(parsed.value);
-  if (!collected.ok) return failResult("G3", "incomplete-report", collected.reason, toolVersion);
-  if (collected.issues.length) {
-    return failResult(
-      "G3",
-      "failed-command",
-      `G3: knip reported ${collected.issues.length} issue(s): ${collected.issues.slice(0, 10).join("; ")}`,
-      toolVersion,
-    );
-  }
-  if (run.status !== 0) return failResult("G3", "failed-command", `G3: knip exited ${String(run.status)}`, toolVersion);
-  return { gate: "G3", status: "pass", toolVersion };
+  return explainFailure(evaluateKnipRun(run, toolVersion), run);
 }
 
 export async function runG7Skills(ctx: DirectGateContext): Promise<ReceiptResultInput> {

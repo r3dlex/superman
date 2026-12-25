@@ -1,30 +1,55 @@
-import { type ExecHost, type ExecResult, runOwned } from "./exec.ts";
-import { toolEnvironment } from "./toolEnv.ts";
+import { type ExecHost, type ExecOptions, type ExecResult, runOwned } from "./exec.ts";
+import {
+  countLeftOut,
+  type LeftOut,
+  type ToolNeeds,
+  toolEnvironment,
+  wholeCallerEnvironment,
+  withLeftOut,
+} from "./toolEnv.ts";
 
-export type ToolRunOptions = {
-  host?: ExecHost;
-  env?: Record<string, string | undefined>;
-  timeoutMs?: number;
-  maxBytes?: number;
-};
+export type ToolRunOptions = ToolNeeds &
+  Pick<ExecOptions, "env" | "input" | "timeoutMs" | "maxBytes" | "stopOnStdoutLine"> & {
+    host?: ExecHost;
+    keepsCallerEnvironment?: boolean;
+    repositoryCommand?: boolean;
+  };
 
-export function runTool(
+export type ToolRun = ExecResult & LeftOut;
+
+export async function runTool(
   root: string,
   argv: readonly string[],
   options: ToolRunOptions,
   fallbackTimeoutMs: number,
   fallbackMaxBytes?: number,
-): Promise<ExecResult> {
-  return runOwned(
+): Promise<ToolRun> {
+  const env = options.keepsCallerEnvironment
+    ? wholeCallerEnvironment(root, options.env)
+    : toolEnvironment(root, options.env, options);
+  const result = await runOwned(
     argv,
     {
       cwd: root,
-      env: toolEnvironment(root, options.env),
+      env,
+      input: options.input,
       timeoutMs: options.timeoutMs ?? fallbackTimeoutMs,
       maxBytes: options.maxBytes ?? fallbackMaxBytes,
+      stopOnStdoutLine: options.stopOnStdoutLine,
     },
     options.host,
   );
+  return options.repositoryCommand ? { ...result, leftOut: countLeftOut(options.env, env) } : result;
+}
+
+export function explainFailure<Outcome extends object>(
+  outcome: Outcome,
+  run: Pick<ToolRun, "error" | "status" | "leftOut">,
+): Outcome {
+  const failed = run.error !== undefined || run.status !== 0;
+  const reason = (outcome as { reason?: unknown }).reason;
+  if (!failed || typeof reason !== "string") return outcome;
+  return { ...outcome, reason: withLeftOut(reason, run) };
 }
 
 type CommandList = readonly [readonly string[], ...(readonly string[])[]];

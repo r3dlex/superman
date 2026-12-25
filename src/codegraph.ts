@@ -11,6 +11,7 @@ import {
   scanTomlInlineTableTopKeys,
   stripManagedTomlSections,
 } from "./harness.ts";
+import { SYSTEM_NAMES } from "./toolEnv.ts";
 
 export const CODEGRAPH_OPT_OUT_ENV = {
   CODEGRAPH_NO_DAEMON: "1",
@@ -23,28 +24,7 @@ export const CODEGRAPH_IGNORE_ENTRIES = ["/.codegraph/", "/.codegraph-wsl/"] as 
 const CODEGRAPH_IGNORE_COMMENT = "# optional external agent context; never gate evidence";
 const OPENCODE_SCHEMA_URL = "https://opencode.ai/config.json";
 const CODEGRAPH_SERVER_KEY = "codegraph";
-const ALLOWED_PROBE_ENV_KEYS = new Set([
-  "PATH",
-  "HOME",
-  "TMPDIR",
-  "TEMP",
-  "TMP",
-  "USER",
-  "LOGNAME",
-  "LANG",
-  "LC_ALL",
-  "LC_CTYPE",
-  "TERM",
-  "TZ",
-  "SYSTEMROOT",
-  "COMSPEC",
-  "PATHEXT",
-  "WINDIR",
-  "USERPROFILE",
-  "XDG_CACHE_HOME",
-  "XDG_CONFIG_HOME",
-  "XDG_RUNTIME_DIR",
-]);
+const ALLOWED_PROBE_ENV_KEYS: ReadonlySet<string> = new Set(SYSTEM_NAMES);
 
 export const CODEGRAPH_HOST_CONFIG_PATHS: Record<Harness, string> = {
   claude: ".mcp.json",

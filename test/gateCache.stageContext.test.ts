@@ -5,7 +5,7 @@ import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { computeAffectedPolicyHash } from "../src/affected/safetyLedger.ts";
 import type { AffectedReceiptBlock } from "../src/affected/types.ts";
 import { recordConfirmedStalePass } from "../src/cache/eligibility.ts";
-import { hashBytes } from "../src/cache/key.ts";
+import { hashBytes, serializeCanonicalCacheKey } from "../src/cache/key.ts";
 import { isStageGateCacheActive, prepareStageGateCache, resolveRepoSafetyLedger } from "../src/cache/stageContext.ts";
 import {
   buildDefaultExecutionIdentity,
@@ -635,6 +635,42 @@ describe("buildUnitKeyInput", () => {
     );
     expect(pnpmExecDeno.inputs.complete).toBe(true);
     expect(pnpmExecDeno.checkerIdentity.contentDigest).toBe(hashBytes("#!/bin/sh\necho local-deno\n"));
+  });
+
+  it("a changed value misses the cache of the gates that hand the declared name on, and of no other gate", () => {
+    const { candidates, config, params, identities } = getReadOnlyUnitFixture();
+    const declaring = { ...config, gates: { ...config.gates, env: ["DECLARED_SETTING"] } };
+    const gates = ["G2-typecheck", "G2-test", "G3", "G5", "G10"] as const;
+    const keysWith = (env: Record<string, string>) =>
+      gates.map((gate) =>
+        serializeCanonicalCacheKey(
+          buildUnitKeyInput(
+            {
+              gate,
+              target: "repo:any",
+              argv: ["customTool"],
+              sourceFiles: ["src/a.ts"],
+              comparisonInputs: { corpusScope: "full-corpus" },
+            },
+            { ...params, config: declaring, env },
+            candidates,
+            identities,
+          ),
+        ),
+      );
+    const gatesMissing = (before: Record<string, string>, after: Record<string, string>) => {
+      const known = keysWith(before);
+      return keysWith(after).flatMap((key, index) => (key === known[index] ? [] : [gates[index]]));
+    };
+
+    expect(gatesMissing({ DECLARED_SETTING: "one" }, { DECLARED_SETTING: "two" })).toEqual([
+      "G2-typecheck",
+      "G2-test",
+      "G3",
+    ]);
+    expect(gatesMissing({}, { DECLARED_SETTING: "one" })).toEqual(["G2-typecheck", "G2-test", "G3"]);
+    expect(gatesMissing({ CALLER_SETTING: "one" }, { CALLER_SETTING: "two" })).toEqual([]);
+    expect(gatesMissing({ LANG: "C" }, { LANG: "de_DE.UTF-8" })).toEqual([...gates]);
   });
 
   it("marks unit inputs incomplete when checker versions, checker digests, or source files are missing", () => {

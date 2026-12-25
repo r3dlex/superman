@@ -207,6 +207,7 @@ export function createMoonProvider(): AffectedProvider {
         argv: ["moon", "project-graph", "--json"],
         cwd: input.repo.root,
         env: input.repo.env,
+        declaredEnv: input.repo.config.gates.env,
         host: input.repo.host,
       });
       const { projects, sourceById } = parseMoonProjectGraph(graphOut.stdout);
@@ -221,6 +222,7 @@ export function createMoonProvider(): AffectedProvider {
           argv: ["moon", "query", "projects", "--affected", "--downstream", "deep"],
           cwd: input.repo.root,
           env: input.repo.env,
+          declaredEnv: input.repo.config.gates.env,
           input: stdinPayload,
           host: input.repo.host,
           allowNonZero: true,
@@ -234,6 +236,7 @@ export function createMoonProvider(): AffectedProvider {
                   argv: ["moon", "query", "affected", "--downstream", "deep"],
                   cwd: input.repo.root,
                   env: input.repo.env,
+                  declaredEnv: input.repo.config.gates.env,
                   input: stdinPayload,
                   host: input.repo.host,
                 })

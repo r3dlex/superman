@@ -1,7 +1,9 @@
 import type { AffectedTargetConfig, AffectedTargetKind, SupermanConfig } from "../config.ts";
-import { type ExecHost, exec } from "../exec.ts";
+import type { ExecHost } from "../exec.ts";
 import { matchesAny } from "../glob.ts";
+import { withLeftOut } from "../toolEnv.ts";
 import { compareText, expandChangedPaths, normalizeRepoPath } from "./forceFull.ts";
+import { runProviderTool } from "./providerTool.ts";
 import type { AffectedProviderInput, ChangedFile, ProviderOutput, ProviderTarget } from "./types.ts";
 
 const MAX_TOOL_BYTES = 16_777_216;
@@ -62,6 +64,7 @@ export type MonorepoToolOptions = {
   argv: readonly string[];
   cwd: string;
   env?: Record<string, string | undefined>;
+  declaredEnv?: readonly string[];
   extraEnv?: Record<string, string>;
   input?: string;
   host?: ExecHost;
@@ -132,29 +135,21 @@ export function parseJsonStrict(raw: string, label: string): unknown {
 }
 
 export async function runMonorepoTool(options: MonorepoToolOptions): Promise<MonorepoToolOutput> {
-  const childEnv: Record<string, string | undefined> = {
-    ...(options.env ?? process.env),
-    ...(options.extraEnv ?? {}),
-  };
-  const outcome = await exec(
-    options.argv,
-    {
-      cwd: options.cwd,
-      env: childEnv,
-      input: options.input,
-      maxBytes: MAX_TOOL_BYTES,
-    },
-    options.host,
+  const { argv, cwd, env, declaredEnv, host, input } = options;
+  const outcome = await runProviderTool(
+    argv,
+    { root: cwd, env, declaredEnv, host },
+    { set: options.extraEnv, input, maxBytes: MAX_TOOL_BYTES },
   );
   if (outcome.error?.code === "ENOENT" || outcome.status === 127) {
     throw new Error(`provider-missing:${options.providerId}`);
   }
   if (outcome.error) {
-    throw new Error(`${options.argv.join(" ")} failed: ${outcome.error.message}`);
+    throw new Error(withLeftOut(`${argv.join(" ")} failed: ${outcome.error.message}`, outcome));
   }
   if (outcome.status !== 0 && !options.allowNonZero) {
     const detail = outcome.stderr.trim() || `exit ${String(outcome.status)}`;
-    throw new Error(`${options.argv.join(" ")} failed (${String(outcome.status)}): ${detail}`);
+    throw new Error(withLeftOut(`${argv.join(" ")} failed (${String(outcome.status)}): ${detail}`, outcome));
   }
   return { status: outcome.status ?? 1, stdout: outcome.stdout, stderr: outcome.stderr };
 }

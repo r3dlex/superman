@@ -2,6 +2,7 @@ import { posix } from "node:path";
 import { type MutationEngineConfigEntry, validateMutationEnginesConfig } from "./gates/mutationEngine.ts";
 import { loadJsonFile } from "./load.ts";
 import type { SchemaError } from "./schema.ts";
+import { declaredNameError } from "./toolEnv.ts";
 
 const BLANKET_MARKDOWN_IGNORE_RE = /^\/?(?:\*\*\/)*\*+\.(?:md|markdown)$/iu;
 
@@ -21,6 +22,13 @@ export function validateAffectedIgnore(ignore: readonly string[] | undefined): S
     }
   }
   return errors;
+}
+
+function validateDeclaredEnv(names: readonly string[] | undefined): SchemaError[] {
+  return (names ?? []).flatMap((name, index, all) => {
+    const reason = all.indexOf(name) < index ? "is declared twice" : declaredNameError(name);
+    return reason ? [{ pointer: `/gates/env/${index}`, message: `${name} ${reason}` }] : [];
+  });
 }
 
 export type AppIdentity = {
@@ -157,6 +165,7 @@ export type SupermanConfig = {
     archgate?: { strict: boolean };
     wiki?: { enabled: boolean };
     comments?: CommentsGateConfig;
+    env?: string[];
   };
   affected?: AffectedConfig;
   skills?: SkillsConfig;
@@ -176,6 +185,7 @@ export function loadConfig(cwd: string): { config?: SupermanConfig; errors: Sche
   const semanticErrors = [
     ...validateAffectedIgnore(value?.affected?.ignore),
     ...validateMutationEnginesConfig(value?.gates.mutation?.engines),
+    ...validateDeclaredEnv(value?.gates.env),
   ];
   if (semanticErrors.length) return { errors: semanticErrors };
   return { config: value, errors };

@@ -227,6 +227,7 @@ function runTurbo(input: AffectedProviderInput, args: readonly string[], allowNo
     argv: ["turbo", ...args],
     cwd: input.repo.root,
     env: input.repo.env,
+    declaredEnv: input.repo.config.gates.env,
     extraEnv: TURBO_ENV,
     host: input.repo.host,
     allowNonZero,

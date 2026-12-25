@@ -1,8 +1,9 @@
 import { posix } from "node:path";
 import { typecheckArgvs } from "../config.ts";
-import { execText } from "../exec.ts";
+import { withLeftOut } from "../toolEnv.ts";
 import { expandChangedPaths, repositoryFiles, tagSuffix } from "./changedPaths.ts";
 import { walkDependents } from "./dependents.ts";
+import { runProviderTool } from "./providerTool.ts";
 import {
   type FeatureNode,
   type FeaturePackage,
@@ -1869,12 +1870,15 @@ function targetId(name: string): string {
   return `rust:${name}`;
 }
 
-function runCargo(argv: readonly string[], input: AffectedProviderInput): Promise<string> {
-  return execText(
-    argv,
-    { cwd: input.repo.root, env: input.repo.env, maxBytes: MAX_CARGO_OUTPUT_BYTES },
-    input.repo.host,
-  );
+async function runCargo(argv: readonly string[], { repo }: AffectedProviderInput): Promise<string> {
+  const caller = { ...repo, declaredEnv: repo.config.gates.env };
+  const result = await runProviderTool(argv, caller, { maxBytes: MAX_CARGO_OUTPUT_BYTES });
+  if (result.error) throw new Error(withLeftOut(result.error.message, result));
+  if (result.status !== 0) {
+    const failure = `command failed (${String(result.status)}): ${argv.join(" ")}\n${result.stderr}`;
+    throw new Error(withLeftOut(failure, result));
+  }
+  return result.stdout;
 }
 
 function foreignManifestTriggers(

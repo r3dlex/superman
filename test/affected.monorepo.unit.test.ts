@@ -213,7 +213,14 @@ describe("monorepoShared helpers, SUP-008 guard, graph verification, and conserv
         host: missingHost.host,
       }),
     ).rejects.toThrow(/^provider-missing:moon$/u);
-    expect(missingHost.calls[0]?.env).toEqual({ PATH: "/custom/bin", EXTRA: "1" });
+    expect(missingHost.calls[0]?.env).toEqual({
+      PATH: "/repo/node_modules/.bin:/custom/bin",
+      PNPM_CONFIG_IGNORE_PNPMFILE: "true",
+      PNPM_CONFIG_IGNORE_SCRIPTS: "true",
+      PNPM_CONFIG_MANAGE_PACKAGE_MANAGER_VERSIONS: "false",
+      PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN: "false",
+      EXTRA: "1",
+    });
 
     const exit127Host = responderHost([[() => true, { status: 127, stderr: "not found" }]]);
     await expect(

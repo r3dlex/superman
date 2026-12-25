@@ -80,7 +80,7 @@ export async function runCommentsRecord(options: CommentsRecordOptions): Promise
   if (loaded.errors.length > 0) {
     return { code: 2, stdout: "", stderr: `${loaded.errors.map(formatConfigError).join("\n")}\n` };
   }
-  const commentsConfig = asConfig(loaded.config).gates.comments;
+  const { comments: commentsConfig, env: declaredEnv } = asConfig(loaded.config).gates;
   if (!isCommentGateEnabled(commentsConfig)) {
     return { code: 2, stdout: "", stderr: `${LABEL}: prose-comment gate is not declared in superman.config.json\n` };
   }
@@ -110,6 +110,7 @@ export async function runCommentsRecord(options: CommentsRecordOptions): Promise
       trackedModes: new Map(entries.map((entry) => [entry.path, entry.mode])),
       host: options.host,
       env,
+      declaredEnv,
       timeoutMs: options.timeoutMs,
     });
     if (outcome.code !== 0) return { code: outcome.code, stdout: "", stderr: `${outcome.reason}\n` };

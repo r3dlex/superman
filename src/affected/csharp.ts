@@ -1,5 +1,5 @@
 import { typecheckArgvs } from "../config.ts";
-import { exec } from "../exec.ts";
+import { withLeftOut } from "../toolEnv.ts";
 import { expandChangedPaths, repositoryFiles, tagSuffix } from "./changedPaths.ts";
 import {
   type Element,
@@ -28,6 +28,7 @@ import {
 } from "./csharpWorkingTree.ts";
 import { walkDependents } from "./dependents.ts";
 import { isRootPath, normalizeRepoPath } from "./forceFull.ts";
+import { runProviderTool } from "./providerTool.ts";
 import type {
   AffectedProvider,
   AffectedProviderInput,
@@ -129,9 +130,10 @@ function parseXml(file: string, xml: string): Element[] {
 }
 
 async function runDotnet(args: readonly string[], repo: RepoContext): Promise<string> {
-  const result = await exec(["dotnet", ...args], { cwd: repo.root, env: repo.env }, repo.host);
+  const result = await runProviderTool(["dotnet", ...args], { ...repo, declaredEnv: repo.config.gates.env });
   if (result.status !== 0) {
-    throw new Error(`dotnet ${args.join(" ")} exited ${String(result.status)}: ${result.stderr}`);
+    const failure = `dotnet ${args.join(" ")} exited ${String(result.status)}: ${result.stderr}`;
+    throw new Error(withLeftOut(failure, result));
   }
   return result.stdout;
 }

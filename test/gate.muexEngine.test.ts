@@ -2335,6 +2335,23 @@ describe("default adapter registration, mix.lock pin enforcement, and adapter er
     expect(res).toMatchObject({ ok: false, kind: "stale-report" });
   });
 
+  test("runPreRunCount omits leftOut hint when an early-stopped count fails parsing", async () => {
+    const dir = makeTempDir();
+    setupPlainMixProject(dir, { "lib/a.ex": "defmodule A do end\n" });
+    const earlyStopHost = responderHost([[() => true, { status: 1, stdout: "Testing 1 mutation(s)\n" }]]).host;
+    const res = await createMuexAdapter().runPreRunCount({
+      cwd: dir,
+      env: { PATH: "/usr/bin", CALLER_SETTING: "made-up" },
+      host: earlyStopHost,
+      run: sampleRun,
+      argv: [],
+      outputPath: join(dir, "early-stop.json"),
+      timeoutMs: 1000,
+    });
+    expect(res).toMatchObject({ ok: false, kind: "incomplete-report" });
+    if (!res.ok) expect(res.reason).not.toContain("not passed on");
+  });
+
   test.each([
     { label: "non-zero exit code 2", mode: "exit" as const, expectedExit: "exit 2" },
     { label: "SIGKILL termination", mode: "signal" as const, expectedExit: "exit SIGKILL" },
