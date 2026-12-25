@@ -17,7 +17,9 @@ import { dirname, join } from "node:path";
 import { afterAll, afterEach, expect, test } from "vitest";
 import { run } from "../src/cli.ts";
 import type { ExecHost } from "../src/exec.ts";
+import { renderCopilotMarketplace } from "../src/harness.ts";
 import { runSkillsLock, runSkillsSync, runSkillsVerify } from "../src/skills.ts";
+import { RELEASE_VERSION } from "../src/version.ts";
 
 const directories: string[] = [];
 const suiteDirectories: string[] = [];
@@ -1435,4 +1437,161 @@ test("fetchUpstreamPocock accepts mode 100755 and hashes binary Buffer bytes ide
   };
   expect(lock.pocock.files["skills/engineering/tdd/run"]).toBe(sha256(binary));
   expect(readFileSync(join(okDir, ".agents", "skills", "tdd", "run")).equals(binary)).toBe(true);
+});
+
+test("skills sync and skills verify validate .github/plugin/marketplace.json and .github/copilot/settings.json integrity", async () => {
+  expect(typeof renderCopilotMarketplace).toBe("function");
+  const { host, innocent } = createEscapeTargetFixture();
+  const currentVersion: string = RELEASE_VERSION;
+  const driftedVersion = currentVersion === "9.9.9" ? "9.9.8" : "9.9.9";
+
+  const validRepo = createRepoFixture({ withLock: false }).root;
+  writeJson(
+    join(validRepo, ".github", "plugin", "marketplace.json"),
+    renderCopilotMarketplace({ version: driftedVersion }),
+  );
+  const freshDriftedSync = await run(["skills", "sync", "--harness", "copilot"], {
+    cwd: validRepo,
+    host,
+    env: { PATH: "/bin" },
+  });
+  expect(freshDriftedSync.code).toBe(1);
+  expect(freshDriftedSync.stderr).toContain(
+    `skills sync: .github/plugin/marketplace.json superman plugin version "${driftedVersion}" disagrees with release version "${RELEASE_VERSION}"`,
+  );
+
+  writeJson(
+    join(validRepo, ".github", "plugin", "marketplace.json"),
+    renderCopilotMarketplace({ version: RELEASE_VERSION }),
+  );
+  const freshSync = await run(["skills", "sync", "--harness", "copilot"], {
+    cwd: validRepo,
+    host,
+    env: { PATH: "/bin" },
+  });
+  expect(freshSync.code, freshSync.stderr).toBe(0);
+  expect((await run(["skills", "verify", "--ci"], { cwd: validRepo, host, env: { PATH: "/bin" } })).code).toBe(0);
+
+  const lockDriftedRepo = createRepoFixture().root;
+  const lockPath = join(lockDriftedRepo, "superman.lock.json");
+  const lockData = JSON.parse(readFileSync(lockPath, "utf8")) as { overlay: { version: string } };
+  lockData.overlay.version = driftedVersion;
+  writeJson(lockPath, lockData);
+  writeJson(
+    join(lockDriftedRepo, ".github", "plugin", "marketplace.json"),
+    renderCopilotMarketplace({ version: RELEASE_VERSION }),
+  );
+  const driftedLockSync = await run(["skills", "sync", "--harness", "copilot"], {
+    cwd: lockDriftedRepo,
+    host,
+    env: { PATH: "/bin" },
+  });
+  expect(driftedLockSync.code).toBe(1);
+  expect(driftedLockSync.stderr).toContain(
+    `skills sync: .github/plugin/marketplace.json superman plugin version "${RELEASE_VERSION}" disagrees with superman.lock.json "${driftedVersion}"`,
+  );
+  const driftedLockVerify = await run(["skills", "verify", "--ci"], {
+    cwd: lockDriftedRepo,
+    host,
+    env: { PATH: "/bin" },
+  });
+  expect(driftedLockVerify.code).toBe(1);
+  expect(driftedLockVerify.stderr).toContain(
+    `skills verify (ci): .github/plugin/marketplace.json superman plugin version "${RELEASE_VERSION}" disagrees with superman.lock.json "${driftedVersion}"`,
+  );
+
+  writeJson(
+    join(validRepo, ".github", "plugin", "marketplace.json"),
+    renderCopilotMarketplace({ name: "wrong-market", pluginPath: "./other" }),
+  );
+  const wrongMetaSync = await run(["skills", "sync", "--harness", "copilot"], {
+    cwd: validRepo,
+    host,
+    env: { PATH: "/bin" },
+  });
+  expect(wrongMetaSync.code).toBe(1);
+  expect(wrongMetaSync.stderr).toContain('.github/plugin/marketplace.json name "wrong-market" disagrees');
+  const wrongMetaVerify = await run(["skills", "verify"], {
+    cwd: validRepo,
+    host,
+    env: { PATH: "/bin", CLAUDE_CONFIG_DIR: join(validRepo, "absent") },
+  });
+  expect(wrongMetaVerify.code).toBe(1);
+  expect(wrongMetaVerify.stderr).toContain(
+    '.github/plugin/marketplace.json superman plugin source "./other" disagrees with expected "./"',
+  );
+
+  writeFileSync(join(validRepo, ".github", "plugin", "marketplace.json"), "{corrupt");
+  expect((await run(["skills", "sync"], { cwd: validRepo, host, env: { PATH: "/bin" } })).code).toBe(2);
+  expect((await run(["skills", "verify", "--ci"], { cwd: validRepo, host, env: { PATH: "/bin" } })).code).toBe(2);
+
+  const symPluginDir = createRepoFixture().root;
+  const externalPluginDir = join(innocent, "plugin-target");
+  writeJson(join(externalPluginDir, "marketplace.json"), renderCopilotMarketplace());
+  mkdirSync(join(symPluginDir, ".github"), { recursive: true });
+  symlinkSync(externalPluginDir, join(symPluginDir, ".github", "plugin"));
+  expect((await run(["skills", "sync"], { cwd: symPluginDir, host, env: { PATH: "/bin" } })).stderr).toContain(
+    "symlink is not allowed at .github/plugin",
+  );
+  expect(
+    (await run(["skills", "verify", "--ci"], { cwd: symPluginDir, host, env: { PATH: "/bin" } })).stderr,
+  ).toContain("symlink is not allowed at .github/plugin");
+
+  const symCatalogFile = createRepoFixture().root;
+  const externalCatalogFile = join(innocent, "copilot-mp.json");
+  writeJson(externalCatalogFile, renderCopilotMarketplace());
+  mkdirSync(join(symCatalogFile, ".github", "plugin"), { recursive: true });
+  symlinkSync(externalCatalogFile, join(symCatalogFile, ".github", "plugin", "marketplace.json"));
+  expect((await run(["skills", "sync"], { cwd: symCatalogFile, host, env: { PATH: "/bin" } })).stderr).toContain(
+    "symlink is not allowed at .github/plugin/marketplace.json",
+  );
+  expect(
+    (await run(["skills", "verify", "--ci"], { cwd: symCatalogFile, host, env: { PATH: "/bin" } })).stderr,
+  ).toContain("symlink is not allowed at .github/plugin/marketplace.json");
+
+  const symCopilotSettings = createRepoFixture().root;
+  const externalSettings = join(innocent, "copilot-settings.json");
+  writeFileSync(externalSettings, "{}\n");
+  mkdirSync(join(symCopilotSettings, ".github", "copilot"), { recursive: true });
+  symlinkSync(externalSettings, join(symCopilotSettings, ".github", "copilot", "settings.json"));
+  expect(
+    (await run(["skills", "verify", "--ci"], { cwd: symCopilotSettings, host, env: { PATH: "/bin" } })).stderr,
+  ).toContain("symlink is not allowed at .github/copilot/settings.json");
+
+  const fileCopilotDir = createRepoFixture().root;
+  mkdirSync(join(fileCopilotDir, ".github"), { recursive: true });
+  writeFileSync(join(fileCopilotDir, ".github", "copilot"), "not-a-dir\n");
+  expect(
+    (await run(["skills", "verify", "--ci"], { cwd: fileCopilotDir, host, env: { PATH: "/bin" } })).stderr,
+  ).toContain(".github/copilot is not a directory");
+
+  const customNameRepo = createRepoFixture().root;
+  writeJson(join(customNameRepo, ".claude-plugin", "marketplace.json"), {
+    ...marketplaceJson(),
+    name: "custom-market",
+  });
+  writeJson(
+    join(customNameRepo, ".github", "plugin", "marketplace.json"),
+    renderCopilotMarketplace({ name: "custom-market" }),
+  );
+  expect((await run(["skills", "verify", "--ci"], { cwd: customNameRepo, host, env: { PATH: "/bin" } })).code).toBe(0);
+
+  const adopterWithBadCopilotCatalog = createRepoFixture({
+    forgeRepo: "acme/app",
+    withCatalog: false,
+    withOverlayTree: false,
+  }).root;
+  writeJson(
+    join(adopterWithBadCopilotCatalog, ".github", "plugin", "marketplace.json"),
+    renderCopilotMarketplace({ name: "wrong-adopter-market" }),
+  );
+  const adopterVerifyRes = await run(["skills", "verify", "--ci"], {
+    cwd: adopterWithBadCopilotCatalog,
+    host,
+    env: { PATH: "/bin" },
+  });
+  expect(adopterVerifyRes.code).toBe(1);
+  expect(adopterVerifyRes.stderr).toContain(
+    '.github/plugin/marketplace.json name "wrong-adopter-market" disagrees with expected "superman"',
+  );
 });

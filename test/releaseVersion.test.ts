@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
 import { afterEach, expect, test } from "vitest";
 import { sha256Bytes } from "../src/core/hash.ts";
+import { renderCodexMarketplace, renderCopilotMarketplace } from "../src/harness.ts";
 import {
   assemblePlatformBundle,
   assembleSourceBundle,
@@ -22,6 +23,10 @@ import {
 } from "../src/release-tree.ts";
 import {
   AGENT_PLUGINS_SCHEMA_URL,
+  inspectCodexPluginTree,
+  inspectCopilotPluginTree,
+  type PluginTreeInspectionOptions,
+  type PluginTreeInspectionResult,
   parseStrictSemver,
   RELEASE_VERSION,
   RELEASE_VERSION_LINE,
@@ -947,4 +952,330 @@ test("fixture release archive refuses missing sourceRoot plugin.json and tampere
       ),
     ),
   ).toThrow('.claude-plugin/plugin.json version "0.9.9" disagrees with plugin.json version "0.1.0"');
+});
+
+test("inspectCopilotPluginTree verifies repository and extracted release fixtures and rejects invalid or drifted fixtures", () => {
+  expect(typeof inspectCopilotPluginTree).toBe("function");
+  expect(typeof renderCopilotMarketplace).toBe("function");
+  const currentVersion: string = RELEASE_VERSION;
+  const driftedVersion = currentVersion === "9.9.9" ? "9.9.8" : "9.9.9";
+  const otherDriftedVersion = currentVersion === "9.9.0" ? "9.8.0" : "9.9.0";
+  const repoResult: PluginTreeInspectionResult = inspectCopilotPluginTree(REPO_ROOT);
+  expect(repoResult).toEqual({
+    ok: true,
+    marketplaceName: "superman",
+    pluginName: "superman",
+    pluginSource: "./",
+    primaryManifest: "plugin.json",
+    version: RELEASE_VERSION,
+    skills: ["adr-rule", "ship"],
+    issues: [],
+  });
+
+  const unsortedRequired = ["ship", "adr-rule"];
+  const explicitOpts: PluginTreeInspectionOptions = {
+    expectedMarketplaceName: "superman",
+    expectedSource: "./",
+    expectedVersion: RELEASE_VERSION,
+    requiredSkills: unsortedRequired,
+  };
+  expect(inspectCopilotPluginTree(REPO_ROOT, explicitOpts)).toEqual(repoResult);
+  expect(unsortedRequired).toEqual(["ship", "adr-rule"]);
+
+  const archive = buildFixtureReleaseArchive({ version: RELEASE_VERSION, overlaySkills: ["ship", "adr-rule"] });
+  const wrapper = makeTempDir("superman-copilot-extracted-");
+  mkdirSync(join(wrapper, ".github", "plugin"), { recursive: true });
+  writeJson(
+    join(wrapper, ".github", "plugin", "marketplace.json"),
+    renderCopilotMarketplace({ pluginPath: "./sub/release", version: RELEASE_VERSION }),
+  );
+  const extractedPluginDir = join(wrapper, "sub", "release");
+  mkdirSync(join(wrapper, "sub"), { recursive: true });
+  extractReleaseArchive(archive, extractedPluginDir);
+  expect(
+    inspectCopilotPluginTree(wrapper, { expectedSource: "./sub/release", expectedVersion: RELEASE_VERSION }),
+  ).toEqual({
+    ok: true,
+    marketplaceName: "superman",
+    pluginName: "superman",
+    pluginSource: "./sub/release",
+    primaryManifest: "plugin.json",
+    version: RELEASE_VERSION,
+    skills: ["adr-rule", "ship"],
+    issues: [],
+  });
+
+  const baseAltCatalog = renderCopilotMarketplace({ name: "alt-market", pluginPath: "./sub/release" });
+  writeJson(join(wrapper, ".github", "plugin", "marketplace.json"), {
+    ...baseAltCatalog,
+    plugins: [
+      { name: "helper", description: "Benign helper plugin", source: "./nonexistent-helper" },
+      ...(baseAltCatalog.plugins as Record<string, unknown>[]),
+    ],
+  });
+  expect(
+    inspectCopilotPluginTree(wrapper, {
+      expectedMarketplaceName: "alt-market",
+      expectedSource: "./sub/release",
+      expectedVersion: RELEASE_VERSION,
+    }),
+  ).toEqual({
+    ok: true,
+    marketplaceName: "alt-market",
+    pluginName: "superman",
+    pluginSource: "./sub/release",
+    primaryManifest: "plugin.json",
+    version: RELEASE_VERSION,
+    skills: ["adr-rule", "ship"],
+    issues: [],
+  });
+
+  const missingRootRes = inspectCopilotPluginTree(join(wrapper, "missing-root"));
+  expect(missingRootRes.ok).toBe(false);
+  expect(missingRootRes.issues[0]).toContain("marketplace directory is missing");
+  const notDirPath = join(makeTempDir("superman-copilot-file-root-"), "file");
+  writeFileSync(notDirPath, "x\n");
+  const notDirRes = inspectCopilotPluginTree(notDirPath);
+  expect(notDirRes.ok).toBe(false);
+  expect(notDirRes.issues[0]).toContain("not a directory");
+
+  const missingCatalog = makeTempDir("superman-copilot-no-cat-");
+  expect(inspectCopilotPluginTree(missingCatalog)).toEqual({
+    ok: false,
+    skills: [],
+    issues: [".github/plugin/marketplace.json is missing"],
+  });
+
+  const wrongCatalog = makeTempDir("superman-copilot-wrong-cat-");
+  mkdirSync(join(wrongCatalog, ".github", "plugin"), { recursive: true });
+  writeJson(
+    join(wrongCatalog, ".github", "plugin", "marketplace.json"),
+    renderCopilotMarketplace({ name: "wrong-market", pluginPath: "./other" }),
+  );
+  expect(inspectCopilotPluginTree(wrongCatalog)).toEqual({
+    ok: false,
+    skills: [],
+    issues: [
+      '.github/plugin/marketplace.json name "wrong-market" disagrees with expected "superman"',
+      '.github/plugin/marketplace.json superman plugin source "./other" disagrees with expected "./"',
+    ],
+  });
+
+  const missingSourceDir = makeTempDir("superman-copilot-no-src-");
+  mkdirSync(join(missingSourceDir, ".github", "plugin"), { recursive: true });
+  writeJson(
+    join(missingSourceDir, ".github", "plugin", "marketplace.json"),
+    renderCopilotMarketplace({ pluginPath: "./release" }),
+  );
+  expect(inspectCopilotPluginTree(missingSourceDir, { expectedSource: "./release" })).toEqual({
+    ok: false,
+    skills: [],
+    issues: ["plugin source directory is missing: ./release"],
+  });
+
+  writeJson(
+    join(missingSourceDir, ".github", "plugin", "marketplace.json"),
+    renderCopilotMarketplace({ pluginPath: "./sub/release" }),
+  );
+  symlinkSync(join(wrapper, "sub"), join(missingSourceDir, "sub"));
+  expect(inspectCopilotPluginTree(missingSourceDir, { expectedSource: "./sub/release" })).toEqual({
+    ok: false,
+    skills: [],
+    issues: ["symlink is not allowed at sub"],
+  });
+
+  writeJson(
+    join(wrapper, ".github", "plugin", "marketplace.json"),
+    renderCopilotMarketplace({ pluginPath: "./sub/release", version: driftedVersion }),
+  );
+  expect(inspectCopilotPluginTree(wrapper, { expectedSource: "./sub/release" })).toEqual({
+    ok: false,
+    skills: [],
+    issues: [
+      `.github/plugin/marketplace.json superman plugin version "${driftedVersion}" disagrees with plugin.json "${RELEASE_VERSION}"`,
+    ],
+  });
+  writeJson(
+    join(wrapper, ".github", "plugin", "marketplace.json"),
+    renderCopilotMarketplace({ pluginPath: "./sub/release" }),
+  );
+
+  expect(
+    inspectCopilotPluginTree(wrapper, { expectedSource: "./sub/release", expectedVersion: driftedVersion }),
+  ).toEqual({
+    ok: false,
+    skills: [],
+    issues: [`plugin.json version "${RELEASE_VERSION}" disagrees with expected "${driftedVersion}"`],
+  });
+
+  expect(inspectCopilotPluginTree(wrapper, { expectedSource: "./sub/release", requiredSkills: [] })).toEqual({
+    ok: false,
+    skills: [],
+    issues: ["requiredSkills must be non-empty"],
+  });
+  expect(
+    inspectCopilotPluginTree(wrapper, { expectedSource: "./sub/release", requiredSkills: ["implement-spec"] }),
+  ).toEqual({
+    ok: false,
+    skills: [],
+    issues: ["implement-spec is forbidden by spec §5.6"],
+  });
+
+  writeJson(join(extractedPluginDir, ".claude-plugin", "plugin.json"), {
+    ...readJsonFile<Record<string, unknown>>(join(extractedPluginDir, ".claude-plugin", "plugin.json")),
+    version: otherDriftedVersion,
+  });
+  expect(inspectCopilotPluginTree(wrapper, { expectedSource: "./sub/release" }).issues).toContain(
+    `.claude-plugin/plugin.json version "${otherDriftedVersion}" disagrees with plugin.json "${RELEASE_VERSION}"`,
+  );
+  writeJson(join(extractedPluginDir, ".claude-plugin", "plugin.json"), { name: "bad" });
+  expect(inspectCopilotPluginTree(wrapper, { expectedSource: "./sub/release" }).issues).toContain(
+    '.claude-plugin/plugin.json name must be "superman"',
+  );
+  rmSync(join(extractedPluginDir, ".claude-plugin", "plugin.json"));
+  expect(inspectCopilotPluginTree(wrapper, { expectedSource: "./sub/release" }).issues).toContain(
+    ".claude-plugin/plugin.json is missing",
+  );
+  cpSync(join(REPO_ROOT, ".claude-plugin", "plugin.json"), join(extractedPluginDir, ".claude-plugin", "plugin.json"));
+
+  rmSync(join(extractedPluginDir, "skills", "ship", "SKILL.md"));
+  expect(inspectCopilotPluginTree(wrapper, { expectedSource: "./sub/release" }).issues).toContain(
+    "canonical overlay skill skills/ship/SKILL.md is missing or not a regular file",
+  );
+
+  rmSync(join(extractedPluginDir, "skills"), { recursive: true, force: true });
+  expect(inspectCopilotPluginTree(wrapper, { expectedSource: "./sub/release" })).toEqual({
+    ok: false,
+    skills: [],
+    issues: ["canonical overlay skills/ directory is missing"],
+  });
+
+  mkdirSync(join(extractedPluginDir, "skills"));
+  expect(inspectCopilotPluginTree(wrapper, { expectedSource: "./sub/release" })).toEqual({
+    ok: false,
+    skills: [],
+    issues: [
+      "canonical overlay skill skills/adr-rule/SKILL.md is missing or not a regular file",
+      "canonical overlay skill skills/ship/SKILL.md is missing or not a regular file",
+    ],
+  });
+  rmSync(join(extractedPluginDir, "skills"), { recursive: true, force: true });
+
+  symlinkSync(join(REPO_ROOT, "skills"), join(extractedPluginDir, "skills"));
+  expect(inspectCopilotPluginTree(wrapper, { expectedSource: "./sub/release" })).toEqual({
+    ok: false,
+    skills: [],
+    issues: ["symlink is not allowed at skills/"],
+  });
+  rmSync(join(extractedPluginDir, "skills"));
+
+  rmSync(join(extractedPluginDir, "plugin.json"));
+  expect(inspectCopilotPluginTree(wrapper, { expectedSource: "./sub/release" })).toEqual({
+    ok: false,
+    skills: [],
+    issues: ["plugin.json is missing"],
+  });
+});
+
+test("inspectCodexPluginTree re-verifies Codex root-manifest precedence, marketplace resolution, skill discovery, and non-fallback", () => {
+  expect(typeof inspectCodexPluginTree).toBe("function");
+  const currentVersion: string = RELEASE_VERSION;
+  const driftedVersion = currentVersion === "9.9.9" ? "9.9.8" : "9.9.9";
+  expect(inspectCodexPluginTree(REPO_ROOT)).toEqual({
+    ok: true,
+    marketplaceName: "superman",
+    pluginName: "superman",
+    pluginSource: "./",
+    primaryManifest: "plugin.json",
+    version: RELEASE_VERSION,
+    skills: ["adr-rule", "ship"],
+    issues: [],
+  });
+
+  const archive = buildFixtureReleaseArchive({ version: RELEASE_VERSION, overlaySkills: ["ship", "adr-rule"] });
+  const wrapper = makeTempDir("superman-codex-extracted-");
+  mkdirSync(join(wrapper, ".agents", "plugins"), { recursive: true });
+  writeJson(
+    join(wrapper, ".agents", "plugins", "marketplace.json"),
+    renderCodexMarketplace({ pluginPath: "./release" }),
+  );
+  const extractedPluginDir = join(wrapper, "release");
+  extractReleaseArchive(archive, extractedPluginDir);
+
+  expect(inspectCodexPluginTree(wrapper, { expectedSource: "./release", expectedVersion: RELEASE_VERSION })).toEqual({
+    ok: true,
+    marketplaceName: "superman",
+    pluginName: "superman",
+    pluginSource: "./release",
+    primaryManifest: "plugin.json",
+    version: RELEASE_VERSION,
+    skills: ["adr-rule", "ship"],
+    issues: [],
+  });
+
+  const baseCodexAlt = renderCodexMarketplace({ name: "alt-codex-market", pluginPath: "./release" });
+  writeJson(join(wrapper, ".agents", "plugins", "marketplace.json"), {
+    ...baseCodexAlt,
+    plugins: [
+      { name: "helper", source: { source: "git", url: "https://github.com/acme/helper.git" } },
+      ...(baseCodexAlt.plugins as Record<string, unknown>[]),
+    ],
+  });
+  expect(
+    inspectCodexPluginTree(wrapper, {
+      expectedMarketplaceName: "alt-codex-market",
+      expectedSource: "./release",
+      expectedVersion: RELEASE_VERSION,
+    }),
+  ).toEqual({
+    ok: true,
+    marketplaceName: "alt-codex-market",
+    pluginName: "superman",
+    pluginSource: "./release",
+    primaryManifest: "plugin.json",
+    version: RELEASE_VERSION,
+    skills: ["adr-rule", "ship"],
+    issues: [],
+  });
+
+  writeJson(
+    join(wrapper, ".agents", "plugins", "marketplace.json"),
+    renderCodexMarketplace({ name: "other-market", pluginPath: "./wrong" }),
+  );
+  expect(inspectCodexPluginTree(wrapper, { expectedSource: "./release" })).toEqual({
+    ok: false,
+    skills: [],
+    issues: [
+      '.agents/plugins/marketplace.json name "other-market" disagrees with expected "superman"',
+      '.agents/plugins/marketplace.json superman plugin source "./wrong" disagrees with expected "./release"',
+    ],
+  });
+  writeJson(
+    join(wrapper, ".agents", "plugins", "marketplace.json"),
+    renderCodexMarketplace({ pluginPath: "./release" }),
+  );
+
+  writeJson(join(extractedPluginDir, ".codex-plugin", "plugin.json"), {
+    ...readJsonFile<Record<string, unknown>>(join(extractedPluginDir, ".codex-plugin", "plugin.json")),
+    version: driftedVersion,
+  });
+  expect(inspectCodexPluginTree(wrapper, { expectedSource: "./release" })).toEqual({
+    ok: false,
+    skills: [],
+    issues: [`.codex-plugin/plugin.json version "${driftedVersion}" disagrees with plugin.json "${RELEASE_VERSION}"`],
+  });
+  cpSync(join(REPO_ROOT, ".codex-plugin", "plugin.json"), join(extractedPluginDir, ".codex-plugin", "plugin.json"));
+
+  writeJson(join(extractedPluginDir, "plugin.json"), { name: "invalid-root", version: "9.9.9" });
+  const invalidRootRes = inspectCodexPluginTree(wrapper, { expectedSource: "./release" });
+  expect(invalidRootRes.ok).toBe(false);
+  expect(invalidRootRes.issues).toContain('plugin.json name must be "superman"');
+  expect(invalidRootRes.version).toBeUndefined();
+
+  rmSync(join(extractedPluginDir, "plugin.json"));
+  expect(inspectCodexPluginTree(wrapper, { expectedSource: "./release" })).toEqual({
+    ok: false,
+    skills: [],
+    issues: ["plugin.json is missing"],
+  });
 });

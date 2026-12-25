@@ -29,7 +29,9 @@ const OPENCODE_SCHEMA_URL = "https://opencode.ai/config.json";
 const CODEGRAPH_SERVER_KEY = "codegraph";
 const ALLOWED_PROBE_ENV_KEYS: ReadonlySet<string> = new Set(SYSTEM_NAMES);
 
-export const CODEGRAPH_HOST_CONFIG_PATHS: Record<Harness, string> = {
+export type CodegraphHarness = Exclude<Harness, "copilot">;
+
+export const CODEGRAPH_HOST_CONFIG_PATHS: Record<CodegraphHarness, string> = {
   claude: ".mcp.json",
   codex: ".codex/config.toml",
   opencode: "opencode.json",
@@ -97,7 +99,7 @@ export type CodegraphLaunchSpec = {
 export type MergeMcpResult = { ok: true; text: string; alreadyMatched: boolean } | { ok: false; error: string };
 
 export type HostMcpInspection = {
-  harness: Harness;
+  harness: CodegraphHarness;
   file: string;
   hasCodegraph: boolean;
   command?: string;
@@ -603,7 +605,7 @@ function mergeCodexMcpConfig(existingText: string | undefined, spec: CodegraphLa
 }
 
 export function mergeHostMcpConfig(
-  harness: Harness,
+  harness: CodegraphHarness,
   existingText: string | undefined,
   spec: CodegraphLaunchSpec,
 ): MergeMcpResult {
@@ -725,7 +727,7 @@ function inspectCodexMcpConfig(file: string, raw: string, expectedRepoRoot: stri
 }
 
 export function inspectHostMcpConfig(
-  harness: Harness,
+  harness: CodegraphHarness,
   file: string,
   raw: string,
   expectedRepoRoot: string,

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { lstatSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -8,9 +8,11 @@ import {
   renderClaudePluginManifest,
   renderCodexMarketplace,
   renderCodexPluginManifest,
+  renderCopilotMarketplace,
   validateClaudePluginManifest,
   validateCodexMarketplace,
   validateCodexPluginManifest,
+  validateCopilotMarketplace,
 } from "../src/harness.ts";
 import { buildFixtureReleaseArchive, extractReleaseArchive, verifyExtractedReleaseTree } from "../src/release-tree.ts";
 import { probeRuntime } from "../src/runtime.ts";
@@ -21,6 +23,7 @@ const REPOSITORY = fileURLToPath(new URL("..", import.meta.url));
 
 function readCommitted(path: string): string {
   const file = join(REPOSITORY, path);
+  expect(existsSync(file), `${path} exists`).toBe(true);
   expect(lstatSync(file).isFile(), `${path} is a regular file`).toBe(true);
   return readFileSync(file, "utf8");
 }
@@ -33,15 +36,26 @@ test("the committed plugin manifests and the Codex marketplace equal the rendere
   const claude = JSON.parse(claudeText);
   const codex = JSON.parse(codexText);
   const codexMarketplace = JSON.parse(readCommitted(".agents/plugins/marketplace.json"));
+  const copilotMarketplace = JSON.parse(readCommitted(".github/plugin/marketplace.json"));
   const overlaySkills: string[] = allowlist.overlaySkills.currentNames;
   const identity = { version: overlay.version as string, repo: "r3dlex/superman", owner: "r3dlex" };
 
   expect(validateClaudePluginManifest(claude)).toEqual([]);
   expect(validateCodexPluginManifest(codex)).toEqual([]);
   expect(validateCodexMarketplace(codexMarketplace)).toEqual([]);
+  expect(typeof renderCopilotMarketplace).toBe("function");
+  expect(typeof validateCopilotMarketplace).toBe("function");
+  expect(
+    validateCopilotMarketplace(copilotMarketplace, {
+      expectedName: "superman",
+      expectedSource: "./",
+      expectedVersion: overlay.version as string,
+    }),
+  ).toEqual([]);
   expect(claude).toEqual(renderClaudePluginManifest(identity));
   expect(codex).toEqual(renderCodexPluginManifest({ version: overlay.version }));
   expect(codexMarketplace).toEqual(renderCodexMarketplace({}));
+  expect(copilotMarketplace).toEqual(renderCopilotMarketplace({}));
 
   const extracted = mkdtempSync(join(tmpdir(), "superman-committed-tree-"));
   onTestFinished(() => rmSync(extracted, { recursive: true, force: true }));
@@ -64,6 +78,7 @@ test("the committed plugin manifests and the Codex marketplace equal the rendere
     expect(archive.entries).not.toHaveProperty([catalog]);
     expect(allowlist.forbiddenExclusions).toContain(catalog);
   }
+  expect(archive.entries).not.toHaveProperty([".github/plugin/marketplace.json"]);
 });
 
 test("the committed runtime manifests match their declared digests and arm every runtime check", async () => {

@@ -16,8 +16,11 @@ import {
   renderClaudePluginManifest,
   renderCodexPluginManifest,
   validateClaudePluginManifest,
+  validateCodexMarketplace,
   validateCodexPluginManifest,
+  validateCopilotMarketplace,
 } from "./harness.ts";
+import { scanCanonicalOverlayTree, validateSkillList } from "./skills-policy.ts";
 import { RELEASE_VERSION, RELEASE_VERSION_LINE } from "./version.ts";
 
 export { parseStrictSemver, RELEASE_VERSION, RELEASE_VERSION_LINE };
@@ -144,12 +147,34 @@ type InspectedRepoFiles = {
   apmFile?: InspectedApmFile;
 };
 
-const DERIVED_JSON_CHECKS: readonly JsonFileCheck[] = [
-  { relPath: "package.json" },
+const COMPATIBILITY_MANIFEST_CHECKS: readonly JsonFileCheck[] = [
   { relPath: ".claude-plugin/plugin.json", validator: validateClaudePluginManifest },
   { relPath: ".codex-plugin/plugin.json", validator: validateCodexPluginManifest },
+];
+
+const DERIVED_JSON_CHECKS: readonly JsonFileCheck[] = [
+  { relPath: "package.json" },
+  ...COMPATIBILITY_MANIFEST_CHECKS,
   { relPath: "superman.lock.json", nestedKey: "overlay" },
 ];
+
+export type PluginTreeInspectionOptions = {
+  expectedMarketplaceName?: string;
+  expectedSource?: string;
+  expectedVersion?: string;
+  requiredSkills?: readonly string[];
+};
+
+export type PluginTreeInspectionResult = {
+  ok: boolean;
+  marketplaceName?: string;
+  pluginName?: string;
+  pluginSource?: string;
+  primaryManifest?: "plugin.json";
+  version?: string;
+  skills: string[];
+  issues: string[];
+};
 
 export function renderRootPluginManifest(input: RootPluginManifestInput): Record<string, unknown> {
   const repo = input.repo ?? "r3dlex/superman";
@@ -630,4 +655,141 @@ export async function syncRepoReleaseVersions(
     changed.push(write.relPath);
   }
   return { ok: true, version: target, changed, issues: [] };
+}
+
+type LocalCatalogInspector = {
+  relPath: string;
+  validate: (
+    raw: Record<string, unknown>,
+    expectedName: string,
+    expectedSource: string,
+    expectedVersion?: string,
+  ) => string[];
+  readSource: (raw: Record<string, unknown>) => string;
+};
+
+function findSupermanPlugin(raw: Record<string, unknown>): Record<string, unknown> {
+  return (raw.plugins as Record<string, unknown>[]).find((plugin) => plugin.name === "superman") as Record<
+    string,
+    unknown
+  >;
+}
+
+const COPILOT_CATALOG_INSPECTOR: LocalCatalogInspector = {
+  relPath: ".github/plugin/marketplace.json",
+  validate: (raw, expectedName, expectedSource, expectedVersion) =>
+    validateCopilotMarketplace(raw, { expectedName, expectedSource, expectedVersion }),
+  readSource: (raw) => (findSupermanPlugin(raw) as { source: string }).source,
+};
+
+const CODEX_CATALOG_INSPECTOR: LocalCatalogInspector = {
+  relPath: ".agents/plugins/marketplace.json",
+  validate: (raw, expectedName, expectedSource) => validateCodexMarketplace(raw, { expectedName, expectedSource }),
+  readSource: (raw) => (findSupermanPlugin(raw) as { source: { path: string } }).source.path,
+};
+
+function resolveCatalogPluginRoot(
+  root: string,
+  pluginSource: string,
+): { ok: true; pluginRoot: string } | { ok: false; issue: string } {
+  const segments = pluginSource.slice(2).split("/");
+  const subState = inspectNestedDirectory(root, segments);
+  if (subState.state === "missing") return { ok: false, issue: `plugin source directory is missing: ${pluginSource}` };
+  if (subState.state === "invalid") return { ok: false, issue: subState.issue };
+  return { ok: true, pluginRoot: join(root, ...segments) };
+}
+
+function collectCompatibilityManifestIssues(pluginRoot: string, canonicalVersion: string): string[] {
+  const issues: string[] = [];
+  for (const check of COMPATIBILITY_MANIFEST_CHECKS) {
+    const loaded = loadJsonObjectFile(pluginRoot, check.relPath);
+    if (!loaded.ok) {
+      issues.push(loaded.issue);
+      continue;
+    }
+    const extracted = extractDerivedJsonVersion(check, loaded.obj);
+    if (!extracted.ok) {
+      issues.push(...extracted.issues);
+    } else if (extracted.version !== canonicalVersion) {
+      issues.push(`${check.relPath} version "${extracted.version}" disagrees with plugin.json "${canonicalVersion}"`);
+    }
+  }
+  return issues;
+}
+
+function collectPluginSkillsIssues(pluginRoot: string, requiredSkills: readonly string[]): string[] {
+  if (requiredSkills.length === 0) return ["requiredSkills must be non-empty"];
+  try {
+    validateSkillList([...requiredSkills], "requiredSkills");
+  } catch (error) {
+    return [(error as Error).message];
+  }
+  const scanned = scanCanonicalOverlayTree(pluginRoot, [...requiredSkills], true);
+  if (!scanned.present && scanned.issues.length === 0) {
+    return ["canonical overlay skills/ directory is missing"];
+  }
+  return scanned.issues;
+}
+
+function inspectLocalMarketplacePluginTree(
+  marketplaceRoot: string,
+  inspector: LocalCatalogInspector,
+  options: PluginTreeInspectionOptions = {},
+): PluginTreeInspectionResult {
+  const root = resolve(marketplaceRoot);
+  const rootState = inspectDirectoryRoot(root, root);
+  if (rootState.state !== "directory") {
+    const issue = rootState.state === "invalid" ? rootState.issue : `marketplace directory is missing: ${root}`;
+    return { ok: false, skills: [], issues: [issue] };
+  }
+  const catalogLoaded = loadJsonObjectFile(root, inspector.relPath);
+  if (!catalogLoaded.ok) return { ok: false, skills: [], issues: [catalogLoaded.issue] };
+
+  const expectedMarketplaceName = options.expectedMarketplaceName ?? "superman";
+  const expectedSource = options.expectedSource ?? "./";
+  const requiredSkills = options.requiredSkills ?? ["adr-rule", "ship"];
+  const catalogIssues = inspector.validate(catalogLoaded.obj, expectedMarketplaceName, expectedSource);
+  if (catalogIssues.length > 0) return { ok: false, skills: [], issues: catalogIssues };
+
+  const pluginSource = inspector.readSource(catalogLoaded.obj);
+  const resolvedPlugin = resolveCatalogPluginRoot(root, pluginSource);
+  if (!resolvedPlugin.ok) return { ok: false, skills: [], issues: [resolvedPlugin.issue] };
+
+  const canonical = readCanonicalReleaseVersion(resolvedPlugin.pluginRoot);
+  if (!canonical.ok) return { ok: false, skills: [], issues: canonical.issues };
+
+  const issues: string[] = [];
+  if (options.expectedVersion !== undefined && canonical.version !== options.expectedVersion) {
+    issues.push(`plugin.json version "${canonical.version}" disagrees with expected "${options.expectedVersion}"`);
+  }
+  issues.push(
+    ...inspector.validate(catalogLoaded.obj, expectedMarketplaceName, expectedSource, canonical.version),
+    ...collectCompatibilityManifestIssues(resolvedPlugin.pluginRoot, canonical.version),
+    ...collectPluginSkillsIssues(resolvedPlugin.pluginRoot, requiredSkills),
+  );
+  if (issues.length > 0) return { ok: false, skills: [], issues };
+  return {
+    ok: true,
+    marketplaceName: expectedMarketplaceName,
+    pluginName: "superman",
+    pluginSource,
+    primaryManifest: "plugin.json",
+    version: canonical.version,
+    skills: [...requiredSkills].sort(),
+    issues: [],
+  };
+}
+
+export function inspectCopilotPluginTree(
+  marketplaceRoot: string,
+  options: PluginTreeInspectionOptions = {},
+): PluginTreeInspectionResult {
+  return inspectLocalMarketplacePluginTree(marketplaceRoot, COPILOT_CATALOG_INSPECTOR, options);
+}
+
+export function inspectCodexPluginTree(
+  marketplaceRoot: string,
+  options: PluginTreeInspectionOptions = {},
+): PluginTreeInspectionResult {
+  return inspectLocalMarketplacePluginTree(marketplaceRoot, CODEX_CATALOG_INSPECTOR, options);
 }

@@ -4,6 +4,7 @@ import { canonicalJson } from "../canonicalJson.ts";
 import {
   buildCodegraphLaunchSpec,
   CODEGRAPH_HOST_CONFIG_PATHS,
+  type CodegraphHarness,
   mergeCodegraphGitignore,
   mergeHostMcpConfig,
   validateCodegraphExecutable,
@@ -24,7 +25,7 @@ import {
   validateMutationEnginesConfig,
 } from "../gates/mutationEngine.ts";
 import { configValue, type GitOptions, gitPath, isLinkedWorktree, repoRoot, setLocalConfig } from "../git.ts";
-import { type Harness, parseHarness } from "../harness.ts";
+import { parseHarness } from "../harness.ts";
 import { HOOK_MANAGER_PATHS } from "../lefthookPaths.ts";
 import { normalizeAdrsDir } from "../policy/defaults.ts";
 import { npmrcTemplate, provisionArgv, provisioningErrors } from "../provision.ts";
@@ -64,7 +65,7 @@ type Flags = {
   ciProfile?: string;
   approver?: string;
   appSlug?: string;
-  codegraphHarness?: Harness;
+  codegraphHarness?: CodegraphHarness;
   codegraphBin?: string;
 };
 
@@ -98,7 +99,7 @@ function parse(args: readonly string[]): Flags | undefined {
       flags.repoKind = value;
     } else if (arg === "--codegraph-harness") {
       const value = parseHarness(args[++index] ?? "");
-      if (!value || flags.codegraphHarness !== undefined) return undefined;
+      if (!value || value === "copilot" || flags.codegraphHarness !== undefined) return undefined;
       flags.codegraphHarness = value;
     } else if (arg === "--codegraph-bin") {
       const value = args[++index];
@@ -393,7 +394,7 @@ function requiredInputs({
 
 function codegraphGeneratedFiles(
   root: string,
-  harness: Harness,
+  harness: CodegraphHarness,
   executable?: string,
 ): { ok: true; files: Generated[] } | { ok: false; error: string } {
   const mcpFile = CODEGRAPH_HOST_CONFIG_PATHS[harness];

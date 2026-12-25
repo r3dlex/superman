@@ -442,13 +442,21 @@ describe("evaluatePathPolicy (unknown, main, spec, chore/skills, chore/wiki)", (
     const ok = await repo.evaluate("chore/skills-sync", {
       "superman.lock.json": "{}\n",
       "skills/ship/SKILL.md": "# Ship\n",
+      ".claude-plugin/plugin.json": "{}\n",
       ".claude-plugin/marketplace.json": "{}\n",
       ".codex-plugin/plugin.json": "{}\n",
       ".agents/plugins/marketplace.json": "{}\n",
+      ".github/plugin/marketplace.json": "{}\n",
       "wiki/log.md": "# Log\nEntry\n",
     });
     expect(ok.status, JSON.stringify(ok.findings)).toBe("pass");
     expect(ok.notes).toEqual(["kind: chore/skills"]);
+
+    const copilotCatalogOnly = await repo.evaluate("chore/skills-copilot-catalog", {
+      ".github/plugin/marketplace.json": '{"name":"superman"}\n',
+    });
+    expect(copilotCatalogOnly.status, JSON.stringify(copilotCatalogOnly.findings)).toBe("pass");
+    expect(copilotCatalogOnly.notes).toEqual(["kind: chore/skills"]);
 
     const bad = await repo.evaluate("chore/skills-sync", {
       "src/code.ts": "export const c = 1;\n",
@@ -456,6 +464,10 @@ describe("evaluatePathPolicy (unknown, main, spec, chore/skills, chore/wiki)", (
       ".claude/settings.json": "{}\n",
       ".codex-plugin/extra.txt": "disallowed\n",
       ".agents/plugins/extra.txt": "disallowed\n",
+      ".github/plugin/extra.json": "disallowed\n",
+      ".github/copilot/settings.json": "disallowed\n",
+      ".github/workflows/ci.yml": "disallowed\n",
+      ".GITHUB/plugin/marketplace.json": "disallowed\n",
     });
     expect(bad.status).toBe("fail");
     expect(bad.findings.map((f: { file?: string }) => f.file)).toEqual(
@@ -465,6 +477,10 @@ describe("evaluatePathPolicy (unknown, main, spec, chore/skills, chore/wiki)", (
         ".claude/settings.json",
         ".codex-plugin/extra.txt",
         ".agents/plugins/extra.txt",
+        ".github/plugin/extra.json",
+        ".github/copilot/settings.json",
+        ".github/workflows/ci.yml",
+        ".GITHUB/plugin/marketplace.json",
       ]),
     );
   });
