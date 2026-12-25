@@ -13,6 +13,7 @@ import {
   validateCodegraphExecutable,
   validateCodegraphLaunch,
 } from "../src/codegraph.ts";
+import { parseTomlStatements } from "../src/core/syntax/toml.ts";
 import * as harness from "../src/harness.ts";
 import { CODEGRAPH_PIN } from "../src/policy/defaults.ts";
 
@@ -537,6 +538,9 @@ describe("pinned CodeGraph launcher, license metadata, and host MCP dialects", (
       ['[mcp_servers.codegraph]\nargs = ["unclosed\n', /unterminated string/u],
       ['[mcp_servers.codegraph]\ncommand = "codegraph"\nargs = ["a", 1]\n', /args must be a string array/u],
       ['[mcp_servers.codegraph]\ncommand = "bad\\qescape"\n', /invalid escape sequence/u],
+      ['[mcp_servers.codegraph]\ncommand = "\\U00110000"\n', /invalid unicode escape/u],
+      ['[mcp_servers.codegraph]\ncommand = """\\q"""\n', /invalid escape sequence/u],
+      ["[mcp_servers.codegraph]\ncommand = '''unclosed\n", /unterminated multiline string/u],
       ["[mcp_servers.codegraph.env]\nKEY = 99\n", /env\.KEY must be a string/u],
       ['[mcp_servers.codegraph]\nextra = "x"\n[mcp_servers.codegraph.sub]\na = "b"\n', /unexpected field/u],
     ];
@@ -1257,12 +1261,7 @@ describe("pinned CodeGraph launcher, license metadata, and host MCP dialects", (
   });
 
   test("parseTomlStatements drops a trailing comment after a bare scalar", () => {
-    const parseToml = (
-      harness as Record<string, unknown> & {
-        parseTomlStatements?: (text: string) => { statements: unknown[]; error?: string };
-      }
-    ).parseTomlStatements;
-    expect(parseToml?.("count = 42 # trailing comment\n")).toEqual({
+    expect(parseTomlStatements("count = 42 # trailing comment\n")).toEqual({
       statements: [{ kind: "assignment", segments: ["count"], rawValue: "42" }],
     });
   });

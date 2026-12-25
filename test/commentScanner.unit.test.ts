@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest";
-import { type ScannedComment, scanJsonComments, scanYamlComments } from "../src/gates/commentScanner.ts";
+import { parseJsoncObject, type ScannedComment, scanJsonComments } from "../src/core/syntax/jsonc.ts";
+import { scanYamlComments } from "../src/gates/commentScanner.ts";
 
 type ScannedEntry = { line: number; column: number; text: string };
 
@@ -236,4 +237,9 @@ describe("scanJsonComments", () => {
   ])("refuses the unreconcilable JSON %j", (input, message) => {
     expect(() => scanJsonComments(input)).toThrow(message);
   });
+});
+
+test("a JSONC object with a block comment and spaced trailing commas is read without changing its strings", () => {
+  const text = '{ /* two words */ "paths": { "a, ]": ["b, }",  ], },\n  }';
+  expect(parseJsoncObject(text)).toEqual({ paths: { "a, ]": ["b, }"] } });
 });

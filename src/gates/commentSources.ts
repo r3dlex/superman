@@ -2,11 +2,11 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { CommentCanaryComment, CommentSourceCanary } from "../config.ts";
+import type { ScannedComment } from "../core/syntax/jsonc.ts";
 import type { ExecHost, ExecResult } from "../exec.ts";
 import type { ResultKind } from "../receipt.ts";
 import { explainFailure, runTool } from "../runTool.ts";
 import { isRepoRelativePath } from "./commentBaselines.ts";
-import type { ScannedComment } from "./commentScanner.ts";
 
 export type CommentSourceFile = { path: string; content: string };
 
