@@ -1,5 +1,6 @@
 import { chmodSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { APM_MANIFEST_PATH, validateApmManifest } from "../apmManifest.ts";
 import { sortedRecord } from "../core/canonicalJson.ts";
 import {
   inspectDirectoryRoot,
@@ -399,7 +400,7 @@ function readAndValidateManifest(
   root: string,
   relPath: string,
   validator: (raw: unknown) => string[],
-): { issues: string[]; version?: string } {
+): { issues: string[]; version?: string; manifest?: Record<string, unknown> } {
   let parsed: unknown;
   try {
     parsed = JSON.parse(readFileSync(join(root, relPath), "utf8"));
@@ -408,7 +409,8 @@ function readAndValidateManifest(
   }
   const issues = validator(parsed);
   if (issues.length > 0) return { issues };
-  return { issues, version: (parsed as { version: string }).version };
+  const manifest = parsed as Record<string, unknown>;
+  return { issues, version: manifest.version as string, manifest };
 }
 
 function compareOverlayDigests(observed: Record<string, string>, expected: Record<string, string>): string[] {
@@ -453,6 +455,23 @@ export function extractVerifiedTarGz(
   return verifyExtractedBundleTree(root, options);
 }
 
+function validateExtractedApmManifest(
+  root: string,
+  files: Record<string, string>,
+  rootManifestObj: Record<string, unknown> | undefined,
+): string[] {
+  if (!Object.hasOwn(files, APM_MANIFEST_PATH)) return [];
+  const apmExpected = rootManifestObj
+    ? {
+        version: rootManifestObj.version as string,
+        description: rootManifestObj.description as string,
+        author: (rootManifestObj.author as { name: string }).name,
+      }
+    : undefined;
+  const apmManifest = validateApmManifest(readFileSync(join(root, APM_MANIFEST_PATH), "utf8"), apmExpected);
+  return apmManifest.ok ? [] : [...apmManifest.issues];
+}
+
 function validateBundleManifests(root: string, files: Record<string, string>): string[] {
   const issues: string[] = [];
   const rootManifest = Object.hasOwn(files, "plugin.json")
@@ -467,6 +486,7 @@ function validateBundleManifests(root: string, files: Record<string, string>): s
   if (rootManifest) issues.push(...rootManifest.issues);
   if (claudeManifest) issues.push(...claudeManifest.issues);
   if (codexManifest) issues.push(...codexManifest.issues);
+  issues.push(...validateExtractedApmManifest(root, files, rootManifest?.manifest));
   const rootVersion = rootManifest?.version;
   if (rootVersion) {
     if (rootVersion !== RELEASE_VERSION) {

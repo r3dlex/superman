@@ -171,6 +171,11 @@ describe("per-gate scope plan", () => {
         files: [],
       },
       G13: { mode: "full", cache: "never", reason: "prose-comment gate runs fresh over every tracked in-scope file" },
+      G14: {
+        mode: "full",
+        cache: "never",
+        reason: "APM compatibility gate runs full non-vacuous checks and consumer-install probes fresh",
+      },
     });
   });
 
@@ -241,6 +246,7 @@ describe("per-gate scope plan", () => {
       G10: full,
       G11: full,
       G12: full,
+      G14: full,
     });
     expect(forced.G2.tests.reason).toBe(
       "change model forced full selection: lockfile or toolchain pin changed: pnpm-lock.yaml",

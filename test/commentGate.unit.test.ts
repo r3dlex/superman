@@ -100,8 +100,8 @@ describe("comment gate configuration", () => {
     expect(resolveCommentBaselinePath({ enabled: true, baseline: "policy/b.json" })).toBe("policy/b.json");
   });
 
-  test("validateStagePolicy accepts G13 and rejects G14", () => {
-    const fullGates = ["G1", "G2", "G3", "G4", "G5", "G6", "G7", "G8", "G9", "G10", "G11", "G13"];
+  test("validateStagePolicy accepts G13, omits G14 from pre-commit, and rejects G15", () => {
+    const fullGates = ["G1", "G2", "G3", "G4", "G5", "G6", "G7", "G8", "G9", "G10", "G11", "G13", "G14"];
     const stages = (preCommitGates: string[]): StageInventoryMap => ({
       "pre-commit": { feedback: "partial", scope: "staged", gates: preCommitGates },
       "pre-pr": { feedback: "full", scope: "full", gates: fullGates },
@@ -109,9 +109,12 @@ describe("comment gate configuration", () => {
       nightly: { feedback: "full", scope: "full", gates: fullGates },
     });
     expect(validateStagePolicy(stages(["G1", "G13"]))).toEqual({ ok: true, errors: [] });
-    const invalid = validateStagePolicy(stages(["G1", "G14"]));
+    const g14OnPreCommit = validateStagePolicy(stages(["G1", "G14"]));
+    expect(g14OnPreCommit.ok).toBe(false);
+    expect(g14OnPreCommit.errors.join("\n")).toContain("G14 must be omitted from pre-commit");
+    const invalid = validateStagePolicy(stages(["G1", "G15"]));
     expect(invalid.ok).toBe(false);
-    expect(invalid.errors.join("\n")).toContain("invalid gate id G14");
+    expect(invalid.errors.join("\n")).toContain("invalid gate id G15");
   });
 });
 

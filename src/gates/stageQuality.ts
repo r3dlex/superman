@@ -43,6 +43,7 @@ import {
 } from "../receipt.ts";
 import { linkSnapshotNodeModules, toolEnvironment } from "../toolEnv.ts";
 import { evaluateWikiCheck } from "../wiki/check.ts";
+import { runG14Apm } from "./apmGate.ts";
 import { isRepoRelativePath } from "./commentBaselines.ts";
 import { evaluateCommentTree, isCommentGateEnabled, resolveCommentBaselinePath } from "./commentGate.ts";
 import {
@@ -141,6 +142,7 @@ export type StageQualityOptions = MutationShardControls & {
   now?: () => Date;
   timeoutMs?: number;
   evaluatePolicyGate?: (gate: "G4" | "G8" | "G9") => Promise<ReceiptResultInput>;
+  runG14?: (ctx: DirectGateContext) => Promise<ReceiptResultInput>;
   cachedPasses?: CachedPassLookup;
   gateCache?: GateCacheRuntimeOptions;
   config?: SupermanConfig;
@@ -641,6 +643,15 @@ type GateDispatchContext = {
 };
 
 function enforceDeclaredOutcome(result: ReceiptResultInput, d: GateDispatchContext): ReceiptResultInput {
+  if (result.gate === "G14" && result.status === "pass") {
+    const targets = asObject(result.metrics)?.targetsEvaluated;
+    const evaluatedUnits = Number.isSafeInteger(targets) ? (targets as number) : 0;
+    const g14Pass = evaluateGateStatus({ gate: "G14", status: "pass", evaluatedUnits }, d.policy.gateDeclarations, {
+      stage: d.options.stage,
+      leg: d.leg,
+    });
+    return g14Pass.ok ? result : { gate: "G14", status: "fail", kind: "policy-refusal", reason: g14Pass.reason };
+  }
   if (result.status !== "n/a" && result.status !== "unarmed") return result;
   if (result.gate === "G11" && result.delegatedTo) return result;
   const verdict = evaluateGateStatus(
@@ -730,6 +741,7 @@ function buildDirectCtx(d: GateDispatchContext, fullTreeForKnip = false): Direct
     root: d.options.root,
     scanRoot: d.scanRoot,
     baseSha: d.options.baseSha,
+    evaluatedSha: d.options.evaluatedSha,
     stage: d.options.stage,
     leg: d.leg,
     host: d.options.host,
@@ -1366,6 +1378,10 @@ async function runStageG10(d: GateDispatchContext): Promise<ReceiptResultInput> 
   return enforceDeclaredOutcome(await executeFresh(), d);
 }
 
+async function runStageG14(d: GateDispatchContext): Promise<ReceiptResultInput> {
+  return enforceDeclaredOutcome(await (d.options.runG14 ?? runG14Apm)(buildDirectCtx(d)), d);
+}
+
 type PlannedHandler<S> = (
   d: GateDispatchContext,
   scope: S | undefined,
@@ -1425,6 +1441,7 @@ const PLANNED_HANDLERS: { [G in keyof GateScopePlan]: PlannedHandler<GateScopePl
       declaredEnv: d.options.config?.gates.env,
       timeoutMs: d.options.timeoutMs,
     }),
+  G14: runStageG14,
 };
 
 function isPlannedGate(gate: string): gate is keyof GateScopePlan {
@@ -1540,6 +1557,7 @@ const GATE_TOOL_NAME: Readonly<Record<string, string>> = {
   G6: "stryker",
   G10: "biome",
   G11: "trivy",
+  G14: "apm",
 };
 const INSTALLED_TOOL_PACKAGE: Readonly<Record<string, string>> = {
   archgate: "archgate",
