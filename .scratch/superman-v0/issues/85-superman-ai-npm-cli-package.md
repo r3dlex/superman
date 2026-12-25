@@ -6,7 +6,7 @@
 
 **Blocked by:** 80, 81, spec/superman-v0-npm-launcher-sup002
 
-**Status:** blocked
+**Status:** resolved
 
 **Kind:** behavior
 

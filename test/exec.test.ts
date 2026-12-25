@@ -1,5 +1,6 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { parseSync } from "vite";
 import { afterEach, expect, test, vi } from "vitest";
 import {
   type ExecHost,
@@ -221,11 +222,319 @@ function sources(directory: string): string[] {
 }
 
 const RUNTIME_HOOK_TEMPLATE_ALLOWANCE = "templates/runtime.ts";
+const NPM_LAUNCHER_TEMPLATE_ALLOWANCE = "templates/npmLauncher.ts";
 const STRING_LITERAL = /"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`(?:[^`\\]|\\.)*`/gu;
+const FORBIDDEN_LAUNCHER_REFS = new Set([
+  "Deno",
+  "globalThis",
+  "global",
+  "self",
+  "window",
+  "Reflect",
+  "eval",
+  "Function",
+  "process",
+  "module",
+  "require",
+  "createRequire",
+  "getBuiltinModule",
+]);
+const SHELL_SPAWN_LITERAL =
+  /\b(?:Deno\.(?:Command|run|spawn)|spawn|spawnSync|exec|execSync|execFile|execFileSync)\([^)]*["'`](?:[^"'`]*\/)?(?:sh|bash|zsh|dash|ksh|cmd)(?:\.exe)?["'`]/u;
+const DENO_SPAWN_LITERAL =
+  /\bDeno\s*(?:!\s*)*(?:(?:\?\.|\.)\s*(?:Command|run|spawn)\b|(?:\?\.\s*)?\[\s*(["'`])(?:Command|run|spawn)\1\s*\])/u;
+const BLANKET_GRANT_LITERAL = /(?:--allow-all\b|(?<![\w-])-A(?![\w-]))/u;
+const FLAG_DECL_LITERAL = /\[\s*["'](?:--allow-all|-A)["']\s*\]|[:=]\s*["'](?:--allow-all|-A)["']\s*[,;}]/u;
+const MAX_STATIC_CANDIDATES = 64;
+const STATIC_CANDIDATE_OVERFLOW = "__STATIC_CANDIDATE_OVERFLOW__";
+
+type AstRecord = Record<string, unknown>;
+
+type LauncherAstState = {
+  name: string;
+  findings: string[];
+  blankRanges: [number, number][];
+  exemptIds: Set<AstRecord>;
+};
+
+const WRAPPER_EXPR_TYPES = new Set([
+  "ParenthesizedExpression",
+  "TSAsExpression",
+  "TSSatisfiesExpression",
+  "TSNonNullExpression",
+  "TSTypeAssertion",
+  "TSInstantiationExpression",
+  "ChainExpression",
+]);
+
+function mergeCandidates(first: readonly string[], second: readonly string[]): string[] {
+  if (first.includes(STATIC_CANDIDATE_OVERFLOW) || second.includes(STATIC_CANDIDATE_OVERFLOW)) {
+    return [STATIC_CANDIDATE_OVERFLOW];
+  }
+  const merged = [...new Set([...first, ...second])];
+  return merged.length > MAX_STATIC_CANDIDATES ? [STATIC_CANDIDATE_OVERFLOW] : merged;
+}
+
+function combineCandidates(left: readonly string[], right: readonly string[]): string[] {
+  if (left.includes(STATIC_CANDIDATE_OVERFLOW) || right.includes(STATIC_CANDIDATE_OVERFLOW)) {
+    return [STATIC_CANDIDATE_OVERFLOW];
+  }
+  const out = new Set<string>();
+  for (const prefix of left) {
+    for (const suffix of right) {
+      out.add(prefix + suffix);
+      if (out.size > MAX_STATIC_CANDIDATES) return [STATIC_CANDIDATE_OVERFLOW];
+    }
+  }
+  return [...out];
+}
+
+function decodeTemplateTypeTexts(target: AstRecord): string[] {
+  const quasis = (target.quasis as AstRecord[] | undefined) ?? [];
+  const types = (target.types as AstRecord[] | undefined) ?? [];
+  const quasiText = (q: AstRecord | undefined): string =>
+    String((q?.value as AstRecord | undefined)?.cooked ?? (q?.value as AstRecord | undefined)?.raw ?? "");
+  let acc = [quasiText(quasis[0])];
+  for (let i = 0; i < types.length; i += 1) {
+    const slot = decodeStaticTexts(types[i]);
+    acc = combineCandidates(acc, slot.length > 0 ? slot : [""]);
+    acc = combineCandidates(acc, [quasiText(quasis[i + 1])]);
+  }
+  return acc;
+}
+
+function decodeCompositeTexts(target: AstRecord): string[] | undefined {
+  if (target.type === "BinaryExpression" && target.operator === "+") {
+    return combineCandidates(decodeStaticTexts(target.left), decodeStaticTexts(target.right));
+  }
+  if (target.type === "SequenceExpression") {
+    return decodeStaticTexts(((target.expressions as AstRecord[] | undefined) ?? []).at(-1));
+  }
+  if (target.type === "ConditionalExpression") {
+    return mergeCandidates(decodeStaticTexts(target.consequent), decodeStaticTexts(target.alternate));
+  }
+  if (target.type === "LogicalExpression") {
+    return mergeCandidates(decodeStaticTexts(target.left), decodeStaticTexts(target.right));
+  }
+  if (target.type === "AssignmentExpression") return decodeStaticTexts(target.right);
+  if (target.type === "AwaitExpression") return decodeStaticTexts(target.argument);
+  return undefined;
+}
+
+function unwrapAstRecord(rawNode: unknown): AstRecord | undefined {
+  let target = rawNode as AstRecord | undefined;
+  while (target && typeof target.type === "string" && WRAPPER_EXPR_TYPES.has(target.type)) {
+    target = target.expression as AstRecord | undefined;
+  }
+  return target && typeof target.type === "string" ? target : undefined;
+}
+
+function decodeStaticTexts(rawNode: unknown): string[] {
+  const target = unwrapAstRecord(rawNode);
+  if (!target) return [];
+  if (target.type === "Literal" && typeof target.value === "string") return [target.value];
+  if (target.type === "TSLiteralType") return decodeStaticTexts(target.literal);
+  if (target.type === "TSUnionType") {
+    return ((target.types as AstRecord[] | undefined) ?? []).reduce<string[]>(
+      (acc, item) => mergeCandidates(acc, decodeStaticTexts(item)),
+      [],
+    );
+  }
+  if (target.type === "TSTemplateLiteralType") return decodeTemplateTypeTexts(target);
+  if (target.type === "TemplateLiteral" && Array.isArray(target.expressions) && target.expressions.length === 0) {
+    const quasi = (target.quasis as AstRecord[] | undefined)?.[0];
+    const val = (quasi?.value as AstRecord | undefined)?.cooked ?? (quasi?.value as AstRecord | undefined)?.raw;
+    return typeof val === "string" ? [val] : [];
+  }
+  return decodeCompositeTexts(target) ?? [];
+}
+
+function inspectLauncherImport(node: AstRecord, state: LauncherAstState): void {
+  const sourceVal = (node.source as AstRecord | undefined)?.value;
+  if (node.importKind === "type" || typeof sourceVal !== "string" || !/^\.\.?\//u.test(sourceVal)) {
+    state.findings.push(`${state.name} imports non-relative or type module`);
+  }
+  for (const rawSpec of (node.specifiers as AstRecord[] | undefined) ?? []) {
+    if (rawSpec.type !== "ImportSpecifier") continue;
+    const imported = rawSpec.imported as AstRecord | undefined;
+    const importedName =
+      imported?.type === "Identifier"
+        ? String(imported.name)
+        : typeof imported?.value === "string"
+          ? imported.value
+          : "";
+    if (FORBIDDEN_LAUNCHER_REFS.has(importedName)) {
+      state.findings.push(`${state.name} imports forbidden symbol ${importedName}`);
+    } else if (imported?.type === "Identifier") {
+      state.exemptIds.add(imported);
+    }
+  }
+}
+
+function reportForbiddenStaticTexts(rawExpr: unknown, label: string, state: LauncherAstState): void {
+  for (const text of decodeStaticTexts(rawExpr)) {
+    if (text === STATIC_CANDIDATE_OVERFLOW || FORBIDDEN_LAUNCHER_REFS.has(text)) {
+      state.findings.push(`${state.name} ${label} ${text}`);
+    }
+  }
+}
+
+function exemptObjectExpressionKeys(properties: readonly AstRecord[], state: LauncherAstState): void {
+  for (const prop of properties) {
+    const key = prop.key as AstRecord | undefined;
+    if (prop.type === "Property" && !prop.computed && !prop.shorthand && key?.type === "Identifier") {
+      state.exemptIds.add(key);
+    }
+  }
+}
+
+function inspectLauncherPatternOrMember(node: AstRecord, state: LauncherAstState): void {
+  const props = (node.properties as AstRecord[] | undefined) ?? [];
+  if (node.type === "ObjectExpression") {
+    exemptObjectExpressionKeys(props, state);
+  } else if (node.type === "ObjectPattern") {
+    for (const prop of props) {
+      if (prop.type === "Property") reportForbiddenStaticTexts(prop.key, "destructures forbidden key", state);
+    }
+  } else if (node.type === "MemberExpression" && node.computed === true) {
+    reportForbiddenStaticTexts(node.property, "accesses forbidden member", state);
+  }
+}
+
+function hasChildProcessCandidate(node: AstRecord): boolean {
+  return decodeStaticTexts(node).some((t) => t === STATIC_CANDIDATE_OVERFLOW || /(?:node:)?child_process/u.test(t));
+}
+
+function inspectLauncherLiteral(
+  node: AstRecord,
+  parent: AstRecord | undefined,
+  inType: boolean,
+  state: LauncherAstState,
+): void {
+  if (node.type === "TemplateLiteral" && Array.isArray(node.expressions)) {
+    if (node.expressions.length > 0) state.findings.push(`${state.name} uses template interpolation`);
+    else if (!inType) state.blankRanges.push([node.start as number, node.end as number]);
+    else if (hasChildProcessCandidate(node)) state.findings.push(`${state.name} references child_process in type`);
+    return;
+  }
+  if (node.type !== "Literal" || typeof node.value !== "string") return;
+  if (inType) {
+    if (/(?:node:)?child_process/u.test(node.value))
+      state.findings.push(`${state.name} references child_process in type`);
+    return;
+  }
+  const pType = String(parent?.type);
+  if (pType !== "ImportDeclaration" && pType !== "ExportNamedDeclaration" && pType !== "ExportAllDeclaration") {
+    state.blankRanges.push([node.start as number, node.end as number]);
+  }
+}
+
+function inspectLauncherNode(
+  node: AstRecord,
+  parent: AstRecord | undefined,
+  inType: boolean,
+  state: LauncherAstState,
+): void {
+  const type = String(node.type);
+  if (type === "ImportDeclaration") inspectLauncherImport(node, state);
+  if ((type === "ExportNamedDeclaration" || type === "ExportAllDeclaration") && node.source != null) {
+    state.findings.push(`${state.name} re-exports external module`);
+  }
+  if (type === "TSImportEqualsDeclaration" || type === "TSExternalModuleReference") {
+    state.findings.push(`${state.name} uses import-equals require`);
+  }
+  if (type === "ImportExpression" || type === "TSImportType" || type === "MetaProperty") {
+    state.findings.push(`${state.name} uses dynamic import or import.meta`);
+  }
+  if (type === "TSTemplateLiteralType" && hasChildProcessCandidate(node)) {
+    state.findings.push(`${state.name} references child_process in type`);
+  }
+  inspectLauncherLiteral(node, parent, inType, state);
+  inspectLauncherPatternOrMember(node, state);
+  if (type === "Identifier" && !state.exemptIds.has(node) && FORBIDDEN_LAUNCHER_REFS.has(String(node.name))) {
+    state.findings.push(`${state.name} references forbidden runtime symbol ${String(node.name)}`);
+  }
+}
+
+function isTypeChildContext(parent: AstRecord, key: string, inType: boolean): boolean {
+  if (inType) return true;
+  const pType = String(parent.type);
+  if (WRAPPER_EXPR_TYPES.has(pType)) return key !== "expression";
+  if (pType.startsWith("TS")) return true;
+  return key === "typeAnnotation" || key === "typeParameters" || key === "typeArguments" || key === "returnType";
+}
+
+function astChildRecords(value: unknown): AstRecord[] {
+  if (!value || typeof value !== "object") return [];
+  const items = Array.isArray(value) ? value : [value];
+  return items.filter((item): item is AstRecord => Boolean(item && typeof item === "object" && "type" in item));
+}
+
+function walkLauncherAst(
+  node: AstRecord,
+  parent: AstRecord | undefined,
+  inType: boolean,
+  state: LauncherAstState,
+): void {
+  inspectLauncherNode(node, parent, inType, state);
+  for (const [key, value] of Object.entries(node)) {
+    const nextInType = isTypeChildContext(node, key, inType);
+    for (const child of astChildRecords(value)) {
+      walkLauncherAst(child, node, nextInType, state);
+    }
+  }
+}
+
+function blankSourceRanges(source: string, ranges: readonly [number, number][]): string {
+  const sorted = [...ranges].sort((a, b) => a[0] - b[0]);
+  let out = "";
+  let cursor = 0;
+  for (const [start, end] of sorted) {
+    if (start < cursor) continue;
+    out += `${source.slice(cursor, start)}""`;
+    cursor = end;
+  }
+  return out + source.slice(cursor);
+}
+
+function npmLauncherFindings(name: string, source: string): string[] {
+  const findings: string[] = [];
+  if (/\bshell\s*:\s*true\b/u.test(source)) findings.push(`${name} enables shell: true`);
+  if (SHELL_SPAWN_LITERAL.test(source)) findings.push(`${name} spawns a shell executable`);
+  if (DENO_SPAWN_LITERAL.test(source)) findings.push(`${name} names a Deno spawn API`);
+  for (const line of source.split(/\r?\n/u)) {
+    if (BLANKET_GRANT_LITERAL.test(line) && !FLAG_DECL_LITERAL.test(line)) {
+      findings.push(`${name} grants blanket permissions`);
+      break;
+    }
+  }
+  let parsed: ReturnType<typeof parseSync>;
+  try {
+    parsed = parseSync(name, source, { lang: "ts", sourceType: "module" });
+  } catch {
+    findings.push(`${name} imports node:child_process`);
+    return findings;
+  }
+  if (parsed.errors.length > 0 || parsed.comments.length > 0 || parsed.program.hashbang !== null) {
+    findings.push(`${name} imports node:child_process`);
+    return findings;
+  }
+  const state: LauncherAstState = { name, findings: [], blankRanges: [], exemptIds: new Set() };
+  walkLauncherAst(parsed.program as unknown as AstRecord, undefined, false, state);
+  const unblanked = blankSourceRanges(source, state.blankRanges);
+  if (/node:child_process|child_process/u.test(unblanked)) {
+    findings.push(`${name} imports node:child_process`);
+  }
+  findings.push(...state.findings);
+  return findings;
+}
 
 function spawnHostFindings(name: string, source: string): string[] {
+  if (name === NPM_LAUNCHER_TEMPLATE_ALLOWANCE) return npmLauncherFindings(name, source);
   const findings: string[] = [];
-  if (/node:child_process|child_process/u.test(source)) findings.push(`${name} imports node:child_process`);
+  if (/node:child_process|child_process/u.test(source)) {
+    findings.push(`${name} imports node:child_process`);
+  }
   const text = name === RUNTIME_HOOK_TEMPLATE_ALLOWANCE ? source.replace(STRING_LITERAL, '""') : source;
   if (name === "exec.ts") return findings;
   if (/\bDeno\.(?:Command|run|spawn)\b/u.test(text)) findings.push(`${name} names a Deno spawn API`);
@@ -263,6 +572,97 @@ test("the generated-text allowance covers runtime.ts string literals and nothing
   }
   expect(spawnHostFindings("main.ts", 'const host = "Deno";\n')).toEqual([]);
   expect(spawnHostFindings("exec.ts", "new Deno.Command('x');\n")).toEqual([]);
+});
+
+const REJECTED_NPM_LAUNCHER_CASES: readonly string[] = [
+  'import { spawnSync } from "node:child_process";\nexport const f = spawnSync;\n',
+  'import "child_process";\n',
+  'export * from "child_process";\n',
+  'export { spawnSync } from "node:child_process";\n',
+  'import { createRequire } from "node:module";\nexport const f = createRequire;\n',
+  'import mod from "data:text/javascript,export default 1";\nexport const m = mod;\n',
+  'import type { SpawnSyncReturns } from "node:child_process";\nexport const ok = 1;\n',
+  'export type { SpawnSyncReturns } from "node:child_process";\nexport const ok = 1;\n',
+  'type T = "node:child_process";\nexport const ok: T | string = "ok";\n',
+  'export const x: "node:child_process" | string = "ok";\n',
+  "const { getBuiltinModule: load } = ({} as Record<string, unknown>);\nexport const f = load;\n",
+  'export const cp = import("node:child_process");\n',
+  'export const cp = import("./helper.ts");\n',
+  'export type T = typeof import("node:child_process");\nexport const ok = 1;\n',
+  'export const resolved = import.meta.resolve("./helper.ts");\n',
+  'export const cp = require("node:child_process");\n',
+  "export const p = process.env.PATH;\n",
+  "export const m = module;\n",
+  "export const g = global;\n",
+  "export const gt = globalThis;\n",
+  "export const r = Reflect;\n",
+  'export const fn = new Function("return 1");\n',
+  'export const ev = (0, eval)("1");\n',
+  'import { createRequire as mk } from "./helper.ts";\nexport const f = mk;\n',
+  '// from "node:child_process"\nexport const ok = 1;\n',
+  "/* node:child_process */\nexport const ok = 1;\n",
+  '#!/usr/bin/env deno // from "node:child_process"\nexport const ok = 1;\n',
+  `export const s = \`\${import("node:child_process")}\`;\n`,
+  `export const s = \`\${/* from "node:child_process" */ 1}\`;\n`,
+  'export const s = "unterminated node:child_process;\n',
+  'export const body = "spawnSync(bin, args, { shell: true })";\n',
+  'export const body = \'spawnSync("/bin/sh", ["-c", "id"])\';\n',
+  'export const body = "deno run -A src/cli.ts";\n',
+  'export const body = "deno run --allow-all src/cli.ts";\n',
+  "export const body = 'new Deno.Command(\"x\")';\n",
+  "const r1 = /'/; import { spawnSync } from \"node:child_process\"; const r2 = /'/;\n",
+  'const r1 = /`/; import { spawnSync } from "node:child_process"; export const x = spawnSync("id"); const r2 = /`/;\n',
+  "const { getBuiltinModule: load }: Record<string, unknown> = {};\n",
+  "export function f({ process: p }: Record<string, unknown>) { return p; }\n",
+  "const { a: { process: p } } = x;\n",
+  "const [{ process: p }] = [x];\n",
+  'type T<U> = "node:child_process";\n',
+  'export const x = "ok" as "node:child_process";\n',
+  'interface I { m: "node:child_process"; }\n',
+  'export function g() { const x: "node:child_process" = "ok"; return x; }\n',
+  'type T = "node:\\x63hild_process";\n',
+  'export const f = ({} as Record<string, unknown>)["getBuiltinModule"];\n',
+  'import mod = require("node:module");\nexport const x = mod;\n',
+  'export import cp = require("node:child_process");\n',
+  'export const f = ({} as Record<string, unknown>)[true ? "getBuiltinModule" : "x"];\n',
+  'export const f = ({} as Record<string, unknown>)[(0, "process")];\n',
+  'export const f = ({} as Record<string, unknown>)[0 || "require"];\n',
+  'const { [(0, "getBuiltinModule")]: load } = ({} as Record<string, unknown>); export const f = load;\n',
+  'const { [true ? "process" : "x"]: p } = ({} as Record<string, unknown>); export const f = p;\n',
+  'const b = true; export const f = ({} as Record<string, unknown>)[(b?"a":"b")+(b?"a":"b")+(b?"a":"b")+(b?"a":"b")+(b?"a":"b")+(b?"a":"b")+(b?"a":"b")];\n',
+  "export const body = 'spawnSync(`/bin/sh`, [`-c`, `id`])';\n",
+  'export const body = "Deno?.Command(\\"x\\")";\n',
+  'export const body = \'Deno["Command"]("x")\';\n',
+  `type T = \`node:child_\${"process"}\`;\nexport const ok: T | string = "ok";\n`,
+];
+
+test("the npmLauncher.ts string-literal mirror allowance permits only AST-reconciled child_process literals and relative static imports", () => {
+  const allowedLauncher = [
+    'import { RELEASE_VERSION } from "../version.ts";',
+    "export const body = [",
+    "  'import { spawnSync } from \"node:child_process\";',",
+    '  "node:child_process",',
+    "  `spawnSync(bin, args, { stdio: 'inherit', shell: false });`,",
+    '].join("\\n");',
+    'export const keys = { process: "literal-only", require: "literal-only", version: RELEASE_VERSION };',
+    "",
+  ].join("\n");
+  expect(spawnHostFindings("templates/npmLauncher.ts", allowedLauncher)).toEqual([]);
+
+  for (const other of [
+    "templates/runtime.ts",
+    "templates/config.ts",
+    "exec.ts",
+    "main.ts",
+    "npmLauncher.ts",
+    "templates/npmLauncher.tsx",
+  ]) {
+    expect(spawnHostFindings(other, allowedLauncher), other).toContain(`${other} imports node:child_process`);
+  }
+
+  for (const rejected of REJECTED_NPM_LAUNCHER_CASES) {
+    expect(spawnHostFindings("templates/npmLauncher.ts", rejected), rejected).not.toEqual([]);
+  }
 });
 
 test("the exec boundary forbids probe evasion such as assembled runtime names", () => {
