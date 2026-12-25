@@ -207,6 +207,8 @@
       ".claude/**",
       ".claude-plugin/marketplace.json",
       ".agents/plugins/marketplace.json",
+      ".github/plugin/marketplace.json",
+      ".github/copilot/settings.json",
       "package.json",
       "pnpm-lock.yaml",
       ".npmrc",
