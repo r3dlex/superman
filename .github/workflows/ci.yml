@@ -106,7 +106,7 @@ jobs:
       - name: Protected policy and traceability before dependency installation
         if: github.event_name == 'pull_request'
         run: |
-          env -i \
+          exec env -i \
             PATH="$PATH" \
             HOME="$HOME" \
             TMPDIR="${TMPDIR:-${RUNNER_TEMP:-/tmp}}" \
@@ -237,7 +237,7 @@ jobs:
       - name: Applicable G1–G11 via superman gate ci / nightly
         if: github.event_name == 'pull_request' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         run: |
-          env -i \
+          exec env -i \
             PATH="$PATH" \
             HOME="$HOME" \
             TMPDIR="${TMPDIR:-${RUNNER_TEMP:-/tmp}}" \
@@ -349,7 +349,7 @@ jobs:
           NODE
       - name: Protected policy and traceability before dependency installation
         run: |
-          env -i \
+          exec env -i \
             PATH="$PATH" \
             HOME="$HOME" \
             TMPDIR="${TMPDIR:-${RUNNER_TEMP:-/tmp}}" \
@@ -440,7 +440,7 @@ jobs:
           NODE
       - name: G6 slow lane via superman gate ci
         run: |
-          env -i \
+          exec env -i \
             PATH="$PATH" \
             HOME="$HOME" \
             TMPDIR="${TMPDIR:-${RUNNER_TEMP:-/tmp}}" \

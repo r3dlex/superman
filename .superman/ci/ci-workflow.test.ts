@@ -537,7 +537,7 @@ function denoInvocations(job: WorkflowJob): DenoInvocation[] {
         break;
       }
     }
-    const envMatch = /^env\s+-i\s+(.+)$/u.exec(prefix);
+    const envMatch = /^(?:exec\s+)?env\s+-i\s+(.+)$/u.exec(prefix);
     const envAssignments: Record<string, string> = {};
     if (envMatch) {
       for (const pair of envMatch[1].matchAll(/([A-Za-z_][A-Za-z0-9_]*)=("(?:[^"\\]|\\.)*"|\S+)/gu)) {
@@ -796,6 +796,37 @@ function cliInvocationIdentityFindings(job: WorkflowJob, inv: DenoInvocation, ex
   for (const key of ["GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "RUNNER_NAME"] as const) {
     if (inv.envAssignments[key] !== `"\${${key}:-}"`) {
       findings.push(`job ${job.id} src/main.ts invocation omits ${key}`);
+    }
+  }
+  return findings;
+}
+
+const HANDS_SHELL_TO_SUPERMAN =
+  /^exec env -i (?:\w+=(?:"[^"]*"|[^"\s|&;()]+) )*"\$SUPERMAN_DENO_BIN" run (?:--[^\s|&;()]+ )*src\/main\.ts [^|&;()]*$/u;
+const HERE_DOCUMENT_OR_SUBSTITUTION = /<<|\$\(|`/u;
+const EXEC_COMMAND = /(?:^|[;&|]\s*)exec\s/u;
+const DENO_INVOCATION = /(?:^|[\s;|&])(?:"?\$\{?(?:SUPERMAN_)?DENO_BIN\}?"?(?:\s|$|[;|&])|deno\s+\S+)/u;
+
+function nonSupermanExecFinding(jobId: string, stepName: string | undefined, command: string): string | undefined {
+  if (!EXEC_COMMAND.test(command) || command.includes("src/main.ts")) return undefined;
+  if (command.includes(COVERAGE_COLLECTOR))
+    return `job ${jobId} hands its shell to a collector that handles no signal: ${String(stepName)}`;
+  if (DENO_INVOCATION.test(command))
+    return `job ${jobId} hands its shell to a non-superman Deno script: ${String(stepName)}`;
+  return undefined;
+}
+
+function shellHandoverFindings(job: WorkflowJob): string[] {
+  const findings: string[] = [];
+  for (const step of job.steps) {
+    const commands = logicalCommands(step).map(stripGhaExpressions);
+    const script = step.run ?? "";
+    const isOneCommand = commands.length === 1 && !HERE_DOCUMENT_OR_SUBSTITUTION.test(script);
+    if (script.includes("src/main.ts") && !(isOneCommand && HANDS_SHELL_TO_SUPERMAN.test(commands[0])))
+      findings.push(`job ${job.id} does not hand its shell to superman: ${String(step.name)}`);
+    for (const command of commands) {
+      const finding = nonSupermanExecFinding(job.id, step.name, command);
+      if (finding) findings.push(finding);
     }
   }
   return findings;
@@ -1241,6 +1272,63 @@ function replaceNth(source: string, target: string, replacement: string, index: 
   }
   return `${source.slice(0, pos)}${replacement}${source.slice(pos + target.length)}`;
 }
+
+test("ci.yml hands the shell of every step that starts superman to superman, so that a cancelled step reaches it", () => {
+  const { source } = readCi();
+  const findingsOf = (workflow: string) => parseWorkflow(workflow).jobs.flatMap(shellHandoverFindings);
+  assert.deepEqual(findingsOf(source), []);
+
+  const starts = source.split("src/main.ts gate ").length - 1;
+  assert.ok(starts > 0);
+  for (let index = 0; index < starts; index += 1) {
+    const findings = findingsOf(replaceNth(source, "exec env -i", "env -i", index));
+    assert.equal(findings.length, 1);
+    assert.match(findings[0], /does not hand its shell to superman/u);
+  }
+
+  const start = "src/main.ts gate ci --gate G8";
+  for (const redirect of ["> gate.log", '>> "$GITHUB_OUTPUT"', "2> gate.log"])
+    assert.deepEqual(findingsOf(mutate(source, start, `${start} ${redirect}`)), [], redirect);
+
+  const program = '"$SUPERMAN_DENO_BIN" run';
+  const otherForms = [
+    [start, `${start} | tee gate.log`],
+    [start, `${start} > >(tee gate.log)`],
+    [start, `${start} &`],
+    [start, `${start} && echo done`],
+    [start, `${start} || true`],
+    [start, `${start}; echo done`],
+    [start, `${start}\n          echo done`],
+    [start, `${start} --base "$(git rev-parse HEAD^)"`],
+    [start, `${start} --base \`git rev-parse HEAD^\``],
+    [start, `${start} <<NODE\n          NODE`],
+    [start, `${start}\n          node <<NODE\n          NODE`],
+    ["exec env -i", "node <<NODE\n          NODE\n          exec env -i"],
+    [program, `timeout 60 ${program}`],
+    [program, `bash -c 'true "$@"' ${program}`],
+    [start, `other.ts ${start}`],
+    ...["&", "|", ";"].map((sep) => ["DENO_NO_UPDATE_CHECK=1", `CI=true${sep}`]),
+    ["--allow-run", "--allow-run&"],
+  ];
+  const isRefused = ([from, to]: string[]) =>
+    /^job \S+ does not hand its shell to superman: [^\n]*$/u.test(findingsOf(mutate(source, from, to)).join("\n"));
+  assert.deepEqual(
+    otherForms.filter((form) => !isRefused(form)).map(([, accepted]) => accepted),
+    [],
+  );
+
+  for (const execPrefix of ["exec env -i", "true && exec env -i", "exec\tenv -i"]) {
+    const collector = findingsOf(mutate(source, "          env -i", `          ${execPrefix}`));
+    assert.equal(collector.length, 1, execPrefix);
+    assert.match(collector[0], /collector that handles no signal/u, execPrefix);
+  }
+
+  const otherDeno = findingsOf(
+    mutate(mutate(source, "          env -i", "          exec env -i"), COVERAGE_COLLECTOR, ".superman/other.ts"),
+  );
+  assert.equal(otherDeno.length, 1);
+  assert.match(otherDeno[0], /non-superman Deno/u);
+});
 
 async function assertCiPnpmInstallPolicy(ci: ReturnType<typeof readCi>): Promise<void> {
   assert.deepEqual(await sup010Findings(ci.source, ".github/workflows/ci.yml"), []);
