@@ -17,6 +17,7 @@ import { afterEach, beforeEach, expect, test } from "vitest";
 import type { ExecHost } from "../src/exec.ts";
 import { preCommit } from "../src/gates/preCommit.ts";
 import { toolEnvironment } from "../src/toolEnv.ts";
+import { RELEASE_VERSION } from "../src/version.ts";
 import { type Call, nodeHost, responderHost } from "./support/execHost.ts";
 import { git, initRepo } from "./support/git.ts";
 
@@ -166,7 +167,7 @@ test("preCommit reports ok and records a bounded non-epoch duration for a passin
   expect(result.code, result.stderr).toBe(0);
   expect(result.stdout).toContain("gate pre-commit: ok");
   const entry = receipt(cwd);
-  expect(entry.tools).toMatchObject({ superman: "0.1.0" });
+  expect(entry.tools).toMatchObject({ superman: RELEASE_VERSION });
   expect(entry.durationMs).toBe(25);
   expect(entry.durationMs as number).toBeLessThan(DURATION_ARITHMETIC_CEILING_MS);
   expect(entry.headSha).toBe(git(cwd, "rev-parse", "HEAD"));

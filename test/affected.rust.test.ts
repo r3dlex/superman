@@ -6,6 +6,7 @@ import type { DiffCollection } from "../src/affected/gitDiff.ts";
 import { evaluateChangeModel } from "../src/affected/model.ts";
 import { resolveProviders } from "../src/affected/providers.ts";
 import type { AffectedProvider, AffectedReceiptBlock, ChangedFile, ProviderOutput } from "../src/affected/types.ts";
+import { RELEASE_VERSION } from "../src/version.ts";
 import {
   BUILD_SCRIPT_METADATA,
   CORE_API_CLI_METADATA,
@@ -1062,7 +1063,7 @@ describe("rust provider: missing graph evidence forces all required targets (AC 
     expect(model.providers).toEqual([
       {
         id: "rust",
-        version: "superman 0.1.0",
+        version: `superman ${RELEASE_VERSION}`,
         precision: "project",
         confidence: "heuristic",
         status: "error",
