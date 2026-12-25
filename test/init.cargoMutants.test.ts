@@ -175,12 +175,12 @@ describe("polyglot init cargo-mutants workflow rendering", () => {
     const gatesJob = sliceJob(workflow, "gates");
     expect(gatesJob).toContain("if: matrix.platform == 'linux-arm64'");
     expect(gatesJob).toContain(installCmd);
-    expect(gatesJob.indexOf(installCmd)).toBeLessThan(gatesJob.indexOf("- run: superman doctor"));
+    expect(gatesJob.indexOf(installCmd)).toBeLessThan(gatesJob.indexOf("- run: exec superman doctor"));
 
     const slowCargoJob = sliceJob(workflow, "g6-slow-cargo-mutants");
     expect(slowCargoJob).toContain(installCmd);
     expect(slowCargoJob).not.toContain("if: matrix.platform");
-    expect(slowCargoJob.indexOf(installCmd)).toBeLessThan(slowCargoJob.indexOf("- run: superman doctor"));
+    expect(slowCargoJob.indexOf(installCmd)).toBeLessThan(slowCargoJob.indexOf("- run: exec superman doctor"));
 
     const slowMuexJob = sliceJob(workflow, "g6-slow-muex");
     expect(slowMuexJob).not.toContain("cargo install");
