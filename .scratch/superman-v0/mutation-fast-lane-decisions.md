@@ -37,6 +37,8 @@
 | D19 | Enforce the 60-minute corpus deadline in both ci.yml and `WHOLE_SCOPE_MS`? | "yes" | Deadline constant is the fail-closed lever; the job cap must not contradict it |
 | D23 | Track boundaries: broad audit and Deno untouched? | "yes" | This amendment only touches mutation-lane numbers, selection, cost tuning and the corpus-lane deadline |
 
+**2026-12-23 follow-up (D18, the binding deadline):** André's answer sets the target of 30 minutes. The 50 minutes in the effect column are an agent's sentence about the state of that day, and the code already said 60 (`src/gates/mutation.ts`, since PR #43). `spec/superman-v0-g6-moved-code` corrects the spec, `WORKFLOW.md`, and ADR 0015 to 60 ([architecture-restructuring.md](architecture-restructuring.md) §9.2, choice 1).
+
 ## Round 5 — calibration, and two rulings
 
 | # | Question | André's answer | Effect |
