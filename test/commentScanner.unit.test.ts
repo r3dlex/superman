@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { parseJsoncObject, type ScannedComment, scanJsonComments } from "../src/core/syntax/jsonc.ts";
-import { scanYamlComments } from "../src/gates/commentScanner.ts";
+import { scanYamlComments } from "../src/core/syntax/yamlScanner.ts";
 
 type ScannedEntry = { line: number; column: number; text: string };
 

@@ -1,4 +1,4 @@
-import { type ScannedComment, withoutBom } from "../core/syntax/jsonc.ts";
+import { type ScannedComment, withoutBom } from "./jsonc.ts";
 
 type BlockScalarState = {
   parentIndent: number;
@@ -131,8 +131,8 @@ function isYamlBlockSeqIndicator(line: string, index: number): boolean {
   return (c === "-" || c === "?") && /\s/u.test(line.charAt(index + 1));
 }
 
-function isYamlCommentStart(line: string, index: number): boolean {
-  return line[index] === "#" && (index === 0 || /\s/u.test(line[index - 1]));
+function isYamlCommentStart(chars: string | readonly string[], index: number): boolean {
+  return chars[index] === "#" && (index === 0 || /\s/u.test(chars[index - 1]));
 }
 
 function stepYamlLineChar(
@@ -204,4 +204,23 @@ export function scanYamlComments(text: string): ScannedComment[] {
   if (state.quote !== "") throw new Error("Unterminated YAML quoted scalar");
   if (state.flowStack.length > 0) throw new Error("Unterminated YAML flow collection");
   return state.comments;
+}
+
+export function stripStackYamlComment(rawLine: string): string {
+  let quote: "" | "'" | '"' = "";
+  const chars = [...rawLine];
+  for (const [i, ch] of chars.entries()) {
+    if (quote) {
+      if (ch === quote) quote = "";
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      continue;
+    }
+    if (isYamlCommentStart(chars, i)) {
+      return chars.slice(0, i).join("");
+    }
+  }
+  return rawLine;
 }
