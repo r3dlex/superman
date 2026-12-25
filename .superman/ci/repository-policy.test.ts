@@ -6,6 +6,7 @@ import { readRegularJson } from "./raw-fixture.ts";
 const repository = resolve(import.meta.dirname, "../..");
 const policyPath = join(repository, ".superman/ci/bootstrap.json");
 const campaignPath = join(repository, ".superman/ci/critical-campaign.json");
+const configPath = join(repository, "superman.config.json");
 
 test("bootstrap.json holds the gate declarations, the G11 delegations and the deferred broadAudit policy", () => {
   const bootstrap = readRegularJson<{
@@ -53,7 +54,7 @@ test("critical-campaign.json and quality.mutation.critical in bootstrap.json nam
 test("superman.config.json protects the release assets, the harness catalogs and the package.json publishing fields", () => {
   const cfg = readRegularJson<{
     paths: { protected: string[]; protectedFields: Array<{ file: string; pointers: string[] }> };
-  }>(join(repository, "superman.config.json"));
+  }>(configPath);
   assert.equal(cfg.paths.protected.includes("LICENSE"), true, "superman.config.json must protect LICENSE");
   assert.equal(
     cfg.paths.protected.includes(".superman/release/**"),
@@ -72,4 +73,12 @@ test("superman.config.json protects the release assets, the harness catalogs and
   for (const glob of [".claude-plugin/**", ".codex-plugin/**", ".agents/plugins/**"]) {
     assert.equal(cfg.paths.protected.includes(glob), true, `missing protected glob: ${glob}`);
   }
+});
+
+test("superman.config.json names glenn-the-frog as the review identity among its approvers", () => {
+  const cfg = readRegularJson<{
+    identity: { approvers: string[]; reviewer?: string };
+  }>(configPath);
+  assert.equal(cfg.identity.reviewer, "glenn-the-frog");
+  assert.equal(cfg.identity.approvers.includes("glenn-the-frog"), true);
 });
