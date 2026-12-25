@@ -143,6 +143,8 @@ test("isAllowlistedReleasePath accepts only allowlisted release files and reject
     ".opencode/plugins/hook.ts",
     ".claude-plugin/marketplace.json",
     ".agents/plugins/marketplace.json",
+    ".github/plugin/marketplace.json",
+    ".github/copilot/settings.json",
     "superman.config.json",
     "superman.lock.json",
     ".env",

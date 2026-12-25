@@ -4,6 +4,7 @@ import {
   buildCodegraphLaunchSpec,
   buildCodegraphProbeEnv,
   CODEGRAPH_OPT_OUT_ENV,
+  type CodegraphHarness,
   type HostMcpInspection,
   inspectCodegraphGitignore,
   inspectHostMcpConfig,
@@ -11,7 +12,6 @@ import {
 import { findSymlinkSegment } from "./core/fsSafe.ts";
 import { asObject } from "./core/json.ts";
 import { type ExecHost, type ExecResult, exec, runOwned } from "./exec.ts";
-import type { Harness } from "./harness.ts";
 import type { Lock } from "./lock.ts";
 import { CODEGRAPH_PIN } from "./policy/defaults.ts";
 import { RELEASE_VERSION } from "./version.ts";
@@ -30,7 +30,7 @@ const CONFLICT_ENV_OVERRIDES = [
   "CODEGRAPH_DAEMON_INTERNAL",
   "CODEGRAPH_FORCE_WATCH",
 ] as const;
-const HOST_CONFIG_TARGETS: ReadonlyArray<{ harness: Harness; file: string }> = [
+const HOST_CONFIG_TARGETS: ReadonlyArray<{ harness: CodegraphHarness; file: string }> = [
   { harness: "claude", file: ".mcp.json" },
   { harness: "codex", file: ".codex/config.toml" },
   { harness: "opencode", file: "opencode.json" },

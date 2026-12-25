@@ -1,18 +1,21 @@
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { parseStrictSemver } from "./apmManifest.ts";
 import type { SkillsConfig } from "./config.ts";
-import { inspectDirectoryRoot, inspectOptionalRegularFile } from "./core/fsSafe.ts";
-import { asObject, text } from "./core/json.ts";
+import { inspectDirectoryRoot, inspectNestedDirectory, inspectOptionalRegularFile } from "./core/fsSafe.ts";
+import { asObject, nonEmptyText, text } from "./core/json.ts";
 import { escapeTomlString, scanTomlLines } from "./core/syntax/toml.ts";
 import type { HostRuntimeIdentity } from "./exec.ts";
 import { FORBIDDEN_SKILL, normalizePocockUrl, POCOCK_REPO, readJsonObject, SkillsFailure } from "./skills-policy.ts";
 
-export type Harness = "claude" | "codex" | "opencode";
+export type Harness = "claude" | "codex" | "opencode" | "copilot";
 
 const OVERLAY_DESCRIPTION = "Superman overlay skills for human-in-the-loop agent guardrails.";
 const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 const OPENCODE_SCHEMA_URL = "https://opencode.ai/config.json";
 const CONTROL_CHARS = /[\p{Cc}]/u;
+const CODEX_MARKETPLACE_LABEL = ".agents/plugins/marketplace.json";
+const COPILOT_MARKETPLACE_LABEL = ".github/plugin/marketplace.json";
 
 export type ClaudePluginManifestInput = {
   version: string;
@@ -32,6 +35,26 @@ export type CodexMarketplaceInput = {
   pluginPath?: string;
 };
 
+export type CodexMarketplaceValidationOptions = {
+  expectedName?: string;
+  expectedSource?: string;
+};
+
+export type CopilotMarketplaceInput = {
+  name?: string;
+  owner?: string;
+  description?: string;
+  pluginPath?: string;
+  version?: string;
+};
+
+export type CopilotMarketplaceValidationOptions = {
+  expectedName?: string;
+  expectedSource?: string;
+  expectedVersion?: string;
+  expectedVersionSource?: string;
+};
+
 export type ReleaseRootOptions = {
   releaseRoot?: string;
   baseCwd?: string;
@@ -49,7 +72,7 @@ export type CodexConfigInput = {
 };
 
 export function parseHarness(value: string): Harness | undefined {
-  if (value === "claude" || value === "codex" || value === "opencode") return value;
+  if (value === "claude" || value === "codex" || value === "opencode" || value === "copilot") return value;
   return undefined;
 }
 
@@ -135,21 +158,61 @@ export function validateClaudePluginManifest(raw: unknown): string[] {
   return issues;
 }
 
-export function renderClaudeLocalMarketplace(pluginPath: string, name = "superman"): Record<string, unknown> {
-  assertSafeMarketplaceName(name);
-  assertSafeLocalPluginPath(pluginPath, "local marketplace source");
+type LocalPluginCatalogOptions = {
+  name: string;
+  owner: string;
+  description: string;
+  pluginPath: string;
+  pathLabel: string;
+  version?: string;
+};
+
+function buildLocalPluginCatalog(options: LocalPluginCatalogOptions): Record<string, unknown> {
+  assertSafeMarketplaceName(options.name);
+  if (!nonEmptyText(options.owner)) {
+    throw new SkillsFailure("marketplace owner name must be a non-empty string", 2);
+  }
+  if (!nonEmptyText(options.description)) {
+    throw new SkillsFailure("marketplace description must be a non-empty string", 2);
+  }
+  assertSafeLocalPluginPath(options.pluginPath, options.pathLabel);
+  if (options.version !== undefined && !parseStrictSemver(options.version)) {
+    throw new SkillsFailure(`invalid marketplace plugin version: ${options.version}`, 2);
+  }
   return {
-    name,
-    owner: { name: "r3dlex" },
-    description: "Superman overlay skills from an extracted release tree",
+    name: options.name,
+    owner: { name: options.owner },
+    description: options.description,
     plugins: [
       {
         name: "superman",
         description: OVERLAY_DESCRIPTION,
-        source: pluginPath,
+        source: options.pluginPath,
+        ...(options.version === undefined ? {} : { version: options.version }),
       },
     ],
   };
+}
+
+export function renderClaudeLocalMarketplace(pluginPath: string, name = "superman"): Record<string, unknown> {
+  return buildLocalPluginCatalog({
+    name,
+    owner: "r3dlex",
+    description: "Superman overlay skills from an extracted release tree",
+    pluginPath,
+    pathLabel: "local marketplace source",
+  });
+}
+
+export function renderCopilotMarketplace(input: CopilotMarketplaceInput = {}): Record<string, unknown> {
+  return buildLocalPluginCatalog({
+    name: input.name ?? "superman",
+    owner: input.owner ?? "r3dlex",
+    description: input.description ?? "Superman overlay skills for GitHub Copilot CLI",
+    pluginPath: input.pluginPath ?? "./",
+    pathLabel: "Copilot marketplace source",
+    version: input.version,
+  });
 }
 
 export function renderCodexPluginManifest(input: CodexPluginManifestInput): Record<string, unknown> {
@@ -195,24 +258,47 @@ export function renderCodexMarketplace(input: CodexMarketplaceInput): Record<str
   };
 }
 
-function collectCodexPluginSourceIssues(pluginName: string, rawSource: unknown): string[] {
+function isSafeLocalPathString(rawSource: unknown): rawSource is string {
+  return (
+    typeof rawSource === "string" &&
+    isSafeDotRelativePath(rawSource) &&
+    !hasNodeModulesSegment(rawSource) &&
+    !containsForbiddenSkill(rawSource)
+  );
+}
+
+function collectOverlayPluginSourceIssues(label: string, pluginName: string, rawSource: unknown): string[] {
+  if (typeof rawSource === "string") {
+    if (normalizePocockUrl(rawSource) === POCOCK_REPO) {
+      return [`${label} plugin ${pluginName} must not pull unfiltered ${POCOCK_REPO}`];
+    }
+    if (containsForbiddenSkill(rawSource)) {
+      return [`${label} plugin ${pluginName} must not include ${FORBIDDEN_SKILL}`];
+    }
+    return [];
+  }
   const source = asObject(rawSource);
   if (!source) return [];
   const issues: string[] = [];
-  const url = text(source.url);
-  if (url && normalizePocockUrl(url) === POCOCK_REPO) {
-    issues.push(
-      `.agents/plugins/marketplace.json plugin ${pluginName} must not pull unfiltered ${POCOCK_REPO} via git-subdir`,
-    );
+  const hasUnfilteredPocockRemote = [text(source.url), text(source.repo)].some(
+    (remote) => remote !== undefined && normalizePocockUrl(remote) === POCOCK_REPO,
+  );
+  if (hasUnfilteredPocockRemote) {
+    const suffix = label === CODEX_MARKETPLACE_LABEL ? " via git-subdir" : "";
+    issues.push(`${label} plugin ${pluginName} must not pull unfiltered ${POCOCK_REPO}${suffix}`);
   }
   const sourcePath = text(source.path);
   if (sourcePath && containsForbiddenSkill(sourcePath)) {
-    issues.push(`.agents/plugins/marketplace.json plugin ${pluginName} must not include ${FORBIDDEN_SKILL}`);
+    issues.push(`${label} plugin ${pluginName} must not include ${FORBIDDEN_SKILL}`);
   }
   return issues;
 }
 
-function inspectCodexMarketplacePlugins(rawPlugins: unknown[]): {
+function inspectOverlayOnlyMarketplacePlugins(
+  rawPlugins: unknown[],
+  label: string,
+  pocockReason: string,
+): {
   supermanEntries: Record<string, unknown>[];
   issues: string[];
 } {
@@ -222,22 +308,20 @@ function inspectCodexMarketplacePlugins(rawPlugins: unknown[]): {
     const entry = asObject(rawEntry);
     const pluginName = text(entry?.name);
     if (!entry || !pluginName) {
-      issues.push(".agents/plugins/marketplace.json has an invalid plugin entry");
+      issues.push(`${label} has an invalid plugin entry`);
       continue;
     }
     const lowerName = pluginName.toLowerCase();
     if (lowerName === FORBIDDEN_SKILL) {
-      issues.push(`.agents/plugins/marketplace.json must not include ${FORBIDDEN_SKILL}`);
+      issues.push(`${label} must not include ${FORBIDDEN_SKILL}`);
       continue;
     }
     if (lowerName === "pocock") {
-      issues.push(
-        `.agents/plugins/marketplace.json must not include pocock plugin (Codex git-subdir cannot exclude ${FORBIDDEN_SKILL})`,
-      );
+      issues.push(`${label} must not include pocock plugin (${pocockReason})`);
       continue;
     }
-    issues.push(...collectSkillPathIssues(entry.skills, `.agents/plugins/marketplace.json plugin ${pluginName}`));
-    issues.push(...collectCodexPluginSourceIssues(pluginName, entry.source));
+    issues.push(...collectSkillPathIssues(entry.skills, `${label} plugin ${pluginName}`));
+    issues.push(...collectOverlayPluginSourceIssues(label, pluginName, entry.source));
     if (pluginName === "superman") supermanEntries.push(entry);
   }
   return { supermanEntries, issues };
@@ -245,33 +329,145 @@ function inspectCodexMarketplacePlugins(rawPlugins: unknown[]): {
 
 function isSafeCodexLocalSource(rawSource: unknown): boolean {
   const src = asObject(rawSource);
-  const localPath = text(src?.path);
-  return (
-    src?.source === "local" &&
-    localPath !== undefined &&
-    isSafeDotRelativePath(localPath) &&
-    !hasNodeModulesSegment(localPath) &&
-    !containsForbiddenSkill(localPath)
-  );
+  return src?.source === "local" && isSafeLocalPathString(src.path);
 }
 
-export function validateCodexMarketplace(raw: unknown): string[] {
+function collectMarketplaceNameIssues(name: string, label: string, expectedName?: string): string[] {
+  if (!isSafeMarketplaceName(name)) return [`${label} has invalid marketplace name: ${name}`];
+  if (expectedName !== undefined && name !== expectedName) {
+    return [`${label} name "${name}" disagrees with expected "${expectedName}"`];
+  }
+  return [];
+}
+
+function collectOptionalVersionIssues(
+  rawVersion: unknown,
+  fieldLabel: string,
+  expectedVersion?: string,
+  expectedVersionSource = "plugin.json",
+): string[] {
+  if (rawVersion === undefined) return [];
+  if (!parseStrictSemver(rawVersion)) {
+    return [`${fieldLabel} must be a valid SemVer string`];
+  }
+  if (expectedVersion !== undefined && rawVersion !== expectedVersion) {
+    return [`${fieldLabel} "${rawVersion}" disagrees with ${expectedVersionSource} "${expectedVersion}"`];
+  }
+  return [];
+}
+
+export function validateCodexMarketplace(raw: unknown, options: CodexMarketplaceValidationOptions = {}): string[] {
   const obj = asObject(raw);
-  if (!obj) return [".agents/plugins/marketplace.json must be a JSON object"];
+  if (!obj) return [`${CODEX_MARKETPLACE_LABEL} must be a JSON object`];
   const name = text(obj.name);
   if (!name || !Array.isArray(obj.plugins)) {
-    return [".agents/plugins/marketplace.json is missing name or plugins"];
+    return [`${CODEX_MARKETPLACE_LABEL} is missing name or plugins`];
   }
-  const issues: string[] = [];
-  if (!isSafeMarketplaceName(name)) {
-    issues.push(`.agents/plugins/marketplace.json has invalid marketplace name: ${name}`);
-  }
-  const inspected = inspectCodexMarketplacePlugins(obj.plugins);
+  const issues = collectMarketplaceNameIssues(name, CODEX_MARKETPLACE_LABEL, options.expectedName);
+  const inspected = inspectOverlayOnlyMarketplacePlugins(
+    obj.plugins,
+    CODEX_MARKETPLACE_LABEL,
+    `Codex git-subdir cannot exclude ${FORBIDDEN_SKILL}`,
+  );
   issues.push(...inspected.issues);
   if (inspected.supermanEntries.length !== 1) {
-    issues.push(".agents/plugins/marketplace.json must have exactly one superman plugin entry");
-  } else if (!isSafeCodexLocalSource((inspected.supermanEntries[0] as Record<string, unknown>).source)) {
-    issues.push(".agents/plugins/marketplace.json superman plugin must use a safe local ./ source");
+    issues.push(`${CODEX_MARKETPLACE_LABEL} must have exactly one superman plugin entry`);
+  } else {
+    const rawSource = (inspected.supermanEntries[0] as Record<string, unknown>).source;
+    if (!isSafeCodexLocalSource(rawSource)) {
+      issues.push(`${CODEX_MARKETPLACE_LABEL} superman plugin must use a safe local ./ source`);
+    } else {
+      const sourcePath = (rawSource as { path: string }).path;
+      if (options.expectedSource !== undefined && sourcePath !== options.expectedSource) {
+        issues.push(
+          `${CODEX_MARKETPLACE_LABEL} superman plugin source "${sourcePath}" disagrees with expected "${options.expectedSource}"`,
+        );
+      }
+    }
+  }
+  return issues;
+}
+
+function collectCopilotMetadataIssues(
+  obj: Record<string, unknown>,
+  options: CopilotMarketplaceValidationOptions,
+): string[] {
+  const issues: string[] = [];
+  const owner = asObject(obj.owner);
+  if (!nonEmptyText(owner?.name)) issues.push(`${COPILOT_MARKETPLACE_LABEL} owner.name must be a non-empty string`);
+  if (obj.description !== undefined && !nonEmptyText(obj.description)) {
+    issues.push(`${COPILOT_MARKETPLACE_LABEL} description must be a non-empty string`);
+  }
+  if (obj.metadata !== undefined) {
+    const metadata = asObject(obj.metadata);
+    if (!metadata) issues.push(`${COPILOT_MARKETPLACE_LABEL} metadata must be a JSON object`);
+    else {
+      issues.push(
+        ...collectOptionalVersionIssues(
+          metadata.version,
+          `${COPILOT_MARKETPLACE_LABEL} metadata.version`,
+          options.expectedVersion,
+          options.expectedVersionSource,
+        ),
+      );
+    }
+  }
+  return issues;
+}
+
+function collectCopilotSupermanIssues(
+  superman: Record<string, unknown>,
+  options: CopilotMarketplaceValidationOptions,
+): string[] {
+  const issues: string[] = [];
+  if (!nonEmptyText(superman.description)) {
+    issues.push(`${COPILOT_MARKETPLACE_LABEL} superman plugin description must be a non-empty string`);
+  }
+  if (!isSafeLocalPathString(superman.source)) {
+    issues.push(`${COPILOT_MARKETPLACE_LABEL} superman plugin must use a safe local ./ source`);
+  } else if (options.expectedSource !== undefined && superman.source !== options.expectedSource) {
+    issues.push(
+      `${COPILOT_MARKETPLACE_LABEL} superman plugin source "${superman.source}" disagrees with expected "${options.expectedSource}"`,
+    );
+  }
+  if (superman.hooks !== undefined) {
+    issues.push(`${COPILOT_MARKETPLACE_LABEL} superman plugin must not declare hooks in v0`);
+  }
+  if (superman.mcpServers !== undefined) {
+    issues.push(`${COPILOT_MARKETPLACE_LABEL} superman plugin must not declare mcpServers`);
+  }
+  issues.push(
+    ...collectOptionalVersionIssues(
+      superman.version,
+      `${COPILOT_MARKETPLACE_LABEL} superman plugin version`,
+      options.expectedVersion,
+      options.expectedVersionSource,
+    ),
+  );
+  return issues;
+}
+
+export function validateCopilotMarketplace(raw: unknown, options: CopilotMarketplaceValidationOptions = {}): string[] {
+  const obj = asObject(raw);
+  if (!obj) return [`${COPILOT_MARKETPLACE_LABEL} must be a JSON object`];
+  const name = text(obj.name);
+  if (!name || !Array.isArray(obj.plugins)) {
+    return [`${COPILOT_MARKETPLACE_LABEL} is missing name or plugins`];
+  }
+  const issues = [
+    ...collectMarketplaceNameIssues(name, COPILOT_MARKETPLACE_LABEL, options.expectedName),
+    ...collectCopilotMetadataIssues(obj, options),
+  ];
+  const inspected = inspectOverlayOnlyMarketplacePlugins(
+    obj.plugins,
+    COPILOT_MARKETPLACE_LABEL,
+    `Copilot CLI cannot filter ${FORBIDDEN_SKILL}`,
+  );
+  issues.push(...inspected.issues);
+  if (inspected.supermanEntries.length !== 1) {
+    issues.push(`${COPILOT_MARKETPLACE_LABEL} must have exactly one superman plugin entry`);
+  } else {
+    issues.push(...collectCopilotSupermanIssues(inspected.supermanEntries[0] as Record<string, unknown>, options));
   }
   return issues;
 }
@@ -356,28 +552,61 @@ function optionalObjectField(
   return { ...obj };
 }
 
-export function buildClaudeSettings(
+type MarketplaceSettingsTarget = {
+  dirSegments: readonly string[];
+  enablePocockPlugin: boolean;
+};
+
+function buildMarketplaceSettings(
   cwd: string,
   skills: SkillsConfig,
   marketplaceName: string,
+  target: MarketplaceSettingsTarget,
 ): Record<string, unknown> {
   assertSafeMarketplaceName(marketplaceName);
-  const claudeDir = inspectDirectoryRoot(resolve(cwd, ".claude"), ".claude");
-  if (claudeDir.state === "invalid") throw new SkillsFailure(claudeDir.issue, 1);
-  const settingsPath = resolve(cwd, ".claude", "settings.json");
-  const settingsState = inspectOptionalRegularFile(settingsPath, ".claude/settings.json");
+  if (CONTROL_CHARS.test(skills.catalog.repo)) {
+    throw new SkillsFailure("catalog repo must not contain control characters", 2);
+  }
+  const dirState = inspectNestedDirectory(cwd, target.dirSegments);
+  if (dirState.state === "invalid") throw new SkillsFailure(dirState.issue, 1);
+  const settingsLabel = `${target.dirSegments.join("/")}/settings.json`;
+  const settingsPath = resolve(cwd, ...target.dirSegments, "settings.json");
+  const settingsState = inspectOptionalRegularFile(settingsPath, settingsLabel);
   if (settingsState.state === "invalid") throw new SkillsFailure(settingsState.issue, 1);
-  const existing = settingsState.state === "file" ? readJsonObject(settingsPath, ".claude/settings.json") : {};
-  const marketplaces = optionalObjectField(existing, "extraKnownMarketplaces", ".claude/settings.json");
+  const existing = settingsState.state === "file" ? readJsonObject(settingsPath, settingsLabel) : {};
+  const marketplaces = optionalObjectField(existing, "extraKnownMarketplaces", settingsLabel);
   marketplaces[marketplaceName] = { source: { source: "github", repo: skills.catalog.repo } };
-  const enabledPlugins = optionalObjectField(existing, "enabledPlugins", ".claude/settings.json");
-  enabledPlugins[`pocock@${marketplaceName}`] = true;
+  const enabledPlugins = optionalObjectField(existing, "enabledPlugins", settingsLabel);
+  if (target.enablePocockPlugin) enabledPlugins[`pocock@${marketplaceName}`] = true;
+  else delete enabledPlugins[`pocock@${marketplaceName}`];
   enabledPlugins[`superman@${marketplaceName}`] = true;
   return {
     ...existing,
     extraKnownMarketplaces: marketplaces,
     enabledPlugins,
   };
+}
+
+export function buildClaudeSettings(
+  cwd: string,
+  skills: SkillsConfig,
+  marketplaceName: string,
+): Record<string, unknown> {
+  return buildMarketplaceSettings(cwd, skills, marketplaceName, {
+    dirSegments: [".claude"],
+    enablePocockPlugin: true,
+  });
+}
+
+export function buildCopilotSettings(
+  cwd: string,
+  skills: SkillsConfig,
+  marketplaceName: string,
+): Record<string, unknown> {
+  return buildMarketplaceSettings(cwd, skills, marketplaceName, {
+    dirSegments: [".github", "copilot"],
+    enablePocockPlugin: false,
+  });
 }
 
 function isExactManagedKey(segments: readonly string[], targets: readonly (readonly string[])[]): boolean {

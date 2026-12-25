@@ -18,9 +18,11 @@ import { parseLsTreeZ, type TreeEntry } from "./git.ts";
 import {
   buildClaudeSettings,
   buildCodexConfigToml,
+  buildCopilotSettings,
   buildOpenCodeConfig,
   type Harness,
   resolveOnDiskSkillsDir,
+  validateCopilotMarketplace,
 } from "./harness.ts";
 import type { Lock } from "./lock.ts";
 import {
@@ -260,6 +262,15 @@ function prepareHarnessSyncPlan(
       },
     };
   }
+  if (harness === "copilot") {
+    const settings = buildCopilotSettings(options.cwd, skills, marketplaceName);
+    return {
+      write: {
+        path: resolve(options.cwd, ".github", "copilot", "settings.json"),
+        content: `${JSON.stringify(settings, null, 2)}\n`,
+      },
+    };
+  }
   if (harness === "codex") {
     assertValidRoot(inspectDirectoryRoot(resolve(options.cwd, ".codex"), ".codex"));
     const configPath = resolve(options.cwd, ".codex", "config.toml");
@@ -392,21 +403,58 @@ async function prepareSkillsOutputs(
   return { skills: effectiveSkills, marketplace, marketplaceName, existingLock, snapshot };
 }
 
+function collectCopilotCatalogIssues(
+  cwd: string,
+  marketplaceName: string,
+  expectedVersion: string,
+  expectedVersionSource: string,
+): string[] {
+  const dirState = inspectNestedDirectory(cwd, [".github", "plugin"]);
+  if (dirState.state === "invalid") return [dirState.issue];
+  const catalogPath = resolve(cwd, ".github", "plugin", "marketplace.json");
+  const fileState = inspectOptionalRegularFile(catalogPath, ".github/plugin/marketplace.json");
+  if (fileState.state === "missing") return [];
+  if (fileState.state === "invalid") return [fileState.issue];
+  const raw = readJsonObject(catalogPath, ".github/plugin/marketplace.json");
+  return validateCopilotMarketplace(raw, {
+    expectedName: marketplaceName,
+    expectedSource: "./",
+    expectedVersion,
+    expectedVersionSource,
+  });
+}
+
+function collectSettingsPathIssues(cwd: string, dirSegments: readonly string[]): string[] {
+  const dirState = inspectNestedDirectory(cwd, dirSegments);
+  if (dirState.state === "invalid") return [dirState.issue];
+  const settingsLabel = `${dirSegments.join("/")}/settings.json`;
+  const fileState = inspectOptionalRegularFile(resolve(cwd, ...dirSegments, "settings.json"), settingsLabel);
+  return fileState.state === "invalid" ? [fileState.issue] : [];
+}
+
 export async function runSkillsSync(options: SkillsSyncOptions): Promise<SkillsResult> {
   return runSkillsCommand("skills sync", async () => {
     const prepared = await prepareSkillsOutputs(options, undefined, () => {
       assertValidRoot(inspectNestedDirectory(options.cwd, [".agents", "skills"]));
     });
-    if (prepared.marketplace) {
-      const catalogIssues = collectCatalogIssues(
-        prepared.marketplace,
-        prepared.skills,
-        prepared.skills.catalog.pocockSha,
-        prepared.snapshot.skillDirs,
-      );
-      if (catalogIssues.length) {
-        return { code: 1, stdout: "", stderr: `${catalogIssues.map((line) => `skills sync: ${line}`).join("\n")}\n` };
-      }
+    const catalogIssues = [
+      ...(prepared.marketplace
+        ? collectCatalogIssues(
+            prepared.marketplace,
+            prepared.skills,
+            prepared.skills.catalog.pocockSha,
+            prepared.snapshot.skillDirs,
+          )
+        : []),
+      ...collectCopilotCatalogIssues(
+        options.cwd,
+        prepared.marketplaceName,
+        prepared.existingLock?.overlay.version ?? RELEASE_VERSION,
+        prepared.existingLock ? "superman.lock.json" : "release version",
+      ),
+    ];
+    if (catalogIssues.length) {
+      return { code: 1, stdout: "", stderr: `${catalogIssues.map((line) => `skills sync: ${line}`).join("\n")}\n` };
     }
     const plan = prepareHarnessSyncPlan(options, prepared.skills, prepared.marketplaceName);
     const nextLock = buildUpdatedLock({
@@ -488,22 +536,19 @@ function collectRepoIntegrityIssues(
 ): { issues: string[]; marketplace: Marketplace | undefined; lockedPocockDirs: Map<string, string> } {
   const lockCheck = collectLockIssues(lock, skills);
   const marketplace = loadMarketplace(cwd);
+  const marketplaceName = marketplace?.name ?? defaultMarketplaceName(skills.catalog.repo);
   const isCatalogRepo = isCatalogRepository(config, skills);
   const catalogMissing = !marketplace && isCatalogRepo;
   const copyRootState = inspectNestedDirectory(cwd, [".agents", "skills"]);
-  const claudeRootState = inspectDirectoryRoot(resolve(cwd, ".claude"), ".claude");
-  const settingsState =
-    claudeRootState.state === "directory"
-      ? inspectOptionalRegularFile(resolve(cwd, ".claude", "settings.json"), ".claude/settings.json")
-      : { state: "missing" as const };
   const issues = [
     ...lockCheck.issues,
     ...(catalogMissing ? [".claude-plugin/marketplace.json is missing"] : []),
     ...(marketplace ? collectCatalogIssues(marketplace, skills, lock.pocock.sha, lockCheck.lockedPocockDirs) : []),
+    ...collectCopilotCatalogIssues(cwd, marketplaceName, lock.overlay.version, "superman.lock.json"),
     ...collectCanonicalOverlayIssues(cwd, lock, skills.overlay, isCatalogRepo),
     ...(copyRootState.state === "invalid" ? [copyRootState.issue] : []),
-    ...(claudeRootState.state === "invalid" ? [claudeRootState.issue] : []),
-    ...(settingsState.state === "invalid" ? [settingsState.issue] : []),
+    ...collectSettingsPathIssues(cwd, [".claude"]),
+    ...collectSettingsPathIssues(cwd, [".github", "copilot"]),
   ];
   return { issues, marketplace, lockedPocockDirs: lockCheck.lockedPocockDirs };
 }

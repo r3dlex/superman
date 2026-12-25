@@ -20,17 +20,23 @@ import type { ExecHost } from "../src/exec.ts";
 import {
   buildClaudeSettings,
   buildCodexConfigToml,
+  buildCopilotSettings,
   buildOpenCodeConfig,
+  type CodexMarketplaceValidationOptions,
+  type CopilotMarketplaceInput,
+  type CopilotMarketplaceValidationOptions,
   parseHarness,
   renderClaudeLocalMarketplace,
   renderClaudePluginManifest,
   renderCodexMarketplace,
   renderCodexPluginManifest,
+  renderCopilotMarketplace,
   resolveOnDiskSkillsDir,
   resolveReleaseRoot,
   validateClaudePluginManifest,
   validateCodexMarketplace,
   validateCodexPluginManifest,
+  validateCopilotMarketplace,
 } from "../src/harness.ts";
 import { runSkillsSync } from "../src/skills.ts";
 import { SkillsFailure } from "../src/skills-policy.ts";
@@ -151,11 +157,15 @@ function makeAdopterRepo(options: { extraHost?: Partial<ExecHost>; overlay?: str
   return { root, releaseRoot, host };
 }
 
-test("parseHarness accepts only claude, codex, and opencode", () => {
+test("parseHarness accepts only claude, codex, opencode, and copilot", () => {
   expect(parseHarness("claude")).toBe("claude");
   expect(parseHarness("codex")).toBe("codex");
   expect(parseHarness("opencode")).toBe("opencode");
+  expect(parseHarness("copilot")).toBe("copilot");
   expect(parseHarness("CLAUDE")).toBeUndefined();
+  expect(parseHarness("COPILOT")).toBeUndefined();
+  expect(parseHarness("github-copilot")).toBeUndefined();
+  expect(parseHarness("vscode")).toBeUndefined();
   expect(parseHarness("cursor")).toBeUndefined();
   expect(parseHarness("")).toBeUndefined();
 });
@@ -426,6 +436,296 @@ test("validateCodexMarketplace rejects pocock git-subdir, invalid skills, unsafe
       ],
     }),
   ).toEqual([]);
+
+  const codexExpectedOpts: CodexMarketplaceValidationOptions = { expectedName: "superman", expectedSource: "./" };
+  expect(
+    validateCodexMarketplace(
+      {
+        name: "alt",
+        plugins: [{ name: "superman", source: { source: "local", path: "./release" } }],
+      },
+      codexExpectedOpts,
+    ),
+  ).toEqual([
+    '.agents/plugins/marketplace.json name "alt" disagrees with expected "superman"',
+    '.agents/plugins/marketplace.json superman plugin source "./release" disagrees with expected "./"',
+  ]);
+});
+
+test("Copilot .github/plugin/marketplace.json renders superman@superman with safe ./ source and rejects unsafe inputs", () => {
+  expect(typeof renderCopilotMarketplace).toBe("function");
+  const defaultCatalog = renderCopilotMarketplace();
+  expect(defaultCatalog).toEqual({
+    name: "superman",
+    owner: { name: "r3dlex" },
+    description: "Superman overlay skills for GitHub Copilot CLI",
+    plugins: [
+      {
+        name: "superman",
+        description: "Superman overlay skills for human-in-the-loop agent guardrails.",
+        source: "./",
+      },
+    ],
+  });
+  expect(Object.hasOwn((defaultCatalog.plugins as Record<string, unknown>[])[0] as object, "version")).toBe(false);
+  expect(renderCopilotMarketplace({})).toEqual(defaultCatalog);
+
+  const customInput: CopilotMarketplaceInput = {
+    name: "alt",
+    owner: "acme",
+    description: "Extracted Copilot tree",
+    pluginPath: "./release",
+    version: "0.1.0",
+  };
+  const customCatalog = renderCopilotMarketplace(customInput);
+  expect(customCatalog).toEqual({
+    name: "alt",
+    owner: { name: "acme" },
+    description: "Extracted Copilot tree",
+    plugins: [
+      {
+        name: "superman",
+        description: "Superman overlay skills for human-in-the-loop agent guardrails.",
+        source: "./release",
+        version: "0.1.0",
+      },
+    ],
+  });
+
+  for (const [badInput, expectedCode, expectedText] of [
+    [{ name: "bad name" }, 2, "invalid marketplace name"],
+    [{ name: "__proto__" }, 2, "invalid marketplace name"],
+    [{ owner: "" }, 2, "marketplace owner name must be a non-empty string"],
+    [{ owner: "   " }, 2, "marketplace owner name must be a non-empty string"],
+    [{ description: "" }, 2, "marketplace description must be a non-empty string"],
+    [{ description: "   " }, 2, "marketplace description must be a non-empty string"],
+    [{ pluginPath: "../escape" }, 2, "Copilot marketplace source must be a safe relative ./ path"],
+    [{ pluginPath: "./Node_Modules/pkg" }, 2, "Copilot marketplace source must not use node_modules"],
+    [{ pluginPath: "./bad\npath" }, 2, "Copilot marketplace source must be a safe relative ./ path"],
+    [{ pluginPath: "./Implement-Spec" }, 1, "Copilot marketplace source must not include implement-spec"],
+    [{ version: "v0.1.0" }, 2, "invalid marketplace plugin version: v0.1.0"],
+    [{ version: "" }, 2, "invalid marketplace plugin version: "],
+  ] as const) {
+    let caught: unknown;
+    try {
+      renderCopilotMarketplace(badInput);
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught, JSON.stringify(badInput)).toBeInstanceOf(SkillsFailure);
+    expect((caught as SkillsFailure).code, JSON.stringify(badInput)).toBe(expectedCode);
+    expect((caught as SkillsFailure).message, JSON.stringify(badInput)).toContain(expectedText);
+  }
+});
+
+test("validateCopilotMarketplace validates catalog metadata, source, version lockstep, and rejects pocock or implement-spec", () => {
+  expect(typeof renderCopilotMarketplace).toBe("function");
+  expect(typeof validateCopilotMarketplace).toBe("function");
+  const validRepoCatalog = renderCopilotMarketplace();
+  expect(validateCopilotMarketplace(validRepoCatalog)).toEqual([]);
+  const strictOpts: CopilotMarketplaceValidationOptions = {
+    expectedName: "superman",
+    expectedSource: "./",
+    expectedVersion: "0.1.0",
+  };
+  expect(validateCopilotMarketplace(validRepoCatalog, strictOpts)).toEqual([]);
+  expect(
+    validateCopilotMarketplace(
+      {
+        ...renderCopilotMarketplace({ version: "0.1.0" }),
+        metadata: { version: "0.1.0" },
+      },
+      strictOpts,
+    ),
+  ).toEqual([]);
+  expect(
+    validateCopilotMarketplace({
+      name: "superman",
+      owner: { name: "r3dlex" },
+      plugins: [
+        {
+          name: "superman",
+          description: "Overlay",
+          source: "./",
+          skills: ["./skills/ship"],
+        },
+        {
+          name: "other",
+          description: "Other",
+          source: "./other",
+        },
+      ],
+    }),
+  ).toEqual([]);
+
+  expect(validateCopilotMarketplace(null)).toEqual([".github/plugin/marketplace.json must be a JSON object"]);
+  expect(validateCopilotMarketplace([])).toEqual([".github/plugin/marketplace.json must be a JSON object"]);
+  expect(validateCopilotMarketplace({ name: "", plugins: [] })).toEqual([
+    ".github/plugin/marketplace.json is missing name or plugins",
+  ]);
+  expect(validateCopilotMarketplace({ name: "superman", plugins: "bad" })).toEqual([
+    ".github/plugin/marketplace.json is missing name or plugins",
+  ]);
+
+  expect(
+    validateCopilotMarketplace(
+      {
+        name: "bad name",
+        owner: "not-an-object",
+        description: "   ",
+        metadata: "not-an-object",
+        plugins: [
+          {
+            name: "superman",
+            description: "  ",
+            source: "./release",
+            version: "v0.1.0",
+            hooks: "./hooks.json",
+            mcpServers: "./mcp.json",
+          },
+        ],
+      },
+      strictOpts,
+    ),
+  ).toEqual([
+    ".github/plugin/marketplace.json has invalid marketplace name: bad name",
+    ".github/plugin/marketplace.json owner.name must be a non-empty string",
+    ".github/plugin/marketplace.json description must be a non-empty string",
+    ".github/plugin/marketplace.json metadata must be a JSON object",
+    ".github/plugin/marketplace.json superman plugin description must be a non-empty string",
+    '.github/plugin/marketplace.json superman plugin source "./release" disagrees with expected "./"',
+    ".github/plugin/marketplace.json superman plugin must not declare hooks in v0",
+    ".github/plugin/marketplace.json superman plugin must not declare mcpServers",
+    ".github/plugin/marketplace.json superman plugin version must be a valid SemVer string",
+  ]);
+
+  expect(
+    validateCopilotMarketplace(
+      {
+        name: "alt",
+        owner: { name: "   " },
+        metadata: { version: "0.2.0" },
+        plugins: [
+          {
+            name: "superman",
+            description: "Overlay",
+            source: "./release",
+            version: "0.9.0",
+          },
+        ],
+      },
+      strictOpts,
+    ),
+  ).toEqual([
+    '.github/plugin/marketplace.json name "alt" disagrees with expected "superman"',
+    ".github/plugin/marketplace.json owner.name must be a non-empty string",
+    '.github/plugin/marketplace.json metadata.version "0.2.0" disagrees with plugin.json "0.1.0"',
+    '.github/plugin/marketplace.json superman plugin source "./release" disagrees with expected "./"',
+    '.github/plugin/marketplace.json superman plugin version "0.9.0" disagrees with plugin.json "0.1.0"',
+  ]);
+
+  expect(
+    validateCopilotMarketplace(
+      {
+        name: "superman",
+        owner: { name: "r3dlex" },
+        metadata: { version: "0.2.0" },
+        plugins: [
+          {
+            name: "superman",
+            description: "Overlay",
+            source: "./",
+            version: "0.9.0",
+          },
+        ],
+      },
+      { ...strictOpts, expectedVersionSource: "superman.lock.json" },
+    ),
+  ).toEqual([
+    '.github/plugin/marketplace.json metadata.version "0.2.0" disagrees with superman.lock.json "0.1.0"',
+    '.github/plugin/marketplace.json superman plugin version "0.9.0" disagrees with superman.lock.json "0.1.0"',
+  ]);
+
+  expect(
+    validateCopilotMarketplace({
+      name: "superman",
+      owner: { name: "r3dlex" },
+      metadata: { version: 123 },
+      plugins: [
+        "non-object",
+        { source: "./" },
+        { name: "Implement-Spec", description: "bad", source: "./" },
+        { name: "pocock", description: "bad", source: "https://github.com/mattpocock/skills.git" },
+        { name: "Pocock", description: "bad", source: "./pocock" },
+        { name: "alias-url", description: "bad", source: " HTTPS://GITHUB.COM/MATTPOCOCK/SKILLS.git " },
+        { name: "alias-gh", description: "bad", source: { source: "github", repo: "MATTPOCOCK/SKILLS" } },
+        {
+          name: "decoy-gh",
+          description: "bad",
+          source: { source: "github", url: "https://example.com/decoy.git", repo: "mattpocock/skills" },
+        },
+        {
+          name: "alias-obj-url",
+          description: "bad",
+          source: { source: "url", url: "https://github.com/mattpocock/skills.git" },
+        },
+        { name: "bad-str-path", description: "bad", source: "./Implement-Spec" },
+        { name: "bad-obj-path", description: "bad", source: { source: "local", path: "./Implement-Spec" } },
+        { name: "superman", description: "one", source: "./", skills: ["./Implement-Spec", "../escape"] },
+        { name: "superman", description: "two", source: "./" },
+      ],
+    }),
+  ).toEqual([
+    ".github/plugin/marketplace.json metadata.version must be a valid SemVer string",
+    ".github/plugin/marketplace.json has an invalid plugin entry",
+    ".github/plugin/marketplace.json has an invalid plugin entry",
+    ".github/plugin/marketplace.json must not include implement-spec",
+    ".github/plugin/marketplace.json must not include pocock plugin (Copilot CLI cannot filter implement-spec)",
+    ".github/plugin/marketplace.json must not include pocock plugin (Copilot CLI cannot filter implement-spec)",
+    ".github/plugin/marketplace.json plugin alias-url must not pull unfiltered mattpocock/skills",
+    ".github/plugin/marketplace.json plugin alias-gh must not pull unfiltered mattpocock/skills",
+    ".github/plugin/marketplace.json plugin decoy-gh must not pull unfiltered mattpocock/skills",
+    ".github/plugin/marketplace.json plugin alias-obj-url must not pull unfiltered mattpocock/skills",
+    ".github/plugin/marketplace.json plugin bad-str-path must not include implement-spec",
+    ".github/plugin/marketplace.json plugin bad-obj-path must not include implement-spec",
+    ".github/plugin/marketplace.json plugin superman must not include implement-spec",
+    ".github/plugin/marketplace.json plugin superman has invalid skills entry: ../escape",
+    ".github/plugin/marketplace.json must have exactly one superman plugin entry",
+  ]);
+
+  for (const badSource of [
+    undefined,
+    42,
+    { source: "local", path: "./" },
+    "../escape",
+    "./Node_Modules/superman",
+    "./bad\npath",
+  ]) {
+    expect(
+      validateCopilotMarketplace(
+        {
+          name: "superman",
+          owner: { name: "r3dlex" },
+          plugins: [{ name: "superman", description: "Overlay", source: badSource }],
+        },
+        strictOpts,
+      ),
+    ).toEqual([".github/plugin/marketplace.json superman plugin must use a safe local ./ source"]);
+  }
+
+  expect(
+    validateCopilotMarketplace({
+      name: "superman",
+      owner: { name: "r3dlex" },
+      metadata: { version: ["0.1.0"] },
+      plugins: [{ name: "superman", description: "Overlay", source: "./Implement-Spec", version: ["0.1.0"] }],
+    }),
+  ).toEqual([
+    ".github/plugin/marketplace.json metadata.version must be a valid SemVer string",
+    ".github/plugin/marketplace.json plugin superman must not include implement-spec",
+    ".github/plugin/marketplace.json superman plugin must use a safe local ./ source",
+    ".github/plugin/marketplace.json superman plugin version must be a valid SemVer string",
+  ]);
 });
 
 test("resolveReleaseRoot resolves independently of cwd and rejects virtual FS, deno-compile, control chars, node_modules, or symlinks", () => {
@@ -1002,6 +1302,181 @@ test("buildClaudeSettings rejects invalid marketplace names and non-object manag
 
   writeJson(join(root, ".claude", "settings.json"), { enabledPlugins: "bad" });
   expect(() => buildClaudeSettings(root, skills, "superman")).toThrow("enabledPlugins must be a JSON object");
+  expect(() =>
+    buildClaudeSettings(root, { ...skills, catalog: { ...skills.catalog, repo: "r3dlex/bad\nrepo" } }, "superman"),
+  ).toThrow("catalog repo must not contain control characters");
+});
+
+test("buildCopilotSettings enables only superman@marketplace, strips stale pocock@marketplace, and rejects invalid inputs", () => {
+  expect(typeof buildCopilotSettings).toBe("function");
+  const { root } = makeAdopterRepo();
+  const skills = {
+    pocock: ["tdd"],
+    overlay: ["ship", "adr-rule"],
+    delivery: "plugin" as const,
+    catalog: { repo: "r3dlex/superman", pocockSha: POCOCK_SHA },
+    onDrift: "warn" as const,
+  };
+
+  expect(buildCopilotSettings(root, skills, "superman")).toEqual({
+    extraKnownMarketplaces: {
+      superman: { source: { source: "github", repo: "r3dlex/superman" } },
+    },
+    enabledPlugins: {
+      "superman@superman": true,
+    },
+  });
+
+  writeJson(join(root, ".github", "copilot", "settings.json"), {
+    theme: "dark",
+    extraKnownMarketplaces: {
+      team: { source: { source: "github", repo: "acme/team-plugins" } },
+    },
+    enabledPlugins: {
+      "pocock@superman": true,
+      "team-plugin@team": false,
+    },
+  });
+  expect(buildCopilotSettings(root, skills, "superman")).toEqual({
+    theme: "dark",
+    extraKnownMarketplaces: {
+      team: { source: { source: "github", repo: "acme/team-plugins" } },
+      superman: { source: { source: "github", repo: "r3dlex/superman" } },
+    },
+    enabledPlugins: {
+      "team-plugin@team": false,
+      "superman@superman": true,
+    },
+  });
+
+  expect(() => buildCopilotSettings(root, skills, "bad name")).toThrow("invalid marketplace name");
+  expect(() => buildCopilotSettings(root, skills, "__proto__")).toThrow("invalid marketplace name");
+  expect(() =>
+    buildCopilotSettings(root, { ...skills, catalog: { ...skills.catalog, repo: "r3dlex/bad\nrepo" } }, "superman"),
+  ).toThrow("catalog repo must not contain control characters");
+
+  writeJson(join(root, ".github", "copilot", "settings.json"), { extraKnownMarketplaces: [] });
+  expect(() => buildCopilotSettings(root, skills, "superman")).toThrow(
+    ".github/copilot/settings.json extraKnownMarketplaces must be a JSON object",
+  );
+
+  writeJson(join(root, ".github", "copilot", "settings.json"), { enabledPlugins: "bad" });
+  expect(() => buildCopilotSettings(root, skills, "superman")).toThrow(
+    ".github/copilot/settings.json enabledPlugins must be a JSON object",
+  );
+});
+
+test("skills sync --harness copilot writes only .github/copilot/settings.json byte-stably and keeps Claude as default", async () => {
+  const { root, host } = makeAdopterRepo();
+  const c1 = await run(["skills", "sync", "--harness", "copilot"], { cwd: root, host, env: { PATH: "/bin" } });
+  expect(c1.code, c1.stderr).toBe(0);
+  const settingsPath = join(root, ".github", "copilot", "settings.json");
+  expect(existsSync(settingsPath)).toBe(true);
+  expect(existsSync(join(root, ".claude", "settings.json"))).toBe(false);
+  expect(existsSync(join(root, ".codex", "config.toml"))).toBe(false);
+  expect(existsSync(join(root, "opencode.json"))).toBe(false);
+  expect(existsSync(join(root, ".agents", "skills"))).toBe(false);
+  expect(JSON.parse(readFileSync(settingsPath, "utf8"))).toEqual({
+    extraKnownMarketplaces: {
+      superman: { source: { source: "github", repo: "r3dlex/superman" } },
+    },
+    enabledPlugins: {
+      "superman@superman": true,
+    },
+  });
+
+  utimesSync(settingsPath, 1_000_000, 1_000_000);
+  expect((await run(["skills", "sync", "--harness", "copilot"], { cwd: root, host, env: { PATH: "/bin" } })).code).toBe(
+    0,
+  );
+  expect(Math.trunc(statSync(settingsPath).mtimeMs)).toBe(1_000_000_000);
+
+  const defaultClaude = makeAdopterRepo();
+  const defRes = await run(["skills", "sync"], {
+    cwd: defaultClaude.root,
+    host: defaultClaude.host,
+    env: { PATH: "/bin" },
+  });
+  expect(defRes.code, defRes.stderr).toBe(0);
+  expect(existsSync(join(defaultClaude.root, ".claude", "settings.json"))).toBe(true);
+  expect(existsSync(join(defaultClaude.root, ".github", "copilot", "settings.json"))).toBe(false);
+});
+
+test("skills sync --harness copilot --copy pins superman@superman, copies only Pocock skills, purges implement-spec, and verifies cleanly", async () => {
+  const copilotCopy = makeAdopterRepo();
+  mkdirSync(join(copilotCopy.root, ".agents", "skills", "implement-spec"), { recursive: true });
+  writeFileSync(join(copilotCopy.root, ".agents", "skills", "implement-spec", "SKILL.md"), "# forbidden\n");
+  const syncRes = await run(["skills", "sync", "--harness", "copilot", "--copy"], {
+    cwd: copilotCopy.root,
+    host: copilotCopy.host,
+    env: { PATH: "/bin" },
+  });
+  expect(syncRes.code, syncRes.stderr).toBe(0);
+  const settings = JSON.parse(readFileSync(join(copilotCopy.root, ".github", "copilot", "settings.json"), "utf8")) as {
+    enabledPlugins: Record<string, boolean>;
+  };
+  expect(settings.enabledPlugins).toEqual({ "superman@superman": true });
+  expect(existsSync(join(copilotCopy.root, ".agents", "skills", "tdd", "SKILL.md"))).toBe(true);
+  expect(existsSync(join(copilotCopy.root, ".agents", "skills", "ship"))).toBe(false);
+  expect(existsSync(join(copilotCopy.root, ".agents", "skills", "implement-spec"))).toBe(false);
+  expect(existsSync(join(copilotCopy.root, ".claude", "settings.json"))).toBe(false);
+  expect(existsSync(join(copilotCopy.root, ".codex", "config.toml"))).toBe(false);
+  expect(existsSync(join(copilotCopy.root, "opencode.json"))).toBe(false);
+
+  const verifyRes = await run(["skills", "verify"], {
+    cwd: copilotCopy.root,
+    host: copilotCopy.host,
+    env: { PATH: "/bin", CLAUDE_CONFIG_DIR: join(copilotCopy.root, "absent") },
+  });
+  expect(verifyRes).toEqual({ code: 0, stdout: "skills verify: ok\n", stderr: "" });
+});
+
+test("skills sync --harness copilot fails closed on symlinked or malformed .github/copilot/settings.json paths", async () => {
+  const symGithub = makeAdopterRepo();
+  symlinkSync(symGithub.releaseRoot, join(symGithub.root, ".github"));
+  const symGithubRes = await run(["skills", "sync", "--harness", "copilot"], {
+    cwd: symGithub.root,
+    host: symGithub.host,
+    env: { PATH: "/bin" },
+  });
+  expect(symGithubRes.code).toBe(1);
+  expect(symGithubRes.stderr).toContain("symlink is not allowed at .github");
+
+  const symCopilotDir = makeAdopterRepo();
+  mkdirSync(join(symCopilotDir.root, ".github"), { recursive: true });
+  symlinkSync(symCopilotDir.releaseRoot, join(symCopilotDir.root, ".github", "copilot"));
+  const symCopilotDirRes = await run(["skills", "sync", "--harness", "copilot"], {
+    cwd: symCopilotDir.root,
+    host: symCopilotDir.host,
+    env: { PATH: "/bin" },
+  });
+  expect(symCopilotDirRes.code).toBe(1);
+  expect(symCopilotDirRes.stderr).toContain("symlink is not allowed at .github/copilot");
+
+  const symSettingsFile = makeAdopterRepo();
+  mkdirSync(join(symSettingsFile.root, ".github", "copilot"), { recursive: true });
+  symlinkSync(
+    join(symSettingsFile.releaseRoot, "skills", "ship", "SKILL.md"),
+    join(symSettingsFile.root, ".github", "copilot", "settings.json"),
+  );
+  const symSettingsRes = await run(["skills", "sync", "--harness", "copilot"], {
+    cwd: symSettingsFile.root,
+    host: symSettingsFile.host,
+    env: { PATH: "/bin" },
+  });
+  expect(symSettingsRes.code).toBe(1);
+  expect(symSettingsRes.stderr).toContain("symlink is not allowed at .github/copilot/settings.json");
+
+  const badJson = makeAdopterRepo();
+  mkdirSync(join(badJson.root, ".github", "copilot"), { recursive: true });
+  writeFileSync(join(badJson.root, ".github", "copilot", "settings.json"), "{broken");
+  const badJsonRes = await run(["skills", "sync", "--harness", "copilot"], {
+    cwd: badJson.root,
+    host: badJson.host,
+    env: { PATH: "/bin" },
+  });
+  expect(badJsonRes.code).toBe(2);
+  expect(badJsonRes.stderr).toContain(".github/copilot/settings.json is invalid JSON");
 });
 
 test("skills sync --harness claude writes only .claude/settings.json and is byte-stable", async () => {

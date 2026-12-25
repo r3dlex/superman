@@ -101,6 +101,7 @@ const CHORE_SKILLS_PATHS = [
   ".claude-plugin/marketplace.json",
   ".codex-plugin/plugin.json",
   ".agents/plugins/marketplace.json",
+  ".github/plugin/marketplace.json",
   "wiki/log.md",
 ] as const;
 

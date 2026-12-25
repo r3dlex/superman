@@ -13,7 +13,6 @@ import { join, resolve } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 import { run } from "../src/cli.ts";
 import { CODEGRAPH_OPT_OUT_ENV, inspectHostMcpConfig } from "../src/codegraph.ts";
-import type { Harness } from "../src/harness.ts";
 import { CODEGRAPH_PIN } from "../src/policy/defaults.ts";
 import { readSchema, validateSchema } from "../src/schema.ts";
 import { lockTemplate } from "../src/templates/lock.ts";
@@ -91,7 +90,7 @@ async function runInit(cwd: string, args: string[] = [], record?: string[]) {
   );
 }
 
-const CODEGRAPH_HARNESS_CASES: [Harness, string, string[]][] = [
+const CODEGRAPH_HARNESS_CASES: ["claude" | "codex" | "opencode", string, string[]][] = [
   ["claude", ".mcp.json", [".codex/config.toml", "opencode.json"]],
   ["codex", ".codex/config.toml", [".mcp.json", "opencode.json"]],
   ["opencode", "opencode.json", [".mcp.json", ".codex/config.toml"]],
@@ -263,6 +262,7 @@ describe("superman init CodeGraph wiring", () => {
   test("init rejects unknown or duplicate harness flags and missing or duplicate --codegraph-bin with exit 2", async () => {
     const badBinRepo = createRepo(false);
     expect((await runInit(badBinRepo, ["--codegraph-harness", "vscode"])).code).toBe(2);
+    expect((await runInit(badBinRepo, ["--codegraph-harness", "copilot"])).code).toBe(2);
     expect((await runInit(badBinRepo, ["--codegraph-harness", "claude", "--codegraph-harness", "codex"])).code).toBe(2);
     expect((await runInit(badBinRepo, ["--codegraph-harness", "claude", "--codegraph-bin", ""])).code).toBe(2);
     expect(

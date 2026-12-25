@@ -1,0 +1,14 @@
+{
+  "name": "superman",
+  "owner": {
+    "name": "r3dlex"
+  },
+  "description": "Superman overlay skills for GitHub Copilot CLI",
+  "plugins": [
+    {
+      "name": "superman",
+      "description": "Superman overlay skills for human-in-the-loop agent guardrails.",
+      "source": "./"
+    }
+  ]
+}
