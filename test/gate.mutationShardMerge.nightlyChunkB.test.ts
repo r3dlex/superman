@@ -5,7 +5,7 @@ import { type RunResult, run } from "../src/cli.ts";
 import { canonicalProfileHash, type ExecutionProfile } from "../src/gates/executionProfiles.ts";
 import { type MutationShardPartition, partitionMutationCorpus } from "../src/gates/mutationShard.ts";
 import { type NightlyMergeOutcome, runNightlyMerge } from "../src/gates/mutationShardMerge.ts";
-import { nodeHost, responderHost } from "./support/execHost.ts";
+import { responderHost } from "./support/execHost.ts";
 import {
   buildShardReceipt,
   CRITICAL_CASES,
@@ -24,6 +24,7 @@ import {
   qualityShard,
   RUNTIME_CONFIG_SHA,
   readMergedReceipt,
+  rememberingGitHost,
   runMerge,
   runtimeIdentityOf,
   type ShardCounts,
@@ -2334,7 +2335,7 @@ describe("ticket 99 success receipt leg prerequisite", () => {
       shards: ".superman-ci/shards",
       expectedShards: 3,
       receipt: ".superman-ci/merged.json",
-      host: nodeHost(),
+      host: rememberingGitHost(),
       env: { ...fixture.targetEnv, SUPERMAN_LEG: envLeg },
     });
     expect(result.code, result.stderr).toBe(0);
