@@ -13,7 +13,22 @@ export class ToolFailure extends Error {
 
 export type ForgeContext = { cwd: string; host: ExecHost; env: Record<string, string | undefined>; repo: string };
 
-export type Review = { id: number; user: { login: string }; state: string; commit_id: string; submitted_at: string };
+export type Review = {
+  id: number;
+  user: { login: string };
+  state: string;
+  commit_id: string;
+  submitted_at: string;
+  body?: string | null;
+};
+
+export type PullComment = {
+  id: number;
+  user: { login: string } | null;
+  body: string;
+  created_at: string;
+  updated_at: string;
+};
 
 export type RunArtifact = { name: string; created_at: string; expired?: boolean };
 
@@ -289,6 +304,14 @@ export async function reviewsOf(context: ForgeContext, number: string | number):
     context,
     `repos/${context.repo}/pulls/${number}/reviews?per_page=${PAGE_SIZE}`,
     `PR #${number}'s reviews`,
+  );
+}
+
+export async function commentsOf(context: ForgeContext, number: string | number): Promise<PullComment[]> {
+  return list<PullComment>(
+    context,
+    `repos/${context.repo}/issues/${number}/comments?per_page=${PAGE_SIZE}`,
+    `PR #${number}'s comments`,
   );
 }
 
