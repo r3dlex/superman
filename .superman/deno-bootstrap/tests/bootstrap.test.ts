@@ -1103,7 +1103,7 @@ try {
     runner: async (command, args) => {
       const step = plan.find((entry) => entry.command === command && entry.args.join(" ") === args.join(" "));
       const stdout =
-        step?.stdout === "22df2f144b410c8519b8fca4c4a41829376c2e15"
+        step?.stdout === "ee8d0249c4e014b3244119ccdb1f256309e0478b"
           ? "0000000000000000000000000000000000000000"
           : (step?.stdout ?? step?.contains ?? "");
       return { command, args, status: 0, stdout, stderr: "" };
@@ -1129,7 +1129,7 @@ function driveHelpers(): Record<string, unknown>[] {
     const binary = join(toolDirectory, "archgate");
     writeFileSync(
       binary,
-      `#!${process.execPath}\nconsole.log(process.argv.includes("--version") ? ${JSON.stringify("0.63.0")} : "");\n`,
+      `#!${process.execPath}\nconsole.log(process.argv.includes("--version") ? ${JSON.stringify("0.63.1")} : "");\n`,
       { mode: 0o755 },
     );
     const archive = join(root, "archgate.tar.gz");
@@ -1160,7 +1160,7 @@ function driveHelpers(): Record<string, unknown>[] {
         ...(process.env.DENO_COVERAGE_DIR ? { DENO_COVERAGE_DIR: process.env.DENO_COVERAGE_DIR } : {}),
         ...(process.env.DENO_DIR ? { DENO_DIR: process.env.DENO_DIR } : {}),
         SUPERMAN_DRIVER_DIGEST: digest,
-        SUPERMAN_DRIVER_VERSION: "0.63.0",
+        SUPERMAN_DRIVER_VERSION: "0.63.1",
       },
       encoding: "utf8",
       shell: false,
@@ -1600,20 +1600,20 @@ test("the Deno helpers provision, refuse and plan with fake authority and tool f
   const [provisioned, mismatch, otherVersion, missing, build, wrongCommit] = driveHelpers();
   assert.equal(provisioned?.provisioned === undefined, false, JSON.stringify(provisioned));
   const provisionedTools = (provisioned?.provisioned ?? []) as { version: string }[];
-  assert.match(String(provisionedTools[0]?.version), /^0\.63\.0$/u);
+  assert.match(String(provisionedTools[0]?.version), /^0\.63\.1$/u);
   assert.match(String(provisioned?.environment), /^ARCHGATE_BIN=/mu);
   assert.match(String(provisioned?.path), /superman-archgate/u);
   assert.equal(mismatch?.mismatch, "archgate checksum mismatch");
   const other = otherVersion?.otherVersion as { version: string; expected: string | null }[] | undefined;
-  assert.equal(other?.[0]?.version, "0.63.0");
+  assert.equal(other?.[0]?.version, "0.63.1");
   assert.equal(other?.[0]?.expected, "9.9.9");
   assert.match(
     String(missing?.missing),
     /Gate 1 blocked: archgate has no reviewed, published linux-arm64 asset\/checksum/u,
   );
-  assert.equal(build?.build, "0.63.0");
+  assert.equal(build?.build, "0.63.1");
   assert.equal(build?.digest, "0".repeat(64));
-  assert.match(String(wrongCommit?.wrongCommit), /git expected 22df2f144b410c8519b8fca4c4a41829376c2e15/u);
+  assert.match(String(wrongCommit?.wrongCommit), /git expected ee8d0249c4e014b3244119ccdb1f256309e0478b/u);
   // The plan carries the workflow's platform assertion and the Bun archive
   // extraction, and every step the workflow runs inside the pinned source
   // checkout carries that working directory.

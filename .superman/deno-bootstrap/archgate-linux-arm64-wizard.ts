@@ -281,12 +281,13 @@ if (
     "80c87fa1f44438ea3b004acaf1aadfdfd306bd2595640b4664cefef882c473e3",
     "496d9c989ff6214b77909864d562e336feaacc119aca8e4fa4349e01b4263b6b",
     "a8b860aeb06df957e2128a4cb4ca4b1ce389c4390429bbffb4f7e6fe62674df1",
+    "df4947b90150fe5e19fc6eb636892e61ece6a0af279a485163c09577ae30d08a",
   ].includes(archiveHash)
 ) {
   warn("This is an old unapproved archive. Do not publish it.");
   Deno.exit(1);
 }
-step("Confirm the member named archgate is present and --version in the run log is 0.63.0.");
+step("Confirm the member named archgate is present and --version in the run log is 0.63.1.");
 step("Open the run log and check the sha256sum lines match this archive.");
 await openUrl(`https://github.com/${repo}/actions/runs/${runId}`);
 save("ARCHGATE_ARM64_ARCHIVE_SHA256", archiveHash);
@@ -303,7 +304,7 @@ if (!confirm("Do you accept these exact bytes, including license and notices?"))
 }
 
 await stage("Publish the prerelease");
-const tag = "archgate-v0.63.0-linux-arm64";
+const tag = "archgate-v0.63.1-linux-arm64";
 const releaseUrl = `https://github.com/${repo}/releases/download/${tag}/archgate-linux-arm64.tar.gz`;
 warn("This creates a protected tag. It is irreversible without an admin tag delete.");
 say(`Tag: ${tag}`);
@@ -320,9 +321,9 @@ await run("gh", [
   repo,
   "--prerelease",
   "--title",
-  "Archgate 0.63.0 linux-arm64",
+  "Archgate 0.63.1 linux-arm64",
   "--notes",
-  "Reviewed self-build of archgate/cli 22df2f144b410c8519b8fca4c4a41829376c2e15. Not an upstream release.",
+  "Reviewed self-build of archgate/cli ee8d0249c4e014b3244119ccdb1f256309e0478b. Not an upstream release.",
   archive,
 ]);
 save("ARCHGATE_ARM64_RELEASE_URL", releaseUrl);

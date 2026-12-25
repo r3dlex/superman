@@ -821,7 +821,7 @@ async function stagedDuplicationGate(
     const expected = config.tools.jscpd;
     const declaredTool = JSON.parse(readFileSync(join(snapshot, "package.json"), "utf8")).devDependencies?.jscpd;
     const installed = JSON.parse(readFileSync(join(root, "node_modules/jscpd/package.json"), "utf8")).version;
-    if (expected !== "5.4.3" || expected !== declaredTool || expected !== installed)
+    if (expected !== "5.4.4" || expected !== declaredTool || expected !== installed)
       throw new GateFailure(
         "policy-refusal",
         `${gate}: jscpd pin mismatch: expected ${expected}, declared ${declaredTool}, installed ${installed}`,
@@ -2115,7 +2115,7 @@ export async function qualityGate(
           ...(command ? { executableVersion } : { kind: "Stryker plugin; no standalone executable" }),
         };
       }
-      if (config.tools.stryker !== "10.1.1" || config.tools.vitest !== "5.1.2")
+      if (config.tools.stryker !== "10.2.0" || config.tools.vitest !== "5.1.2")
         throw new GateFailure("incomplete-report", `${gate}: unsupported pinned mutation reporter schema`);
       // Critical verdicts judge the candidate; a base measurement is only compared.
       const candidateSnapshot = snapshot;
@@ -2989,7 +2989,7 @@ export async function qualityGate(
     const expected = config.tools.jscpd;
     const declared = JSON.parse(readFileSync(join(snapshot, "package.json"), "utf8")).devDependencies?.jscpd;
     const installed = JSON.parse(readFileSync(join(root, "node_modules/jscpd/package.json"), "utf8")).version;
-    if (expected !== "5.4.3" || expected !== declared || expected !== installed)
+    if (expected !== "5.4.4" || expected !== declared || expected !== installed)
       throw new GateFailure(
         "policy-refusal",
         `${gate}: jscpd pin mismatch: expected ${expected}, declared ${declared}, installed ${installed}`,

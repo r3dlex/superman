@@ -134,17 +134,17 @@ export const GATE_CHILD_TIMEOUT = 45_000;
 export const REPLAY_CHILD_TIMEOUT = 120_000;
 
 const pins = {
-  archgate: "0.63.0",
-  tsrs: "7.1.0-rc.4",
-  typescript: "7.1.1-rc",
-  biome: "2.6.11",
+  archgate: "0.63.1",
+  tsrs: "7.1.0",
+  typescript: "7.1.2",
+  biome: "2.6.12",
   trivy: "0.77.0",
-  pnpm: "12.29.0",
+  pnpm: "12.30.1",
   node: "26",
   vitest: "5.1.2",
-  knip: "6.56.0",
-  jscpd: "5.4.3",
-  stryker: "10.1.1",
+  knip: "6.58.0",
+  jscpd: "5.4.4",
+  stryker: "10.2.0",
 };
 
 type ApprovedBaseTemplate = { root: string; baseSha: string };
@@ -208,7 +208,7 @@ function buildApprovedBaseTemplate(kind: string): ApprovedBaseTemplate {
     "package.json",
     JSON.stringify({
       type: "module",
-      packageManager: "pnpm@12.29.0",
+      packageManager: "pnpm@12.30.1",
       devDependencies: JSON.parse(readFileSync(resolve(here, "../../package.json"), "utf8")).devDependencies,
     }),
   );
@@ -239,6 +239,22 @@ function buildApprovedBaseTemplate(kind: string): ApprovedBaseTemplate {
   return built;
 }
 
+export function resolveDeveloperStorePnpm(version = pins.pnpm): string | undefined {
+  if (process.env.SUPERMAN_TEST_PNPM && existsSync(process.env.SUPERMAN_TEST_PNPM)) {
+    return process.env.SUPERMAN_TEST_PNPM;
+  }
+  const exePkg = `exe.${process.platform}-${process.arch}`;
+  const exeLinksDir = join(homedir(), ".local/share/pnpm/package-manager-store/v11/links/@pnpm", exePkg, version);
+  if (existsSync(exeLinksDir)) {
+    for (const entry of readdirSync(exeLinksDir)) {
+      const candidate = join(exeLinksDir, entry, "node_modules/@pnpm", exePkg, "pnpm");
+      if (existsSync(candidate)) return candidate;
+    }
+  }
+  const legacyMjs = join(homedir(), ".local/share/pnpm/.tools/pnpm", version, "node_modules/pnpm/bin/pnpm.mjs");
+  return existsSync(legacyMjs) ? legacyMjs : undefined;
+}
+
 export function fixture(t: TestContext, branch = "ticket/demo-01", kind = "behavior", modulesDir = modules) {
   const template = approvedBaseTemplates.get(kind) ?? buildApprovedBaseTemplate(kind);
   const root = mkdtempSync(join(tmpdir(), "superman-raw-fixture-"));
@@ -249,12 +265,9 @@ export function fixture(t: TestContext, branch = "ticket/demo-01", kind = "behav
   const baseSha = template.baseSha;
   git("switch", "--quiet", "-c", branch);
   symlinkSync(modulesDir, join(root, "node_modules"), "dir");
-  const preferredDeveloperStorePnpm =
-    process.env.SUPERMAN_TEST_PNPM ??
-    join(homedir(), ".local/share/pnpm/.tools/pnpm/12.29.0/node_modules/pnpm/bin/pnpm.mjs");
-  const pnpmCli = existsSync(preferredDeveloperStorePnpm)
-    ? preferredDeveloperStorePnpm
-    : execFileSync("which", ["pnpm"], { env: isolated, encoding: "utf8", shell: false }).trim();
+  const pnpmCli =
+    resolveDeveloperStorePnpm() ??
+    execFileSync("which", ["pnpm"], { env: isolated, encoding: "utf8", shell: false }).trim();
   mkdirSync(join(root, ".tools"));
   const launch = pnpmCli.endsWith(".mjs")
     ? `spawnSync(process.execPath, [${JSON.stringify(pnpmCli)}, ...process.argv.slice(2)], {env:process.env,stdio:'inherit',shell:false})`

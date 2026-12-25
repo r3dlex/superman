@@ -10,7 +10,7 @@ const toolAssetsPath = join(repository, ".superman/ci/tool-assets.json");
 const bootstrapPath = join(repository, ".superman/ci/bootstrap.json");
 const isolated = fixtureEnvironment();
 
-const REVIEWED_ARCHGATE_VERSION = "0.63.0";
+const REVIEWED_ARCHGATE_VERSION = "0.63.1";
 const EXPECTED_DENO_COMMIT = "2dd4b99cebf52880ce1a8549fb4bdb2b5850335f";
 const EXPECTED_REVIEWED_RECORD = ".scratch/tool-pins-2026-12/deno-2.9.9-artifact-candidate.md";
 

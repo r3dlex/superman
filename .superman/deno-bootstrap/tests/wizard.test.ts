@@ -267,7 +267,7 @@ test("Deno wizard completes all seven stages with dispatch and release arguments
     ["open", "gh", "gh", "shasum", "tar", "open", "gh"],
   );
   const url =
-    "https://github.com/r3dlex/superman/releases/download/archgate-v0.63.0-linux-arm64/archgate-linux-arm64.tar.gz";
+    "https://github.com/r3dlex/superman/releases/download/archgate-v0.63.1-linux-arm64/archgate-linux-arm64.tar.gz";
   assert.deepEqual(result.saved, {
     mode: 0o600,
     bytes: `ARCHGATE_ARM64_RUN_ID='run42'\nARCHGATE_ARM64_ARCHIVE='${archive}'\nARCHGATE_ARM64_ARCHIVE_SHA256='${candidateHash}'\nARCHGATE_ARM64_RELEASE_URL='${url}'\n`,

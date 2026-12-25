@@ -1,5 +1,5 @@
 {
-  "$schema": "https://unpkg.com/knip@6.56.0/schema.json",
+  "$schema": "https://unpkg.com/knip@6.58.0/schema.json",
   "entry": [
     ".superman/deno-bootstrap/pr-policy.ts",
     ".superman/deno-bootstrap/raw-gates.ts",

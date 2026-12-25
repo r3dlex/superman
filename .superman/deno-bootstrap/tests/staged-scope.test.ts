@@ -25,11 +25,11 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve, sep } from "node:path";
 import { type TestContext, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { fixtureEnvironment, runOwned } from "../../ci/raw-fixture.ts";
+import { fixtureEnvironment, resolveDeveloperStorePnpm, runOwned } from "../../ci/raw-fixture.ts";
 import { DENO_LAUNCH_FLAGS, DENO_PERMISSIONS } from "../exec.ts";
 
 const repository = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
@@ -91,7 +91,7 @@ function preCommitModel(root: string, write: (file: string, content: string) => 
   write(
     "knip.json",
     `{
-  "$schema": "https://unpkg.com/knip@6.56.0/schema.json",
+  "$schema": "https://unpkg.com/knip@6.58.0/schema.json",
   "entry": ["src/cli.ts", "test/value.test.ts"],
   "project": ["src/**/*.ts", "test/**/*.ts"],
   "ignore": ["ignored/**/*.ts", "vitest.config.ts"],
@@ -105,16 +105,16 @@ function preCommitModel(root: string, write: (file: string, content: string) => 
       {
         name: "superman-ai",
         type: "module",
-        packageManager: "pnpm@12.29.0",
+        packageManager: "pnpm@12.30.1",
         engines: { node: ">=26" },
         scripts: { lint: "biome ci", knip: "knip" },
         devDependencies: {
-          "@biomejs/biome": "2.6.11",
-          knip: "6.56.0",
+          "@biomejs/biome": "2.6.12",
+          knip: "6.58.0",
           vitest: "5.1.2",
-          archgate: "0.63.0",
-          tsrs: "7.1.0-rc.4",
-          typescript: "7.1.1-rc",
+          archgate: "0.63.1",
+          tsrs: "7.1.0",
+          typescript: "7.1.2",
         },
       },
       null,
@@ -178,7 +178,7 @@ function stagedG5Stage(root: string, write: (file: string, content: string) => v
   // jscpd pin before it scans, so the reviewed policy must declare the pin
   // the gate verifies.
   const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
-  pkg.devDependencies.jscpd = "5.4.3";
+  pkg.devDependencies.jscpd = "5.4.4";
   write("package.json", `${JSON.stringify(pkg, null, 2)}\n`);
 }
 
@@ -240,7 +240,7 @@ const redStagedTest =
 const pnpmVersionShim = `#!/usr/bin/env node
 const args = process.argv.slice(2);
 if (args.length === 1 && args[0] === "--version") {
-  process.stdout.write("12.29.0\\n");
+  process.stdout.write("12.30.1\\n");
   process.exit(0);
 }
 if (args[0] === "exec" && args[1] === "vitest" && args[2] === "--version") {
@@ -261,10 +261,7 @@ process.exit(1);
  * no program of its own to the reviewed toolchain.
  */
 function toolchain(root: string) {
-  const pinned =
-    process.env.SUPERMAN_TEST_PNPM ??
-    join(homedir(), ".local/share/pnpm/.tools/pnpm/12.29.0/node_modules/pnpm/bin/pnpm.mjs");
-  const pnpm = existsSync(pinned) ? pinned : whichPnpm();
+  const pnpm = resolveDeveloperStorePnpm("12.30.1") ?? whichPnpm();
   symlinkSync(pnpm, join(root, ".tools/pnpm"));
   symlinkSync(process.execPath, join(root, ".tools/node"));
 }
@@ -709,7 +706,7 @@ import { join } from "node:path";
 const args = process.argv.slice(2);
 appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ cwd: process.cwd(), args }) + "\\n");
 if (args.includes("--version")) {
-  console.log("0.63.0");
+  console.log("0.63.1");
   process.exit(0);
 }
 const found = existsSync(join(process.cwd(), ${JSON.stringify(plantedFinding)}));
@@ -751,7 +748,7 @@ function standInArchgateModules(t: TestContext) {
   mkdirSync(join(modules, "archgate/bin"), { recursive: true });
   writeFileSync(
     join(modules, "archgate/package.json"),
-    JSON.stringify({ name: "archgate", version: "0.63.0", bin: { archgate: "bin/archgate.mjs" } }),
+    JSON.stringify({ name: "archgate", version: "0.63.1", bin: { archgate: "bin/archgate.mjs" } }),
   );
   writeFileSync(
     join(modules, "archgate/bin/archgate.mjs"),
@@ -766,7 +763,7 @@ appendFileSync(${JSON.stringify(calls)}, JSON.stringify({
   pathHead: realpathSync((process.env.PATH ?? "").split(delimiter)[0]),
 }) + "\\n");
 if (args.includes("--version")) {
-  console.log("archgate 0.63.0 (stand-in)");
+  console.log("archgate 0.63.1 (stand-in)");
   process.exit(0);
 }
 console.log(JSON.stringify({ pass: true, results: [] }));
@@ -1040,7 +1037,7 @@ test("a local G1 run resolves pnpm's archgate inside the owned snapshot", (t) =>
   assert.equal(observed.status, 0, observed.output);
   assert.equal(
     (observed.receipt?.tools as { archgate?: { executableVersion?: string } } | undefined)?.archgate?.executableVersion,
-    "archgate 0.63.0 (stand-in)",
+    "archgate 0.63.1 (stand-in)",
   );
   const calls = archgate.calls();
   assert.ok(
