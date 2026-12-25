@@ -2646,3 +2646,390 @@ test("SUP-011 validates workaround ADRs and rejects dangling scope, wrong source
     assert.match(badResult.output, expected);
   }
 });
+
+const SUP002_NPM_LAUNCHER_ALLOWED_CASES: readonly Sup002Case[] = [
+  {
+    label: "npmLauncher.ts static string literals and template quasis with node:child_process",
+    content: [
+      "export const body = [",
+      "  'import { spawnSync } from \"node:child_process\";',",
+      "  'const cp = require(\"node:child_process\");',",
+      "  'const dyn = await import(\"child_process\");',",
+      '  "node:child_process",',
+      "];",
+      `export const render = (bin: string) => \`import { spawnSync } from "node:child_process";\\nconst target = \${JSON.stringify(bin)};\\n\`;`,
+    ].join("\n"),
+    status: 0,
+  },
+  {
+    label: "npmLauncher.ts non-computed property keys and relative static import",
+    content: [
+      'import { RELEASE_VERSION } from "../version.ts";',
+      'export const meta = { Deno: "literal-only", Reflect: "literal-only", process: "literal-only", require: "literal-only", version: RELEASE_VERSION };',
+    ].join("\n"),
+    status: 0,
+  },
+];
+
+test("SUP-002 permits AST-reconciled node:child_process string literals in src/templates/npmLauncher.ts", (t) => {
+  assertSup002Cases(t, SUP002_NPM_LAUNCHER_ALLOWED_CASES, "src/templates/npmLauncher.ts");
+});
+
+const SUP002_NPM_LAUNCHER_REJECTED_CASES: readonly Sup002Case[] = [
+  {
+    label: "executable static import from node:child_process",
+    content: 'import { spawnSync } from "node:child_process";\nexport const fn = spawnSync;\n',
+    expected: /child_process imported outside src\/exec\.ts/u,
+  },
+  {
+    label: "executable unused static import from child_process",
+    content: 'import { spawnSync } from "child_process";\nexport const ok = 1;\n',
+    expected: /child_process imported outside src\/exec\.ts/u,
+  },
+  {
+    label: "executable named re-export from node:child_process",
+    content: 'export { spawnSync } from "node:child_process";\n',
+    expected: /child_process imported outside src\/exec\.ts/u,
+  },
+  {
+    label: "executable wildcard re-export from child_process",
+    content: 'export * from "child_process";\n',
+    expected: /child_process imported outside src\/exec\.ts/u,
+  },
+  {
+    label: "static import from node:module (createRequire alias)",
+    content: 'import { createRequire as mk } from "node:module";\nexport const fn = mk;\n',
+    expected: /child_process imported outside src\/exec\.ts/u,
+  },
+  {
+    label: "static import from node:process (getBuiltinModule alias)",
+    content: 'import { getBuiltinModule as load } from "node:process";\nexport const fn = load;\n',
+    expected: /child_process imported outside src\/exec\.ts/u,
+  },
+  {
+    label: "static import from node:vm",
+    content: 'import { runInThisContext } from "node:vm";\nexport const fn = runInThisContext;\n',
+    expected: /child_process imported outside src\/exec\.ts/u,
+  },
+  {
+    label: "static import from node:worker_threads",
+    content: 'import { Worker } from "node:worker_threads";\nexport const W = Worker;\n',
+    expected: /child_process imported outside src\/exec\.ts/u,
+  },
+  {
+    label: "static import from node:inspector",
+    content: 'import { Session } from "node:inspector";\nexport const S = Session;\n',
+    expected: /child_process imported outside src\/exec\.ts/u,
+  },
+  {
+    label: "static import from plaintext data: URL",
+    content: 'import mod from "data:text/javascript,export default 1";\nexport const m = mod;\n',
+    expected: /child_process imported outside src\/exec\.ts/u,
+  },
+  {
+    label: "static import from base64 data: URL",
+    content: 'import mod from "data:text/javascript;base64,ZXhwb3J0IGRlZmF1bHQgMTs=";\nexport const m = mod;\n',
+    expected: /child_process imported outside src\/exec\.ts/u,
+  },
+  {
+    label: "static import from blob: URL",
+    content: 'import mod from "blob:https://example.invalid/123";\nexport const m = mod;\n',
+    expected: /child_process imported outside src\/exec\.ts/u,
+  },
+  {
+    label: "aliased createRequire imported from relative module",
+    content: 'import { createRequire as mk } from "./helper.ts";\nexport const fn = mk;\n',
+    expected: /createRequire reference is not allowed in src\/templates\/npmLauncher\.ts/u,
+  },
+  {
+    label: "string-literal aliased getBuiltinModule imported from relative module",
+    content: 'import { "getBuiltinModule" as load } from "./helper.ts";\nexport const fn = load;\n',
+    expected: /getBuiltinModule reference is not allowed in src\/templates\/npmLauncher\.ts/u,
+  },
+  {
+    label: "executable require('node:child_process')",
+    content: 'export const cp = require("node:child_process");\n',
+    expected: /child_process imported outside src\/exec\.ts/u,
+  },
+  {
+    label: "sequence-wrapped (0, require)('node:child_process')",
+    content: 'export const cp = (0, require)("node:child_process");\n',
+    expected: /child_process imported outside src\/exec\.ts/u,
+  },
+  {
+    label: "executable module.require('child_process')",
+    content: 'const mod = { require: (id: string) => id };\nexport const cp = mod.require("child_process");\n',
+    expected: /child_process imported outside src\/exec\.ts/u,
+  },
+  {
+    label: "executable createRequire('node:child_process')",
+    content: 'const createRequire = (id: string) => id;\nexport const cp = createRequire("node:child_process");\n',
+    expected: /child_process imported outside src\/exec\.ts/u,
+  },
+  {
+    label: "executable import.meta.resolve('node:child_process')",
+    content: 'export const resolved = import.meta.resolve("node:child_process");\n',
+    expected: /child_process imported outside src\/exec\.ts/u,
+  },
+  {
+    label: "executable dynamic import('node:child_process')",
+    content: 'export const cp = import("node:child_process");\n',
+    expected: /child_process imported outside src\/exec\.ts/u,
+  },
+  {
+    label: "executable dynamic import('./helper.ts')",
+    content: 'export const cp = import("./helper.ts");\n',
+    expected: /child_process imported outside src\/exec\.ts/u,
+  },
+  {
+    label: "partial-dynamic conditional import(true ? spec : './safe.ts')",
+    content: 'export const cp = (spec: string) => import(true ? spec : "./safe.ts");\n',
+    expected: /child_process imported outside src\/exec\.ts/u,
+  },
+  {
+    label: "partial-dynamic logical import(spec || './safe.ts')",
+    content: 'export const cp = (spec: string) => import(spec || "./safe.ts");\n',
+    expected: /child_process imported outside src\/exec\.ts/u,
+  },
+  {
+    label: "compound-assignment import((s += 'process'))",
+    content: 'export const cp = (s: string) => import((s += "process"));\n',
+    expected: /child_process imported outside src\/exec\.ts/u,
+  },
+  {
+    label: "dynamic import of plaintext data: URL",
+    content: 'export const cp = import("data:text/javascript,export default 1");\n',
+    expected: /child_process imported outside src\/exec\.ts/u,
+  },
+  {
+    label: "dynamic import of base64 data: URL",
+    content: 'export const cp = import("data:text/javascript;base64,ZXhwb3J0IGRlZmF1bHQgMTs=");\n',
+    expected: /child_process imported outside src\/exec\.ts/u,
+  },
+  {
+    label: "dynamic import of blob: URL",
+    content: 'export const cp = import("blob:https://example.invalid/launcher");\n',
+    expected: /child_process imported outside src\/exec\.ts/u,
+  },
+  {
+    label: "folded dynamic import('node:' + 'child_process') fails closed on AST literal reconciliation",
+    content: 'export const cp = import("node:" + "child_process");\n',
+    expected: /Cannot reconcile blanked literal with AST/u,
+    status: 2,
+  },
+  {
+    label: "executable process.getBuiltinModule('node:child_process')",
+    content: 'export const cp = process.getBuiltinModule("node:child_process");\n',
+    expected: /child_process imported outside src\/exec\.ts/u,
+  },
+  {
+    label: "process.getBuiltinModule.call(process, 'node:fs')",
+    content: 'export const cp = process.getBuiltinModule.call(process, "node:fs");\n',
+    expected: /child_process imported outside src\/exec\.ts/u,
+  },
+  {
+    label: "destructured const { getBuiltinModule: load } = process",
+    content: "const { getBuiltinModule: load } = process;\nexport const fn = load;\n",
+    expected: /(?:getBuiltinModule|process) reference is not allowed in src\/templates\/npmLauncher\.ts/u,
+  },
+  {
+    label: "Node global[k] dynamic lookup in npmLauncher.ts",
+    content: "export const lookup = (k: string) => (global as unknown as Record<string, unknown>)[k];\n",
+    expected: /global reference is not allowed in src\/templates\/npmLauncher\.ts/u,
+  },
+  {
+    label: "Node global[k] dynamic lookup in runtime.ts",
+    file: "src/templates/runtime.ts",
+    content: "export const lookup = (k: string) => (global as unknown as Record<string, unknown>)[k];\n",
+    expected: /global reference is not allowed in src\/templates\/runtime\.ts/u,
+  },
+  {
+    label: "CommonJS module.constructor._load escape",
+    content: "export const loader = (module as unknown as { constructor: { _load: unknown } }).constructor._load;\n",
+    expected: /module reference is not allowed in src\/templates\/npmLauncher\.ts/u,
+  },
+  {
+    label: "Node process.binding('spawn_sync') escape",
+    content:
+      'export const binding = (process as unknown as { binding: (id: string) => unknown }).binding("spawn_sync");\n',
+    expected: /process reference is not allowed in src\/templates\/npmLauncher\.ts/u,
+  },
+  {
+    label: "compound-assignment Deno[(s += 'Command')] in runtime.ts does not mask Deno reference",
+    file: "src/templates/runtime.ts",
+    content: 'export const lookup = (s: string) => (Deno as unknown as Record<string, unknown>)[(s += "Command")];\n',
+    expected: /Deno reference outside the exec seam/u,
+  },
+  {
+    label: "executable Reflect.get(..., 'node:child_process')",
+    content: 'export const cp = Reflect.get({} as Record<string, unknown>, "node:child_process");\n',
+    expected: /child_process imported outside src\/exec\.ts/u,
+  },
+  {
+    label: "line comment containing from 'node:child_process'",
+    content: '// from "node:child_process"\nexport const ok = 1;\n',
+    expected: /child_process imported outside src\/exec\.ts/u,
+  },
+  {
+    label: "hashbang containing from 'node:child_process'",
+    content: '#!/usr/bin/env deno // from "node:child_process"\nexport const ok = 1;\n',
+    expected: /child_process imported outside src\/exec\.ts/u,
+  },
+  {
+    label: "template interpolation containing import('node:child_process')",
+    content: `export const s = \`\${import("node:child_process")}\`;\n`,
+    expected: /child_process imported outside src\/exec\.ts/u,
+  },
+  {
+    label: "template interpolation comment containing from 'node:child_process'",
+    content: `export const s = \`\${/* from "node:child_process" */ 1}\`;\n`,
+    expected: /child_process imported outside src\/exec\.ts/u,
+  },
+  {
+    label: "TypeScript import type from node:child_process fails closed",
+    content:
+      'import type { SpawnSyncReturns } from "node:child_process";\nexport const ok: SpawnSyncReturns<string> | number = 1;\n',
+    expected: /Cannot reconcile blanked literal with AST/u,
+    status: 2,
+  },
+  {
+    label: "TypeScript export type from node:child_process fails closed",
+    content: 'export type { SpawnSyncReturns } from "node:child_process";\nexport const ok = 1;\n',
+    expected: /Cannot reconcile blanked literal with AST/u,
+    status: 2,
+  },
+  {
+    label: "TypeScript inline type specifier import { type ... } from node:child_process fails closed",
+    content: 'import { type SpawnSyncReturns } from "node:child_process";\nexport const ok = 1;\n',
+    expected: /Cannot reconcile blanked literal with AST/u,
+    status: 2,
+  },
+  {
+    label: "TypeScript value import used only in typeof is rejected as executable import",
+    content:
+      'import { spawnSync } from "node:child_process";\nexport type F = typeof spawnSync;\nexport const ok = 1;\n',
+    expected: /child_process imported outside src\/exec\.ts/u,
+  },
+  {
+    label: "TypeScript typeof import('node:child_process') fails closed",
+    content: 'export type T = typeof import("node:child_process");\nexport const ok = 1;\n',
+    expected: /Cannot reconcile blanked literal with AST/u,
+    status: 2,
+  },
+  {
+    label: "TypeScript bare string-literal type 'node:child_process' fails closed",
+    content: 'type T = "node:child_process";\nexport const ok: T | string = "ok";\n',
+    expected: /Cannot reconcile blanked literal with AST/u,
+    status: 2,
+  },
+  {
+    label: "TypeScript string-literal type 'from \"node:child_process\"' fails closed",
+    content: 'type T = \'from "node:child_process"\';\nexport const ok: T | string = "ok";\n',
+    expected: /Cannot reconcile blanked literal with AST/u,
+    status: 2,
+  },
+  {
+    label: "TypeScript require string-literal union type fails closed",
+    content:
+      "type R = 'require(\"node:child_process\")' | 'import(\"child_process\")';\nexport const ok: R | number = 1;\n",
+    expected: /Cannot reconcile blanked literal with AST/u,
+    status: 2,
+  },
+  {
+    label: "division-ambiguous regex in npmLauncher.ts fails closed",
+    content:
+      'const f = (_: TemplateStringsArray) => 1;\nexport const re = /f`x/g;\nexport const n = 1 /f`x/g`;\n// from "node:child_process"\nexport const end = ``;\n',
+    expected: /Cannot reconcile AST regex literals/u,
+    status: 2,
+  },
+  {
+    label: "non-static dynamic import(spec) in npmLauncher.ts is rejected",
+    content: "export const cp = (spec: string) => import(spec);\n",
+    expected: /child_process imported outside src\/exec\.ts/u,
+  },
+  {
+    label: "non-static require(spec) in npmLauncher.ts is rejected",
+    content: "export const cp = (spec: string) => require(spec);\n",
+    expected: /child_process imported outside src\/exec\.ts/u,
+  },
+  {
+    label: "cartesian dynamic import candidate overflow in npmLauncher.ts fails closed",
+    content:
+      'export const cp = (b: boolean) => import((b ? "a" : "b") + (b ? "c" : "d") + (b ? "e" : "f") + (b ? "g" : "h") + (b ? "i" : "j") + (b ? "k" : "l"));\n',
+    expected: /String candidate expansion exceeded limit/u,
+    status: 2,
+  },
+  {
+    label: "33-branch require candidate overflow in npmLauncher.ts fails closed",
+    content: `export const cp = (n: number, require: (id: string) => unknown) => require(${Array.from({ length: 33 }, (_, i) => `n === ${i} ? "./m${i}" :`).join(" ")} "./m33");\n`,
+    expected: /String candidate expansion exceeded limit/u,
+    status: 2,
+  },
+  {
+    label: "shell: true inside npmLauncher.ts string literal remains forbidden",
+    content: 'export const body = "spawnSync(bin, args, { shell: true })";\n',
+    expected: /shell: true is not allowed/u,
+  },
+  {
+    label: "Deno.Command inside npmLauncher.ts string literal remains forbidden",
+    content: "export const body = 'new Deno.Command(\"x\")';\n",
+    expected: /Deno\.Command outside the exec seam/u,
+  },
+  {
+    label: "shell executable inside npmLauncher.ts string literal remains forbidden",
+    content: 'export const body = \'new Deno.Command("sh", { args: ["-c", "id"] })\';\n',
+    expected: /Deno shell-equivalent spawn is not allowed/u,
+  },
+  {
+    label: "blanket -A permission inside npmLauncher.ts string literal remains forbidden",
+    content: 'export const body = "deno run -A src/cli.ts";\n',
+    expected: /Deno blanket permission grant is not allowed/u,
+  },
+  {
+    label: "bare Reflect reference in npmLauncher.ts fails closed",
+    content: "export const r = Reflect;\n",
+    expected: /Reflect reference is not allowed in src\/templates\/npmLauncher\.ts/u,
+  },
+  {
+    label: "bare eval reference in npmLauncher.ts fails closed",
+    content: 'export const e = (0, eval)("1");\n',
+    expected: /eval reference is not allowed in src\/templates\/npmLauncher\.ts/u,
+  },
+  {
+    label: "bare Function reference in npmLauncher.ts fails closed",
+    content: 'export const fn = new Function("return 1");\n',
+    expected: /Function reference is not allowed in src\/templates\/npmLauncher\.ts/u,
+  },
+  {
+    label: "bare globalThis reference in npmLauncher.ts fails closed",
+    content: "export const g = globalThis;\n",
+    expected: /globalThis reference is not allowed in src\/templates\/npmLauncher\.ts/u,
+  },
+  {
+    label: "bare Deno reference in npmLauncher.ts fails closed",
+    content: "export const d = Deno;\n",
+    expected: /Deno reference outside the exec seam/u,
+  },
+  {
+    label: "node:child_process string literal in src/templates/runtime.ts still fails",
+    file: "src/templates/runtime.ts",
+    content: "export const body = 'import { spawnSync } from \"node:child_process\";';\n",
+    expected: /(?:child_process imported outside src\/exec\.ts|node:child_process is not a Deno spawn API)/u,
+  },
+  {
+    label: "node:child_process string literal in src/templates/config.ts still fails",
+    file: "src/templates/config.ts",
+    content: "export const body = 'import { spawnSync } from \"node:child_process\";';\n",
+    expected: /(?:child_process imported outside src\/exec\.ts|node:child_process is not a Deno spawn API)/u,
+  },
+  {
+    label: "node:child_process string literal in src/exec.ts still fails deno-exec-boundary",
+    file: "src/exec.ts",
+    content: "export const body = 'import { spawnSync } from \"node:child_process\";';\n",
+    expected: /node:child_process is not a Deno spawn API/u,
+  },
+];
+
+test("SUP-002 fails closed on executable imports, comments, TS types, runtime globals, and non-npmLauncher files", (t) => {
+  assertSup002Cases(t, SUP002_NPM_LAUNCHER_REJECTED_CASES, "src/templates/npmLauncher.ts");
+});

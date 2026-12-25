@@ -11,10 +11,42 @@ const DENO_SOURCE = /^(?:src\/|\.superman\/deno-bootstrap\/|\.scratch\/superman-
 const DENO_CONFIG = /(?:^|\/)(?:deno\.jsonc?|import_map\.json)$/u;
 const DENO_ROOT = /^\.superman\/deno-bootstrap\//u;
 const GENERATED_HOOK_TEMPLATE = "src/templates/runtime.ts";
+const GENERATED_NPM_LAUNCHER_TEMPLATE = "src/templates/npmLauncher.ts";
+const CHILD_PROCESS_SPECIFIER = /^(?:node:)?child_process$/u;
+const CHILD_PROCESS_LITERAL_GUARD = /\b(?:node:)?child_process\b/u;
+const RELATIVE_MODULE_SPECIFIER = /^\.\.?\//u;
+const STATIC_MODULE_DECLARATIONS = ["ImportDeclaration", "ExportNamedDeclaration", "ExportAllDeclaration"] as const;
+const LOADER_CALLEE_NAMES = new Set(["require", "createRequire", "getBuiltinModule"]);
+const CALL_CHAIN_METHODS = new Set(["call", "apply", "bind"]);
+const CHILD_PROCESS_OUTSIDE_EXEC_VIOLATION = {
+  message: "child_process imported outside src/exec.ts",
+  fix: "Call the spawn helper exported by src/exec.ts instead",
+};
+const DENO_CHILD_PROCESS_VIOLATION = {
+  message: "node:child_process is not a Deno spawn API",
+  fix: "Use Deno.Command through the runtime's exec.ts instead",
+};
 const SPAWN_APIS = ["Command", "run", "spawn"] as const;
 const SPAWN_API_SET = new Set<string>(SPAWN_APIS);
 const SPAWN_API_PATTERN = SPAWN_APIS.join("|");
-const FORBIDDEN_RUNTIME_GLOBALS = new Set(["Deno", "globalThis", "self", "window", "Reflect", "eval", "Function"]);
+const FORBIDDEN_RUNTIME_GLOBALS = new Set([
+  "Deno",
+  "globalThis",
+  "global",
+  "self",
+  "window",
+  "Reflect",
+  "eval",
+  "Function",
+]);
+const FORBIDDEN_NPM_LAUNCHER_REFERENCES = new Set([
+  ...FORBIDDEN_RUNTIME_GLOBALS,
+  "process",
+  "module",
+  "require",
+  "createRequire",
+  "getBuiltinModule",
+]);
 const DENO_SPAWN = new RegExp(
   `\\bDeno\\s*(?:!\\s*)*(?:(?:\\?\\.|\\.)\\s*(${SPAWN_API_PATTERN})\\b|(?:\\?\\.\\s*)?\\[\\s*(["'\`])(${SPAWN_API_PATTERN})\\2\\s*\\])`,
   "u",
@@ -145,13 +177,10 @@ function reportDenoSpawn(ctx: RuleContext, file: string, line: number, api: stri
 
 function reportRuntimeReference(ctx: RuleContext, file: string, line: number, name: string): void {
   ctx.report.violation({
-    message:
-      name === "Deno"
-        ? "Deno reference outside the exec seam"
-        : `${name} reference is not allowed in ${GENERATED_HOOK_TEMPLATE}`,
+    message: name === "Deno" ? "Deno reference outside the exec seam" : `${name} reference is not allowed in ${file}`,
     file,
     line,
-    fix: "Keep runtime references inside hook template string literals or call the spawn helper exported by the runtime's exec.ts",
+    fix: "Keep runtime references inside template string literals or call the spawn helper exported by the runtime's exec.ts",
   });
 }
 
@@ -164,7 +193,6 @@ function unwrapExpr(node: EsTreeNode | undefined): EsTreeNode | undefined {
 }
 
 function combineStringCandidates(left: string[], right: string[]): string[] {
-  if (left.length === 0 || right.length === 0) return [];
   const combined = new Set<string>();
   for (const prefix of left) {
     for (const suffix of right) {
@@ -185,52 +213,82 @@ function mergeStringCandidates(first: string[], second: string[]): string[] {
   return merged;
 }
 
-function templateStringValues(node: EsTreeNode): string[] {
+function isPlainAssignment(target: EsTreeNode): boolean {
+  return target.type === "AssignmentExpression" && (target.operator ?? "=") === "=";
+}
+
+function combineExhaustiveCandidates(left: string[] | undefined, right: string[] | undefined): string[] | undefined {
+  return left && right ? combineStringCandidates(left, right) : undefined;
+}
+
+function mergeBranchCandidates(
+  first: string[] | undefined,
+  second: string[] | undefined,
+  exhaustive: boolean,
+): string[] | undefined {
+  if (exhaustive && (!first || !second)) return undefined;
+  const merged = mergeStringCandidates(first ?? [], second ?? []);
+  return merged.length > 0 ? merged : undefined;
+}
+
+function resolveTemplateStrings(node: EsTreeNode, exhaustive: boolean): string[] | undefined {
   const expressions = (node.expressions as EsTreeNode[] | undefined) ?? [];
   const quasis = (node.quasis as { value?: { cooked?: unknown; raw?: unknown } }[] | undefined) ?? [];
-  let candidates = [""];
+  let candidates: string[] | undefined = [""];
   for (let idx = 0; idx < quasis.length; idx++) {
     const part = quasis[idx]?.value?.cooked ?? quasis[idx]?.value?.raw;
-    if (typeof part !== "string") return [];
+    if (typeof part !== "string") return undefined;
     candidates = candidates.map((prefix) => prefix + part);
     if (idx < expressions.length) {
-      candidates = combineStringCandidates(candidates, staticStringValues(expressions[idx]));
-      if (candidates.length === 0) return [];
+      candidates = combineExhaustiveCandidates(candidates, resolveStaticStrings(expressions[idx], exhaustive));
+      if (!candidates) return undefined;
     }
   }
   return candidates;
 }
 
-function staticStringValues(node: EsTreeNode | undefined): string[] {
+function resolveStaticStrings(node: EsTreeNode | undefined, exhaustive: boolean): string[] | undefined {
   const target = unwrapExpr(node);
-  if (!target) return [];
+  if (!target) return undefined;
   if (target.type === "Literal" && typeof target.value === "string") return [target.value];
   if (target.type === "BinaryExpression" && target.operator === "+") {
-    return combineStringCandidates(
-      staticStringValues(target.left as EsTreeNode | undefined),
-      staticStringValues(target.right as EsTreeNode | undefined),
+    return combineExhaustiveCandidates(
+      resolveStaticStrings(target.left as EsTreeNode | undefined, exhaustive),
+      resolveStaticStrings(target.right as EsTreeNode | undefined, exhaustive),
     );
   }
-  if (target.type === "TemplateLiteral") return templateStringValues(target);
+  if (target.type === "TemplateLiteral") return resolveTemplateStrings(target, exhaustive);
   if (target.type === "SequenceExpression") {
-    const expressions = target.expressions as EsTreeNode[] | undefined;
-    return staticStringValues(expressions?.[expressions.length - 1]);
+    const expressions = target.expressions as EsTreeNode[];
+    return resolveStaticStrings(expressions[expressions.length - 1], exhaustive);
   }
   if (target.type === "ConditionalExpression") {
-    return mergeStringCandidates(
-      staticStringValues(target.consequent as EsTreeNode | undefined),
-      staticStringValues(target.alternate as EsTreeNode | undefined),
+    return mergeBranchCandidates(
+      resolveStaticStrings(target.consequent as EsTreeNode | undefined, exhaustive),
+      resolveStaticStrings(target.alternate as EsTreeNode | undefined, exhaustive),
+      exhaustive,
     );
   }
   if (target.type === "LogicalExpression") {
-    return mergeStringCandidates(
-      staticStringValues(target.left as EsTreeNode | undefined),
-      staticStringValues(target.right as EsTreeNode | undefined),
+    return mergeBranchCandidates(
+      resolveStaticStrings(target.left as EsTreeNode | undefined, exhaustive),
+      resolveStaticStrings(target.right as EsTreeNode | undefined, exhaustive),
+      exhaustive,
     );
   }
-  if (target.type === "AssignmentExpression") return staticStringValues(target.right as EsTreeNode | undefined);
-  if (target.type === "AwaitExpression") return staticStringValues(target.argument as EsTreeNode | undefined);
-  return [];
+  if (isPlainAssignment(target)) return resolveStaticStrings(target.right as EsTreeNode | undefined, exhaustive);
+  if (target.type === "AwaitExpression") {
+    return resolveStaticStrings(target.argument as EsTreeNode | undefined, exhaustive);
+  }
+  return undefined;
+}
+
+function staticStringValues(node: EsTreeNode | undefined): string[] {
+  return resolveStaticStrings(node, false) ?? [];
+}
+
+function exhaustiveStaticStrings(node: EsTreeNode | undefined): string[] | undefined {
+  return resolveStaticStrings(node, true);
 }
 
 function staticPropertyNames(node: EsTreeNode): string[] {
@@ -289,6 +347,7 @@ interface ScanState {
   regexes: string[];
   seen: Map<string, number>;
   astLiterals: Map<string, number>;
+  guardedPattern: RegExp;
   out: string;
   i: number;
 }
@@ -439,7 +498,7 @@ function consumeAstLiteral(literals: Map<string, number>, key: string): boolean 
 
 function verifyBlankedSegment(state: ScanState, rawSegment: string, isTemplate: boolean): void {
   const decoded = decodeLiteralText(rawSegment, isTemplate);
-  if (!DENO_SPAWN.test(rawSegment) && !DENO_SPAWN.test(decoded)) return;
+  if (!state.guardedPattern.test(rawSegment) && !state.guardedPattern.test(decoded)) return;
   if (consumeAstLiteral(state.astLiterals, decoded)) return;
   if (isTemplate && consumeAstLiteral(state.astLiterals, rawSegment.replace(/\r\n?/gu, "\n"))) return;
   throw new Error("Cannot reconcile blanked literal with AST; inspection is incomplete");
@@ -980,16 +1039,21 @@ function verifyReconciledLiterals(state: ScanState, expected: Map<string, number
     }
   }
   for (const [literal, count] of state.astLiterals) {
-    if (count > 0 && DENO_SPAWN.test(literal)) {
+    if (count > 0 && state.guardedPattern.test(literal)) {
       throw new Error("Cannot reconcile blanked literal with AST; inspection is incomplete");
     }
   }
 }
 
-function blankStringLiterals(text: string, regexes: string[], astLiterals: Map<string, number>): string {
+function blankStringLiterals(
+  text: string,
+  regexes: string[],
+  astLiterals: Map<string, number>,
+  guardedPattern: RegExp,
+): string {
   const expected = new Map<string, number>();
   for (const regex of regexes) expected.set(regex, (expected.get(regex) ?? 0) + 1);
-  const state: ScanState = { text, regexes, seen: new Map(), astLiterals, out: "", i: 0 };
+  const state: ScanState = { text, regexes, seen: new Map(), astLiterals, guardedPattern, out: "", i: 0 };
   if (state.text.startsWith("#!")) {
     while (state.i < state.text.length && !LINE_TERMINATOR.test(state.text[state.i])) {
       state.out += advanceChar(state);
@@ -1152,42 +1216,86 @@ function collectNonReferenceIdentifiers(ctx: RuleContext, tree: EsTreeProgram): 
 function reportForbiddenCandidates(
   candidates: string[],
   line: number,
+  forbidden: ReadonlySet<string>,
   reportReference: (line: number, name: string) => void,
 ): void {
   for (const name of candidates) {
-    if (FORBIDDEN_RUNTIME_GLOBALS.has(name)) reportReference(line, name);
+    if (forbidden.has(name)) reportReference(line, name);
   }
 }
 
 function reportRuntimePatternReferences(
   ctx: RuleContext,
   tree: EsTreeProgram,
+  forbidden: ReadonlySet<string>,
   reportReference: (line: number, name: string) => void,
 ): void {
   forEachObjectPatternProperty(ctx, tree, (prop, line) => {
-    reportForbiddenCandidates(staticPropertyNames(prop), line, reportReference);
+    reportForbiddenCandidates(staticPropertyNames(prop), line, forbidden, reportReference);
   });
 }
 
 function reportRuntimeReferences(
   ctx: RuleContext,
   tree: EsTreeProgram,
+  forbidden: ReadonlySet<string>,
   reportReference: (line: number, name: string) => void,
 ): void {
   const excluded = collectNonReferenceIdentifiers(ctx, tree);
   for (const node of ctx.findAstNodes(tree, "Identifier")) {
-    if (typeof node.name === "string" && FORBIDDEN_RUNTIME_GLOBALS.has(node.name) && !excluded.has(node)) {
+    if (typeof node.name === "string" && forbidden.has(node.name) && !excluded.has(node)) {
       reportReference(node.loc?.start.line ?? 1, node.name);
     }
   }
   for (const node of ctx.findAstNodes(tree, "MemberExpression")) {
-    reportForbiddenCandidates(staticPropertyNames(node), node.loc?.start.line ?? 1, reportReference);
+    reportForbiddenCandidates(staticPropertyNames(node), node.loc?.start.line ?? 1, forbidden, reportReference);
   }
   for (const node of ctx.findAstNodes(tree, "CallExpression")) {
     const args = reflectGetArgs(node);
-    if (args) reportForbiddenCandidates(staticStringValues(args[1]), node.loc?.start.line ?? 1, reportReference);
+    if (args) {
+      reportForbiddenCandidates(staticStringValues(args[1]), node.loc?.start.line ?? 1, forbidden, reportReference);
+    }
   }
-  reportRuntimePatternReferences(ctx, tree, reportReference);
+  reportRuntimePatternReferences(ctx, tree, forbidden, reportReference);
+}
+
+function importedSpecifierName(imported: EsTreeNode | undefined): string | undefined {
+  if (imported?.type === "Identifier") return String(imported.name);
+  if (imported?.type === "Literal" && typeof imported.value === "string") return imported.value;
+  return undefined;
+}
+
+function reportImportedSpecifierReferences(
+  ctx: RuleContext,
+  tree: EsTreeProgram,
+  forbidden: ReadonlySet<string>,
+  reportReference: (line: number, name: string) => void,
+): void {
+  for (const node of ctx.findAstNodes(tree, "ImportSpecifier")) {
+    const name = importedSpecifierName(node.imported as EsTreeNode | undefined);
+    if (name && forbidden.has(name)) reportReference(node.loc?.start.line ?? 1, name);
+  }
+}
+
+function createReferenceReporter(
+  ctx: RuleContext,
+  file: string,
+  reportedLines: ReadonlySet<number>,
+): (line: number, name: string) => void {
+  const reportedRefs = new Set<string>();
+  return (line: number, name: string) => {
+    if (reportedLines.has(line)) return;
+    const key = `${line}:${name}`;
+    if (reportedRefs.has(key)) return;
+    reportedRefs.add(key);
+    reportRuntimeReference(ctx, file, line, name);
+  };
+}
+
+function blankedTemplateLines(ctx: RuleContext, tree: EsTreeProgram, text: string, guardedPattern: RegExp): string[] {
+  return blankStringLiterals(text, collectAstRegexes(ctx, tree), collectAstLiterals(ctx, tree), guardedPattern).split(
+    /\r\n?|[\n\u2028\u2029]/u,
+  );
 }
 
 async function checkGeneratedHookTemplate(ctx: RuleContext, file: string): Promise<void> {
@@ -1195,7 +1303,6 @@ async function checkGeneratedHookTemplate(ctx: RuleContext, file: string): Promi
   const tree = await ctx.ast(file, "typescript");
   const reportedSpawns = new Set<string>();
   const reportedSpawnLines = new Set<number>();
-  const reportedRefs = new Set<string>();
   const reportOnce = (line: number, api: string) => {
     const key = `${line}:${api}`;
     if (reportedSpawns.has(key)) return;
@@ -1203,24 +1310,138 @@ async function checkGeneratedHookTemplate(ctx: RuleContext, file: string): Promi
     reportedSpawnLines.add(line);
     reportDenoSpawn(ctx, file, line, api);
   };
-  const reportReferenceOnce = (line: number, name: string) => {
-    if (reportedSpawnLines.has(line)) return;
-    const key = `${line}:${name}`;
-    if (reportedRefs.has(key)) return;
-    reportedRefs.add(key);
-    reportRuntimeReference(ctx, file, line, name);
-  };
-
-  const lines = blankStringLiterals(text, collectAstRegexes(ctx, tree), collectAstLiterals(ctx, tree)).split(
-    /\r\n?|[\n\u2028\u2029]/u,
-  );
+  const reportReferenceOnce = createReferenceReporter(ctx, file, reportedSpawnLines);
+  const lines = blankedTemplateLines(ctx, tree, text, DENO_SPAWN);
   for (let idx = 0; idx < lines.length; idx++) {
     const api = matchedSpawnApi(lines[idx]);
     if (api) reportOnce(idx + 1, api);
   }
   reportMemberAndReflectSpawns(ctx, tree, reportOnce);
   reportDestructuredSpawns(ctx, tree, reportOnce);
-  reportRuntimeReferences(ctx, tree, reportReferenceOnce);
+  reportRuntimeReferences(ctx, tree, FORBIDDEN_RUNTIME_GLOBALS, reportReferenceOnce);
+}
+
+function hasChildProcessCandidate(candidates: string[]): boolean {
+  return candidates.some((candidate) => CHILD_PROCESS_SPECIFIER.test(candidate));
+}
+
+function compositeCalleeTargets(target: EsTreeNode): EsTreeNode[] | undefined {
+  if (target.type === "SequenceExpression") {
+    const expressions = target.expressions as EsTreeNode[];
+    return calleeTargets(expressions[expressions.length - 1]);
+  }
+  if (target.type === "ConditionalExpression") {
+    return [
+      ...calleeTargets(target.consequent as EsTreeNode | undefined),
+      ...calleeTargets(target.alternate as EsTreeNode | undefined),
+    ];
+  }
+  if (target.type === "LogicalExpression") {
+    return [
+      ...calleeTargets(target.left as EsTreeNode | undefined),
+      ...calleeTargets(target.right as EsTreeNode | undefined),
+    ];
+  }
+  if (isPlainAssignment(target)) return calleeTargets(target.right as EsTreeNode | undefined);
+  if (target.type === "AwaitExpression") return calleeTargets(target.argument as EsTreeNode | undefined);
+  return undefined;
+}
+
+function calleeTargets(node: EsTreeNode | undefined): EsTreeNode[] {
+  const target = unwrapExpr(node);
+  if (!target) return [];
+  const composite = compositeCalleeTargets(target);
+  if (composite) return composite;
+  if (target.type === "MemberExpression" && staticPropertyNames(target).some((name) => CALL_CHAIN_METHODS.has(name))) {
+    return calleeTargets(target.object as EsTreeNode | undefined);
+  }
+  if (target.type === "CallExpression") return calleeTargets(target.callee as EsTreeNode | undefined);
+  return [target];
+}
+
+function isLoaderNamedCallee(callee: EsTreeNode): boolean {
+  if (callee.type === "Identifier") return LOADER_CALLEE_NAMES.has(String(callee.name));
+  return (
+    callee.type === "MemberExpression" && staticPropertyNames(callee).some((name) => LOADER_CALLEE_NAMES.has(name))
+  );
+}
+
+function isChildProcessCall(node: EsTreeNode): boolean {
+  const reflectArgs = reflectGetArgs(node);
+  if (reflectArgs) {
+    const candidates = exhaustiveStaticStrings(reflectArgs[1]);
+    return !candidates || hasChildProcessCandidate(candidates);
+  }
+  if (!calleeTargets(node.callee as EsTreeNode | undefined).some(isLoaderNamedCallee)) return false;
+  for (const arg of (node.arguments as EsTreeNode[] | undefined) ?? []) staticStringValues(arg);
+  return true;
+}
+
+function reportNonRelativeModuleDeclarations(
+  ctx: RuleContext,
+  tree: EsTreeProgram,
+  reportOnce: (line: number) => void,
+): void {
+  for (const type of STATIC_MODULE_DECLARATIONS) {
+    for (const node of ctx.findAstNodes(tree, type)) {
+      if (node.source === null || node.source === undefined) continue;
+      const candidates = exhaustiveStaticStrings(node.source as EsTreeNode);
+      if (!candidates || candidates.some((spec) => !RELATIVE_MODULE_SPECIFIER.test(spec))) {
+        reportOnce(node.loc?.start.line ?? 1);
+      }
+    }
+  }
+}
+
+function reportAstChildProcessImports(ctx: RuleContext, tree: EsTreeProgram, reportOnce: (line: number) => void): void {
+  reportNonRelativeModuleDeclarations(ctx, tree, reportOnce);
+  for (const node of ctx.findAstNodes(tree, "ImportExpression")) {
+    staticStringValues(node.source as EsTreeNode | undefined);
+    reportOnce(node.loc?.start.line ?? 1);
+  }
+  for (const node of ctx.findAstNodes(tree, "MetaProperty")) {
+    reportOnce(node.loc?.start.line ?? 1);
+  }
+  for (const node of ctx.findAstNodes(tree, "CallExpression")) {
+    if (isChildProcessCall(node)) reportOnce(node.loc?.start.line ?? 1);
+  }
+}
+
+async function checkGeneratedNpmLauncherTemplate(
+  ctx: RuleContext,
+  file: string,
+  violation: { message: string; fix: string },
+): Promise<void> {
+  const text = await ctx.readFile(file);
+  const tree = await ctx.ast(file, "typescript");
+  const reportedLines = new Set<number>();
+  const reportOnce = (line: number) => {
+    if (reportedLines.has(line)) return;
+    reportedLines.add(line);
+    ctx.report.violation({ message: violation.message, file, line, fix: violation.fix });
+  };
+  const reportReferenceOnce = createReferenceReporter(ctx, file, reportedLines);
+  const lines = blankedTemplateLines(ctx, tree, text, CHILD_PROCESS_LITERAL_GUARD);
+  for (let idx = 0; idx < lines.length; idx++) {
+    if (CHILD_PROCESS.test(lines[idx])) reportOnce(idx + 1);
+  }
+  reportAstChildProcessImports(ctx, tree, reportOnce);
+  reportRuntimeReferences(ctx, tree, FORBIDDEN_NPM_LAUNCHER_REFERENCES, reportReferenceOnce);
+  reportImportedSpecifierReferences(ctx, tree, FORBIDDEN_NPM_LAUNCHER_REFERENCES, reportReferenceOnce);
+}
+
+async function checkChildProcessBoundary(
+  ctx: RuleContext,
+  file: string,
+  violation: { message: string; fix: string },
+): Promise<void> {
+  if (file === GENERATED_NPM_LAUNCHER_TEMPLATE) {
+    await checkGeneratedNpmLauncherTemplate(ctx, file, violation);
+    return;
+  }
+  for (const m of await ctx.grep(file, CHILD_PROCESS)) {
+    ctx.report.violation({ message: violation.message, file: m.file, line: m.line, fix: violation.fix });
+  }
 }
 
 async function checkDenoSpawns(ctx: RuleContext, file: string): Promise<void> {
@@ -1283,14 +1504,7 @@ export default {
         for (const file of ctx.scopedFiles) {
           if (!PRODUCT_SOURCE.test(file)) continue;
           if (isExecSeam(file)) continue;
-          for (const m of await ctx.grep(file, CHILD_PROCESS)) {
-            ctx.report.violation({
-              message: "child_process imported outside src/exec.ts",
-              file: m.file,
-              line: m.line,
-              fix: "Call the spawn helper exported by src/exec.ts instead",
-            });
-          }
+          await checkChildProcessBoundary(ctx, file, CHILD_PROCESS_OUTSIDE_EXEC_VIOLATION);
         }
       },
     },
@@ -1317,14 +1531,7 @@ export default {
           const source = SOURCE.test(file) && DENO_SOURCE.test(file);
           if (source) await checkDenoSourceFile(ctx, file);
           if (DENO_ROOT.test(file) || PRODUCT_SOURCE.test(file)) {
-            for (const m of await ctx.grep(file, CHILD_PROCESS)) {
-              ctx.report.violation({
-                message: "node:child_process is not a Deno spawn API",
-                file: m.file,
-                line: m.line,
-                fix: "Use Deno.Command through the runtime's exec.ts instead",
-              });
-            }
+            await checkChildProcessBoundary(ctx, file, DENO_CHILD_PROCESS_VIOLATION);
           }
           await checkBlanketPermissions(ctx, file, source);
         }

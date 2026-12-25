@@ -2507,3 +2507,400 @@ test("SUP-011 workaround-adr-valid checks rules, companion files, ADR 0021 sourc
     ],
   );
 });
+
+const SUP002_NPM_LAUNCHER_ALLOWED_SOURCE = [
+  'import { RELEASE_VERSION } from "../version.ts";',
+  "export const line = 'import { spawnSync } from \"node:child_process\";';",
+  `export const tpl = (bin: string) => \`const cp = require("node:child_process");\\n\${bin}\\n\${RELEASE_VERSION}\`;`,
+].join("\n");
+
+const SUP002_NPM_LAUNCHER_ALLOWED_AST: AstFixture = {
+  language: "typescript",
+  literals: [{ value: "../version.ts" }, { value: 'import { spawnSync } from "node:child_process";' }],
+  nodes: {
+    ImportDeclaration: [
+      {
+        type: "ImportDeclaration",
+        source: {
+          type: "ConditionalExpression",
+          consequent: { type: "Literal", value: "../version.ts" },
+          alternate: { type: "Literal", value: "./local.ts" },
+        },
+      },
+    ],
+    ImportSpecifier: [
+      {
+        type: "ImportSpecifier",
+        imported: { type: "Identifier", name: "RELEASE_VERSION" },
+      },
+      {
+        type: "ImportSpecifier",
+        imported: { type: "Literal", value: "safeExport" },
+      },
+      {
+        type: "ImportSpecifier",
+        imported: { type: "Literal", value: 1 },
+      },
+      { type: "ImportSpecifier", imported: undefined },
+    ],
+    TemplateElement: [
+      {
+        type: "TemplateElement",
+        value: {
+          cooked: 'const cp = require("node:child_process");\n',
+          raw: 'const cp = require("node:child_process");\\n',
+        },
+      },
+      { type: "TemplateElement", value: { cooked: "\n", raw: "\\n" } },
+      { type: "TemplateElement", value: { cooked: "", raw: "" } },
+    ],
+  },
+};
+
+test("SUP-002 allows AST-reconciled child_process literals only in src/templates/npmLauncher.ts", async (t) => {
+  const repo = fixture(t, {
+    "src/templates/npmLauncher.ts": SUP002_NPM_LAUNCHER_ALLOWED_SOURCE,
+    "src/templates/runtime.ts": "export const line = 'import { spawnSync } from \"node:child_process\";';\n",
+    "src/other.ts": "export const line = 'import { spawnSync } from \"node:child_process\";';\n",
+  });
+  const ast = {
+    "src/templates/npmLauncher.ts": SUP002_NPM_LAUNCHER_ALLOWED_AST,
+    "src/templates/runtime.ts": {
+      language: "typescript" as const,
+      literals: [{ value: 'import { spawnSync } from "node:child_process";' }],
+    },
+  };
+  assert.deepEqual(diagnostics(await repo.check("SUP-002", "child-process-only-in-exec", { ast })), [
+    { message: "child_process imported outside src/exec.ts", file: "src/templates/runtime.ts", line: 1 },
+    { message: "child_process imported outside src/exec.ts", file: "src/other.ts", line: 1 },
+  ]);
+  assert.deepEqual(diagnostics(await repo.check("SUP-002", "deno-exec-boundary", { ast })), [
+    { message: "node:child_process is not a Deno spawn API", file: "src/templates/runtime.ts", line: 1 },
+    { message: "node:child_process is not a Deno spawn API", file: "src/other.ts", line: 1 },
+  ]);
+});
+
+function reflectGetKeyCall(key: AstNodeFixture, line: number): AstNodeFixture {
+  return {
+    ...reflectGetGlobalDeno({ start: { line, column: 0 } }),
+    arguments: [{ type: "ObjectExpression" }, key],
+  };
+}
+
+const SUP002_NPM_LAUNCHER_REJECT_AST: AstFixture = {
+  language: "typescript",
+  literals: [],
+  nodes: {
+    ImportDeclaration: [
+      { type: "ImportDeclaration", source: { type: "Literal", value: "node:module" } },
+      {
+        type: "ImportDeclaration",
+        source: {
+          type: "LogicalExpression",
+          left: { type: "Identifier", name: "spec" },
+          right: { type: "Literal", value: "./safe.ts" },
+        },
+        loc: { start: { line: 2, column: 0 } },
+      },
+      {
+        type: "ImportDeclaration",
+        source: {
+          type: "ConditionalExpression",
+          consequent: { type: "Literal", value: "./safe.ts" },
+          alternate: {
+            type: "AssignmentExpression",
+            operator: "+=",
+            right: { type: "Literal", value: "./safe.ts" },
+          },
+        },
+        loc: { start: { line: 3, column: 0 } },
+      },
+    ],
+    ExportNamedDeclaration: [
+      {
+        type: "ExportNamedDeclaration",
+        source: { type: "Literal", value: "data:text/javascript,export default 1" },
+        loc: { start: { line: 4, column: 0 } },
+      },
+      { type: "ExportNamedDeclaration", source: null },
+      { type: "ExportNamedDeclaration" },
+    ],
+    ExportAllDeclaration: [
+      {
+        type: "ExportAllDeclaration",
+        source: { type: "Literal", value: "blob:https://example.invalid/x" },
+        loc: { start: { line: 5, column: 0 } },
+      },
+    ],
+    ImportExpression: [
+      {
+        type: "ImportExpression",
+        source: { type: "Literal", value: "./local.ts" },
+        loc: { start: { line: 6, column: 0 } },
+      },
+      {
+        type: "ImportExpression",
+        source: {
+          type: "ConditionalExpression",
+          consequent: { type: "Literal", value: "./a.ts" },
+          alternate: {
+            type: "ConditionalExpression",
+            consequent: { type: "Identifier", name: "x" },
+            alternate: { type: "Identifier", name: "y" },
+          },
+        },
+      },
+      { type: "ImportExpression" },
+    ],
+    MetaProperty: [{ type: "MetaProperty", loc: { start: { line: 7, column: 0 } } }, { type: "MetaProperty" }],
+    CallExpression: [
+      {
+        type: "CallExpression",
+        callee: {
+          type: "SequenceExpression",
+          expressions: [
+            { type: "Literal", value: 0 },
+            { type: "Identifier", name: "require" },
+          ],
+        },
+        arguments: [{ type: "Literal", value: "node:fs" }],
+        loc: { start: { line: 8, column: 0 } },
+      },
+      {
+        type: "CallExpression",
+        callee: {
+          type: "CallExpression",
+          callee: {
+            type: "MemberExpression",
+            computed: false,
+            object: {
+              type: "ConditionalExpression",
+              consequent: { type: "Identifier", name: "noop" },
+              alternate: {
+                type: "LogicalExpression",
+                left: {
+                  type: "AssignmentExpression",
+                  operator: "+=",
+                  right: { type: "Identifier", name: "noop" },
+                },
+                right: {
+                  type: "AwaitExpression",
+                  argument: {
+                    type: "AssignmentExpression",
+                    operator: "=",
+                    right: {
+                      type: "MemberExpression",
+                      computed: false,
+                      object: { type: "Identifier", name: "process" },
+                      property: { type: "Identifier", name: "getBuiltinModule" },
+                    },
+                  },
+                },
+              },
+            },
+            property: { type: "Identifier", name: "bind" },
+          },
+          arguments: [],
+        },
+        loc: { start: { line: 9, column: 0 } },
+      },
+      reflectGetKeyCall({ type: "Literal", value: "node:child_process" }, 10),
+      reflectGetKeyCall(
+        {
+          type: "ConditionalExpression",
+          consequent: { type: "Identifier", name: "dyn" },
+          alternate: { type: "Literal", value: "safe" },
+        },
+        11,
+      ),
+      reflectGetKeyCall({ type: "Literal", value: "other" }, 12),
+      {
+        type: "CallExpression",
+        callee: { type: "Identifier", name: "createRequire" },
+      },
+      {
+        type: "CallExpression",
+        callee: { type: "CallExpression", callee: { type: "Identifier", name: "plainHelper" }, arguments: [] },
+        arguments: [],
+      },
+      {
+        type: "CallExpression",
+        callee: {
+          type: "MemberExpression",
+          computed: false,
+          object: { type: "Identifier", name: "plainObj" },
+          property: { type: "Identifier", name: "plainMethod" },
+        },
+        arguments: [],
+      },
+      {
+        type: "CallExpression",
+        callee: { type: "ObjectExpression" },
+        arguments: [],
+      },
+      { type: "CallExpression", callee: undefined },
+    ],
+    ImportSpecifier: [
+      {
+        type: "ImportSpecifier",
+        imported: { type: "Identifier", name: "createRequire" },
+        loc: { start: { line: 15, column: 0 } },
+      },
+      {
+        type: "ImportSpecifier",
+        imported: { type: "Literal", value: "getBuiltinModule" },
+      },
+    ],
+    ObjectPattern: [
+      {
+        type: "ObjectPattern",
+        properties: [
+          {
+            type: "Property",
+            computed: false,
+            key: { type: "Identifier", name: "getBuiltinModule" },
+            value: { type: "Identifier", name: "load" },
+            loc: { start: { line: 16, column: 0 } },
+          },
+        ],
+      },
+    ],
+    Identifier: [
+      { type: "Identifier", name: "Reflect", loc: { start: { line: 10, column: 0 } } },
+      { type: "Identifier", name: "Reflect", loc: { start: { line: 12, column: 0 } } },
+      { type: "Identifier", name: "Reflect", loc: { start: { line: 12, column: 8 } } },
+      { type: "Identifier", name: "global", loc: { start: { line: 13, column: 0 } } },
+      { type: "Identifier", name: "process", loc: { start: { line: 14, column: 0 } } },
+      { type: "Identifier", name: "module", loc: { start: { line: 17, column: 0 } } },
+      { type: "Identifier", name: "Deno", loc: { start: { line: 18, column: 0 } } },
+    ],
+  },
+};
+
+const SUP002_NPM_LAUNCHER_REJECT_SOURCE = [
+  '// from "node:child_process"',
+  'export const a = \'new Deno.Command("sh", { args: ["-c", "id"] })\';',
+  'export const b = "spawnSync(bin, args, { shell: true })";',
+  'export const c = "deno run -A cli.ts";',
+].join("\n");
+
+const SUP002_NPM_LAUNCHER_EXPECTED_REF_FINDINGS = [
+  {
+    message: "Reflect reference is not allowed in src/templates/npmLauncher.ts",
+    file: "src/templates/npmLauncher.ts",
+    line: 12,
+  },
+  {
+    message: "global reference is not allowed in src/templates/npmLauncher.ts",
+    file: "src/templates/npmLauncher.ts",
+    line: 13,
+  },
+  {
+    message: "process reference is not allowed in src/templates/npmLauncher.ts",
+    file: "src/templates/npmLauncher.ts",
+    line: 14,
+  },
+  {
+    message: "module reference is not allowed in src/templates/npmLauncher.ts",
+    file: "src/templates/npmLauncher.ts",
+    line: 17,
+  },
+  { message: "Deno reference outside the exec seam", file: "src/templates/npmLauncher.ts", line: 18 },
+  {
+    message: "getBuiltinModule reference is not allowed in src/templates/npmLauncher.ts",
+    file: "src/templates/npmLauncher.ts",
+    line: 16,
+  },
+  {
+    message: "createRequire reference is not allowed in src/templates/npmLauncher.ts",
+    file: "src/templates/npmLauncher.ts",
+    line: 15,
+  },
+];
+
+test("SUP-002 reports AST module/loader/meta bans and forbidden references in child-process-only-in-exec", async (t) => {
+  const repo = fixture(t, { "src/templates/npmLauncher.ts": SUP002_NPM_LAUNCHER_REJECT_SOURCE });
+  const ast = { "src/templates/npmLauncher.ts": SUP002_NPM_LAUNCHER_REJECT_AST };
+  const importLines = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
+  assert.deepEqual(diagnostics(await repo.check("SUP-002", "child-process-only-in-exec", { ast })), [
+    ...importLines.map((line) => ({
+      message: "child_process imported outside src/exec.ts",
+      file: "src/templates/npmLauncher.ts",
+      line,
+    })),
+    ...SUP002_NPM_LAUNCHER_EXPECTED_REF_FINDINGS,
+  ]);
+});
+
+test("SUP-002 keeps Deno, shell, and blanket checks unblanked alongside AST bans in npmLauncher.ts", async (t) => {
+  const repo = fixture(t, { "src/templates/npmLauncher.ts": SUP002_NPM_LAUNCHER_REJECT_SOURCE });
+  const ast = { "src/templates/npmLauncher.ts": SUP002_NPM_LAUNCHER_REJECT_AST };
+  const importLines = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
+  assert.deepEqual(diagnostics(await repo.check("SUP-002", "no-shell-true")), [
+    { message: "shell: true is not allowed", file: "src/templates/npmLauncher.ts", line: 3 },
+  ]);
+  assert.deepEqual(diagnostics(await repo.check("SUP-002", "deno-exec-boundary", { ast })), [
+    { message: "Deno.Command outside the exec seam", file: "src/templates/npmLauncher.ts", line: 2 },
+    { message: "Deno shell-equivalent spawn is not allowed", file: "src/templates/npmLauncher.ts", line: 2 },
+    ...importLines.map((line) => ({
+      message: "node:child_process is not a Deno spawn API",
+      file: "src/templates/npmLauncher.ts",
+      line,
+    })),
+    ...SUP002_NPM_LAUNCHER_EXPECTED_REF_FINDINGS,
+    { message: "Deno blanket permission grant is not allowed", file: "src/templates/npmLauncher.ts", line: 4 },
+  ]);
+});
+
+const SUP002_NPM_LAUNCHER_FAIL_CLOSED_CASES: { content: string; ast: AstFixture; expected: RegExp }[] = [
+  {
+    content: 'type T = "node:child_process";\nexport const ok = 1;\n',
+    ast: { language: "typescript", literals: [] },
+    expected: /Cannot reconcile blanked literal with AST/u,
+  },
+  {
+    content: "export const ok = 1;\n",
+    ast: { language: "typescript", literals: [{ value: "node:child_process" }] },
+    expected: /Cannot reconcile blanked literal with AST/u,
+  },
+  {
+    content: "if (false) { const r = /`/; }\n",
+    ast: { language: "typescript", literals: [] },
+    expected: /Cannot reconcile AST regex literals/u,
+  },
+  {
+    content: "export const ok = 1;\n",
+    ast: {
+      language: "typescript",
+      literals: [],
+      nodes: { ImportExpression: [{ type: "ImportExpression", source: buildBranchOverflow(33) }] },
+    },
+    expected: /String candidate expansion exceeded limit/u,
+  },
+  {
+    content: "export const ok = 1;\n",
+    ast: {
+      language: "typescript",
+      literals: [],
+      nodes: {
+        CallExpression: [
+          {
+            type: "CallExpression",
+            callee: { type: "Identifier", name: "require" },
+            arguments: [buildBranchOverflow(33)],
+          },
+        ],
+      },
+    },
+    expected: /String candidate expansion exceeded limit/u,
+  },
+];
+
+test("SUP-002 fails closed on unmatched bare child_process literals, regex ambiguity, and overflow in npmLauncher.ts", async (t) => {
+  for (const { content, ast, expected } of SUP002_NPM_LAUNCHER_FAIL_CLOSED_CASES) {
+    const repo = fixture(t, { "src/templates/npmLauncher.ts": content });
+    for (const rule of ["child-process-only-in-exec", "deno-exec-boundary"] as const) {
+      await assert.rejects(repo.check("SUP-002", rule, { ast: { "src/templates/npmLauncher.ts": ast } }), expected);
+    }
+  }
+});
