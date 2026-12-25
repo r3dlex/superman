@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
-import { prBodyFromEvent, validatePrBody } from "../src/prBody.ts";
+import { bodySections, prBodyFromEvent, validatePrBody } from "../src/prBody.ts";
 
 const directories: string[] = [];
 afterEach(() => {
@@ -348,4 +348,30 @@ test("prBodyFromEvent reads only pull_request event bodies and fails closed for 
       GITHUB_EVENT_PATH: join(tmpdir(), `superman-missing-event-${process.pid}-${Date.now()}.json`),
     }),
   ).toThrow();
+});
+
+test("bodySections gives every section of a title with its text as shown, as written, and whether another follows", () => {
+  const body = [
+    "## Evidence",
+    "One <!-- hidden --> run.",
+    "### Detail",
+    "```md",
+    "## Evidence",
+    "```",
+    "# Evidence",
+    "<!--",
+    "## Evidence",
+    "-->",
+    "##  evidence ##",
+    "Last.",
+  ].join("\r\n");
+  expect(bodySections(body, "Evidence")).toEqual([
+    {
+      visible: ["One  run.", "### Detail", "```md", "## Evidence", "```"],
+      written: ["One <!-- hidden --> run.", "### Detail", "```md", "## Evidence", "```"],
+      followed: true,
+    },
+    { visible: ["Last."], written: ["Last."], followed: false },
+  ]);
+  expect(bodySections(body, "Summary")).toEqual([]);
 });

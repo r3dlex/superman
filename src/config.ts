@@ -140,7 +140,7 @@ export type TypecheckCommands = readonly [readonly string[], ...(readonly string
 
 export type SupermanConfig = {
   forge: { kind: "github"; repo: string; baseBranch: string; requiredChecks: unknown[] };
-  identity: { approvers: string[]; agent: AgentIdentity };
+  identity: { approvers: string[]; reviewer?: string; agent: AgentIdentity };
   branches?: { spec: string; ticket: string };
   tracker?: { kind: "local"; root: string };
   paths: {
@@ -180,12 +180,18 @@ export function asConfig(value: unknown): SupermanConfig {
   return value as SupermanConfig;
 }
 
+function validateReviewer({ approvers, reviewer }: SupermanConfig["identity"]): SchemaError[] {
+  if (reviewer === undefined || approvers.includes(reviewer)) return [];
+  return [{ pointer: "/identity/reviewer", message: "expected a login in identity.approvers" }];
+}
+
 export function loadConfig(cwd: string): { config?: SupermanConfig; errors: SchemaError[] } {
   const { value, errors } = loadJsonFile<SupermanConfig>(cwd, "superman.config.json", "config");
   const semanticErrors = [
     ...validateAffectedIgnore(value?.affected?.ignore),
     ...validateMutationEnginesConfig(value?.gates.mutation?.engines),
     ...validateDeclaredEnv(value?.gates.env),
+    ...(value ? validateReviewer(value.identity) : []),
   ];
   if (semanticErrors.length) return { errors: semanticErrors };
   return { config: value, errors };

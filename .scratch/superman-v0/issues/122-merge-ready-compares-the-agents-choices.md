@@ -21,7 +21,7 @@ Each refusal is one reason that starts with `condition 9:`. It names the review 
 
 **Blocked by:** None
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 **Kind:** behavior
 

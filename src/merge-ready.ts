@@ -5,6 +5,7 @@ import { type ExecHost, exec } from "./exec.ts";
 import {
   type Carried,
   carriedReceipts,
+  commentsOf,
   type ForgeContext,
   gh,
   ghOrAbsent,
@@ -21,6 +22,7 @@ import {
 import { parseStrictJsonObject } from "./gates/effectiveConfig.ts";
 import { branchTemplate } from "./glob.ts";
 import { createIdentity } from "./identity.ts";
+import { type AgentChoicesOutcome, evaluateAgentChoices } from "./mergeReady/agentChoices.ts";
 import { decideCoverageRetirement } from "./mergeReady/coverageRetirement.ts";
 import { evaluateExecutionIdentities } from "./mergeReady/executionIdentities.ts";
 import { loadShardTreeEvidence } from "./mergeReady/forgeTree.ts";
@@ -71,6 +73,7 @@ type Pull = {
   mergeable?: boolean | null;
   mergeable_state?: string;
   changed_files?: number;
+  body?: string | null;
 };
 type RequiredCheck = RequiredCheckSpec;
 type Run = ForgeRunSummary;
@@ -87,6 +90,7 @@ type Admission = {
   reasons: string[];
   strict: boolean;
   mutationAudit: MutationAuditOutcome;
+  agentChoices?: AgentChoicesOutcome;
 };
 type PrKind = "spec" | "ticket" | "chore";
 
@@ -95,8 +99,6 @@ const REASON_REQUIRED: ReadonlySet<unknown> = new Set(["n/a", "unarmed", "deferr
 const CHORE = /^chore\/(?:skills|wiki)-[A-Za-z0-9._-]+$/u;
 const SHARD_JOB_PREFIX = "g6-slow-shard";
 const SHARD_ARTIFACT_PREFIX = "g6-slow-shard-";
-const SCOPE =
-  "merge-ready: checked §9.2 conditions 1–6, execution identities, runtime identities, quality accounting, and mutation-audit consequences; audit checks condition 7 after the merge\n";
 const CONDITIONS: [string, string][] = [
   ["§9.2 condition 1", "condition 1:"],
   ["§9.2 condition 3", "condition 3:"],
@@ -184,6 +186,24 @@ function approvalReasons(reviews: Review[], approvers: string[], head: string, a
     );
   }
   return reasons;
+}
+
+async function agentChoicesOutcome(
+  config: SupermanConfig,
+  context: Context,
+  { number, pull, reviews }: { number: string; pull: Pull; reviews: Review[] },
+): Promise<AgentChoicesOutcome | undefined> {
+  const { approvers, reviewer } = config.identity;
+  if (reviewer === undefined) return undefined;
+  return evaluateAgentChoices({
+    reviewer,
+    approvers,
+    agent: createIdentity(config, { cwd: context.cwd, env: context.env }).expectedAuthor(),
+    head: pull.head.sha,
+    description: pull.body,
+    reviews,
+    comments: await commentsOf(context, number),
+  });
 }
 
 async function producerReasons(context: Context, run: Run, job: Job, required: RequiredCheck): Promise<string[]> {
@@ -609,6 +629,23 @@ async function strictBase(context: Context, branch: string): Promise<boolean> {
     );
 }
 
+function scopeLine(agentChoices: AgentChoicesOutcome | undefined): string {
+  const conditions = agentChoices ? "1–6 and 9" : "1–6";
+  return `merge-ready: checked §9.2 conditions ${conditions}, execution identities, runtime identities, quality accounting, and mutation-audit consequences; audit checks condition 7 after the merge\n`;
+}
+
+function mergerLine(agentChoices: AgentChoicesOutcome | undefined): string {
+  if (agentChoices?.status !== "n/a") return "";
+  const { reason, otherApprovers } = agentChoices;
+  return `merge-ready: condition 9 is n/a: ${reason}; only ${otherApprovers.join(" or ")} may merge\n`;
+}
+
+function outcomeResult(gate: string, outcome: MutationAuditOutcome | AgentChoicesOutcome) {
+  if (outcome.status === "pass") return { gate, status: outcome.status };
+  const reason = outcome.status === "n/a" ? outcome.reason : outcome.reasons.join("; ");
+  return { gate, status: outcome.status, reason };
+}
+
 function pinLine(branch: string, strict: boolean): string {
   if (strict) {
     return `merge-ready: the command pins the head only; ${branch} requires up-to-date checks, so GitHub refuses the merge once ${branch} moves\n`;
@@ -620,6 +657,7 @@ async function check(config: SupermanConfig, context: Context, number: string): 
   const repo = config.forge.repo;
   const pull = await gh<Pull>(context, ["api", `repos/${repo}/pulls/${number}`], "the PR");
   const reviews = await reviewsOf(context, number);
+  const agentChoices = await agentChoicesOutcome(config, context, { number, pull, reviews });
   const branch = await gh<{ commit: { sha: string } }>(
     context,
     ["api", `repos/${repo}/branches/${config.forge.baseBranch}`],
@@ -636,6 +674,7 @@ async function check(config: SupermanConfig, context: Context, number: string): 
     ...kindReasons(config, pull),
     ...baseReasons(config, pull, number),
     ...approvalReasons(reviews, config.identity.approvers, pull.head.sha, pull.user?.login),
+    ...(agentChoices?.status === "fail" ? agentChoices.reasons : []),
   ];
   const checks = config.forge.requiredChecks as RequiredCheck[];
   const base = { branch: config.forge.baseBranch, sha: branch.commit.sha };
@@ -715,7 +754,8 @@ async function check(config: SupermanConfig, context: Context, number: string): 
   });
   reasons.push(...mutationAudit.reasons);
   const approval = latestApproverReview(reviews, config.identity.approvers);
-  return { pull, approval, base, reasons, strict: await strictBase(context, config.forge.baseBranch), mutationAudit };
+  const strict = await strictBase(context, config.forge.baseBranch);
+  return { pull, approval, base, reasons, strict, mutationAudit, agentChoices };
 }
 
 async function writeMergeReadyReceipt(config: SupermanConfig, context: Context, number: string, admission: Admission) {
@@ -725,7 +765,7 @@ async function writeMergeReadyReceipt(config: SupermanConfig, context: Context, 
     context.host,
   );
   if (gitPath.error || gitPath.status !== 0) throw new ToolFailure("cannot resolve the receipt location");
-  const { pull, approval, base, reasons, strict, mutationAudit } = admission;
+  const { pull, approval, base, reasons, strict, mutationAudit, agentChoices } = admission;
   const { started, now } = context.clock;
   const evidence = context.evidence;
   const path = resolve(
@@ -734,12 +774,6 @@ async function writeMergeReadyReceipt(config: SupermanConfig, context: Context, 
   );
   const approved = approval?.state === "APPROVED" ? approval : undefined;
   const kinds = prKinds(config, pull.head.ref);
-  const mutationResult =
-    mutationAudit.status === "n/a"
-      ? { gate: "§5.4 mutation audit", status: "n/a" as const, reason: mutationAudit.reason }
-      : mutationAudit.status === "fail"
-        ? { gate: "§5.4 mutation audit", status: "fail" as const, reason: mutationAudit.reasons.join("; ") }
-        : { gate: "§5.4 mutation audit", status: "pass" as const };
   writeReceipt(path, {
     kind: "merge-ready",
     repo: context.repo,
@@ -755,7 +789,8 @@ async function writeMergeReadyReceipt(config: SupermanConfig, context: Context, 
           ? { gate, status: "fail" as const, reason: failed.join("; ") }
           : { gate, status: "pass" as const };
       }),
-      mutationResult,
+      ...(agentChoices ? [outcomeResult("§9.2 condition 9", agentChoices)] : []),
+      outcomeResult("§5.4 mutation audit", mutationAudit),
     ],
     mergeReady: {
       pr: Number(number),
@@ -787,13 +822,14 @@ export async function runMergeReady(options: MergeReadyOptions): Promise<MergeRe
   try {
     const admission = await check(loaded.config, context, options.pr);
     const receipt = await writeMergeReadyReceipt(loaded.config, context, options.pr, admission);
+    const scope = scopeLine(admission.agentChoices);
     if (admission.reasons.length) {
       const stderr = admission.reasons.map((reason) => `merge-ready: ${reason}\n`).join("");
-      return { code: 1, stdout: SCOPE, stderr, receipt };
+      return { code: 1, stdout: scope, stderr, receipt };
     }
     const command = `gh pr merge ${options.pr} --repo ${context.repo} --squash --match-head-commit ${admission.pull.head.sha}`;
-    const pin = pinLine(loaded.config.forge.baseBranch, admission.strict);
-    return { code: 0, stdout: `${SCOPE}${pin}${command}\n`, stderr: "", receipt };
+    const lines = `${mergerLine(admission.agentChoices)}${pinLine(loaded.config.forge.baseBranch, admission.strict)}`;
+    return { code: 0, stdout: `${scope}${lines}${command}\n`, stderr: "", receipt };
   } catch (error) {
     if (error instanceof ToolFailure) return { code: 2, stdout: "", stderr: `merge-ready: ${error.message}\n` };
     throw error;
