@@ -44,6 +44,7 @@ export type GateScopePlan = {
   G11: FullScope;
   G12: GateScope;
   G13: FullScope;
+  G14: FullScope;
 };
 
 type CriticalCaseRun = { id: string; argv: readonly string[] };
@@ -239,6 +240,11 @@ export function planGateScopes(model: AffectedReceiptBlock, inputs: GateScopeInp
     G11: wholeCheck("G11", "fresh repository security and forge evidence"),
     G12: g12Scope(model),
     G13: { mode: "full", cache: "never", reason: "prose-comment gate runs fresh over every tracked in-scope file" },
+    G14: {
+      mode: "full",
+      cache: "never",
+      reason: "APM compatibility gate runs full non-vacuous checks and consumer-install probes fresh",
+    },
   };
 }
 

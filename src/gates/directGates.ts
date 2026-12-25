@@ -35,6 +35,7 @@ export type DirectGateContext = {
   root: string;
   scanRoot: string;
   baseSha: string;
+  evaluatedSha?: string;
   stage: "pre-pr" | "ci" | "nightly";
   leg: string;
   host?: ExecHost;

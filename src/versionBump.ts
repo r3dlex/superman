@@ -1,3 +1,4 @@
+import { APM_MANIFEST_PATH, validateApmManifest } from "./apmManifest.ts";
 import { canonicalJson } from "./core/canonicalJson.ts";
 import { asObject } from "./core/json.ts";
 import { validateClaudePluginManifest, validateCodexPluginManifest } from "./harness.ts";
@@ -34,6 +35,7 @@ export type RevisionReleaseInspection = {
   issues: string[];
   jsonDocs: Map<string, Record<string, unknown>>;
   constantRaw?: string;
+  apmDoc?: Record<string, unknown>;
 };
 
 export type ReleaseVersionTransitionResult =
@@ -144,13 +146,10 @@ export function buildVersionBumpReceiptRecord(
   return record as VersionBumpReceiptRecord;
 }
 
-function findCanonicalManifestAliases(view: RevisionTreeView): string[] {
+function findManifestAliases(view: RevisionTreeView, expectedPath: string): string[] {
   const aliases: string[] = [];
   for (const key of view.entries.keys()) {
-    if (
-      key !== CANONICAL_RELEASE_MANIFEST_PATH &&
-      key.normalize("NFC").toLowerCase() === CANONICAL_RELEASE_MANIFEST_PATH
-    ) {
+    if (key !== expectedPath && key.normalize("NFC").toLowerCase() === expectedPath) {
       aliases.push(key);
     }
   }
@@ -161,8 +160,8 @@ export function hasCanonicalReleaseManifest(base: RevisionTreeView, head: Revisi
   return (
     base.entries.has(CANONICAL_RELEASE_MANIFEST_PATH) ||
     head.entries.has(CANONICAL_RELEASE_MANIFEST_PATH) ||
-    findCanonicalManifestAliases(base).length > 0 ||
-    findCanonicalManifestAliases(head).length > 0
+    findManifestAliases(base, CANONICAL_RELEASE_MANIFEST_PATH).length > 0 ||
+    findManifestAliases(head, CANONICAL_RELEASE_MANIFEST_PATH).length > 0
   );
 }
 
@@ -295,6 +294,33 @@ async function inspectViewConstant(
   }
 }
 
+async function inspectViewApm(view: RevisionTreeView, label: string, state: RevisionReleaseInspection): Promise<void> {
+  if (!view.entries.has(APM_MANIFEST_PATH)) return;
+  const file = await readViewRegularBlob(view, APM_MANIFEST_PATH, label);
+  if (!file.ok) {
+    state.issues.push(file.issue);
+    return;
+  }
+  const canonicalDoc = state.jsonDocs.get(CANONICAL_RELEASE_MANIFEST_PATH);
+  const expected = canonicalDoc
+    ? {
+        version: canonicalDoc.version as string,
+        description: canonicalDoc.description as string,
+        author: (canonicalDoc.author as { name: string }).name,
+      }
+    : undefined;
+  const validated = validateApmManifest(file.raw, expected);
+  if (!validated.ok) {
+    for (const issue of validated.issues) state.issues.push(`${label} ${issue}`);
+    return;
+  }
+  if (!parseStableSemver(validated.version)) {
+    state.issues.push(`${label} apm.yml version "${validated.version}" must be a stable SemVer X.Y.Z release version`);
+    return;
+  }
+  state.apmDoc = validated.manifest;
+}
+
 export async function inspectRevisionReleaseVersions(
   view: RevisionTreeView,
   label: "base" | "head" | "integration",
@@ -303,14 +329,18 @@ export async function inspectRevisionReleaseVersions(
     issues: [],
     jsonDocs: new Map(),
   };
-  for (const alias of findCanonicalManifestAliases(view)) {
+  for (const alias of findManifestAliases(view, CANONICAL_RELEASE_MANIFEST_PATH)) {
     state.issues.push(`${label} ${alias} is a case/Unicode alias of canonical plugin.json`);
+  }
+  for (const alias of findManifestAliases(view, APM_MANIFEST_PATH)) {
+    state.issues.push(`${label} ${alias} is a case/Unicode alias of apm.yml`);
   }
   await inspectViewCanonical(view, label, state);
   for (const spec of DERIVED_JSON_SPECS) {
     await inspectViewDerivedJson(view, spec, label, state);
   }
   await inspectViewConstant(view, label, state);
+  await inspectViewApm(view, label, state);
   return state;
 }
 
@@ -325,6 +355,9 @@ export async function evaluateReleaseVersionTransition(input: {
     inspectRevisionReleaseVersions(input.head, "head"),
   ]);
   const issues = [...baseInspected.issues, ...headInspected.issues];
+  if (input.base.entries.has(APM_MANIFEST_PATH) && !input.head.entries.has(APM_MANIFEST_PATH)) {
+    issues.push("head apm.yml is missing");
+  }
   const derivedSynced = issues.length === 0;
   const baseVersion = baseInspected.canonicalVersion;
   const headVersion = headInspected.canonicalVersion;
@@ -425,6 +458,25 @@ function checkJsonVersionOnlyPaths(params: {
   return ok;
 }
 
+function checkApmVersionFieldIsolation(params: {
+  baseInspected: RevisionReleaseInspection;
+  headInspected: RevisionReleaseInspection;
+  headVersion: string;
+  ownerLabel: string;
+  findings: AtomicVersionFieldFinding[];
+}): void {
+  const { baseInspected, headInspected, headVersion, ownerLabel, findings } = params;
+  if (!baseInspected.apmDoc) return;
+  if (
+    !onlyJsonVersionFieldChanged(baseInspected.apmDoc, headInspected.apmDoc as Record<string, unknown>, headVersion)
+  ) {
+    findings.push({
+      file: APM_MANIFEST_PATH,
+      message: `G4: ${ownerLabel} may only change the version field of apm.yml`,
+    });
+  }
+}
+
 function checkTicketVersionFieldIsolation(
   baseInspected: RevisionReleaseInspection,
   headInspected: RevisionReleaseInspection,
@@ -448,6 +500,7 @@ function checkTicketVersionFieldIsolation(
     });
     ok = false;
   }
+  checkApmVersionFieldIsolation({ baseInspected, headInspected, headVersion, ownerLabel: "ticket PRs", findings });
   return ok;
 }
 
@@ -475,11 +528,21 @@ function checkChoreSkillsVersionFieldIsolation(
     });
     ok = false;
   }
+  checkApmVersionFieldIsolation({
+    baseInspected,
+    headInspected,
+    headVersion,
+    ownerLabel: "chore/skills-* PRs",
+    findings,
+  });
   return ok;
 }
 
 function fileForVersionIssue(issue: string): string {
-  for (const relPath of ALL_RELEASE_VERSION_PATHS) {
+  if (issue.endsWith(` is a case/Unicode alias of ${APM_MANIFEST_PATH}`)) {
+    return APM_MANIFEST_PATH;
+  }
+  for (const relPath of [...ALL_RELEASE_VERSION_PATHS, APM_MANIFEST_PATH]) {
     if (issue.startsWith(`base ${relPath} `) || issue.startsWith(`head ${relPath} `)) {
       return relPath;
     }
@@ -497,10 +560,13 @@ export async function evaluateAtomicVersionFieldAllowance(input: {
   const findings: AtomicVersionFieldFinding[] = [];
   if (!hasCanonicalReleaseManifest(input.base, input.head)) return { exemptedPaths, findings };
 
-  const versionPathSet = new Set<string>(ALL_RELEASE_VERSION_PATHS);
+  const versionPathSet = new Set<string>([...ALL_RELEASE_VERSION_PATHS, APM_MANIFEST_PATH]);
   const touchesVersionPath = input.changedFiles.some((file) => versionPathSet.has(file));
   const aliasPresent =
-    findCanonicalManifestAliases(input.base).length > 0 || findCanonicalManifestAliases(input.head).length > 0;
+    findManifestAliases(input.base, CANONICAL_RELEASE_MANIFEST_PATH).length > 0 ||
+    findManifestAliases(input.head, CANONICAL_RELEASE_MANIFEST_PATH).length > 0 ||
+    findManifestAliases(input.base, APM_MANIFEST_PATH).length > 0 ||
+    findManifestAliases(input.head, APM_MANIFEST_PATH).length > 0;
   const missingCanonical =
     !input.base.entries.has(CANONICAL_RELEASE_MANIFEST_PATH) ||
     !input.head.entries.has(CANONICAL_RELEASE_MANIFEST_PATH);
@@ -518,6 +584,13 @@ export async function evaluateAtomicVersionFieldAllowance(input: {
     findings.push({
       file: CANONICAL_RELEASE_MANIFEST_PATH,
       message: "G4: canonical plugin.json cannot be deleted",
+    });
+    return { exemptedPaths, findings };
+  }
+  if (input.base.entries.has(APM_MANIFEST_PATH) && !input.head.entries.has(APM_MANIFEST_PATH)) {
+    findings.push({
+      file: APM_MANIFEST_PATH,
+      message: "G4: apm.yml cannot be deleted",
     });
     return { exemptedPaths, findings };
   }
@@ -552,15 +625,18 @@ export async function evaluateAtomicVersionFieldAllowance(input: {
     return { exemptedPaths, findings };
   }
 
+  const apmPairPresent = Boolean(baseInspected.apmDoc);
   if (input.prKind === "ticket") {
     if (checkTicketVersionFieldIsolation(baseInspected, headInspected, headVersion, findings)) {
       for (const path of [...TICKET_FIELD_ONLY_JSON_PATHS, "superman.lock.json"]) exemptedPaths.add(path);
+      if (apmPairPresent) exemptedPaths.add(APM_MANIFEST_PATH);
     }
     return { exemptedPaths, findings };
   }
 
   if (checkChoreSkillsVersionFieldIsolation(baseInspected, headInspected, headVersion, findings)) {
     for (const path of ["plugin.json", "package.json", "src/version.ts"]) exemptedPaths.add(path);
+    if (apmPairPresent) exemptedPaths.add(APM_MANIFEST_PATH);
   }
   return { exemptedPaths, findings };
 }

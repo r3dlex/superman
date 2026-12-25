@@ -1,6 +1,13 @@
 import { randomBytes } from "node:crypto";
 import { readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import {
+  APM_MANIFEST_PATH,
+  parseStrictSemver,
+  renderApmManifest,
+  replaceApmManifestVersion,
+  validateApmManifest,
+} from "./apmManifest.ts";
 import { canonicalJson } from "./canonicalJson.ts";
 import { inspectDirectoryRoot, inspectNestedDirectory, inspectOptionalRegularFile } from "./core/fsSafe.ts";
 import { asObject, nonEmptyText } from "./core/json.ts";
@@ -13,12 +20,10 @@ import {
 } from "./harness.ts";
 import { RELEASE_VERSION, RELEASE_VERSION_LINE } from "./version.ts";
 
-export { RELEASE_VERSION, RELEASE_VERSION_LINE };
+export { parseStrictSemver, RELEASE_VERSION, RELEASE_VERSION_LINE };
 
 export const AGENT_PLUGINS_SCHEMA_URL = "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json";
 
-const SEMVER_PATTERN = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/u;
-const NUMERIC_ID_PATTERN = /^\d+$/u;
 const RELEASE_VERSION_EXPORT_PATTERN = /^export const RELEASE_VERSION = "([^"]+)";\r?$/gmu;
 const URL_DISALLOWED_CHARS = /[\s\\\p{Cc}]/u;
 
@@ -63,13 +68,6 @@ const GIT_REPO_ENV_VARS = [
   "GIT_CONFIG_PARAMETERS",
   "GIT_CONFIG_COUNT",
 ] as const;
-
-type StrictSemver = {
-  major: number;
-  minor: number;
-  patch: number;
-  prerelease?: string;
-};
 
 type RootPluginManifestInput = {
   version: string;
@@ -132,12 +130,18 @@ type InspectedConstantFile = {
   version: string;
 };
 
+type InspectedApmFile = {
+  raw: string;
+  version: string;
+};
+
 type InspectedRepoFiles = {
   issues: string[];
   checked: string[];
   canonical?: InspectedJsonFile;
   derivedJson: InspectedJsonFile[];
   constantFile?: InspectedConstantFile;
+  apmFile?: InspectedApmFile;
 };
 
 const DERIVED_JSON_CHECKS: readonly JsonFileCheck[] = [
@@ -146,21 +150,6 @@ const DERIVED_JSON_CHECKS: readonly JsonFileCheck[] = [
   { relPath: ".codex-plugin/plugin.json", validator: validateCodexPluginManifest },
   { relPath: "superman.lock.json", nestedKey: "overlay" },
 ];
-
-export function parseStrictSemver(value: string): StrictSemver | undefined {
-  const match = SEMVER_PATTERN.exec(value);
-  if (!match) return undefined;
-  const prerelease = match[4];
-  if (prerelease !== undefined) {
-    for (const part of prerelease.split(".")) {
-      if (NUMERIC_ID_PATTERN.test(part) && part.length > 1 && part.startsWith("0")) return undefined;
-    }
-  }
-  const major = Number(match[1]);
-  const minor = Number(match[2]);
-  const patch = Number(match[3]);
-  return prerelease === undefined ? { major, minor, patch } : { major, minor, patch, prerelease };
-}
 
 export function renderRootPluginManifest(input: RootPluginManifestInput): Record<string, unknown> {
   const repo = input.repo ?? "r3dlex/superman";
@@ -364,6 +353,33 @@ function inspectConstantFile(repoRoot: string, checked: string[], issues: string
   return { raw: constRead.raw, version: parsed.version };
 }
 
+function inspectOptionalApmFile(
+  repoRoot: string,
+  canonical: InspectedJsonFile | undefined,
+  issues: string[],
+): InspectedApmFile | undefined {
+  const apmRead = readRegularUtf8File(repoRoot, APM_MANIFEST_PATH);
+  if (!apmRead.ok) {
+    if (!apmRead.missing) issues.push(apmRead.issue);
+    return undefined;
+  }
+  const validated = validateApmManifest(apmRead.raw);
+  if (!validated.ok) {
+    issues.push(...validated.issues);
+    return undefined;
+  }
+  if (canonical) {
+    const canonicalAuthor = (canonical.obj.author as { name: string }).name;
+    if (validated.manifest.description !== canonical.obj.description) {
+      issues.push("apm.yml description disagrees with plugin.json description");
+    }
+    if (validated.manifest.author !== canonicalAuthor) {
+      issues.push("apm.yml author disagrees with plugin.json author.name");
+    }
+  }
+  return { raw: apmRead.raw, version: validated.version };
+}
+
 function inspectRepoVersionFiles(repoRoot: string): InspectedRepoFiles {
   const resolvedRoot = resolve(repoRoot);
   const rootState = inspectDirectoryRoot(resolvedRoot, resolvedRoot);
@@ -392,7 +408,8 @@ function inspectRepoVersionFiles(repoRoot: string): InspectedRepoFiles {
     }
   }
   const constantFile = inspectConstantFile(resolvedRoot, checked, issues);
-  return { issues, checked, canonical, derivedJson, constantFile };
+  const apmFile = inspectOptionalApmFile(resolvedRoot, canonical, issues);
+  return { issues, checked, canonical, derivedJson, constantFile, apmFile };
 }
 
 export function validateRepoReleaseVersions(repoRoot: string): RepoReleaseVersionCheck {
@@ -410,6 +427,9 @@ export function validateRepoReleaseVersions(repoRoot: string): RepoReleaseVersio
       issues.push(
         `src/version.ts RELEASE_VERSION "${inspected.constantFile.version}" disagrees with plugin.json "${canonicalVersion}"`,
       );
+    }
+    if (inspected.apmFile && inspected.apmFile.version !== canonicalVersion) {
+      issues.push(`apm.yml version "${inspected.apmFile.version}" disagrees with plugin.json "${canonicalVersion}"`);
     }
   }
   return {
@@ -452,6 +472,14 @@ export function validateSourceTreeReleaseVersion(
       `${JSON.stringify(renderClaudePluginManifest({ version, repo, owner }), null, 2)}\n`,
     ],
     [".codex-plugin/plugin.json", `${JSON.stringify(renderCodexPluginManifest({ version }), null, 2)}\n`],
+    [
+      APM_MANIFEST_PATH,
+      renderApmManifest({
+        version,
+        description: canonical.manifest.description as string,
+        author: (canonical.manifest.author as { name: string }).name,
+      }),
+    ],
   ];
   for (const [relPath, expectedBytes] of expectedManifests) {
     const file = readRegularUtf8File(sourceRoot, relPath);
@@ -539,7 +567,11 @@ function collectSyncWrites(
 ): { writes: { relPath: string; content: string }[]; issues: string[] } {
   const canonical = inspected.canonical as InspectedJsonFile;
   const constantFile = inspected.constantFile as InspectedConstantFile;
-  const derivedVersions = new Set<string>([...inspected.derivedJson.map((file) => file.version), constantFile.version]);
+  const derivedVersions = new Set<string>([
+    ...inspected.derivedJson.map((file) => file.version),
+    constantFile.version,
+    ...(inspected.apmFile ? [inspected.apmFile.version] : []),
+  ]);
   if (includeCanonical) {
     if (derivedVersions.size > 1 || !derivedVersions.has(canonical.version)) {
       return {
@@ -564,6 +596,12 @@ function collectSyncWrites(
   }
   if (constantFile.version !== targetVersion) {
     writes.push({ relPath: "src/version.ts", content: replaceConstantVersion(constantFile, targetVersion) });
+  }
+  if (inspected.apmFile && inspected.apmFile.version !== targetVersion) {
+    writes.push({
+      relPath: APM_MANIFEST_PATH,
+      content: replaceApmManifestVersion(inspected.apmFile.raw, targetVersion),
+    });
   }
   return { writes, issues: [] };
 }

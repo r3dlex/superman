@@ -58,9 +58,11 @@ export type G11DelegationResolution =
   | { ok: false; kind: "policy-refusal"; reason: string };
 
 const REQUIRED_FULL_GATES = ["G1", "G2", "G3", "G4", "G5", "G6", "G7", "G8", "G9", "G10", "G11"] as const;
-const VALID_GATE = /^G(?:[1-9]|1[0-3])$/u;
 
 function evaluateDeferredStatus(observation: GateObservation, stage: PolicyStage): GateStatusVerdict {
+  if (observation.gate === "G14") {
+    return { ok: false, status: "fail", reason: "G14: deferred status is not allowed" };
+  }
   if (stage !== "ci") {
     return { ok: false, status: "fail", reason: `${observation.gate}: deferred status is allowed in ci only` };
   }
@@ -86,7 +88,21 @@ export function evaluateGateStatus(
     if (observation.gate === "G2" && observation.evaluatedUnits === 0) {
       return { ok: false, status: "fail", reason: "G2: zero tests evaluated cannot report pass" };
     }
+    if (
+      observation.gate === "G14" &&
+      observation.evaluatedUnits !== undefined &&
+      (!Number.isSafeInteger(observation.evaluatedUnits) || observation.evaluatedUnits <= 0)
+    ) {
+      return { ok: false, status: "fail", reason: "G14: zero targets evaluated cannot report pass" };
+    }
     return { ok: true, status: "pass" };
+  }
+  if (observation.gate === "G14") {
+    return {
+      ok: false,
+      status: "fail",
+      reason: `G14: APM compatibility gate cannot report ${observation.status}; fails closed instead of n/a or unarmed`,
+    };
   }
   const observedReason = nonEmptyText(observation.reason);
   if (!observedReason) {
@@ -181,7 +197,7 @@ export function resolveG11Delegation(
 function collectValidStageGates(stage: PolicyStage, gates: readonly string[], errors: string[]): Set<string> {
   const seen = new Set<string>();
   for (const gate of gates) {
-    if (!VALID_GATE.test(gate)) errors.push(`stage ${stage}: invalid gate id ${gate}`);
+    if (!/^G(?:[1-9]|1[0-4])$/u.test(gate)) errors.push(`stage ${stage}: invalid gate id ${gate}`);
     else if (seen.has(gate)) errors.push(`stage ${stage}: duplicate gate id ${gate}`);
     else seen.add(gate);
   }
@@ -196,6 +212,9 @@ function validateStageGates(stage: PolicyStage, decl: StageDeclaration, errors: 
     errors.push(`stage ${stage}: full feedback must use full scope`);
   }
   const seen = collectValidStageGates(stage, decl.gates, errors);
+  if (stage === "pre-commit" && seen.has("G14")) {
+    errors.push("stage pre-commit: G14 must be omitted from pre-commit");
+  }
   if (decl.feedback !== "full") return;
   for (const required of REQUIRED_FULL_GATES) {
     if (!seen.has(required)) errors.push(`stage ${stage}: full stage omits required gate ${required}`);

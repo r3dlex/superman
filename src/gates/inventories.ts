@@ -24,7 +24,6 @@ const DISPOSITIONS_PATH = ".superman/ci/mutation-dispositions.json";
 const COVERAGE_PATH = ".superman/ci/coverage.json";
 const BIOME_PATH = "biome.json";
 
-const GATE_ID = /^G(?:[1-9]|1[0-3])$/u;
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/u;
 const DISPOSITION_TEXT_FIELDS = ["behaviour", "domain", "argument", "evidence"] as const;
 const REQUIRED_STAGES = ["pre-commit", "pre-pr", "ci", "nightly"] as const;
@@ -120,13 +119,16 @@ function validateStageGates(stageName: string, rawGates: unknown, feedback: unkn
   }
   const seen = new Set<string>();
   for (const gate of rawGates) {
-    if (typeof gate !== "string" || !GATE_ID.test(gate)) {
+    if (typeof gate !== "string" || !/^G(?:[1-9]|1[0-4])$/u.test(gate)) {
       errors.push(`${BOOTSTRAP_PATH}: stage ${stageName} declares invalid gate ID ${String(gate)}`);
     } else if (seen.has(gate)) {
       errors.push(`${BOOTSTRAP_PATH}: stage ${stageName} declares duplicate gate ID ${gate}`);
     } else {
       seen.add(gate);
     }
+  }
+  if (stageName === "pre-commit" && seen.has("G14")) {
+    errors.push(`${BOOTSTRAP_PATH}: stage pre-commit must omit G14`);
   }
   if (feedback === "full") {
     for (const required of FULL_STAGE_GATES) {
