@@ -357,6 +357,7 @@ async function evaluateQualityDriver(ctx: {
     typecheck: typecheckArgvs(config.gates.typecheck),
     testArgv: config.gates.test,
     commentsConfig: config.gates.comments,
+    wazaConfig: config.gates.waza,
     affectedModel,
     gateCache: options.gateCache,
     host: options.host,

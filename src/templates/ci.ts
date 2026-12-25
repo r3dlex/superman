@@ -13,6 +13,10 @@ import {
   validateMutationEnginesConfig,
 } from "../gates/mutationEngine.ts";
 
+import { WAZA_LIVE_WORKFLOW } from "../policy/waza.ts";
+
+export { WAZA_LIVE_WORKFLOW };
+
 type CiRunnerSpec = {
   os: "macos" | "linux";
   arch: "arm64" | "x64";
@@ -73,6 +77,15 @@ type CiWikiLintProfile = CiRestrictedRunner & {
   scheduleCron: string;
 };
 
+export type CiWazaLiveProfile = CiRestrictedRunner & {
+  environment: string;
+  workflowDispatch?: boolean;
+  scheduleCron?: string;
+  actions: { checkout: string; uploadArtifact?: string };
+  evalSuites: string[];
+  credentialSecrets: string[];
+};
+
 export type CiProfile = {
   version: 1;
   repository: string;
@@ -85,6 +98,7 @@ export type CiProfile = {
   mutationEngines?: MutationEngineConfigEntry[];
   cacheWriter?: CiCacheWriterProfile;
   wikiLint?: CiWikiLintProfile;
+  wazaLive?: CiWazaLiveProfile;
 };
 
 export type RequiredCheck = { workflow: string; job: string; app: string };
@@ -483,14 +497,29 @@ function restrictedRouteSeparationErrors(value: Partial<CiProfile>): string[] {
   }
   const writer = readNormalizedRoute(value.cacheWriter);
   const wiki = readNormalizedRoute(value.wikiLint);
+  const waza = readNormalizedRoute(value.wazaLive);
   if (overlapsRouteSet(writer, projectGroups, projectLabels)) {
     errors.push("ci profile: cacheWriter: route must be isolated from untrusted project execution profiles");
   }
   if (overlapsRouteSet(wiki, projectGroups, projectLabels)) {
     errors.push("ci profile: wikiLint: route must be isolated from untrusted project execution profiles");
   }
+  if (overlapsRouteSet(waza, projectGroups, projectLabels)) {
+    errors.push("ci profile: wazaLive: route must be isolated from untrusted project execution profiles");
+  }
   if (routesConflict(writer, wiki)) {
     errors.push("ci profile: wikiLint: route must be isolated from cacheWriter");
+  }
+  if (routesConflict(writer, waza)) {
+    errors.push("ci profile: wazaLive: route must be isolated from cacheWriter");
+  }
+  if (routesConflict(wiki, waza)) {
+    errors.push("ci profile: wazaLive: route must be isolated from wikiLint");
+  }
+  const wikiEnv = isRecord(value.wikiLint) && text(value.wikiLint.environment) ? value.wikiLint.environment : undefined;
+  const wazaEnv = isRecord(value.wazaLive) && text(value.wazaLive.environment) ? value.wazaLive.environment : undefined;
+  if (wikiEnv !== undefined && wikiEnv === wazaEnv) {
+    errors.push("ci profile: wazaLive: environment must be isolated from wikiLint");
   }
   return errors;
 }
@@ -520,6 +549,138 @@ function wikiLintErrors(raw: unknown, lockTools: Record<string, string>): string
   return errors;
 }
 
+const FORBIDDEN_WAZA_CREDENTIAL_SECRETS = new Set(["GITHUB_TOKEN", "GH_TOKEN", "NPM_TOKEN", "NODE_AUTH_TOKEN"]);
+
+function isSafeEvalSuitePath(value: string): boolean {
+  if (value.startsWith("-") || (!value.endsWith(".yaml") && !value.endsWith(".yml"))) return false;
+  return value.split("/").every((segment) => segment !== "." && segment !== ".." && /^[A-Za-z0-9._-]+$/u.test(segment));
+}
+
+function wazaLiveTriggerAndAuthorityErrors(raw: Record<string, unknown>): string[] {
+  const errors: string[] = [];
+  if (raw.pullRequest || raw.pull_request || raw.pullRequestTarget || raw.pull_request_target) {
+    errors.push("ci profile: wazaLive: pull_request triggers are forbidden on live waza workflow");
+  }
+  if (raw.push) {
+    errors.push("ci profile: wazaLive: push triggers are forbidden on live waza workflow");
+  }
+  if (raw.mergeBlocking || raw.requiredCheck) {
+    errors.push("ci profile: wazaLive: merge-blocking authority is forbidden on live waza workflow");
+  }
+  if (raw.workflowDispatch !== undefined && typeof raw.workflowDispatch !== "boolean") {
+    errors.push("ci profile: wazaLive: workflowDispatch must be a boolean");
+  }
+  if (raw.scheduleCron !== undefined && !isValidCron(raw.scheduleCron, false) && !isValidCron(raw.scheduleCron, true)) {
+    errors.push("ci profile: wazaLive: scheduleCron must be a valid daily or weekly cron expression");
+  }
+  if (raw.workflowDispatch !== true && raw.scheduleCron === undefined) {
+    errors.push("ci profile: wazaLive: at least one of manual workflowDispatch or scheduleCron is required");
+  }
+  return errors;
+}
+
+function wazaLiveSuitesErrors(rawSuites: unknown): string[] {
+  if (!Array.isArray(rawSuites) || rawSuites.length === 0) {
+    return ["ci profile: wazaLive: evalSuites must be a non-empty array of suite paths"];
+  }
+  const errors: string[] = [];
+  const seenSuites = new Set<string>();
+  for (const item of rawSuites) {
+    if (!plainSingleLine(item) || !isSafeEvalSuitePath(item)) {
+      errors.push(`ci profile: wazaLive: invalid evalSuites path ${singleLine(item)}`);
+    } else if (seenSuites.has(item)) {
+      errors.push(`ci profile: wazaLive: duplicate evalSuites path ${item}`);
+    } else {
+      seenSuites.add(item);
+    }
+  }
+  return errors;
+}
+
+function isAllowedWazaCredentialSecret(secret: unknown): secret is string {
+  return (
+    plainSingleLine(secret) &&
+    /^[A-Z][A-Z0-9_]*$/u.test(secret) &&
+    !FORBIDDEN_WAZA_CREDENTIAL_SECRETS.has(secret) &&
+    !secret.startsWith("SUPERMAN_")
+  );
+}
+
+function wazaLiveSecretsErrors(rawSecrets: unknown): string[] {
+  if (!Array.isArray(rawSecrets) || rawSecrets.length === 0) {
+    return ["ci profile: wazaLive: credentialSecrets must be a non-empty array of secret names"];
+  }
+  const errors: string[] = [];
+  const seenSecrets = new Set<string>();
+  for (const secret of rawSecrets) {
+    if (!isAllowedWazaCredentialSecret(secret)) {
+      errors.push(`ci profile: wazaLive: disallowed credentialSecrets entry ${singleLine(secret)}`);
+    } else if (seenSecrets.has(secret)) {
+      errors.push(`ci profile: wazaLive: duplicate credentialSecrets entry ${secret}`);
+    } else {
+      seenSecrets.add(secret);
+    }
+  }
+  return errors;
+}
+
+function wazaLivePinErrors(raw: Record<string, unknown>): string[] {
+  const tools = isRecord(raw.tools) ? raw.tools : undefined;
+  const wazaPin = tools?.waza;
+  if (!plainSingleLine(wazaPin) || !SAFE_TOOL_VERSION.test(wazaPin)) {
+    return ["ci profile: wazaLive: exact waza pin is required"];
+  }
+  const invTools =
+    isRecord(raw.nativeInventory) && isRecord(raw.nativeInventory.tools) ? raw.nativeInventory.tools : undefined;
+  if (invTools && text(invTools.waza) && invTools.waza !== wazaPin) {
+    return [`ci profile: wazaLive: waza ${wazaPin} disagrees with nativeInventory ${invTools.waza}`];
+  }
+  return [];
+}
+
+function wazaLiveActionsErrors(rawActions: unknown, requireActions: boolean): string[] {
+  if (!requireActions && rawActions === undefined) return [];
+  const actions = isRecord(rawActions) ? rawActions : undefined;
+  const errors: string[] = [];
+  if (!actions || !text(actions.checkout) || !SHA.test(actions.checkout)) {
+    errors.push("ci profile: wazaLive: actions.checkout must be a full 40-character SHA");
+  }
+  if (actions?.uploadArtifact !== undefined && (!text(actions.uploadArtifact) || !SHA.test(actions.uploadArtifact))) {
+    errors.push("ci profile: wazaLive: actions.uploadArtifact must be a full 40-character SHA");
+  }
+  return errors;
+}
+
+function wazaLiveShapeOnlyErrors(raw: Record<string, unknown>, requireActions: boolean): string[] {
+  const errors: string[] = [];
+  if (!text(raw.environment) || !isSafeEnvName(raw.environment) || raw.environment === CACHE_WRITER_ENV) {
+    errors.push("ci profile: wazaLive: environment must be a dedicated protected environment name");
+  }
+  errors.push(
+    ...wazaLivePinErrors(raw),
+    ...wazaLiveActionsErrors(raw.actions, requireActions),
+    ...wazaLiveTriggerAndAuthorityErrors(raw),
+    ...wazaLiveSuitesErrors(raw.evalSuites),
+    ...wazaLiveSecretsErrors(raw.credentialSecrets),
+  );
+  return errors;
+}
+
+export function wazaLiveProfileErrors(
+  raw: unknown,
+  lockTools: Record<string, string>,
+  requireActions = true,
+): string[] {
+  const errors = restrictedRunnerErrors("wazaLive", raw, lockTools);
+  if (!isRecord(raw)) return errors;
+  errors.push(...wazaLiveShapeOnlyErrors(raw, requireActions));
+  const wazaPin = isRecord(raw.tools) ? raw.tools.waza : undefined;
+  if (plainSingleLine(wazaPin) && SAFE_TOOL_VERSION.test(wazaPin) && lockTools.waza !== wazaPin) {
+    errors.push(`ci profile: wazaLive: waza ${wazaPin} is not the reviewed ${lockTools.waza ?? "pin"}`);
+  }
+  return errors;
+}
+
 function optionalPolicyErrors(value: Partial<CiProfile>, lockTools: Record<string, string>): string[] {
   const errors: string[] = [];
   if (value.coverage !== undefined) errors.push(...coverageErrors(value.coverage));
@@ -530,6 +691,7 @@ function optionalPolicyErrors(value: Partial<CiProfile>, lockTools: Record<strin
     errors.push(...cacheWriterErrors(value.cacheWriter, value.actions?.downloadArtifact, lockTools));
   }
   if (value.wikiLint !== undefined) errors.push(...wikiLintErrors(value.wikiLint, lockTools));
+  if (value.wazaLive !== undefined) errors.push(...wazaLiveProfileErrors(value.wazaLive, lockTools, false));
   errors.push(...restrictedRouteSeparationErrors(value));
   if (Object.hasOwn(lockTools, CARGO_MUTANTS_ENGINE_NAME)) {
     const lockPin = lockTools[CARGO_MUTANTS_ENGINE_NAME];
@@ -953,7 +1115,7 @@ export function requiredChecks(
 }
 
 function assertRenderablePlatforms(profile: CiProfile): void {
-  const requireRunnerGroup = Boolean(profile.cacheWriter || profile.wikiLint);
+  const requireRunnerGroup = Boolean(profile.cacheWriter || profile.wikiLint || profile.wazaLive);
   for (const platform of profile.profiles) {
     if (!REQUIRED_PLATFORMS.includes(platform.id)) {
       throw new Error(`unknown platform id: ${singleLine(platform.id)}`);
@@ -1210,6 +1372,140 @@ export function ciTemplate(
     ...broadMutationJobs(profile, withRunnerGroup, actions, cargoMutants),
     ...cacheWriterJob(profile, actions),
     ...wikiLintJob(profile, actions),
+  ];
+  return `${lines.join("\n")}\n`;
+}
+
+function wazaArtifactName(mode: "mock" | "live"): string {
+  return `superman-waza-${mode}-${ghaExpr("github.run_id")}-${ghaExpr("github.run_attempt")}-${ghaExpr("github.sha")}`;
+}
+
+function wazaRunShellLines(suites: readonly string[], outDir: string, extraFlags = ""): string[] {
+  const flagPart = extraFlags ? ` ${extraFlags}` : "";
+  const stripLeadingV = `${"$"}{tok#v}`;
+  return [
+    `          mkdir -p ${outDir}`,
+    "          actual_ver=\"$(waza --version | tr -d '\\r')\"",
+    "          matched=0",
+    "          for tok in $actual_ver; do",
+    `            clean="${stripLeadingV}"`,
+    '            if [ "$clean" = "$SUPERMAN_WAZA_VERSION" ]; then matched=1; break; fi',
+    "          done",
+    '          if [ "$matched" -ne 1 ]; then',
+    '            printf \'waza pin mismatch: expected %s, got %s\\n\' "$SUPERMAN_WAZA_VERSION" "$actual_ver" >&2',
+    "            exit 1",
+    "          fi",
+    ...suites.map((suite, idx) => `          waza run${flagPart} ${quote(suite)} -o ${outDir}/suite-${idx}.json`),
+  ];
+}
+
+function wazaCheckoutStepLines(checkoutSha: string): string[] {
+  return [
+    "    steps:",
+    `      - uses: actions/checkout@${checkoutSha}`,
+    "        with:",
+    "          fetch-depth: 0",
+    "          persist-credentials: false",
+  ];
+}
+
+function wazaMockJobLines(profile: CiWazaLiveProfile, actions: { checkout: string; uploadArtifact: string }): string[] {
+  if (profile.workflowDispatch !== true) return [];
+  return [
+    "  waza-mock:",
+    "    name: waza-mock",
+    "    if: github.event_name == 'workflow_dispatch' && inputs.executor == 'mock'",
+    "    timeout-minutes: 20",
+    "    env:",
+    '      SUPERMAN_JOB_ROLE: "waza-mock"',
+    '      SUPERMAN_WAZA_EXECUTION_MODE: "mock"',
+    '      SUPERMAN_WAZA_AGENT_EVIDENCE: "false"',
+    '      SUPERMAN_WAZA_MERGE_BLOCKING: "false"',
+    `      SUPERMAN_WAZA_VERSION: ${quote(profile.tools.waza)}`,
+    ...singlePlatformRunsOn(profile),
+    ...wazaCheckoutStepLines(actions.checkout),
+    '      - name: "Run Waza mock wiring check"',
+    "        run: |",
+    ...wazaRunShellLines(profile.evalSuites, ".superman-ci/waza-mock", "--executor mock"),
+    ...uploadReceiptSteps(actions.uploadArtifact, wazaArtifactName("mock"), ".superman-ci/waza-mock"),
+  ];
+}
+
+function wazaLiveOnLines(profile: CiWazaLiveProfile): string[] {
+  const onLines: string[] = ["on:"];
+  if (profile.workflowDispatch === true) {
+    onLines.push(
+      "  workflow_dispatch:",
+      "    inputs:",
+      "      executor:",
+      '        description: "Waza evaluation executor"',
+      "        required: false",
+      '        default: "live"',
+      "        type: choice",
+      "        options:",
+      '          - "live"',
+      '          - "mock"',
+    );
+  }
+  if (profile.scheduleCron !== undefined) {
+    onLines.push("  schedule:", `    - cron: ${quote(singleLine(profile.scheduleCron))}`);
+  }
+  return onLines;
+}
+
+function wazaLiveJobLines(profile: CiWazaLiveProfile, actions: { checkout: string; uploadArtifact: string }): string[] {
+  const liveIf =
+    profile.workflowDispatch === true && profile.scheduleCron !== undefined
+      ? "    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.executor != 'mock')"
+      : profile.workflowDispatch === true
+        ? "    if: github.event_name == 'workflow_dispatch' && inputs.executor != 'mock'"
+        : `    if: github.event_name == 'schedule' && github.event.schedule == '${singleLine(profile.scheduleCron)}'`;
+  const secretEnvLines = profile.credentialSecrets.map(
+    (secret) => `          ${secret}: ${ghaExpr(`secrets.${secret}`)}`,
+  );
+  return [
+    "  waza-live:",
+    "    name: waza-live",
+    liveIf,
+    `    environment: ${quote(profile.environment)}`,
+    "    timeout-minutes: 45",
+    "    env:",
+    '      SUPERMAN_JOB_ROLE: "waza-live"',
+    '      SUPERMAN_WAZA_EXECUTION_MODE: "live"',
+    '      SUPERMAN_WAZA_AGENT_EVIDENCE: "true"',
+    '      SUPERMAN_WAZA_HARNESS_RUNTIME_EVIDENCE: "false"',
+    '      SUPERMAN_WAZA_MERGE_BLOCKING: "false"',
+    `      SUPERMAN_WAZA_VERSION: ${quote(profile.tools.waza)}`,
+    ...singlePlatformRunsOn(profile),
+    ...wazaCheckoutStepLines(actions.checkout),
+    '      - name: "Run protected live Waza evaluation"',
+    "        env:",
+    ...secretEnvLines,
+    "        run: |",
+    ...wazaRunShellLines(profile.evalSuites, ".superman-ci/waza-live"),
+    ...uploadReceiptSteps(actions.uploadArtifact, wazaArtifactName("live"), ".superman-ci/waza-live"),
+  ];
+}
+
+export function wazaLiveTemplate(profile: CiWazaLiveProfile, lockTools?: Readonly<Record<string, string>>): string {
+  assertRenderableRestrictedRunner("wazaLive", profile);
+  const shapeErrs = lockTools
+    ? wazaLiveProfileErrors(profile, { ...lockTools })
+    : wazaLiveShapeOnlyErrors(profile as unknown as Record<string, unknown>, true);
+  if (shapeErrs.length > 0) throw new Error(shapeErrs[0]);
+
+  const actions = {
+    checkout: singleLine(profile.actions.checkout),
+    uploadArtifact: singleLine(profile.actions.uploadArtifact ?? DEFAULT_UPLOAD_ARTIFACT_SHA),
+  };
+  const lines: string[] = [
+    "name: waza-live",
+    ...wazaLiveOnLines(profile),
+    "permissions:",
+    "  contents: read",
+    "jobs:",
+    ...wazaMockJobLines(profile, actions),
+    ...wazaLiveJobLines(profile, actions),
   ];
   return `${lines.join("\n")}\n`;
 }

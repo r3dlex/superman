@@ -20,7 +20,7 @@ import { isStageGateCacheActive, prepareStageGateCache, type StageGateCacheConte
 import type { MatchedExecutionProfileInput } from "../cache/stageInputs.ts";
 import type { GateCacheRuntimeOptions } from "../cache/types.ts";
 import { canonicalJson } from "../canonicalJson.ts";
-import type { CommentsGateConfig, SupermanConfig, TypecheckCommands } from "../config.ts";
+import type { CommentsGateConfig, SupermanConfig, TypecheckCommands, WazaGateConfig } from "../config.ts";
 import { locateRegularFileInRoot } from "../core/fsSafe.ts";
 import { asObject, nonEmptyText } from "../core/json.ts";
 import {
@@ -34,6 +34,7 @@ import {
 import { matchesAny } from "../glob.ts";
 import { line } from "../line.ts";
 import { loadLock } from "../lock.ts";
+import { isWazaGateEnabled } from "../policy/waza.ts";
 import {
   formatCiAnnotations,
   formatCiArtifactName,
@@ -98,6 +99,7 @@ import {
 } from "./stageMutation.ts";
 import { STRYKER_ENGINE_NAME } from "./strykerEngine.ts";
 import { assertToolAssetAllowed, type ToolAssetsDocument, validateToolAssets } from "./toolAssets.ts";
+import { readWazaStagePolicyInputs, runG15Waza, type WazaGateOptions } from "./wazaGate.ts";
 
 type QualityStage = "pre-pr" | "ci" | "nightly";
 
@@ -136,6 +138,7 @@ export type StageQualityOptions = MutationShardControls & {
   typecheck?: TypecheckCommands;
   testArgv?: readonly string[];
   commentsConfig?: CommentsGateConfig;
+  wazaConfig?: WazaGateConfig;
   affectedModel?: AffectedReceiptBlock;
   host?: ExecHost;
   env?: Record<string, string | undefined>;
@@ -143,6 +146,7 @@ export type StageQualityOptions = MutationShardControls & {
   timeoutMs?: number;
   evaluatePolicyGate?: (gate: "G4" | "G8" | "G9") => Promise<ReceiptResultInput>;
   runG14?: (ctx: DirectGateContext) => Promise<ReceiptResultInput>;
+  runG15?: (options: WazaGateOptions) => Promise<ReceiptResultInput>;
   cachedPasses?: CachedPassLookup;
   gateCache?: GateCacheRuntimeOptions;
   config?: SupermanConfig;
@@ -652,7 +656,16 @@ function enforceDeclaredOutcome(result: ReceiptResultInput, d: GateDispatchConte
     });
     return g14Pass.ok ? result : { gate: "G14", status: "fail", kind: "policy-refusal", reason: g14Pass.reason };
   }
-  if (result.status !== "n/a" && result.status !== "unarmed") return result;
+  if (result.gate === "G15" && result.status === "pass") {
+    const skills = asObject(result.metrics)?.skills;
+    const evaluatedUnits = typeof skills === "number" ? skills : 0;
+    const g15Pass = evaluateGateStatus({ gate: "G15", status: "pass", evaluatedUnits }, d.policy.gateDeclarations, {
+      stage: d.options.stage,
+      leg: d.leg,
+    });
+    return g15Pass.ok ? result : { gate: "G15", status: "fail", kind: "policy-refusal", reason: g15Pass.reason };
+  }
+  if (result.status !== "n/a" && result.status !== "unarmed" && result.status !== "deferred") return result;
   if (result.gate === "G11" && result.delegatedTo) return result;
   const verdict = evaluateGateStatus(
     { gate: result.gate, status: result.status, reason: result.reason },
@@ -1382,6 +1395,22 @@ async function runStageG14(d: GateDispatchContext): Promise<ReceiptResultInput> 
   return enforceDeclaredOutcome(await (d.options.runG14 ?? runG14Apm)(buildDirectCtx(d)), d);
 }
 
+async function runStageG15(d: GateDispatchContext): Promise<ReceiptResultInput> {
+  return enforceDeclaredOutcome(
+    await (d.options.runG15 ?? runG15Waza)({
+      root: d.options.root,
+      scanRoot: d.scanRoot,
+      leg: d.leg,
+      policyTools: d.policy.tools,
+      wazaConfig: d.options.wazaConfig,
+      host: d.options.host,
+      env: d.env,
+      timeoutMs: d.options.timeoutMs,
+    }),
+    d,
+  );
+}
+
 type PlannedHandler<S> = (
   d: GateDispatchContext,
   scope: S | undefined,
@@ -1442,6 +1471,7 @@ const PLANNED_HANDLERS: { [G in keyof GateScopePlan]: PlannedHandler<GateScopePl
       timeoutMs: d.options.timeoutMs,
     }),
   G14: runStageG14,
+  G15: runStageG15,
 };
 
 function isPlannedGate(gate: string): gate is keyof GateScopePlan {
@@ -1558,6 +1588,7 @@ const GATE_TOOL_NAME: Readonly<Record<string, string>> = {
   G10: "biome",
   G11: "trivy",
   G14: "apm",
+  G15: "waza",
 };
 const INSTALLED_TOOL_PACKAGE: Readonly<Record<string, string>> = {
   archgate: "archgate",
@@ -1993,13 +2024,30 @@ function buildStageMeta(options: StageQualityOptions, env: Record<string, string
 function selectStageGates(options: StageQualityOptions, stageGates: readonly string[]): string[] {
   if (options.gate) return [options.gate];
   const addComments = isCommentGateEnabled(options.commentsConfig) && !stageGates.includes("G13");
-  return addComments ? [...stageGates, "G13"] : [...stageGates];
+  const next = addComments ? [...stageGates, "G13"] : [...stageGates];
+  if (
+    isWazaGateEnabled(options.wazaConfig) &&
+    (options.stage === "pre-pr" || options.stage === "ci") &&
+    !next.includes("G15")
+  ) {
+    next.push("G15");
+  }
+  return next;
 }
 
-function stagePolicyInputs(options: StageQualityOptions, policyInputs: readonly string[]): string[] {
+function stagePolicyInputs(
+  scanRoot: string,
+  options: StageQualityOptions,
+  policyInputs: readonly string[],
+  selectedGates: readonly string[],
+): string[] {
   const baselinePath = resolveCommentBaselinePath(options.commentsConfig);
   const watchBaseline = isCommentGateEnabled(options.commentsConfig) && isRepoRelativePath(baselinePath);
-  return watchBaseline ? [...policyInputs, baselinePath] : [...policyInputs];
+  const inputs = watchBaseline ? [...policyInputs, baselinePath] : [...policyInputs];
+  if (selectedGates.includes("G15")) {
+    inputs.push(...readWazaStagePolicyInputs(scanRoot, options.wazaConfig));
+  }
+  return inputs;
 }
 
 function extractMatchedExecutionProfile(
@@ -2033,7 +2081,8 @@ async function executePreparedStage(params: {
   const preparedMeta: StageMeta = { ...meta, runtimeIdentity: buildRuntimeIdentity({ scanRoot, nodeHost }) };
   const preflight = preflightSnapshotPolicy(scanRoot, options, env, preparedMeta);
   if (!preflight.ok) return preflight.outcome;
-  const policyInputs = stagePolicyInputs(options, preflight.policy.policyInputs);
+  const selected = selectStageGates(options, preflight.policy.stageGates[options.stage]);
+  const policyInputs = stagePolicyInputs(scanRoot, options, preflight.policy.policyInputs, selected);
   const residueFailures = sweepStrykerInPlaceResidue(options.root);
   if (residueFailures.length > 0) {
     const gate = options.gate ?? options.stage;
@@ -2062,7 +2111,6 @@ async function executePreparedStage(params: {
       preparedMeta,
     );
   }
-  const selected = selectStageGates(options, preflight.policy.stageGates[options.stage]);
   const cacheTreeStatus =
     options.stage === "pre-pr" &&
     isStageGateCacheActive({ stage: options.stage, config: options.config, gateCache: options.gateCache, env })

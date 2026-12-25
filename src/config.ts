@@ -1,8 +1,11 @@
 import { posix } from "node:path";
 import { type MutationEngineConfigEntry, validateMutationEnginesConfig } from "./gates/mutationEngine.ts";
 import { loadJsonFile } from "./load.ts";
+import type { WazaGateConfig } from "./policy/waza.ts";
 import type { SchemaError } from "./schema.ts";
 import { declaredNameError } from "./toolEnv.ts";
+
+export type { WazaGateConfig };
 
 const BLANKET_MARKDOWN_IGNORE_RE = /^\/?(?:\*\*\/)*\*+\.(?:md|markdown)$/iu;
 
@@ -164,6 +167,7 @@ export type SupermanConfig = {
     mutation?: { enabled: boolean; tool?: string; engines?: MutationEngineConfigEntry[] };
     archgate?: { strict: boolean };
     wiki?: { enabled: boolean };
+    waza?: WazaGateConfig;
     comments?: CommentsGateConfig;
     env?: string[];
   };

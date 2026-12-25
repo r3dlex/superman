@@ -176,6 +176,11 @@ describe("per-gate scope plan", () => {
         cache: "never",
         reason: "APM compatibility gate runs full non-vacuous checks and consumer-install probes fresh",
       },
+      G15: {
+        mode: "full",
+        cache: "never",
+        reason: "Waza offline skill-quality gate runs fresh over every overlay skill and evaluation fixture set",
+      },
     });
   });
 
@@ -247,6 +252,7 @@ describe("per-gate scope plan", () => {
       G11: full,
       G12: full,
       G14: full,
+      G15: full,
     });
     expect(forced.G2.tests.reason).toBe(
       "change model forced full selection: lockfile or toolchain pin changed: pnpm-lock.yaml",

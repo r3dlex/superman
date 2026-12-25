@@ -24,6 +24,7 @@ import {
 } from "./gates/strykerEngine.ts";
 import { appKeyProblem, createIdentity, defaultHttp, type Http, IdentityError } from "./identity.ts";
 import { formatLockError, type Lock, loadLock } from "./lock.ts";
+import { isWazaGateEnabled, parseWazaCliVersion } from "./policy/waza.ts";
 import { type ReceiptInput, receiptDirectory, writeReceipt } from "./receipt.ts";
 import { escapeRegex, normalizeRemote, parseHttpsRemoteUrl } from "./remote.ts";
 import { probeRuntime, RuntimeProbeError } from "./runtime.ts";
@@ -73,6 +74,7 @@ const PINNED_TOOLS: readonly {
   { name: "archgate", bin: "archgate", envVar: "ARCHGATE_BIN", parse: firstVersion },
   { name: "tsrs", bin: "tsrs", parse: tsrsVersion },
   { name: "biome", bin: "biome", parse: firstVersion },
+  { name: "waza", bin: "waza", parse: parseWazaCliVersion },
 ];
 
 const TOOL_TIMEOUT_MS = 30_000;
@@ -538,7 +540,13 @@ export async function runDoctor(options: DoctorOptions): Promise<DoctorResult> {
 
   const pins = await checkPins(lock, cwd, env, host);
   for (const failure of pins.failures) fail("pins", failure.line, failure.tool);
-  if (lock && !pins.failures.length && Object.keys(pins.versions).length) pass("pins");
+  const missingWazaPin = Boolean(lock && isWazaGateEnabled(typed.gates.waza) && !lock.tools.waza);
+  if (missingWazaPin) {
+    fail("pins", "waza pin is missing from superman.lock.json");
+  }
+  if (lock && !pins.failures.length && !missingWazaPin && Object.keys(pins.versions).length) {
+    pass("pins");
+  }
   for (const [name, version] of Object.entries(pins.versions)) tools[name] = version;
 
   const enginePins = await checkMutationEnginePins({ mutation: typed.gates.mutation, lock, cwd, env, host });
