@@ -190,6 +190,7 @@ export type MutationEngineAdapter = {
   runControl: (ctx: {
     cwd: string;
     env: Record<string, string | undefined>;
+    declaredEnv?: readonly string[];
     host?: ExecHost;
     timeoutMs: number;
     scope?: readonly string[];
@@ -225,30 +226,27 @@ export type MutationEngineAdapter = {
     lane: MutationEngineLane;
     baseSha: string;
   }) => string[];
-  runPreRunCount: (ctx: {
-    cwd: string;
-    env: Record<string, string | undefined>;
-    host?: ExecHost;
-    run: EngineRunSpec;
-    argv: readonly string[];
-    outputPath: string;
-    timeoutMs: number;
-  }) => Promise<EnginePreRunCountResult>;
-  runMeasured: (ctx: {
-    cwd: string;
-    env: Record<string, string | undefined>;
-    host?: ExecHost;
-    run: EngineRunSpec;
-    argv: readonly string[];
-    outputPath: string;
-    timeoutMs: number;
-  }) => Promise<{ ok: true } | { ok: false; kind: MutationEngineFailureKind; reason: string }>;
+  runPreRunCount: (ctx: EngineExecutionContext) => Promise<EnginePreRunCountResult>;
+  runMeasured: (
+    ctx: EngineExecutionContext,
+  ) => Promise<{ ok: true } | { ok: false; kind: MutationEngineFailureKind; reason: string }>;
   parseReport: (ctx: {
     outputPath: string;
     cwd: string;
     run: EngineRunSpec;
     mode: "measured" | "only-equivalents";
   }) => EngineReportResult;
+};
+
+export type EngineExecutionContext = {
+  cwd: string;
+  env: Record<string, string | undefined>;
+  declaredEnv?: readonly string[];
+  host?: ExecHost;
+  run: EngineRunSpec;
+  argv: readonly string[];
+  outputPath: string;
+  timeoutMs: number;
 };
 
 export type MutationEngineSubResult = {

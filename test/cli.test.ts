@@ -235,11 +235,16 @@ test("gate coverage runs its tools through the injected host and env", async () 
   const { host, calls } = responderHost([[({ program }) => program === "node", { stdout: "v25.0.0\n" }]]);
   const minimum = { lines: 90, statements: 90, branches: 90, functions: 90 };
   const cwd = coverageCheckout({ version: 1, target: 100, minimum, product: ["src/**/*.ts"], exclude });
-  const result = await run(["gate", "coverage"], { cwd, host, env: { INJECTED_MARKER: "yes" } });
+  const result = await run(["gate", "coverage"], {
+    cwd,
+    host,
+    env: { SUPERMAN_NODE_BIN: "/injected/node", INJECTED_MARKER: "yes" },
+  });
   expect(result.code).toBe(2);
   expect(result.stderr).toBe("Coverage node pin mismatch\n");
   expect(calls.map((call) => [call.program, ...call.args])).toEqual([["node", "--version"]]);
-  expect(calls[0]?.env?.INJECTED_MARKER).toBe("yes");
+  expect(calls[0]?.env?.SUPERMAN_NODE_BIN).toBe("/injected/node");
+  expect(calls[0]?.env?.INJECTED_MARKER).toBeUndefined();
 });
 
 function cliEnvFixture() {

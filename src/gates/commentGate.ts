@@ -625,6 +625,7 @@ export async function recordCommentSnapshot(options: {
   trackedModes: ReadonlyMap<string, string>;
   host?: ExecHost;
   env?: Record<string, string | undefined>;
+  declaredEnv?: readonly string[];
   timeoutMs?: number;
 }): Promise<CommentRecordOutcome> {
   if (!isCommentGateEnabled(options.commentsConfig)) {
@@ -647,7 +648,8 @@ export async function recordCommentSnapshot(options: {
   }
   const loaded = parseBaselineOrError(baselinePath, baselineRead.content);
   if (!loaded.ok) return { code: 1, reason: loaded.reason };
-  const runtime: CommentSourceRuntime = { host: options.host, env: options.env, timeoutMs: options.timeoutMs };
+  const { host, env, declaredEnv, timeoutMs } = options;
+  const runtime: CommentSourceRuntime = { host, env, declaredEnv, timeoutMs };
   const { acc } = await scanSnapshot({
     commentsConfig: options.commentsConfig,
     canonicalRoot,
@@ -677,6 +679,7 @@ export async function evaluateCommentSnapshot(options: {
   trackedModes: ReadonlyMap<string, string>;
   host?: ExecHost;
   env?: Record<string, string | undefined>;
+  declaredEnv?: readonly string[];
   timeoutMs?: number;
 }): Promise<ReceiptResultInput> {
   if (!isCommentGateEnabled(options.commentsConfig)) {
@@ -696,7 +699,8 @@ export async function evaluateCommentSnapshot(options: {
     : undefined;
   const loaded = loadBaselineFromText(baselinePath, readContent(baselineRead));
   if (!loaded.ok) return loaded.result;
-  const runtime: CommentSourceRuntime = { host: options.host, env: options.env, timeoutMs: options.timeoutMs };
+  const { host, env, declaredEnv, timeoutMs } = options;
+  const runtime: CommentSourceRuntime = { host, env, declaredEnv, timeoutMs };
   const { acc, declared } = await scanSnapshot({
     commentsConfig: options.commentsConfig,
     canonicalRoot,
@@ -717,6 +721,7 @@ export async function evaluateCommentTree(options: {
   gitTarget: GitOptions;
   host?: ExecHost;
   env?: Record<string, string | undefined>;
+  declaredEnv?: readonly string[];
   timeoutMs?: number;
 }): Promise<ReceiptResultInput> {
   const entries = await lsTreeEntries(options.root, options.sha, options.gitTarget);
@@ -734,6 +739,7 @@ export async function evaluateCommentTree(options: {
     trackedModes: new Map(entries.map((entry) => [entry.path, entry.mode])),
     host: options.host,
     env: options.env,
+    declaredEnv: options.declaredEnv,
     timeoutMs: options.timeoutMs,
   });
 }
@@ -767,6 +773,7 @@ export async function evaluatePreCommitComments(options: {
   gitTarget: GitOptions;
   host?: ExecHost;
   env?: Record<string, string | undefined>;
+  declaredEnv?: readonly string[];
   timeoutMs?: number;
 }): Promise<PreCommitCommentResult> {
   const { root, commentsConfig, entries, gitTarget } = options;
@@ -833,7 +840,8 @@ export async function evaluatePreCommitComments(options: {
       externalRunFor(runs, language, source).files.push({ path: entry.path, content: read.content });
     }
   }
-  const runtime: CommentSourceRuntime = { host: options.host, env: options.env, timeoutMs: options.timeoutMs };
+  const { host, env, declaredEnv, timeoutMs } = options;
+  const runtime: CommentSourceRuntime = { host, env, declaredEnv, timeoutMs };
   await runDeclaredSources(acc, runs, loaded.baseline, runtime, loaded.baseline.counts);
   return buildCommentOutcome({ baselinePath, ...acc, emptyPreCommit: true, sources: declared.entries });
 }

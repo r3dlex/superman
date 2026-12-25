@@ -1,8 +1,10 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { join, posix } from "node:path";
 import { asObject, nonEmptyText } from "../core/json.ts";
-import { type ExecHost, type ExecResult, exec, runOwned, sanitizeChildToolEnv } from "../exec.ts";
+import { type ExecHost, type ExecResult, exec, sanitizeChildToolEnv } from "../exec.ts";
 import { matchesAny } from "../glob.ts";
+import { explainFailure, runTool, type ToolRun } from "../runTool.ts";
+import { toolEnvironment } from "../toolEnv.ts";
 import {
   type AllowedOptionSpec,
   type EngineMutantRecord,
@@ -104,7 +106,7 @@ export async function readCargoMutantsInstalledVersion(ctx: {
 }): Promise<EngineVersionResult> {
   const probed = await exec(
     ["cargo", "mutants", "--version"],
-    { cwd: ctx.cwd, env: sanitizeChildToolEnv(ctx.env), timeoutMs: VERSION_PROBE_TIMEOUT_MS },
+    { cwd: ctx.cwd, env: toolEnvironment(ctx.cwd, ctx.env, { sanitized: true }), timeoutMs: VERSION_PROBE_TIMEOUT_MS },
     ctx.host,
   );
   if (probed.error?.code === "ENOENT") {
@@ -438,6 +440,37 @@ export function resolveCargoWorkspace(
       packages: [...packages].sort(),
       wsRelFiles,
     },
+  };
+}
+
+type CargoMutantsCommand = Omit<Parameters<MutationEngineAdapter["runMeasured"]>[0], "run" | "outputPath">;
+
+function runCargoMutants(command: CargoMutantsCommand): Promise<ToolRun> {
+  const { cwd, argv, host, env, declaredEnv, timeoutMs } = command;
+  return runTool(
+    cwd,
+    ["cargo", "mutants", ...argv],
+    { host, env, declared: declaredEnv, repositoryCommand: true, sanitized: true },
+    timeoutMs,
+    CARGO_MUTANTS_MAX_BYTES,
+  );
+}
+
+function classifyCargoMutantsListFailure(res: ExecResult): {
+  ok: false;
+  kind: MutationEngineFailureKind;
+  reason: string;
+} {
+  if (res.error?.code === "ENOENT") {
+    return { ok: false, kind: "missing-tool", reason: "G6: cargo is not installed" };
+  }
+  if (res.error?.code === "ETIMEDOUT") {
+    return { ok: false, kind: "deadline-exceeded", reason: "G6: cargo-mutants --list timed out" };
+  }
+  return {
+    ok: false,
+    kind: "failed-command",
+    reason: `G6: cargo-mutants --list --json failed (exit ${String(res.status)})`,
   };
 }
 
@@ -852,25 +885,9 @@ export function createCargoMutantsAdapter(): MutationEngineAdapter {
         outputDir,
       });
     },
-    runPreRunCount: async ({ cwd, env, host, run, argv, timeoutMs }) => {
-      const res = await runOwned(
-        ["cargo", "mutants", ...argv],
-        { cwd, env: sanitizeChildToolEnv(env), timeoutMs, maxBytes: CARGO_MUTANTS_MAX_BYTES },
-        host,
-      );
-      if (res.error?.code === "ENOENT") {
-        return { ok: false, kind: "missing-tool", reason: "G6: cargo is not installed" };
-      }
-      if (res.error?.code === "ETIMEDOUT") {
-        return { ok: false, kind: "deadline-exceeded", reason: "G6: cargo-mutants --list timed out" };
-      }
-      if (res.error || res.status !== 0) {
-        return {
-          ok: false,
-          kind: "failed-command",
-          reason: `G6: cargo-mutants --list --json failed (exit ${String(res.status)})`,
-        };
-      }
+    runPreRunCount: async ({ run, ...command }) => {
+      const res = await runCargoMutants(command);
+      if (res.error || res.status !== 0) return explainFailure(classifyCargoMutantsListFailure(res), res);
       const prepared = preparedByRun.get(run) as PreparedCargoRun;
       const counted = parseCargoMutantsListOutput(res.stdout, res.stderr, {
         isInDiff: run.mode === "changed-lines",
@@ -879,13 +896,9 @@ export function createCargoMutantsAdapter(): MutationEngineAdapter {
       listedKeysByRun.set(run, counted.populationKeys);
       return counted;
     },
-    runMeasured: async ({ cwd, env, host, argv, timeoutMs }) => {
-      const res = await runOwned(
-        ["cargo", "mutants", ...argv],
-        { cwd, env: sanitizeChildToolEnv(env), timeoutMs, maxBytes: CARGO_MUTANTS_MAX_BYTES },
-        host,
-      );
-      return classifyCargoMutantsRunResult(res);
+    runMeasured: async (command) => {
+      const res = await runCargoMutants(command);
+      return explainFailure(classifyCargoMutantsRunResult(res), res);
     },
     parseReport: ({ outputPath, run }) => {
       const prepared = preparedByRun.get(run);

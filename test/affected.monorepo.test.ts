@@ -45,6 +45,7 @@ function makeGitOnlyBinDir(): string {
 function createMonorepoFixture(
   affectedConfig: Record<string, unknown>,
   initialFiles: Record<string, string>,
+  declaredEnv: string[] = [],
 ): { cwd: string; baseSha: string } {
   const cwd = makeTempDir("superman-monorepo-");
   gitIn(cwd, "init", "-b", "main");
@@ -57,6 +58,7 @@ function createMonorepoFixture(
       requiredChecks: [{ workflow: ".github/workflows/superman.yml", job: "gates", app: "github-actions" }],
     }),
   ) as Record<string, unknown>;
+  baseConfig.gates = { ...(baseConfig.gates as Record<string, unknown>), env: declaredEnv };
   baseConfig.affected = {
     enabled: true,
     providers: "auto",
@@ -294,6 +296,7 @@ process.exit(1);
         },
       }),
     },
+    ["FAKE_MOON_V2_ONLY"],
   );
 
   writeRepoFile(cwd, "packages/core/index.ts", "export const core = 2;\n");
@@ -350,6 +353,7 @@ process.exit(1);
       "packages/app/package.json": JSON.stringify({ name: "@ws/app", dependencies: { "@ws/core": "workspace:*" } }),
       "packages/app/index.ts": "export const app = 1;\n",
     },
+    ["FAKE_TURBO_NO_LS"],
   );
 
   writeRepoFile(cwd, "packages/core/index.ts", "export const core = 2;\n");

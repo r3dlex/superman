@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { asObject, nonEmptyText } from "../core/json.ts";
 import { type ExecHost, exec } from "../exec.ts";
+import { toolEnvironment } from "../toolEnv.ts";
 import type {
   AllowedOptionSpec,
   EngineVersionResult,
@@ -120,7 +121,7 @@ export async function readStrykerInstalledVersion(ctx: {
   if (fromNodeModules) return { ok: true, version: fromNodeModules };
   const probed = await exec(
     ["stryker", "--version"],
-    { cwd: ctx.cwd, env: ctx.env, timeoutMs: VERSION_PROBE_TIMEOUT_MS },
+    { cwd: ctx.cwd, env: toolEnvironment(ctx.cwd, ctx.env), timeoutMs: VERSION_PROBE_TIMEOUT_MS },
     ctx.host,
   );
   if (probed.error?.code === "ENOENT") {

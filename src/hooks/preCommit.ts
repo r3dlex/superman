@@ -105,7 +105,7 @@ async function tool(
   options: HookOptions,
   timeoutMs = 30_000,
 ): Promise<ExecResult> {
-  return runTool(root, argv, options, timeoutMs, 16 * 1024 * 1024);
+  return runTool(root, argv, { ...options, keepsCallerEnvironment: true }, timeoutMs, 16 * 1024 * 1024);
 }
 
 type GateReceipt = { state: "ok"; exitCode: number } | { state: "missing" | "invalid"; exitCode?: undefined };

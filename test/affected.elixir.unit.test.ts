@@ -19,7 +19,9 @@ import { type Row, responderHost } from "./support/execHost.ts";
 const BASE = "a".repeat(40);
 const HEAD = "b".repeat(40);
 
-function makeConfig(overrides: { test?: string[]; typecheck?: ConfiguredTypecheck } = {}): SupermanConfig {
+function makeConfig(
+  overrides: { test?: string[]; typecheck?: ConfiguredTypecheck; env?: string[] } = {},
+): SupermanConfig {
   const raw = JSON.parse(
     configTemplate({
       appId: 42,
@@ -31,6 +33,7 @@ function makeConfig(overrides: { test?: string[]; typecheck?: ConfiguredTypechec
   ) as SupermanConfig;
   raw.gates.test = overrides.test ?? ["mix", "test"];
   raw.gates.typecheck = overrides.typecheck ?? ["mix", "compile", "--warnings-as-errors"];
+  if (overrides.env) raw.gates.env = overrides.env;
   raw.affected = {
     enabled: true,
     providers: ["elixir"],
@@ -48,6 +51,7 @@ type BuildInputOptions = {
   staged?: boolean;
   testCmd?: string[];
   typecheckCmd?: ConfiguredTypecheck;
+  declaredEnv?: string[];
   rows?: Row[];
   omitEnv?: boolean;
   extraEnv?: Record<string, string | undefined>;
@@ -76,7 +80,7 @@ function buildInput(opts: BuildInputOptions): {
     });
   const repo: RepoContext = {
     root: "/repo",
-    config: makeConfig({ test: opts.testCmd, typecheck: opts.typecheckCmd }),
+    config: makeConfig({ test: opts.testCmd, typecheck: opts.typecheckCmd, env: opts.declaredEnv }),
     baseFiles: Object.keys(baseMap),
     candidateFiles: Object.keys(candidateMap),
     staged: opts.staged,
@@ -947,6 +951,7 @@ describe("Elixir provider xref parsing, graph validation, and base/candidate mer
     const { input: commentIn, calls: commentCalls } = buildInput({
       changed: [{ path: "services/a/lib/a.ex", status: "M" }],
       candidateFiles: commentStripMultiTestFiles,
+      declaredEnv: ["ELIXIR_TEST_SENTINEL"],
       extraEnv: { ELIXIR_TEST_SENTINEL: "from-repo-env" },
       rows: [
         [(c) => c.program === "elixir", { stdout: RECORDED_ELIXIR_120_VERSION_STDOUT }],

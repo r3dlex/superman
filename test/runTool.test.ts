@@ -1,7 +1,7 @@
 import { expect, test, vi } from "vitest";
 
 import type { ExecHost } from "../src/exec.ts";
-import { runTool } from "../src/runTool.ts";
+import { explainFailure, runTool } from "../src/runTool.ts";
 
 type FakeChildSpec = {
   stdout?: string;
@@ -105,4 +105,39 @@ test("runTool honors an explicit timeout over the fallback", async () => {
   } finally {
     vi.useRealTimers();
   }
+});
+
+test("runTool counts omitted caller variables only when repositoryCommand is true", async () => {
+  const host = fakeHost(() => ({ code: 0 }));
+  const env = { PATH: "/usr/bin", CALLER_SETTING: "made-up" };
+
+  const repoWithoutDeclared = await runTool("/repo", ["tool"], { host, env, repositoryCommand: true }, 5000);
+  expect(repoWithoutDeclared.leftOut).toBe(1);
+
+  const nonRepoWithDeclared = await runTool("/repo", ["tool"], { host, env, declared: ["CALLER_SETTING"] }, 5000);
+  expect(nonRepoWithDeclared.leftOut).toBeUndefined();
+
+  const nonRepoDefault = await runTool("/repo", ["tool"], { host, env }, 5000);
+  expect(nonRepoDefault.leftOut).toBeUndefined();
+});
+
+test("explainFailure appends the omitted-variable line only for failed runs with a string reason", () => {
+  expect(explainFailure).toBeTypeOf("function");
+  const suffix =
+    "\n1 variable(s) of the caller were not passed on; declare a needed name in gates.env of superman.config.json";
+  const overflowError = { code: "ENOBUFS" as const, message: "too big" };
+
+  expect(explainFailure({ ok: false, reason: "boom" }, { error: overflowError, status: 0, leftOut: 1 })).toEqual({
+    ok: false,
+    reason: `boom${suffix}`,
+  });
+
+  const okOutcome = { ok: false, reason: "x" };
+  expect(explainFailure(okOutcome, { error: undefined, status: 0, leftOut: 2 })).toBe(okOutcome);
+
+  const withoutReason = { ok: true };
+  expect(explainFailure(withoutReason, { error: undefined, status: 1, leftOut: 2 })).toBe(withoutReason);
+
+  const nonStringReason = { ok: false, reason: 42 };
+  expect(explainFailure(nonStringReason, { error: undefined, status: 1, leftOut: 2 })).toBe(nonStringReason);
 });

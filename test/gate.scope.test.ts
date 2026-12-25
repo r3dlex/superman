@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
 import { run } from "../src/cli.ts";
+import { type Environment, toolEnvironment } from "../src/toolEnv.ts";
 import { nodeHost } from "./support/execHost.ts";
 import { git, initRepo } from "./support/git.ts";
 
@@ -12,8 +13,8 @@ afterEach(() => {
   for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true });
 });
 
-function runPreCommitUnderNodeHost(cwd: string) {
-  return run(["gate", "pre-commit"], { cwd, host: nodeHost(), env: { ...process.env, ARCHGATE_BIN: undefined } });
+function runPreCommitUnderNodeHost(cwd: string, env: Environment = { ...process.env, ARCHGATE_BIN: undefined }) {
+  return run(["gate", "pre-commit"], { cwd, host: nodeHost(), env });
 }
 
 function mergeConflictingBranchAndResolveToHead(cwd: string, branch: string, filePath: string): void {
@@ -254,7 +255,10 @@ test("G9 says what it checked: the working tree, and a failure is not reported g
   });
   writeFileSync(join(red.cwd, "src", "a.ts"), "export const a = 2;\n");
   stage(red.cwd, "src/a.ts");
-  expect((await runPreCommitUnderNodeHost(red.cwd)).code).toBe(1);
+  expect(
+    (await runPreCommitUnderNodeHost(red.cwd, toolEnvironment(red.cwd, { ...process.env, ARCHGATE_BIN: undefined })))
+      .code,
+  ).toBe(1);
   expect(receiptG9(red.cwd)).toMatchObject({
     gate: "G9",
     status: "fail",
@@ -357,7 +361,10 @@ test("a missing tool is a tool error: exit 2 and the receipt keeps the code", as
   writeFileSync(join(cwd, "src", "a.ts"), "export const a = 2;\n");
   stage(cwd, "src/a.ts");
 
-  const result = await runPreCommitUnderNodeHost(cwd);
+  const result = await runPreCommitUnderNodeHost(
+    cwd,
+    toolEnvironment(cwd, { ...process.env, ARCHGATE_BIN: undefined }),
+  );
 
   expect(result.code).toBe(2);
   expect(result.stderr).toContain("missing tool: no-such-tool-for-superman");

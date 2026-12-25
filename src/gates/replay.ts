@@ -6,8 +6,15 @@ import { type SupermanConfig, typecheckArgvs } from "../config.ts";
 import { type ExecHost, type ExecResult, exec, runOwned } from "../exec.ts";
 import { matchesAny } from "../glob.ts";
 import type { BehaviorReplay, RefactorReplay, RefactorReplayCommit, ReplayOutcome } from "../receipt.ts";
-import { runInTurn } from "../runTool.ts";
-import { linkSnapshotNodeModules, toolEnvironment } from "../toolEnv.ts";
+import { runInTurn, type ToolRun } from "../runTool.ts";
+import {
+  countLeftOut,
+  type LeftOut,
+  linkSnapshotNodeModules,
+  pickSet,
+  toolEnvironment,
+  withLeftOut,
+} from "../toolEnv.ts";
 
 export type BehaviorReplayInput = {
   cwd: string;
@@ -87,7 +94,7 @@ type CompletionReport = {
   unfinishedHooks: unknown;
   reason: unknown;
 };
-type SnapshotEval = {
+type SnapshotEval = LeftOut & {
   outcome: ReplayOutcome;
   total: number;
   failed: number;
@@ -249,16 +256,25 @@ function gitEnv(baseEnv?: Record<string, string | undefined>): Record<string, st
   };
 }
 
+type ReplayTool = {
+  config: SupermanConfig;
+  temporary: string;
+  host?: ExecHost;
+  env?: Record<string, string | undefined>;
+  timeoutMs: number;
+};
+
 function runnerEnv(
   snapshotPath: string,
-  temporary: string,
-  baseEnv: Record<string, string | undefined> | undefined,
+  { config, temporary, env }: ReplayTool,
   completionPath?: string,
 ): Record<string, string | undefined> {
-  const tool = toolEnvironment(snapshotPath, baseEnv);
+  const declared = config.gates.env ?? [];
+  const tool = toolEnvironment(snapshotPath, env, { declared });
   const archgateBin = tool.ARCHGATE_BIN?.trim();
   const denoBin = tool.SUPERMAN_DENO_BIN?.trim();
   return {
+    ...pickSet(tool, declared),
     PATH: tool.PATH,
     ...(archgateBin ? { ARCHGATE_BIN: archgateBin } : {}),
     ...(denoBin ? { SUPERMAN_DENO_BIN: denoBin } : {}),
@@ -279,6 +295,19 @@ function runnerEnv(
     GIT_CONFIG_NOSYSTEM: "1",
     ...(completionPath ? { SUPERMAN_REPLAY_COMPLETION: completionPath } : {}),
   };
+}
+
+async function runReplayTool(
+  cwd: string,
+  argv: readonly string[],
+  tool: ReplayTool,
+  completionPath?: string,
+): Promise<ToolRun> {
+  const env = runnerEnv(cwd, tool, completionPath);
+  const { timeoutMs, host } = tool;
+  const limits = { timeoutMs, maxBytes: MAX_REPLAY_BYTES, killSignal: "SIGKILL" } as const;
+  const result = await runOwned(argv, { cwd, env, ...limits }, host);
+  return { ...result, leftOut: countLeftOut(tool.env, env) };
 }
 
 async function runGit(cwd: string, args: readonly string[], ctx: GitContext): Promise<ExecResult> {
@@ -422,17 +451,10 @@ async function confirmMissingWithTypecheck(
   }
   const compile = (cwd: string) =>
     runInTurn(typecheckArgvs(ctx.config.gates.typecheck), (argv) =>
-      runOwned(
-        argv.includes("--pretty") ? argv : [...argv, "--pretty", "false"],
-        {
-          cwd,
-          env: runnerEnv(cwd, ctx.temporary, ctx.env),
-          timeoutMs: Math.min(ctx.timeoutMs, TYPECHECK_TIMEOUT_MS),
-          maxBytes: MAX_REPLAY_BYTES,
-          killSignal: "SIGKILL",
-        },
-        ctx.host,
-      ),
+      runReplayTool(cwd, argv.includes("--pretty") ? argv : [...argv, "--pretty", "false"], {
+        ...ctx,
+        timeoutMs: Math.min(ctx.timeoutMs, TYPECHECK_TIMEOUT_MS),
+      }),
     );
   const baseTypes = await compile(ctx.basePath);
   const candidateTypes = await compile(ctx.candidatePath);
@@ -503,20 +525,13 @@ async function evaluateSnapshot(ctx: RunContext): Promise<SnapshotEval> {
     reportPath,
     "--no-cache",
   ];
-  const result = await runOwned(
-    argv,
-    {
-      cwd: ctx.snapshotPath,
-      env: runnerEnv(ctx.snapshotPath, ctx.temporary, ctx.env, completionPath),
-      timeoutMs: ctx.timeoutMs,
-      maxBytes: MAX_REPLAY_BYTES,
-      killSignal: "SIGKILL",
-    },
-    ctx.host,
-  );
+  const result = await runReplayTool(ctx.snapshotPath, argv, ctx, completionPath);
   const evidence = readVerifiedEvidence(ctx, result, reportPath, completionPath);
-  if (typeof evidence === "string") return blocked(evidence);
-  return validateAssertions(ctx, evidence.report, evidence.completion, result.status);
+  const evaluated =
+    typeof evidence === "string"
+      ? blocked(evidence)
+      : await validateAssertions(ctx, evidence.report, evidence.completion, result.status);
+  return result.error || result.status !== 0 ? { ...evaluated, leftOut: result.leftOut } : evaluated;
 }
 
 function hasValidAssertionIdentity(assertion: AssertionReport): boolean {
@@ -917,13 +932,13 @@ function finalizeBehaviorReplay(
     candidateOutcome: candidateRun.outcome,
   };
   if (candidateRun.outcome.status === "blocked") {
-    return { ok: false, reason: candidateRun.outcome.reason, behaviorReplay };
+    return { ok: false, reason: withLeftOut(`${candidateRun.outcome.reason}`, candidateRun), behaviorReplay };
   }
   if (baseOutcome.status === "pass") {
     return { ok: false, reason: "G9: tests already pass on base", behaviorReplay };
   }
   if (candidateRun.outcome.status !== "pass") {
-    return { ok: false, reason: "G9: candidate tests failed", behaviorReplay };
+    return { ok: false, reason: withLeftOut("G9: candidate tests failed", candidateRun), behaviorReplay };
   }
   const expectedBase = [...baseRun.identities, ...unrun].sort();
   if (JSON.stringify(expectedBase) !== JSON.stringify(candidateRun.identities)) {
@@ -994,7 +1009,7 @@ async function runBehaviorSnapshots(
   if (baseRun.outcome.status === "blocked") {
     return {
       ok: false,
-      reason: baseRun.outcome.reason,
+      reason: withLeftOut(`${baseRun.outcome.reason}`, baseRun),
       behaviorReplay: {
         baseSha: input.baseSha,
         candidateSha: input.candidateSha,
@@ -1058,23 +1073,13 @@ async function runRefactorCommits(
         refactorReplay: { baseSha: input.baseSha, candidateSha: input.candidateSha, commits },
       };
     }
-    const run = await runOwned(
-      testArgv,
-      {
-        cwd: snap.path,
-        env: runnerEnv(snap.path, temporary, input.env),
-        timeoutMs,
-        maxBytes: MAX_REPLAY_BYTES,
-        killSignal: "SIGKILL",
-      },
-      input.host,
-    );
+    const run = await runReplayTool(snap.path, testArgv, { ...input, temporary, timeoutMs });
     const failure = refactorFailureDetail(run);
     if (failure) {
       commits.push({ sha, status: "fail", reason: failure });
       return {
         ok: false,
-        reason: `G9: refactor commit ${sha} failed: ${failure}`,
+        reason: withLeftOut(`G9: refactor commit ${sha} failed: ${failure}`, run),
         refactorReplay: { baseSha: input.baseSha, candidateSha: input.candidateSha, commits },
       };
     }

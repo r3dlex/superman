@@ -2,9 +2,11 @@ import { lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { isSafeElixirPathSegment } from "../affected/elixirMix.ts";
 import { asObject, nonEmptyText } from "../core/json.ts";
-import { type ExecErrorCode, type ExecHost, runOwned, sanitizeChildToolEnv } from "../exec.ts";
+import type { ExecErrorCode, ExecHost } from "../exec.ts";
+import { explainFailure, runTool, type ToolRun } from "../runTool.ts";
 import {
   type AllowedOptionSpec,
+  type EngineExecutionContext,
   type EngineMutantRecord,
   type EnginePreRunCountResult,
   type EngineRunSpec,
@@ -95,8 +97,19 @@ const BANG_OP_RE = /!==|!=/uy;
 const NUMBER_RE = /\d[\dA-Za-z_]*/uy;
 const IDENT_RE = /(?:\p{ID_Start}|_)(?:\p{ID_Continue}|@)*/uy;
 
-function muexChildEnv(env: Record<string, string | undefined>): Record<string, string | undefined> {
-  return { ...sanitizeChildToolEnv(env), MIX_ENV: "test" };
+type MixCommand = {
+  cwd: string;
+  env: Record<string, string | undefined>;
+  declaredEnv?: readonly string[];
+  host?: ExecHost;
+  timeoutMs: number;
+  stopOnStdoutLine?: (line: string) => boolean;
+};
+
+function runMix(ctx: MixCommand, args: readonly string[]): Promise<ToolRun> {
+  const { host, env, declaredEnv, timeoutMs, stopOnStdoutLine } = ctx;
+  const needs = { declared: declaredEnv, repositoryCommand: true, sanitized: true, set: { MIX_ENV: "test" } };
+  return runTool(ctx.cwd, ["mix", ...args], { host, env, ...needs, stopOnStdoutLine }, timeoutMs, 16_777_216);
 }
 
 function readOptionalUtf8(path: string): string | null {
@@ -1150,48 +1163,23 @@ async function runMuexControl(
   const workspace = discoverMuexWorkspace(ctx.cwd);
   if (!workspace.ok) return workspace;
   if (workspace.kind === "umbrella") return { ok: true };
-  const result = await runOwned(
-    ["mix", "test"],
-    { cwd: ctx.cwd, env: muexChildEnv(ctx.env), timeoutMs: ctx.timeoutMs, maxBytes: 16_777_216 },
-    ctx.host,
-  );
-  if (result.error) return mapExecError(result.error, "unmutated mix test control");
+  const result = await runMix(ctx, ["test"]);
+  if (result.error) return explainFailure(mapExecError(result.error, "unmutated mix test control"), result);
   if (result.status !== 0) {
-    return {
-      ok: false,
-      kind: "failed-command",
-      reason: `G6: unmutated mix test control failed (exit ${String(result.status ?? result.signal)}); refusing muex run`,
-    };
+    const reason = `G6: unmutated mix test control failed (exit ${String(result.status ?? result.signal)}); refusing muex run`;
+    return explainFailure({ ok: false, kind: "failed-command", reason }, result);
   }
   return { ok: true };
 }
 
-async function runMuexPreRunCount(ctx: {
-  cwd: string;
-  env: Record<string, string | undefined>;
-  host?: ExecHost;
-  run: EngineRunSpec;
-  argv: readonly string[];
-  outputPath: string;
-  timeoutMs: number;
-}): Promise<EnginePreRunCountResult> {
+async function runMuexPreRunCount(ctx: EngineExecutionContext): Promise<EnginePreRunCountResult> {
   if (ctx.run.planError) {
     return { ok: false, kind: ctx.run.planError.kind, reason: ctx.run.planError.reason };
   }
-  const result = await runOwned(
-    ["mix", "muex", ...ctx.argv],
-    {
-      cwd: ctx.cwd,
-      env: muexChildEnv(ctx.env),
-      timeoutMs: ctx.timeoutMs,
-      maxBytes: 16_777_216,
-      stopOnStdoutLine: isMuexTestingTrigger,
-    },
-    ctx.host,
-  );
-  if (result.error) return mapExecError(result.error, "muex pre-run count");
+  const result = await runMix({ ...ctx, stopOnStdoutLine: isMuexTestingTrigger }, ["muex", ...ctx.argv]);
+  if (result.error) return explainFailure(mapExecError(result.error, "muex pre-run count"), result);
   const outputExists = lstatSync(ctx.outputPath, { throwIfNoEntry: false }) !== undefined;
-  return parseMuexCountOutput({
+  const counted = parseMuexCountOutput({
     stdout: result.stdout,
     status: result.status,
     signal: result.signal,
@@ -1199,30 +1187,19 @@ async function runMuexPreRunCount(ctx: {
     outputPath: ctx.outputPath,
     outputExists,
   });
+  return result.stoppedEarly ? counted : explainFailure(counted, result);
 }
 
-async function runMuexMeasured(ctx: {
-  cwd: string;
-  env: Record<string, string | undefined>;
-  host?: ExecHost;
-  argv: readonly string[];
-  timeoutMs: number;
-}): Promise<{ ok: true } | { ok: false; kind: MutationEngineFailureKind; reason: string }> {
-  const result = await runOwned(
-    ["mix", "muex", ...ctx.argv],
-    { cwd: ctx.cwd, env: muexChildEnv(ctx.env), timeoutMs: ctx.timeoutMs, maxBytes: 16_777_216 },
-    ctx.host,
-  );
-  if (result.error) return mapExecError(result.error, "muex measured run");
+async function runMuexMeasured(
+  ctx: MixCommand & { argv: readonly string[] },
+): Promise<{ ok: true } | { ok: false; kind: MutationEngineFailureKind; reason: string }> {
+  const result = await runMix(ctx, ["muex", ...ctx.argv]);
+  if (result.error) return explainFailure(mapExecError(result.error, "muex measured run"), result);
   if (result.status !== 0) {
-    const baselineFailed = result.stderr.includes("do not pass with NO mutation");
-    return {
-      ok: false,
-      kind: "failed-command",
-      reason: baselineFailed
-        ? "G6: muex umbrella baseline failed; measurement invalidated"
-        : `G6: muex measured run failed (exit ${String(result.status ?? result.signal)})`,
-    };
+    const reason = result.stderr.includes("do not pass with NO mutation")
+      ? "G6: muex umbrella baseline failed; measurement invalidated"
+      : `G6: muex measured run failed (exit ${String(result.status ?? result.signal)})`;
+    return explainFailure({ ok: false, kind: "failed-command", reason }, result);
   }
   return { ok: true };
 }

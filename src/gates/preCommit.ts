@@ -25,8 +25,8 @@ import {
   writeReceipt,
 } from "../receipt.ts";
 import { loadRepoConfig } from "../repoConfig.ts";
-import { failureReason, failureReport, listOutcome, runInTurn, runTool } from "../runTool.ts";
-import { archgateNpmShimMessage, findArchgateNpmShim, toolEnvironment } from "../toolEnv.ts";
+import { failureReason, failureReport, listOutcome, runInTurn, runTool, type ToolRunOptions } from "../runTool.ts";
+import { archgateNpmShimMessage, findArchgateNpmShim, type LeftOut, toolEnvironment, withLeftOut } from "../toolEnv.ts";
 import {
   foldedGovernedIdentity,
   GOVERNED_FILE_MODE,
@@ -57,7 +57,7 @@ export type PreCommitOptions = {
 
 export type GateOutcome = { code: 0 | 1 | 2; stdout: string; stderr: string };
 
-type ToolRun = {
+type ToolRun = LeftOut & {
   argv: string[];
   status: number | null;
   stdout: string;
@@ -92,7 +92,7 @@ function prKind(branch: string, config: SupermanConfig): "spec" | "ticket" | "ch
 async function tool(
   root: string,
   argv: readonly string[],
-  options: PreCommitOptions,
+  options: ToolRunOptions,
   started: number,
   now: () => Date,
 ): Promise<ToolRun> {
@@ -104,18 +104,9 @@ async function tool(
     stderr: result.stderr,
     durationMs: Math.max(0, Math.round(now().getTime() - started)),
     error: result.error,
+    leftOut: result.leftOut,
   };
 }
-
-const GIT_HOOK_REPO_ENV = [
-  "GIT_DIR",
-  "GIT_WORK_TREE",
-  "GIT_INDEX_FILE",
-  "GIT_COMMON_DIR",
-  "GIT_OBJECT_DIRECTORY",
-  "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-  "GIT_PREFIX",
-] as const;
 
 async function runPreCommitArchgate(params: {
   root: string;
@@ -143,56 +134,44 @@ async function runPreCommitArchgate(params: {
       };
     }
   }
-  const archgateOptions: PreCommitOptions = { ...options, env: { ...sourceEnv, ARCHGATE_TELEMETRY: "0" } };
+  const archgateOptions: ToolRunOptions = { ...options, also: "stagedIndex", set: { ARCHGATE_TELEMETRY: "0" } };
   return fromTool("G1", await tool(root, argv, archgateOptions, started, now));
-}
-
-function testToolOptions(options: PreCommitOptions): PreCommitOptions {
-  const env: Record<string, string | undefined> = { ...(options.env ?? process.env) };
-  for (const key of GIT_HOOK_REPO_ENV) delete env[key];
-  return { ...options, env, timeoutMs: options.timeoutMs ?? TEST_TIMEOUT_MS };
 }
 
 async function testRun(
   root: string,
   commands: string[][],
-  options: PreCommitOptions,
+  options: ToolRunOptions,
   started: number,
   now: () => Date,
 ): Promise<ToolRun | undefined> {
   const [first, ...rest] = commands;
   if (!first) return undefined;
-  const testOptions = testToolOptions(options);
+  const testOptions = { ...options, timeoutMs: options.timeoutMs ?? TEST_TIMEOUT_MS };
   const runs = await runInTurn([first, ...rest], (argv) => tool(root, argv, testOptions, started, now));
   return listOutcome(runs).decisive;
 }
 
 function fromTool(gate: string, toolRun: ToolRun): Check {
-  if (toolRun.error) {
-    return {
-      gate,
-      status: "fail",
-      reason: failureReason(toolRun),
-      durationMs: toolRun.durationMs,
-      argv: toolRun.argv,
-      toolError: true,
-    };
-  }
-  if (toolRun.status === 0) return { gate, status: "pass", durationMs: toolRun.durationMs, argv: toolRun.argv };
+  const { durationMs, argv } = toolRun;
+  const why = failureReason(toolRun);
+  if (why === undefined) return { gate, status: "pass", durationMs, argv };
+  const reason = withLeftOut(why, toolRun);
+  if (toolRun.error) return { gate, status: "fail", reason, durationMs, argv, toolError: true };
   return {
     gate,
     status: "fail",
-    reason: failureReason(toolRun),
-    durationMs: toolRun.durationMs,
-    argv: toolRun.argv,
-    output: failureReport(toolRun),
+    reason,
+    durationMs,
+    argv,
+    output: line(withLeftOut(failureReport(toolRun).trimEnd(), toolRun)),
   };
 }
 
 function typecheckCheck(runs: readonly [ToolRun, ...ToolRun[]]): Check {
   const { decisive, report } = listOutcome(runs);
   const check = fromTool("G2 typecheck", decisive);
-  return runs.length > 1 ? { ...check, output: report } : check;
+  return report && runs.length > 1 ? { ...check, output: line(withLeftOut(report.trimEnd(), decisive)) } : check;
 }
 
 function workingTreeG9(check: Check): Check {
@@ -600,6 +579,7 @@ export async function preCommit(cwd: string, options: PreCommitOptions = {}): Pr
         ]
       : undefined;
   const knip = config.gates.knip?.enabled ? ["knip"] : undefined;
+  const repositoryCommand: ToolRunOptions = { ...options, declared: config.gates.env, repositoryCommand: true };
 
   const [archgateCheck, typecheckRuns, lintRun, testsRun, knipRun, duplicationRun, wikiRun, commentsRun] =
     await Promise.all([
@@ -610,10 +590,12 @@ export async function preCommit(cwd: string, options: PreCommitOptions = {}): Pr
         started,
         now,
       }),
-      runInTurn(typecheckArgvs(config.gates.typecheck), (argv) => tool(root, argv, options, started, now)),
-      scope.changed.length ? tool(root, lint, options, started, now) : Promise.resolve(undefined),
-      testRun(root, tests, options, started, now),
-      knip ? tool(root, knip, options, started, now) : Promise.resolve(undefined),
+      runInTurn(typecheckArgvs(config.gates.typecheck), (argv) => tool(root, argv, repositoryCommand, started, now)),
+      scope.changed.length
+        ? tool(root, lint, { ...repositoryCommand, also: "stagedIndex" }, started, now)
+        : Promise.resolve(undefined),
+      testRun(root, tests, repositoryCommand, started, now),
+      knip ? tool(root, knip, repositoryCommand, started, now) : Promise.resolve(undefined),
       duplication ? tool(root, duplication, options, started, now) : Promise.resolve(undefined),
       config.gates.wiki?.enabled === true
         ? evaluateWikiCheck({
@@ -648,6 +630,7 @@ export async function preCommit(cwd: string, options: PreCommitOptions = {}): Pr
             gitTarget,
             host: options.host,
             env: options.env,
+            declaredEnv: config.gates.env,
             timeoutMs: options.timeoutMs,
           }).then((result): Check => ({ ...result, durationMs: Math.max(0, Math.round(now().getTime() - started)) }))
         : Promise.resolve(undefined),

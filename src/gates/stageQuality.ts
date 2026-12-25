@@ -41,7 +41,7 @@ import {
   type ReceiptResult,
   type ReceiptResultInput,
 } from "../receipt.ts";
-import { linkSnapshotNodeModules } from "../toolEnv.ts";
+import { linkSnapshotNodeModules, toolEnvironment } from "../toolEnv.ts";
 import { evaluateWikiCheck } from "../wiki/check.ts";
 import { isRepoRelativePath } from "./commentBaselines.ts";
 import { evaluateCommentTree, isCommentGateEnabled, resolveCommentBaselinePath } from "./commentGate.ts";
@@ -734,6 +734,7 @@ function buildDirectCtx(d: GateDispatchContext, fullTreeForKnip = false): Direct
     leg: d.leg,
     host: d.options.host,
     env: d.env,
+    declaredEnv: d.options.config?.gates.env,
     now: d.now,
     tools: d.policy.tools,
     g11Delegations: d.policy.g11Delegations,
@@ -1271,6 +1272,7 @@ async function runStageG6Wrapper(d: GateDispatchContext): Promise<ReceiptResultI
       : undefined,
     host: d.options.host,
     env: d.env,
+    declaredEnv: d.options.config?.gates.env,
     now: d.now,
     timeoutMs: d.options.timeoutMs,
     readGitBlob: makeReadGitBlob(d),
@@ -1420,6 +1422,7 @@ const PLANNED_HANDLERS: { [G in keyof GateScopePlan]: PlannedHandler<GateScopePl
       gitTarget: d.gitTarget,
       host: d.options.host,
       env: d.options.env,
+      declaredEnv: d.options.config?.gates.env,
       timeoutMs: d.options.timeoutMs,
     }),
 };
@@ -1611,15 +1614,12 @@ export async function probeNodeToolHost(
 ): Promise<ProbedNodeHost | undefined> {
   if (!host || !hostRuntimeVersions().deno) return undefined;
   const nodeBin = nonEmptyText(env.SUPERMAN_NODE_BIN) ?? "node";
-  const ver = await exec([nodeBin, "--version"], { cwd, env, timeoutMs: RUNTIME_PROBE_TIMEOUT_MS }, host);
+  const probe = { cwd, env: toolEnvironment(cwd, env), timeoutMs: RUNTIME_PROBE_TIMEOUT_MS };
+  const ver = await exec([nodeBin, "--version"], probe, host);
   if (ver.error || ver.status !== 0) return undefined;
   const version = nonEmptyText(ver.stdout.trim().split("\n")[0]);
   if (!version) return undefined;
-  const id = await exec(
-    [nodeBin, "-p", NODE_DENO_GLOBAL_PROBE],
-    { cwd, env, timeoutMs: RUNTIME_PROBE_TIMEOUT_MS },
-    host,
-  );
+  const id = await exec([nodeBin, "-p", NODE_DENO_GLOBAL_PROBE], probe, host);
   if (id.error || id.status !== 0) return undefined;
   const nodeDenoGlobal = nonEmptyText(id.stdout.trim());
   return nodeDenoGlobal ? { version, nodeDenoGlobal } : undefined;
@@ -1632,7 +1632,8 @@ async function probePnpmVersion(
   policyTools: Record<string, string>,
 ): Promise<string | undefined> {
   if (!policyTools.pnpm) return undefined;
-  const ver = await exec(["pnpm", "--version"], { cwd, env, timeoutMs: RUNTIME_PROBE_TIMEOUT_MS }, host);
+  const probe = { cwd, env: toolEnvironment(cwd, env), timeoutMs: RUNTIME_PROBE_TIMEOUT_MS };
+  const ver = await exec(["pnpm", "--version"], probe, host);
   if (ver.error || ver.status !== 0) return undefined;
   return nonEmptyText(ver.stdout.trim().split("\n")[0]);
 }

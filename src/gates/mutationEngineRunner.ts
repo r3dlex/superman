@@ -98,6 +98,7 @@ export type MutationEngineSeamContext = {
   materializeBaseSnapshot?: (files: readonly string[], baseShaOverride: string) => Promise<string | undefined>;
   host?: ExecHost;
   env: Record<string, string | undefined>;
+  declaredEnv?: readonly string[];
   now: () => Date;
   runStrykerEngine?: (
     entry: MutationEngineDeclaration,
@@ -837,6 +838,7 @@ async function collectPreRunCounts(params: {
     const countRes = await adapter.runPreRunCount({
       cwd: prepared.cwd,
       env: ctx.env,
+      declaredEnv: ctx.declaredEnv,
       host: ctx.host,
       run,
       argv: prepared.argv,
@@ -940,6 +942,7 @@ async function executeMeasuredRuns(params: {
     const runRes = await adapter.runMeasured({
       cwd: prepared.cwd,
       env: ctx.env,
+      declaredEnv: ctx.declaredEnv,
       host: ctx.host,
       run: planned.run,
       argv: prepared.argv,
@@ -1382,6 +1385,7 @@ async function runAdapterEngine(params: {
     const controlRes = await adapter.runControl({
       cwd: ctx.scanRoot,
       env: ctx.env,
+      declaredEnv: ctx.declaredEnv,
       host: ctx.host,
       timeoutMs: candControlMs,
       scope: entry.scope,
@@ -1399,6 +1403,7 @@ async function runAdapterEngine(params: {
       const baseControl = await adapter.runControl({
         cwd: baseSnap,
         env: ctx.env,
+        declaredEnv: ctx.declaredEnv,
         host: ctx.host,
         timeoutMs: baseControlMs,
         scope: entry.scope,

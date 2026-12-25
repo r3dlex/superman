@@ -7673,6 +7673,15 @@ describe("CI, nightly, and g6-slow stage parity", () => {
     BASE_REF: "main",
   };
 
+  const DECLARED_CHILD_TOOL_ENV = [
+    "MY_GITHUB_SAFE",
+    "KEEP_GIT_VAL",
+    "X_GH_SAFE",
+    "X_SUPERMAN_APP_SAFE",
+    "X_RUNNER_SAFE",
+    "X_SUPERMAN_SAFE",
+  ];
+
   function assertChildToolEnvSanitized(env: Record<string, string | undefined> | undefined, label: string): void {
     expect(env, label).toBeDefined();
     for (const stripped of [
@@ -7783,6 +7792,7 @@ describe("CI, nightly, and g6-slow stage parity", () => {
       leg: "linux-x64",
       host: g2Host.host,
       env: DIRTY_CHILD_TOOL_ENV,
+      declaredEnv: DECLARED_CHILD_TOOL_ENV,
       now: FIXED_NOW,
       tools: { tsrs: "7.1.0", deno: "2.9.8", vitest: "5.0.5" },
       g11Delegations: [],
@@ -7874,6 +7884,7 @@ describe("CI, nightly, and g6-slow stage parity", () => {
       gateDeclarations: [],
       host: g6Host.host,
       env: DIRTY_CHILD_TOOL_ENV,
+      declaredEnv: DECLARED_CHILD_TOOL_ENV,
       now: FIXED_NOW,
       readGitBlob: async () => undefined,
       readUnifiedDiff: async () => "@@ -2,1 +2,1 @@\n-  return a;\n+  return a + b;\n",
@@ -7912,6 +7923,7 @@ describe("CI, nightly, and g6-slow stage parity", () => {
       cases: [{ id: "c1", module: "src/a.ts", case: "test/a.test.ts", runner: "vitest" }],
       host: critHost.host,
       env: DIRTY_CHILD_TOOL_ENV,
+      declaredEnv: DECLARED_CHILD_TOOL_ENV,
     });
     expect(critRes.ok).toBe(true);
     assertChildToolEnvSanitized(critEnv, "G6 critical case");
