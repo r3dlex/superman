@@ -18,6 +18,7 @@ import { afterAll, afterEach, expect, test } from "vitest";
 import { run } from "../src/cli.ts";
 import type { ExecHost } from "../src/exec.ts";
 import { runSkillsLock, runSkillsSync, runSkillsVerify } from "../src/skills.ts";
+import { RELEASE_VERSION } from "../src/version.ts";
 
 const directories: string[] = [];
 const suiteDirectories: string[] = [];
@@ -1013,7 +1014,7 @@ test("skills sync/lock/verify handle adopter defaults, sorted show order, omitte
   expect(minSettings.enabledPlugins).toEqual({ "pocock@superman": true, "superman@superman": true });
   expect(minSettings.skillOverrides).toBeUndefined();
   expect(JSON.parse(readFileSync(join(minimal, "superman.lock.json"), "utf8"))).toMatchObject({
-    overlay: { repo: "r3dlex/superman", version: "0.1.0", files: {} },
+    overlay: { repo: "r3dlex/superman", version: RELEASE_VERSION, files: {} },
     tools: {},
   });
 
@@ -1068,7 +1069,7 @@ test("skills sync handles empty, broken, and fresh canonical overlay trees", asy
   expect((await runSkillsSync({ cwd: freshOverlay, host: tddHost, env: { PATH: "/bin" }, copy: false })).code).toBe(0);
   expect(JSON.parse(readFileSync(join(freshOverlay, "superman.lock.json"), "utf8")).overlay).toMatchObject({
     repo: "r3dlex/superman",
-    version: "0.1.0",
+    version: RELEASE_VERSION,
   });
 });
 
