@@ -395,7 +395,12 @@ async function evaluateQualityDriver(ctx: {
     inputIntegrity: outcome.inputIntegrity,
     executionIdentity: outcome.executionIdentity,
     runtimeIdentity: outcome.runtimeIdentity,
-    stage: scopedCi ? "ci" : options.gate ? "scoped" : options.stage,
+    stage:
+      scopedCi || (options.gate === "G6" && Boolean(options.mutationShard))
+        ? options.stage
+        : options.gate
+          ? "scoped"
+          : options.stage,
     scope: outcome.selected,
     satisfiesFullBar: outcome.satisfiesFullBar,
     tools: outcome.tools,
