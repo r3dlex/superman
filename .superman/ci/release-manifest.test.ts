@@ -373,6 +373,8 @@ test("release manifest binds targets, archive allowlist, compile recipe, compile
     ".git/**",
     ".claude-plugin/marketplace.json",
     ".agents/plugins/marketplace.json",
+    ".github/plugin/marketplace.json",
+    ".github/copilot/settings.json",
   ]) {
     assert.ok(
       manifest.allowlist.forbiddenExclusions.includes(excluded),

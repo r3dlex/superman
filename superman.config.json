@@ -81,6 +81,7 @@
       ".codex/config.toml",
       "opencode.json",
       "opencode.jsonc",
+      ".github/copilot/settings.json",
       "**/tsconfig*.json",
       "**/vitest.config.*",
       "**/stryker.config.*",
@@ -94,7 +95,8 @@
       ".deno-version",
       ".claude-plugin/**",
       ".codex-plugin/**",
-      ".agents/plugins/**"
+      ".agents/plugins/**",
+      ".github/plugin/**"
     ],
     "protectedFields": [
       {
