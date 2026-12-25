@@ -12,7 +12,10 @@ const PR_BODY_REQUIRED_SECTIONS = [
 type PrBodySection = (typeof PR_BODY_REQUIRED_SECTIONS)[number];
 export type PrBodyValidation = { ok: true } | { ok: false; missing: PrBodySection[] };
 
+export type BodySection = { visible: string[]; written: string[]; followed: boolean };
+
 type Heading = { index: number; level: number; title: string; line: string };
+type ParsedBody = { written: string[]; lines: string[]; headings: Heading[] };
 type Fence = { char: string; length: number; rest: string };
 
 function isBlank(text: string): boolean {
@@ -87,7 +90,8 @@ function stripComments(line: string, inComment: boolean): { text: string; inComm
   return stripRemaining(parts.join("-->"), "");
 }
 
-function parseBody(body: string): { lines: string[]; headings: Heading[] } {
+function parseBody(body: string): ParsedBody {
+  const written: string[] = [];
   const lines: string[] = [];
   const headings: Heading[] = [];
   let fence: Fence | undefined;
@@ -96,6 +100,7 @@ function parseBody(body: string): { lines: string[]; headings: Heading[] } {
     .replaceAll("\r\n", "\n")
     .split("\n")
     .forEach((raw, index) => {
+      written.push(raw);
       if (fence !== undefined) {
         lines.push(raw);
         if (closingFence(raw, fence)) fence = undefined;
@@ -114,7 +119,20 @@ function parseBody(body: string): { lines: string[]; headings: Heading[] } {
       lines.push(stripped.text);
       headings.push(...headingOf(stripped.text, index));
     });
-  return { lines, headings };
+  return { written, lines, headings };
+}
+
+function sectionsTitled({ written, lines, headings }: ParsedBody, title: string): BodySection[] {
+  return headings.flatMap((heading, position) => {
+    if (heading.level !== 2 || heading.title.toLowerCase() !== title.toLowerCase()) return [];
+    const next = headings[position + 1];
+    const range = [heading.index + 1, next?.index] as const;
+    return [{ visible: lines.slice(...range), written: written.slice(...range), followed: next !== undefined }];
+  });
+}
+
+export function bodySections(body: string, title: string): BodySection[] {
+  return sectionsTitled(parseBody(body), title);
 }
 
 export function prBodyFromEvent(env: Record<string, string | undefined>): string | undefined {
@@ -127,22 +145,10 @@ export function prBodyFromEvent(env: Record<string, string | undefined>): string
 }
 
 export function validatePrBody(body: string): PrBodyValidation {
-  const { lines, headings } = parseBody(body);
-  const missing: PrBodySection[] = [];
-  PR_BODY_REQUIRED_SECTIONS.forEach((section) => {
-    const position = headings.findIndex(
-      (heading) => heading.level === 2 && heading.title.toLowerCase() === section.toLowerCase(),
-    );
-    const heading = headings[position];
-    const next = headings[position + 1];
-    const end = next?.index ?? lines.length;
-    const hasContent =
-      heading !== undefined &&
-      lines
-        .slice(heading.index + 1, end)
-        .join("\n")
-        .trim().length > 0;
-    if (!hasContent) missing.push(section);
+  const parsed = parseBody(body);
+  const missing = PR_BODY_REQUIRED_SECTIONS.filter((title) => {
+    const [section] = sectionsTitled(parsed, title);
+    return section === undefined || section.visible.join("\n").trim().length === 0;
   });
   return missing.length > 0 ? { ok: false, missing } : { ok: true };
 }
