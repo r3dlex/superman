@@ -515,6 +515,24 @@ test("ciTemplate schedules distinct data-only cache-writer and wiki-lint jobs wi
   expect(wikiRes.stderr).not.toMatch(/^usage: superman/u);
 });
 
+test("every generated step that starts superman hands its shell over with exec, so that a cancelled job's signal reaches it", () => {
+  const starts = ciTemplate(fullWriterProfile() as unknown as CiProfile)
+    .split("\n")
+    .filter((line) => /(?<![\w./-])superman\s/u.test(line))
+    .map((line) => line.trim().replaceAll(/\$\{\{ github\.(\w+) \}\}/gu, "$1"));
+  expect([...new Set(starts)].sort()).toEqual([
+    "- run: exec superman cache publish --policy .superman-writer/policy.json --artifacts .superman-ci/artifacts-run_id-run_attempt --receipt .superman-ci/cache-writer-run_id-run_attempt.json",
+    "- run: exec superman doctor",
+    "- run: exec superman gate ci --affected --receipt .superman-ci/gates.json",
+    "- run: exec superman gate ci --gate G6 --mutation-lane slow --mutation-engine cargo-mutants --receipt .superman-ci/g6-slow-cargo-mutants.json",
+    "- run: exec superman gate ci --receipt .superman-ci/gates.json",
+    "- run: exec superman gate nightly --broad-audit --receipt .superman-ci/broad-mutation.json",
+    "- run: exec superman gate nightly --receipt .superman-ci/broad-mutation-boundary.json",
+    "- run: exec superman gate nightly --receipt .superman-ci/nightly.json",
+    "- run: exec superman wiki check --full --receipt .superman-ci/wiki-lint.json",
+  ]);
+});
+
 const TEMPLATE_GUARD_CASES: [string, (p: Record<string, unknown>) => void, string][] = [
   ["scheduleCron", (p) => (p.scheduleCron = "daily"), "scheduleCron"],
   ["checkout SHA", (p) => ((p.actions as Record<string, unknown>).checkout = "v4"), "actions.checkout"],

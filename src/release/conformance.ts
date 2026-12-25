@@ -19,6 +19,7 @@ import {
   runGitChecked,
   runLinkedWorktreeCheck,
   runNoninteractivePermissionCheck,
+  runStopSignalCleanupCheck,
   runTimeoutSignalCleanupCheck,
   validateWrittenReceiptDir,
 } from "./conformance-checks.ts";
@@ -48,6 +49,7 @@ const SHARED_CONFORMANCE_CHECKS = [
   "linked-worktree-behavior",
   "all-three-harnesses-cli-sync",
   "timeout-signal-cleanup",
+  "stop-signal-cleanup",
 ] as const;
 
 export const REQUIRED_SOURCE_CONFORMANCE_CHECKS: readonly string[] = [
@@ -430,6 +432,8 @@ export async function runPublicCliConformance(options: PublicConformanceOptions)
       checks,
       failures,
     });
+
+    await runStopSignalCleanupCheck({ unrelatedCwd, routeBasePath, invoke, checks, failures });
   } finally {
     rmSync(unrelatedCwd, { recursive: true });
   }

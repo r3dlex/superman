@@ -206,6 +206,57 @@ test("GEN-002 rejects direct runners, Deno bypasses, chained commands, substitut
   }
 });
 
+const NIGHTLY_STEP = "superman gate nightly --receipt .superman-ci/nightly.json";
+
+test.each<[string, (workflow: string) => string, string[]]>([
+  ["is complete", (workflow) => workflow, []],
+  [
+    "has no schedule",
+    (workflow) => workflow.replace(/^ {2}schedule:\n(?: {4}- cron: .*\n)+/mu, ""),
+    ["nightly-full-run"],
+  ],
+  ["has no nightly gate", (workflow) => workflow.replace(NIGHTLY_STEP, "superman doctor"), ["nightly-full-run"]],
+  [
+    "only prints the nightly gate",
+    (workflow) => workflow.replace(NIGHTLY_STEP, `echo ${NIGHTLY_STEP}`),
+    ["nightly-full-run"],
+  ],
+  [
+    "narrows the nightly gate",
+    (workflow) => workflow.replace(NIGHTLY_STEP, `${NIGHTLY_STEP} --affected`),
+    ["nightly-full-run"],
+  ],
+  [
+    "disables the nightly job",
+    (workflow) => workflow.replace("    if: github.event_name == 'schedule'", "    if: false"),
+    ["nightly-full-run"],
+  ],
+  [
+    "starts a test runner in a step of its own",
+    (workflow) => `${workflow}      - run: vitest run\n`,
+    ["tests-only-through-superman"],
+  ],
+  [
+    "starts a test runner after the gate",
+    (workflow) => workflow.replace(NIGHTLY_STEP, `${NIGHTLY_STEP} && vitest run`),
+    ["tests-only-through-superman"],
+  ],
+])(
+  "GEN-002 judges a workflow that %s the same with and without exec in front of superman",
+  async (_case, change, expected) => {
+    const gen002 = loadRuleModuleFromSource(gen002RulesTemplate());
+    const judged = async (start: string): Promise<string[]> => {
+      const workflow = ciTemplate(sampleCiProfile()).replaceAll(
+        /- run: (?:exec )?superman /gu,
+        `- run: ${start}superman `,
+      );
+      const findings = await runRuleSetOnFiles(gen002, { ".github/workflows/superman.yml": change(workflow) });
+      return [...new Set(findings.map((found) => found.rule))];
+    };
+    expect({ plain: await judged(""), exec: await judged("exec ") }).toEqual({ plain: expected, exec: expected });
+  },
+);
+
 test("GEN-002 rejects flow, quoted, and multiline block if: false variants", async () => {
   const gen002 = loadRuleModuleFromSource(gen002RulesTemplate());
   const rendered = ciTemplate(sampleCiProfile());
@@ -258,14 +309,14 @@ test("GEN-002 handles quoted on:, nested schedule spoofing, hash-quoted nightly 
   );
 
   const hashQuotedAffected = rendered.replace(
-    "      - run: superman gate nightly --receipt .superman-ci/nightly.json",
+    "      - run: exec superman gate nightly --receipt .superman-ci/nightly.json",
     '      - run: |\n          superman gate nightly --x=a" #" --affected',
   );
   expect((await runRuleSetOnFiles(gen002, { [workflowPath]: hashQuotedAffected })).map((i) => i.rule)).toContain(
     "nightly-full-run",
   );
   const shellCommentInBlock = rendered.replace(
-    "      - run: superman gate nightly --receipt .superman-ci/nightly.json",
+    "      - run: exec superman gate nightly --receipt .superman-ci/nightly.json",
     "      - run: |\n          # vitest run\n          superman gate nightly --receipt .superman-ci/nightly.json # deno test",
   );
   expect(await runRuleSetOnFiles(gen002, { [workflowPath]: shellCommentInBlock })).toEqual([]);
@@ -277,7 +328,7 @@ test("GEN-002 rejects spoofed nightly echo, env-only schedule, and folded --affe
   const workflowPath = ".github/workflows/superman.yml";
 
   const spoofedNightly = rendered.replace(
-    "      - run: superman gate nightly --receipt .superman-ci/nightly.json",
+    "      - run: exec superman gate nightly --receipt .superman-ci/nightly.json",
     '      - run: echo "superman gate nightly"',
   );
   expect((await runRuleSetOnFiles(gen002, { [workflowPath]: spoofedNightly })).map((i) => i.rule)).toContain(
@@ -285,7 +336,7 @@ test("GEN-002 rejects spoofed nightly echo, env-only schedule, and folded --affe
   );
 
   const foldedValidNightly = rendered.replace(
-    "      - run: superman gate nightly --receipt .superman-ci/nightly.json",
+    "      - run: exec superman gate nightly --receipt .superman-ci/nightly.json",
     "      - run: >\n          superman gate nightly\n          --receipt .superman-ci/nightly.json",
   );
   expect(await runRuleSetOnFiles(gen002, { [workflowPath]: foldedValidNightly })).toEqual([]);
@@ -296,7 +347,7 @@ test("GEN-002 rejects spoofed nightly echo, env-only schedule, and folded --affe
   );
 
   const lineContNightly = rendered.replace(
-    "      - run: superman gate nightly --receipt .superman-ci/nightly.json",
+    "      - run: exec superman gate nightly --receipt .superman-ci/nightly.json",
     "      - run: |\n          superman gate nightly \\\n            --affected",
   );
   expect((await runRuleSetOnFiles(gen002, { [workflowPath]: lineContNightly })).map((i) => i.rule)).toContain(
@@ -399,7 +450,7 @@ test("GEN-002 catches POSIX backslash splicing, unquoted braces in names, multi-
   }
 
   const splicedNightly = rendered.replace(
-    "      - run: superman gate nightly --receipt .superman-ci/nightly.json",
+    "      - run: exec superman gate nightly --receipt .superman-ci/nightly.json",
     "      - run: |\n          superman gate nightly --aff\\\n          ected",
   );
   expect((await runRuleSetOnFiles(gen002, { [workflowPath]: splicedNightly })).map((i) => i.rule)).toContain(
@@ -407,7 +458,7 @@ test("GEN-002 catches POSIX backslash splicing, unquoted braces in names, multi-
   );
 
   const absPathNightly = rendered.replace(
-    "      - run: superman gate nightly --receipt .superman-ci/nightly.json",
+    "      - run: exec superman gate nightly --receipt .superman-ci/nightly.json",
     "      - run: /opt/bin/superman gate nightly --affected --receipt .superman-ci/nightly.json",
   );
   expect((await runRuleSetOnFiles(gen002, { [workflowPath]: absPathNightly })).map((i) => i.rule)).toContain(

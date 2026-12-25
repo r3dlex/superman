@@ -439,8 +439,8 @@ function isPidGone(pid: number, probePid: (target: number) => void): boolean {
 
 function verifyDescendantCleanup(
   pidPath: string,
-  probePid: (target: number) => void,
-  killDescendant: (target: number) => void,
+  probePid: (target: number) => void = (pid) => process.kill(pid, 0),
+  killDescendant: (target: number) => void = (pid) => process.kill(pid, "SIGKILL"),
 ): "cleaned" | "missing" | "invalid" | "alive" {
   const state = inspectOptionalRegularFile(pidPath, "child.pid");
   if (state.state !== "file") return "missing";
@@ -461,6 +461,42 @@ function verifyDescendantCleanup(
   return "alive";
 }
 
+function makeDoctorProbe(
+  directory: string,
+  routeBasePath: string,
+  gh: readonly string[],
+): Record<string, string | undefined> {
+  const binDir = join(directory, "bin");
+  mkdirSync(binDir, { recursive: true });
+  writeFileSync(join(directory, "superman.config.json"), makeFixtureConfig());
+  writeFileSync(join(binDir, "gh"), `${["#!/bin/sh", ...gh].join("\n")}\n`, { mode: 0o755 });
+  return { ARCHGATE_TELEMETRY: "0", PATH: `${binDir}${delimiter}${routeBasePath}` };
+}
+
+export async function runStopSignalCleanupCheck(options: {
+  unrelatedCwd: string;
+  routeBasePath: string;
+  invoke: ConformanceInvoke;
+  checks: ConformanceCheckOutcome[];
+  failures: string[];
+}): Promise<void> {
+  const stopDir = join(options.unrelatedCwd, "stop-probe");
+  const env = makeDoctorProbe(stopDir, options.routeBasePath, [
+    "printf '%s\\n' \"$$\" > child.pid",
+    'kill -TERM "$PPID"',
+    "exec sleep 30",
+  ]);
+  const res = await options.invoke(["doctor"], stopDir, env);
+  const descendant = verifyDescendantCleanup(join(stopDir, "child.pid"));
+  recordCheck(
+    options.checks,
+    options.failures,
+    "stop-signal-cleanup",
+    hasStatus(res, [143]) && descendant === "cleaned",
+    `error=${String(res.error?.code)} status=${String(res.status)} descendant=${descendant}`,
+  );
+}
+
 export async function runTimeoutSignalCleanupCheck(options: {
   unrelatedCwd: string;
   routeBasePath: string;
@@ -472,19 +508,12 @@ export async function runTimeoutSignalCleanupCheck(options: {
   killDescendant?: (pid: number) => void;
 }): Promise<void> {
   const timeoutDir = join(options.unrelatedCwd, "timeout-probe");
-  const binDir = join(timeoutDir, "bin");
-  mkdirSync(binDir, { recursive: true });
-  writeFileSync(join(timeoutDir, "superman.config.json"), makeFixtureConfig());
-  writeFileSync(join(binDir, "gh"), "#!/bin/sh\nprintf '%s\\n' \"$$\" > child.pid\nexec sleep 30\n", { mode: 0o755 });
-  const res = await options.invokeWithTimeout(
-    ["doctor"],
-    timeoutDir,
-    { ARCHGATE_TELEMETRY: "0", PATH: `${binDir}${delimiter}${options.routeBasePath}` },
-    options.timeoutProbeMs,
-  );
-  const probePid = options.probePid ?? ((pid: number) => process.kill(pid, 0));
-  const killDescendant = options.killDescendant ?? ((pid: number) => process.kill(pid, "SIGKILL"));
-  const descendant = verifyDescendantCleanup(join(timeoutDir, "child.pid"), probePid, killDescendant);
+  const env = makeDoctorProbe(timeoutDir, options.routeBasePath, [
+    "printf '%s\\n' \"$$\" > child.pid",
+    "exec sleep 30",
+  ]);
+  const res = await options.invokeWithTimeout(["doctor"], timeoutDir, env, options.timeoutProbeMs);
+  const descendant = verifyDescendantCleanup(join(timeoutDir, "child.pid"), options.probePid, options.killDescendant);
   const ok =
     res.error?.code === "ETIMEDOUT" && res.signal === "SIGKILL" && res.status === null && descendant === "cleaned";
   recordCheck(
