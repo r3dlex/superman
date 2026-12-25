@@ -417,3 +417,59 @@ test("receipt supports behaviorReplay, refactorReplay, and fail-closed unimpleme
     expect(Object.hasOwn(unimpl, absent)).toBe(false);
   }
 });
+
+test("writeReceipt validates top-level and mergeReady versionBump records against receipt.v1.json", () => {
+  const directory = mkdtempSync(join(tmpdir(), "superman-receipt-vb-"));
+  directories.push(directory);
+  const versionBump = {
+    bumpClass: "minor" as const,
+    rationale: "Adds PR-carried version-bump protocol.",
+    declarationDigest: "a".repeat(64),
+    baseVersion: "0.1.0",
+    headVersion: "0.2.0",
+    expectedHeadVersion: "0.2.0",
+    matches: true,
+    derivedSynced: true,
+  };
+  const ciPath = join(directory, "gate-ci.json");
+  const ciInput: ReceiptInput = Object.assign(
+    {
+      ...input(),
+      kind: "gate.ci" as const,
+      results: [{ gate: "G8", status: "pass" as const }],
+      verdict: "pass" as const,
+    },
+    { versionBump },
+  );
+  const ciReceipt = writeReceipt(ciPath, ciInput);
+  expect((ciReceipt as unknown as Record<string, unknown>).versionBump).toEqual(versionBump);
+
+  const mrPath = join(directory, "merge-ready.json");
+  const mrReceipt = writeReceipt(mrPath, {
+    kind: "merge-ready",
+    repo: "r3dlex/superman",
+    branch: "ticket/superman-v0-81",
+    prKind: "ticket",
+    headSha: HEAD,
+    baseSha: BASE,
+    testedMergeSha: MERGE,
+    results: [{ gate: "§9.2 condition 8", status: "pass" }],
+    verdict: "pass",
+    mergeReady: Object.assign(
+      {
+        pr: 81,
+        author: "r3dlex-superman-bot[bot]",
+        currentBaseSha: BASE,
+        baseFreshness: "strict" as const,
+        checks: [],
+      },
+      { versionBump: { ...versionBump, reviewedDeclarationMatches: true } },
+    ),
+    startedAt: "2026-12-24T23:00:00.000Z",
+    durationMs: 12,
+  });
+  expect((mrReceipt.mergeReady as Record<string, unknown>).versionBump).toMatchObject({
+    bumpClass: "minor",
+    reviewedDeclarationMatches: true,
+  });
+});

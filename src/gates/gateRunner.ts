@@ -12,7 +12,7 @@ import { asObject, nonEmptyText, text } from "../core/json.ts";
 import { type ExecHost, exec, hostRuntimeVersion, requestedStop } from "../exec.ts";
 import { currentBranch, type GitOptions, receiptDirectory, showBlob } from "../git.ts";
 import { line } from "../line.ts";
-import { prBodyFromEvent, validatePrBody } from "../prBody.ts";
+import { parseVersionBumpDeclaration, prBodyFromEvent, validatePrBody } from "../prBody.ts";
 import {
   type BehaviorReplay,
   type InputIntegrityRecord,
@@ -20,10 +20,17 @@ import {
   type ReceiptResultInput,
   type RefactorReplay,
   receiptDirectory as resolveReceiptDirectory,
+  type VersionBumpReceiptRecord,
   writeReceipt,
 } from "../receipt.ts";
 import { loadRepoConfig } from "../repoConfig.ts";
 import { RELEASE_VERSION } from "../version.ts";
+import {
+  buildVersionBumpReceiptRecord,
+  createRevisionTreeView,
+  evaluateReleaseVersionTransition,
+  inspectRevisionReleaseVersions,
+} from "../versionBump.ts";
 import { isRegularFileMode, lsTreeEntries, type TreeObjectEntry } from "./effectiveConfig.ts";
 import { type CachedPassLookup, freshPolicyScope, withScope } from "./gateScopes.ts";
 import { validatePolicyInventories } from "./inventories.ts";
@@ -81,6 +88,7 @@ type HbmIdentity = {
 type Evaluation = {
   results: ReceiptResultInput[];
   prKind?: "spec" | "ticket" | "chore";
+  versionBump?: VersionBumpReceiptRecord;
   behaviorReplay?: BehaviorReplay;
   refactorReplay?: RefactorReplay;
   declarations?: Record<string, unknown>[];
@@ -277,6 +285,7 @@ function formatFindings(policy: PathPolicyResult): string {
 
 type PolicyGateState = {
   prKind?: "spec" | "ticket" | "chore";
+  versionBump?: VersionBumpReceiptRecord;
   behaviorReplay?: BehaviorReplay;
   refactorReplay?: RefactorReplay;
   evaluate: (gate: "G4" | "G8" | "G9") => Promise<ReceiptResultInput>;
@@ -294,6 +303,7 @@ function createPolicyGateEvaluator(ctx: {
   let loaded = false;
   const record = (sub: Evaluation): void => {
     state.prKind ??= sub.prKind;
+    state.versionBump ??= sub.versionBump;
     state.behaviorReplay ??= sub.behaviorReplay;
     state.refactorReplay ??= sub.refactorReplay;
     for (const r of sub.results) cached.set(r.gate, r);
@@ -376,6 +386,7 @@ async function evaluateQualityDriver(ctx: {
   return {
     results: outcome.results,
     prKind,
+    versionBump: policyState.versionBump,
     behaviorReplay: policyState.behaviorReplay,
     refactorReplay: policyState.refactorReplay,
     declarations: outcome.declarations,
@@ -562,6 +573,64 @@ async function runG9(
   });
 }
 
+async function evaluateVersionBumpForG8(params: {
+  root: string;
+  identity: HbmIdentity;
+  baseEntries: readonly TreeObjectEntry[];
+  candidateEntries: readonly TreeObjectEntry[];
+  body: string | undefined;
+  target: GitOptions;
+}): Promise<
+  | { ok: true; versionBump?: VersionBumpReceiptRecord }
+  | { ok: false; reason: string; versionBump?: VersionBumpReceiptRecord }
+> {
+  const baseView = createRevisionTreeView(params.baseEntries, (path) =>
+    showBlob(params.root, params.identity.baseSha, path, params.target),
+  );
+  const candidateView = createRevisionTreeView(params.candidateEntries, (path) =>
+    showBlob(params.root, params.identity.evaluatedSha, path, params.target),
+  );
+
+  let headView = candidateView;
+  if (params.identity.headSha !== params.identity.evaluatedSha) {
+    const headEntries = await lsTreeEntries(params.root, params.identity.headSha, params.target);
+    if (!headEntries) return { ok: false, reason: "G8: cannot read Git tree for PR head" };
+    headView = createRevisionTreeView(headEntries, (path) =>
+      showBlob(params.root, params.identity.headSha, path, params.target),
+    );
+  }
+
+  const declaration = params.body !== undefined ? parseVersionBumpDeclaration(params.body) : undefined;
+  const transition = await evaluateReleaseVersionTransition({ base: baseView, head: headView, declaration });
+  if (!transition.applicable) return { ok: true };
+
+  const issues = [...transition.issues];
+  let derivedSynced = transition.derivedSynced;
+  if (params.identity.headSha !== params.identity.evaluatedSha) {
+    const mergedInspected = await inspectRevisionReleaseVersions(candidateView, "integration");
+    if (mergedInspected.issues.length > 0) {
+      issues.push(...mergedInspected.issues);
+      derivedSynced = false;
+    }
+    if (
+      transition.headVersion &&
+      mergedInspected.canonicalVersion &&
+      mergedInspected.canonicalVersion !== transition.headVersion
+    ) {
+      issues.push(
+        `integration plugin.json version "${mergedInspected.canonicalVersion}" disagrees with PR head "${transition.headVersion}"`,
+      );
+      derivedSynced = false;
+    }
+  }
+
+  const versionBump = buildVersionBumpReceiptRecord(transition, { derivedSynced });
+  if (issues.length > 0) {
+    return { ok: false, reason: `G8: ${issues.join("; ")}`, versionBump };
+  }
+  return { ok: true, versionBump };
+}
+
 async function evaluatePolicyOnly(
   root: string,
   config: SupermanConfig,
@@ -703,10 +772,33 @@ async function evaluatePolicyOnly(
         };
       }
     }
-    if (!resolution) return nonTicketEvaluation("G8", policy);
+    let versionBump: VersionBumpReceiptRecord | undefined;
+    if (policy.classification.kind !== "main") {
+      const vb = await evaluateVersionBumpForG8({
+        root,
+        identity,
+        baseEntries,
+        candidateEntries,
+        body,
+        target,
+      });
+      if (!vb.ok) {
+        return {
+          results: [g4, { gate: "G8", status: "fail", reason: vb.reason }],
+          prKind,
+          versionBump: vb.versionBump,
+          stdout: "",
+          stderr: line(vb.reason),
+          code: 1,
+        };
+      }
+      versionBump = vb.versionBump;
+    }
+    if (!resolution) return { ...nonTicketEvaluation("G8", policy), versionBump };
     return {
       results: [g4, { gate: "G8", status: "pass" }],
       prKind,
+      versionBump,
       stdout: line("G8: pass"),
       stderr: "",
       code: 0,
@@ -1102,6 +1194,7 @@ export async function runStageGate(options: GateRunnerOptions): Promise<GateRunn
     unarmed: evaluation.unarmed?.length ? evaluation.unarmed : undefined,
     feedback: evaluation.feedback ?? "partial",
     exitCode: evaluation.code,
+    versionBump: evaluation.versionBump,
     behaviorReplay: evaluation.behaviorReplay,
     refactorReplay: evaluation.refactorReplay,
     executionIdentity: evaluation.executionIdentity,

@@ -4,6 +4,12 @@ import type { ExecHost } from "../exec.ts";
 import { type ForgeContext, gh, ToolFailure } from "../forge.ts";
 import { evaluatePathPolicy, type TicketKind } from "../gates/pathPolicy.ts";
 import { resolveTicketTraceability } from "../gates/traceability.ts";
+import { hasVersionBumpDeclarationCandidate, parseVersionBumpDeclaration } from "../prBody.ts";
+import {
+  evaluateReleaseVersionTransition,
+  type ReleaseVersionTransitionResult,
+  type RevisionTreeView,
+} from "../versionBump.ts";
 import { decodeGitHubContent, encodeRepoPath } from "./policyLoader.ts";
 import { isCommitSha } from "./types.ts";
 
@@ -16,6 +22,7 @@ export type ForgePathPolicyInput = {
   baseSha: string;
   headSha: string;
   expectedChangedFiles?: number;
+  prBody?: string | null;
 };
 
 export type ForgePathPolicyOutcome = {
@@ -24,6 +31,7 @@ export type ForgePathPolicyOutcome = {
   ticketKind?: TicketKind;
   ticketPath?: string;
   broughtTicket?: boolean;
+  versionTransition?: ReleaseVersionTransitionResult;
 };
 
 type ForgeTreeEntry = { path: string; mode: string; type: "blob" | "commit"; sha: string };
@@ -388,6 +396,17 @@ async function fetchPullChangedFiles(
   return parsePullFiles(rawPages, prNumber, expectedChangedFiles);
 }
 
+function buildForgeTreeView(
+  state: ForgeGitState,
+  rev: string,
+  tree: ReadonlyMap<string, ForgeTreeEntry>,
+): RevisionTreeView {
+  return {
+    entries: tree,
+    readBlob: (path) => readForgeBlob(state, rev, path),
+  };
+}
+
 export async function evaluateForgePathPolicy(input: ForgePathPolicyInput): Promise<ForgePathPolicyOutcome> {
   const { changedFiles, renamedPaths, truncationReasons } = await fetchPullChangedFiles(
     input.context,
@@ -403,6 +422,9 @@ export async function evaluateForgePathPolicy(input: ForgePathPolicyInput): Prom
   if (baseTree.status === "truncated") reasons.push(baseTree.reason);
   if (headTree.status === "truncated") reasons.push(headTree.reason);
   if (baseTree.status !== "ok" || headTree.status !== "ok") {
+    if (hasVersionBumpDeclarationCandidate(input.prBody ?? "")) {
+      reasons.push("condition 8: cannot recompute version-bump transition from truncated forge Git tree");
+    }
     return { reasons: [...new Set(reasons)], changedFiles };
   }
 
@@ -459,11 +481,20 @@ export async function evaluateForgePathPolicy(input: ForgePathPolicyInput): Prom
     reasons.push(formatFinding(finding.file, finding.message));
   }
 
+  const declaration = parseVersionBumpDeclaration(input.prBody ?? "");
+  const versionTransition = await evaluateReleaseVersionTransition({
+    base: buildForgeTreeView(state, input.baseSha, baseTree.entries),
+    head: buildForgeTreeView(state, input.headSha, headTree.entries),
+    declaration,
+  });
+  if (state.fatalError !== undefined) throw state.fatalError;
+
   return {
     reasons: [...new Set(reasons)],
     changedFiles,
     ticketKind,
     ticketPath,
     broughtTicket,
+    versionTransition,
   };
 }

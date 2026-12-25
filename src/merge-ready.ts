@@ -1,5 +1,7 @@
 import { resolve } from "node:path";
 import { loadConfigOrFail, type SupermanConfig } from "./config.ts";
+import { canonicalJson } from "./core/canonicalJson.ts";
+import { sha256Hex } from "./core/hash.ts";
 import { asObject } from "./core/json.ts";
 import { type ExecHost, exec } from "./exec.ts";
 import {
@@ -40,7 +42,9 @@ import {
   type ShardWorkflowEvidence,
   SLOW_JOB,
 } from "./mergeReady/types.ts";
-import { receiptDirectory, writeReceipt } from "./receipt.ts";
+import { parseReviewVersionBumpDeclaration } from "./prBody.ts";
+import { receiptDirectory, type VersionBumpReceiptRecord, writeReceipt } from "./receipt.ts";
+import { buildVersionBumpReceiptRecord, type ReleaseVersionTransitionResult } from "./versionBump.ts";
 
 export type MergeReadyOptions = {
   cwd: string;
@@ -64,6 +68,7 @@ type Evidence = { checks: CheckIdentity[]; paired: PairedJobReceipt[]; testedBas
 type Context = ForgeContext & { evidence: Evidence; clock: { started: number; now: () => number } };
 type Pull = {
   state?: string;
+  body?: string | null;
   user?: { login: string } | null;
   head: { sha: string; ref: string; repo: { full_name: string } | null };
   base: { ref: string };
@@ -87,6 +92,7 @@ type Admission = {
   reasons: string[];
   strict: boolean;
   mutationAudit: MutationAuditOutcome;
+  versionBump?: VersionBumpReceiptRecord;
 };
 type PrKind = "spec" | "ticket" | "chore";
 
@@ -97,12 +103,16 @@ const SHARD_JOB_PREFIX = "g6-slow-shard";
 const SHARD_ARTIFACT_PREFIX = "g6-slow-shard-";
 const SCOPE =
   "merge-ready: checked §9.2 conditions 1–6, execution identities, runtime identities, quality accounting, and mutation-audit consequences; audit checks condition 7 after the merge\n";
-const CONDITIONS: [string, string][] = [
+const SCOPE_WITH_VERSION_BUMP =
+  "merge-ready: checked §9.2 conditions 1–6 and 8, execution identities, runtime identities, quality accounting, and mutation-audit consequences; audit checks condition 7 after the merge\n";
+const BASE_CONDITIONS: [string, string][] = [
   ["§9.2 condition 1", "condition 1:"],
   ["§9.2 condition 3", "condition 3:"],
   ["§9.2 condition 4", "condition 4:"],
   ["§9.2 condition 5", "condition 5:"],
   ["§9.2 condition 6", "condition 6:"],
+];
+const IDENTITY_CONDITIONS: [string, string][] = [
   ["§5.5/§8 execution identities", "execution identity:"],
   ["§5.10 runtime identities", "runtime identity:"],
 ];
@@ -616,6 +626,137 @@ function pinLine(branch: string, strict: boolean): string {
   return `merge-ready: the command pins the head only; ${branch} does not require up-to-date checks, so its freshness holds only as of this check, and audit reviews the merge afterwards\n`;
 }
 
+function shortDigest(digest: string): string {
+  return digest.slice(0, 12);
+}
+
+function verifyPairedCiVersionBump(
+  item: PairedJobReceipt,
+  versionTransition: Extract<ReleaseVersionTransitionResult, { applicable: true }>,
+  reasons: string[],
+): void {
+  const vb = asObject(item.receipt.versionBump);
+  if (
+    !vb ||
+    typeof vb.bumpClass !== "string" ||
+    typeof vb.rationale !== "string" ||
+    typeof vb.declarationDigest !== "string"
+  ) {
+    reasons.push(
+      `condition 8: CI receipt for job ${item.job.name} (run ${item.run.id}) is missing versionBump declaration binding`,
+    );
+    return;
+  }
+  const expectedCiDigest = sha256Hex(canonicalJson({ bumpClass: vb.bumpClass, rationale: vb.rationale }));
+  if (vb.declarationDigest !== expectedCiDigest) {
+    reasons.push(
+      `condition 8: CI receipt for job ${item.job.name} (run ${item.run.id}) carries an inconsistent versionBump declarationDigest`,
+    );
+    return;
+  }
+  if (versionTransition.declarationDigest === undefined) {
+    reasons.push(
+      `condition 8: current PR body has no valid Version-Bump declaration matching CI-evaluated declaration in job ${item.job.name} (${vb.bumpClass}, digest ${shortDigest(vb.declarationDigest)})`,
+    );
+  } else if (vb.declarationDigest !== versionTransition.declarationDigest) {
+    reasons.push(
+      `condition 8: current PR body Version-Bump declaration (${versionTransition.bumpClass}, digest ${shortDigest(versionTransition.declarationDigest)}) differs from CI-evaluated declaration in job ${item.job.name} (${vb.bumpClass}, digest ${shortDigest(vb.declarationDigest)})`,
+    );
+  }
+  if (vb.matches !== true || vb.derivedSynced !== true) {
+    reasons.push(
+      `condition 8: CI receipt for job ${item.job.name} (run ${item.run.id}) did not record a passing synced Version-Bump comparison`,
+    );
+  }
+  if (
+    typeof vb.baseVersion !== "string" ||
+    typeof vb.headVersion !== "string" ||
+    typeof vb.expectedHeadVersion !== "string"
+  ) {
+    reasons.push(
+      `condition 8: CI receipt for job ${item.job.name} (run ${item.run.id}) is missing base/head version comparison fields`,
+    );
+    return;
+  }
+  if (versionTransition.baseVersion !== undefined && vb.baseVersion !== versionTransition.baseVersion) {
+    reasons.push(
+      `condition 8: CI receipt for job ${item.job.name} evaluated base version "${vb.baseVersion}", but current base version is "${versionTransition.baseVersion}"`,
+    );
+  }
+  if (versionTransition.headVersion !== undefined && vb.headVersion !== versionTransition.headVersion) {
+    reasons.push(
+      `condition 8: CI receipt for job ${item.job.name} evaluated head version "${vb.headVersion}", but current head version is "${versionTransition.headVersion}"`,
+    );
+  }
+  if (
+    versionTransition.expectedHeadVersion !== undefined &&
+    vb.expectedHeadVersion !== versionTransition.expectedHeadVersion
+  ) {
+    reasons.push(
+      `condition 8: CI receipt for job ${item.job.name} recorded expected head version "${vb.expectedHeadVersion}", not "${versionTransition.expectedHeadVersion}"`,
+    );
+  }
+}
+
+function verifyApprovalVersionBump(
+  approval: Review | undefined,
+  versionTransition: Extract<ReleaseVersionTransitionResult, { applicable: true }>,
+  reasons: string[],
+): void {
+  if (approval?.state !== "APPROVED" || typeof approval.body !== "string") return;
+  const reviewDecl = parseReviewVersionBumpDeclaration(approval.body);
+  if (reviewDecl === undefined) return;
+  if (!reviewDecl.ok) {
+    reasons.push(
+      `condition 8: approved review #${approval.id} contains an invalid Version-Bump declaration (${reviewDecl.reason})`,
+    );
+    return;
+  }
+  if (versionTransition.declarationDigest === undefined) {
+    reasons.push(
+      `condition 8: current PR body has no valid Version-Bump declaration matching approved review #${approval.id} declaration (${reviewDecl.declaration.bumpClass}, digest ${shortDigest(reviewDecl.declaration.declarationDigest)})`,
+    );
+    return;
+  }
+  if (reviewDecl.declaration.declarationDigest !== versionTransition.declarationDigest) {
+    reasons.push(
+      `condition 8: current PR body Version-Bump declaration (${versionTransition.bumpClass}, digest ${shortDigest(versionTransition.declarationDigest)}) differs from approved review #${approval.id} declaration (${reviewDecl.declaration.bumpClass}, digest ${shortDigest(reviewDecl.declaration.declarationDigest)})`,
+    );
+  }
+}
+
+function evaluateMergeReadyVersionBump(params: {
+  versionTransition: ReleaseVersionTransitionResult | undefined;
+  paired: readonly PairedJobReceipt[];
+  approval: Review | undefined;
+}): { reasons: string[]; versionBump?: VersionBumpReceiptRecord } {
+  const { versionTransition, paired, approval } = params;
+  if (!versionTransition?.applicable) return { reasons: [] };
+
+  const transitionReasons = versionTransition.issues.map((issue) => `condition 8: ${issue}`);
+  const reviewReasons: string[] = [];
+
+  const g8Paired = paired.filter(({ receipt }) => Array.isArray(receipt.scope) && receipt.scope.includes("G8"));
+  if (g8Paired.length === 0) {
+    reviewReasons.push(
+      "condition 8: no G8-scoped CI receipt is available to verify the reviewed Version-Bump declaration",
+    );
+  }
+  for (const item of g8Paired) verifyPairedCiVersionBump(item, versionTransition, reviewReasons);
+  verifyApprovalVersionBump(approval, versionTransition, reviewReasons);
+
+  const versionBump = buildVersionBumpReceiptRecord(versionTransition, {
+    requireBooleanMatches: true,
+    reviewedDeclarationMatches: reviewReasons.length === 0,
+  });
+
+  return { reasons: [...new Set([...transitionReasons, ...reviewReasons])], versionBump };
+}
+
+function hasCondition8(admission: Pick<Admission, "versionBump" | "reasons">): boolean {
+  return admission.versionBump !== undefined || admission.reasons.some((reason) => reason.startsWith("condition 8:"));
+}
+
 async function check(config: SupermanConfig, context: Context, number: string): Promise<Admission> {
   const repo = config.forge.repo;
   const pull = await gh<Pull>(context, ["api", `repos/${repo}/pulls/${number}`], "the PR");
@@ -643,6 +784,7 @@ async function check(config: SupermanConfig, context: Context, number: string): 
   const prKind = kinds.length === 1 ? kinds[0] : undefined;
   let ticketKind: "behavior" | "refactor" | "knowledge" | undefined;
   let changedFiles: string[] = [];
+  let versionTransition: ReleaseVersionTransitionResult | undefined;
   if (prKind) {
     const pathPolicy = await evaluateForgePathPolicy({
       config,
@@ -653,10 +795,12 @@ async function check(config: SupermanConfig, context: Context, number: string): 
       baseSha: base.sha,
       headSha: pull.head.sha,
       expectedChangedFiles: pull.changed_files,
+      prBody: pull.body,
     });
     reasons.push(...pathPolicy.reasons);
     ticketKind = pathPolicy.ticketKind;
     changedFiles = pathPolicy.changedFiles;
+    versionTransition = pathPolicy.versionTransition;
   }
   const workflowResults = new Map<string, { run: Run; jobs: Job[] }>();
   for (const workflow of new Set(checks.map((entry) => entry.workflow))) {
@@ -715,7 +859,21 @@ async function check(config: SupermanConfig, context: Context, number: string): 
   });
   reasons.push(...mutationAudit.reasons);
   const approval = latestApproverReview(reviews, config.identity.approvers);
-  return { pull, approval, base, reasons, strict: await strictBase(context, config.forge.baseBranch), mutationAudit };
+  const vbCheck = evaluateMergeReadyVersionBump({
+    versionTransition,
+    paired: context.evidence.paired,
+    approval,
+  });
+  reasons.push(...vbCheck.reasons);
+  return {
+    pull,
+    approval,
+    base,
+    reasons,
+    strict: await strictBase(context, config.forge.baseBranch),
+    mutationAudit,
+    versionBump: vbCheck.versionBump,
+  };
 }
 
 async function writeMergeReadyReceipt(config: SupermanConfig, context: Context, number: string, admission: Admission) {
@@ -725,7 +883,7 @@ async function writeMergeReadyReceipt(config: SupermanConfig, context: Context, 
     context.host,
   );
   if (gitPath.error || gitPath.status !== 0) throw new ToolFailure("cannot resolve the receipt location");
-  const { pull, approval, base, reasons, strict, mutationAudit } = admission;
+  const { pull, approval, base, reasons, strict, mutationAudit, versionBump } = admission;
   const { started, now } = context.clock;
   const evidence = context.evidence;
   const path = resolve(
@@ -734,6 +892,9 @@ async function writeMergeReadyReceipt(config: SupermanConfig, context: Context, 
   );
   const approved = approval?.state === "APPROVED" ? approval : undefined;
   const kinds = prKinds(config, pull.head.ref);
+  const conditions: [string, string][] = hasCondition8(admission)
+    ? [...BASE_CONDITIONS, ["§9.2 condition 8", "condition 8:"], ...IDENTITY_CONDITIONS]
+    : [...BASE_CONDITIONS, ...IDENTITY_CONDITIONS];
   const mutationResult =
     mutationAudit.status === "n/a"
       ? { gate: "§5.4 mutation audit", status: "n/a" as const, reason: mutationAudit.reason }
@@ -749,7 +910,7 @@ async function writeMergeReadyReceipt(config: SupermanConfig, context: Context, 
     ...(SHA_PATTERN.test(evidence.testedBase ?? "") ? { baseSha: evidence.testedBase } : {}),
     ...(SHA_PATTERN.test(evidence.testedMerge ?? "") ? { testedMergeSha: evidence.testedMerge } : {}),
     results: [
-      ...CONDITIONS.map(([gate, prefix]) => {
+      ...conditions.map(([gate, prefix]) => {
         const failed = reasons.filter((reason) => reason.startsWith(prefix));
         return failed.length
           ? { gate, status: "fail" as const, reason: failed.join("; ") }
@@ -764,6 +925,7 @@ async function writeMergeReadyReceipt(config: SupermanConfig, context: Context, 
       currentBaseSha: base.sha,
       baseFreshness: strict ? "strict" : "best-effort",
       checks: evidence.checks,
+      ...(versionBump ? { versionBump } : {}),
     },
     startedAt: new Date(started).toISOString(),
     durationMs: Math.max(0, Math.round(now() - started)),
@@ -786,14 +948,15 @@ export async function runMergeReady(options: MergeReadyOptions): Promise<MergeRe
   };
   try {
     const admission = await check(loaded.config, context, options.pr);
+    const scopeLine = hasCondition8(admission) ? SCOPE_WITH_VERSION_BUMP : SCOPE;
     const receipt = await writeMergeReadyReceipt(loaded.config, context, options.pr, admission);
     if (admission.reasons.length) {
       const stderr = admission.reasons.map((reason) => `merge-ready: ${reason}\n`).join("");
-      return { code: 1, stdout: SCOPE, stderr, receipt };
+      return { code: 1, stdout: scopeLine, stderr, receipt };
     }
     const command = `gh pr merge ${options.pr} --repo ${context.repo} --squash --match-head-commit ${admission.pull.head.sha}`;
     const pin = pinLine(loaded.config.forge.baseBranch, admission.strict);
-    return { code: 0, stdout: `${SCOPE}${pin}${command}\n`, stderr: "", receipt };
+    return { code: 0, stdout: `${scopeLine}${pin}${command}\n`, stderr: "", receipt };
   } catch (error) {
     if (error instanceof ToolFailure) return { code: 2, stdout: "", stderr: `merge-ready: ${error.message}\n` };
     throw error;

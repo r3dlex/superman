@@ -13,7 +13,14 @@ export class ToolFailure extends Error {
 
 export type ForgeContext = { cwd: string; host: ExecHost; env: Record<string, string | undefined>; repo: string };
 
-export type Review = { id: number; user: { login: string }; state: string; commit_id: string; submitted_at: string };
+export type Review = {
+  id: number;
+  user: { login: string };
+  state: string;
+  commit_id: string;
+  submitted_at: string;
+  body?: string | null;
+};
 
 export type RunArtifact = { name: string; created_at: string; expired?: boolean };
 
