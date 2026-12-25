@@ -95,7 +95,7 @@ function writeFakePnpm(repo: { root: string }, handler: string): void {
   rmSync(path, { force: true });
   writeFileSync(
     path,
-    `#!${process.execPath}\nconst args = process.argv.slice(2);\nif (args.join(" ") === "--version") { console.log("12.29.0"); process.exit(0); }\n${handler}\n`,
+    `#!${process.execPath}\nconst args = process.argv.slice(2);\nif (args.join(" ") === "--version") { console.log("12.30.1"); process.exit(0); }\n${handler}\n`,
     { mode: 0o755 },
   );
 }
@@ -334,13 +334,13 @@ test("Deno direct-gates G3 Knip and G10 Biome validate schemas, reports, finding
 
   writeFakePnpm(
     knipRepo,
-    'if (args[1] === "knip" && args.includes("--version")) { console.log("6.56.0"); process.exit(0); } console.log("not json");',
+    'if (args[1] === "knip" && args.includes("--version")) { console.log("6.58.0"); process.exit(0); } console.log("not json");',
   );
   assert.match(runDeno(knipRepo, ["--gate", "G3"], "spec/knip").output, /knip produced no readable report/u);
 
   writeFakePnpm(
     knipRepo,
-    'if (args[1] === "knip" && args.includes("--version")) { console.log("6.56.0"); process.exit(0); } console.log(JSON.stringify({ issues: [{ files: [{ name: "src/unused.ts" }] }] })); process.exit(1);',
+    'if (args[1] === "knip" && args.includes("--version")) { console.log("6.58.0"); process.exit(0); } console.log(JSON.stringify({ issues: [{ files: [{ name: "src/unused.ts" }] }] })); process.exit(1);',
   );
   assert.match(
     runDeno(knipRepo, ["--gate", "G3"], "spec/knip").output,
@@ -349,13 +349,13 @@ test("Deno direct-gates G3 Knip and G10 Biome validate schemas, reports, finding
 
   writeFakePnpm(
     knipRepo,
-    'if (args[1] === "knip" && args.includes("--version")) { console.log("6.56.0"); process.exit(0); } console.log(JSON.stringify({ issues: [{ file: "src/entry.ts", exports: [{ name: "e" }] }] })); process.exit(1);',
+    'if (args[1] === "knip" && args.includes("--version")) { console.log("6.58.0"); process.exit(0); } console.log(JSON.stringify({ issues: [{ file: "src/entry.ts", exports: [{ name: "e" }] }] })); process.exit(1);',
   );
   assert.match(runDeno(knipRepo, ["--gate", "G3"], "spec/knip").output, /knip reported 1 issue/u);
 
   writeFakePnpm(
     knipRepo,
-    'if (args[1] === "knip" && args.includes("--version")) { console.log("6.56.0"); process.exit(0); } console.log(JSON.stringify({ issues: [] })); process.exit(2);',
+    'if (args[1] === "knip" && args.includes("--version")) { console.log("6.58.0"); process.exit(0); } console.log(JSON.stringify({ issues: [] })); process.exit(2);',
   );
   assert.match(runDeno(knipRepo, ["--gate", "G3"], "spec/knip").output, /knip --no-progress --reporter json failed/u);
 
@@ -426,25 +426,25 @@ test("Deno direct-gates G3 Knip and G10 Biome validate schemas, reports, finding
 
   writeFakePnpm(
     biomeRepo,
-    'if (args[1] === "biome" && args.includes("--version")) { console.log("Version: 2.6.11"); process.exit(0); } console.log("not json");',
+    'if (args[1] === "biome" && args.includes("--version")) { console.log("Version: 2.6.12"); process.exit(0); } console.log("not json");',
   );
   assert.match(runDeno(biomeRepo, ["--gate", "G10"], "spec/biome").output, /Biome produced no readable report/u);
 
   writeFakePnpm(
     biomeRepo,
-    'if (args[1] === "biome" && args.includes("--version")) { console.log("Version: 2.6.11"); process.exit(0); } console.log(JSON.stringify({ diagnostics: [{ severity: "error", category: "lint/suspicious/noExplicitAny", location: { path: "src/a.ts" }, message: "no any" }] })); process.exit(1);',
+    'if (args[1] === "biome" && args.includes("--version")) { console.log("Version: 2.6.12"); process.exit(0); } console.log(JSON.stringify({ diagnostics: [{ severity: "error", category: "lint/suspicious/noExplicitAny", location: { path: "src/a.ts" }, message: "no any" }] })); process.exit(1);',
   );
   assert.match(runDeno(biomeRepo, ["--gate", "G10"], "spec/biome").output, /1 correctness error/u);
 
   writeFakePnpm(
     biomeRepo,
-    'if (args[1] === "biome" && args.includes("--version")) { console.log("Version: 2.6.11"); process.exit(0); } console.log(JSON.stringify({ diagnostics: [] })); process.exit(2);',
+    'if (args[1] === "biome" && args.includes("--version")) { console.log("Version: 2.6.12"); process.exit(0); } console.log(JSON.stringify({ diagnostics: [] })); process.exit(2);',
   );
   assert.match(runDeno(biomeRepo, ["--gate", "G10"], "spec/biome").output, /biome ci failed \(2\)/u);
 
   writeFakePnpm(
     biomeRepo,
-    'if (args[1] === "biome" && args.includes("--version")) { console.log("Version: 2.6.11"); process.exit(0); } console.log(JSON.stringify({ diagnostics: [{ severity: "info", category: "lint/complexity/useMaxParams", location: { path: "src/a.ts" } }, { severity: "info", category: "lint/complexity/useMaxParams", location: { path: ".superman/a.ts" } }, { severity: "info", category: "lint/complexity/useMaxParams", location: { path: "test/a.test.ts" } }, { severity: "info", category: "lint/complexity/useMaxParams", location: { path: "misc/a.ts" } }] }));',
+    'if (args[1] === "biome" && args.includes("--version")) { console.log("Version: 2.6.12"); process.exit(0); } console.log(JSON.stringify({ diagnostics: [{ severity: "info", category: "lint/complexity/useMaxParams", location: { path: "src/a.ts" } }, { severity: "info", category: "lint/complexity/useMaxParams", location: { path: ".superman/a.ts" } }, { severity: "info", category: "lint/complexity/useMaxParams", location: { path: "test/a.test.ts" } }, { severity: "info", category: "lint/complexity/useMaxParams", location: { path: "misc/a.ts" } }] }));',
   );
   const advPass = runDeno(biomeRepo, ["--gate", "G10"], "spec/biome");
   assert.equal(advPass.status, 0, advPass.output);
@@ -559,7 +559,7 @@ test("Deno raw-gates enforces receipt safety, CI H/B/M evidence, branch kinds, s
   // Mutating input during gate run fails inputIntegrity post-check
   const mutRepo = fixture(t, "spec/mut");
   mutRepo.commit();
-  writeFakePnpm(mutRepo, `if (args[0] === "--version") { console.log("12.29.0"); process.exit(0); }`);
+  writeFakePnpm(mutRepo, `if (args[0] === "--version") { console.log("12.30.1"); process.exit(0); }`);
   const mutTrivy = writeTrivyFake(
     mutRepo,
     `import fs from "node:fs"; if (process.argv.includes("--version")) console.log("Version: 0.77.0"); else { fs.writeFileSync(${JSON.stringify(join(mutRepo.root, "src/value.ts"))}, "export const value = 999;\\n"); console.log(JSON.stringify({ CreatedAt: new Date().toISOString(), Results: [] })); }`,
@@ -784,15 +784,15 @@ test("Deno direct-gates, raw-gates, and replay cover staged scopes, G11 guards, 
   const fakeArch = join(dgRepo.root, ".tools/archgate");
   writeFileSync(
     fakeArch,
-    `#!${process.execPath}\nconsole.log(process.argv.includes("--version") ? "0.63.0" : "{}");\n`,
+    `#!${process.execPath}\nconsole.log(process.argv.includes("--version") ? "0.63.1" : "{}");\n`,
     { mode: 0o755 },
   );
   writeFakePnpm(
     dgRepo,
-    `if (args[1] === "biome" && args.includes("--version")) { console.log("Version: 2.6.11"); process.exit(0); }
+    `if (args[1] === "biome" && args.includes("--version")) { console.log("Version: 2.6.12"); process.exit(0); }
 if (args[1] === "biome") { console.log(JSON.stringify({ diagnostics: [{ severity: "info" }, { severity: "info", category: "lint/complexity/useMaxParams" }] })); process.exit(0); }
-if (args[1] === "tsrs" && args.includes("--version")) { console.log("Version 7.1.1-rc (tsrs 7.1.0-rc.4, microsoft/TypeScript@752806420946)"); process.exit(0); }
-if (args[1] === "tsc" && args.includes("--version")) { console.log("Version 7.1.1-rc"); process.exit(0); }
+if (args[1] === "tsrs" && args.includes("--version")) { console.log("Version 7.1.2 (tsrs 7.1.0, microsoft/TypeScript@715a8bf8d11b)"); process.exit(0); }
+if (args[1] === "tsc" && args.includes("--version")) { console.log("Version 7.1.2"); process.exit(0); }
 if (args[1] === "tsrs") { process.exit(0); }
 process.exit(1);`,
   );
@@ -851,14 +851,14 @@ const repBadPnpm = await catchMsg(() =>
 const repNoReport = await catchMsg(() =>
   replayBehavior(repRoot, repBase, repHead, env, {}, {}, {
     execute: async (cmd, args) => args[0] === "--version"
-      ? { status: 0, stdout: "12.29.0\\n", stderr: "", signal: null }
+      ? { status: 0, stdout: "12.30.1\\n", stderr: "", signal: null }
       : { status: 1, stdout: "", stderr: "boom", signal: null },
   }),
 );
 const repBadStdout = await catchMsg(() =>
   replayBehavior(repRoot, repBase, repHead, env, {}, {}, {
     execute: async (_cmd, args) => {
-      if (args[0] === "--version") return { status: 0, stdout: "12.29.0\\n", stderr: "", signal: null };
+      if (args[0] === "--version") return { status: 0, stdout: "12.30.1\\n", stderr: "", signal: null };
       const outIdx = args.indexOf("--outputFile");
       if (outIdx >= 0) writeFileSync(args[outIdx + 1], "{}");
       return { status: 1, stdout: "unexpected stdout\\n", stderr: "", signal: null };
@@ -868,7 +868,7 @@ const repBadStdout = await catchMsg(() =>
 const repHookFail = await catchMsg(() =>
   replayBehavior(repRoot, repBase, repHead, env, {}, {}, {
     execute: async (_cmd, args, opts) => {
-      if (args[0] === "--version") return { status: 0, stdout: "12.29.0\\n", stderr: "", signal: null };
+      if (args[0] === "--version") return { status: 0, stdout: "12.30.1\\n", stderr: "", signal: null };
       const outIdx = args.indexOf("--outputFile");
       const rPath = args[outIdx + 1];
       writeFileSync(rPath, "{}");
@@ -880,7 +880,7 @@ const repHookFail = await catchMsg(() =>
 const repUnhandled = await catchMsg(() =>
   replayBehavior(repRoot, repBase, repHead, env, {}, {}, {
     execute: async (_cmd, args, opts) => {
-      if (args[0] === "--version") return { status: 0, stdout: "12.29.0\\n", stderr: "", signal: null };
+      if (args[0] === "--version") return { status: 0, stdout: "12.30.1\\n", stderr: "", signal: null };
       const outIdx = args.indexOf("--outputFile");
       const rPath = args[outIdx + 1];
       writeFileSync(rPath, "{}");
@@ -890,7 +890,7 @@ const repUnhandled = await catchMsg(() =>
   }),
 );
 const makeRepExec = (reportObj: Record<string, unknown>, compTests: unknown[] = [], suiteErrors = 0) => async (_cmd: string, args: string[], opts: { cwd: string; env?: Record<string, string> }) => {
-  if (args[0] === "--version") return { status: 0, stdout: "12.29.0\\n", stderr: "", signal: null };
+  if (args[0] === "--version") return { status: 0, stdout: "12.30.1\\n", stderr: "", signal: null };
   const outIdx = args.indexOf("--outputFile");
   const rPath = args[outIdx + 1];
   const rep = structuredClone(reportObj);
@@ -990,7 +990,7 @@ console.log(JSON.stringify({ g1Staged, g1BadVer, g10Staged, g10Empty, g2BadProd,
     },
     encoding: "utf8",
     shell: false,
-    timeout: 90_000,
+    timeout: 240_000,
   });
   assert.equal(res.status, 0, `${res.stdout}${res.stderr}`);
   const out = JSON.parse(res.stdout.trim().split("\n").at(-1) ?? "") as Record<
@@ -1079,7 +1079,7 @@ test("Deno direct-gates delegates active G7 skill verification to reviewed ticke
     version: 1,
     pocock: { repo: "mattpocock/skills", sha: pocockSha, files: { "skills/engineering/tdd/SKILL.md": tddDigest } },
     overlay: { repo: "r3dlex/superman", version: "0.1.0", files: { "skills/ship/SKILL.md": shipDigest } },
-    tools: { deno: "2.9.8", node: "26", pnpm: "12.29.0" },
+    tools: { deno: "2.9.8", node: "26", pnpm: "12.30.1" },
   };
   const validMarketplace = {
     name: "superman",

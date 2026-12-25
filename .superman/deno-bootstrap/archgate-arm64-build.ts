@@ -19,7 +19,7 @@
 // environment and the upload of the release archive. The command runner and
 // the acquisition are injected, so the module states and checks the build
 // without performing a real build, and no publication follows from it. The
-// external runtime identities — Bun v1.4.5, Node v26.15.0, Archgate v0.63.0
+// external runtime identities — Bun v1.4.5, Node v26.15.0, Archgate v0.63.1
 // at the pinned commit, the bun-linux-arm64 target and the archive members —
 // are the declared ones, unchanged.
 import { join } from "node:path";
@@ -39,10 +39,10 @@ export const BUILD_IDENTITIES = {
     sums: "https://nodejs.org/dist/v26.15.0/SHASUMS256.txt",
   },
   archgate: {
-    version: "0.63.0",
+    version: "0.63.1",
     repository: "https://github.com/archgate/cli.git",
-    branch: "v0.63.0",
-    commit: "22df2f144b410c8519b8fca4c4a41829376c2e15",
+    branch: "v0.63.1",
+    commit: "ee8d0249c4e014b3244119ccdb1f256309e0478b",
     target: "bun-linux-arm64",
     compileExecArgv: "--use-system-ca",
   },
