@@ -47,6 +47,25 @@ import { NPM_LAUNCHER_BIN_REL_PATH, NPM_PLATFORM_SPECS } from "../src/templates/
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const COMMIT_SHA = "c".repeat(40);
 const OVERLAY_SKILLS = ["ship", "adr-rule"] as const;
+const DEFAULT_LAUNCHER_DESCRIPTION =
+  "Human-in-the-loop guardrails for AI coding agents: deterministic merge gates, a human approval on the head SHA, and pinned Matt Pocock skills.";
+const DEFAULT_LAUNCHER_KEYWORDS = [
+  "ai-agents",
+  "code-review",
+  "guardrails",
+  "claude-code-plugin",
+  "codex-plugin",
+  "opencode",
+  "archgate",
+] as const;
+const CUSTOM_ROOT_PLUGIN_META = {
+  description: "Superman custom root plugin description.",
+  keywords: ["custom-root-keyword", "guardrails"],
+} as const;
+const DEFAULT_ROOT_PLUGIN_META = {
+  description: DEFAULT_LAUNCHER_DESCRIPTION,
+  keywords: DEFAULT_LAUNCHER_KEYWORDS,
+} as const;
 
 const tempDirs: string[] = [];
 const suiteTempDirs: string[] = [];
@@ -69,7 +88,11 @@ function makeTempDir(prefix: string, bucket: string[] = tempDirs): string {
   return dir;
 }
 
-function writeReleasePluginManifests(root: string, version: string): void {
+function writeReleasePluginManifests(
+  root: string,
+  version: string,
+  rootMeta: { readonly description: string; readonly keywords: readonly string[] } = DEFAULT_ROOT_PLUGIN_META,
+): void {
   mkdirSync(join(root, ".claude-plugin"), { recursive: true });
   mkdirSync(join(root, ".codex-plugin"), { recursive: true });
   const desc = "Superman overlay skills for human-in-the-loop agent guardrails.";
@@ -80,12 +103,12 @@ function writeReleasePluginManifests(root: string, version: string): void {
         $schema: "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json",
         name: "superman",
         version,
-        description: "Superman custom root plugin description.",
+        description: rootMeta.description,
         author: { name: "r3dlex" },
         homepage: "https://github.com/r3dlex/superman#readme",
         repository: "https://github.com/r3dlex/superman",
         license: "MIT",
-        keywords: ["custom-root-keyword", "guardrails"],
+        keywords: [...rootMeta.keywords],
       },
       null,
       2,
@@ -538,11 +561,49 @@ test("assembleNpmReleasePackages emits deterministic tarballs, sorted content ma
   }
 });
 
+function policyWithoutRootPlugin(basePolicy: LoadedReleasePolicy): LoadedReleasePolicy {
+  const cloned = structuredClone(basePolicy);
+  const stripRootPlugin = (paths: readonly string[]): string[] =>
+    paths.filter((relPath: string) => relPath !== "plugin.json");
+  cloned.manifest.allowlist.sourceArchive.exact = stripRootPlugin(cloned.manifest.allowlist.sourceArchive.exact);
+  cloned.manifest.allowlist.sourceArchive.required = stripRootPlugin(cloned.manifest.allowlist.sourceArchive.required);
+  cloned.manifest.allowlist.platformArchive.exact = stripRootPlugin(cloned.manifest.allowlist.platformArchive.exact);
+  cloned.manifest.allowlist.platformArchive.required = stripRootPlugin(
+    cloned.manifest.allowlist.platformArchive.required,
+  );
+  return cloned;
+}
+
+function writeCustomRootPluginManifest(sourceRoot: string): void {
+  writeReleasePluginManifests(sourceRoot, "0.1.0", CUSTOM_ROOT_PLUGIN_META);
+}
+
+test("assembleNpmReleasePackages falls back to default launcher metadata when root plugin.json is not allowlisted", () => {
+  const withoutRootPolicy = policyWithoutRootPlugin(getReleaseFixture().policy);
+  const withoutRootFix = buildVerifiedReleaseFixture(
+    withoutRootPolicy,
+    "0.1.0",
+    tempDirs,
+    writeCustomRootPluginManifest,
+  );
+  expect(Object.hasOwn(withoutRootFix.sourceArchive.fileDigests, "plugin.json")).toBe(false);
+  const built = assembleNpmReleasePackages({
+    policy: withoutRootPolicy,
+    version: "0.1.0",
+    overlaySkills: OVERLAY_SKILLS,
+    sourceArchive: withoutRootFix.sourceArchive,
+    platformArchives: withoutRootFix.platformArchives,
+    provenance: withoutRootFix.provenance,
+  });
+  expect(built.launcher.manifest.description).toBe(DEFAULT_LAUNCHER_DESCRIPTION);
+  expect(built.launcher.manifest.keywords).toEqual([...DEFAULT_LAUNCHER_KEYWORDS]);
+});
+
 test("assembleNpmReleasePackages reads root plugin.json metadata when allowlisted and validates root manifest schema", () => {
-  const rootPolicy = structuredClone(getReleaseFixture().policy);
+  const rootPolicy = policyWithoutRootPlugin(getReleaseFixture().policy);
   rootPolicy.manifest.allowlist.sourceArchive.exact.push("plugin.json");
   rootPolicy.manifest.allowlist.platformArchive.exact.push("plugin.json");
-  const rootFix = buildVerifiedReleaseFixture(rootPolicy, "0.1.0");
+  const rootFix = buildVerifiedReleaseFixture(rootPolicy, "0.1.0", tempDirs, writeCustomRootPluginManifest);
   const built = assembleNpmReleasePackages({
     policy: rootPolicy,
     version: "0.1.0",
@@ -551,8 +612,8 @@ test("assembleNpmReleasePackages reads root plugin.json metadata when allowliste
     platformArchives: rootFix.platformArchives,
     provenance: rootFix.provenance,
   });
-  expect(built.launcher.manifest.description).toBe("Superman custom root plugin description.");
-  expect(built.launcher.manifest.keywords).toEqual(["custom-root-keyword", "guardrails"]);
+  expect(built.launcher.manifest.description).toBe(CUSTOM_ROOT_PLUGIN_META.description);
+  expect(built.launcher.manifest.keywords).toEqual([...CUSTOM_ROOT_PLUGIN_META.keywords]);
 
   const decodedRootEntries = decodeTarGz(rootFix.sourceArchive.tarGz).map((entry: TarEntry) =>
     entry.path === "plugin.json"
