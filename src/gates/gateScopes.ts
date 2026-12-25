@@ -45,6 +45,7 @@ export type GateScopePlan = {
   G12: GateScope;
   G13: FullScope;
   G14: FullScope;
+  G15: FullScope;
 };
 
 type CriticalCaseRun = { id: string; argv: readonly string[] };
@@ -244,6 +245,11 @@ export function planGateScopes(model: AffectedReceiptBlock, inputs: GateScopeInp
       mode: "full",
       cache: "never",
       reason: "APM compatibility gate runs full non-vacuous checks and consumer-install probes fresh",
+    },
+    G15: {
+      mode: "full",
+      cache: "never",
+      reason: "Waza offline skill-quality gate runs fresh over every overlay skill and evaluation fixture set",
     },
   };
 }

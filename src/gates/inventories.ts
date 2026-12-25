@@ -112,6 +112,12 @@ function validateUniqueExistingPaths(raw: unknown, label: string, readFile: Read
   }
 }
 
+function validatePreCommitOmissions(stageName: string, seen: ReadonlySet<string>, errors: string[]): void {
+  if (stageName !== "pre-commit") return;
+  if (seen.has("G14")) errors.push(`${BOOTSTRAP_PATH}: stage pre-commit must omit G14`);
+  if (seen.has("G15")) errors.push(`${BOOTSTRAP_PATH}: stage pre-commit must omit G15`);
+}
+
 function validateStageGates(stageName: string, rawGates: unknown, feedback: unknown, errors: string[]): void {
   if (!Array.isArray(rawGates) || rawGates.length === 0) {
     errors.push(`${BOOTSTRAP_PATH}: stage ${stageName} must declare a non-empty gates array`);
@@ -119,7 +125,7 @@ function validateStageGates(stageName: string, rawGates: unknown, feedback: unkn
   }
   const seen = new Set<string>();
   for (const gate of rawGates) {
-    if (typeof gate !== "string" || !/^G(?:[1-9]|1[0-4])$/u.test(gate)) {
+    if (typeof gate !== "string" || !/^G(?:[1-9]|1[0-5])$/u.test(gate)) {
       errors.push(`${BOOTSTRAP_PATH}: stage ${stageName} declares invalid gate ID ${String(gate)}`);
     } else if (seen.has(gate)) {
       errors.push(`${BOOTSTRAP_PATH}: stage ${stageName} declares duplicate gate ID ${gate}`);
@@ -127,9 +133,7 @@ function validateStageGates(stageName: string, rawGates: unknown, feedback: unkn
       seen.add(gate);
     }
   }
-  if (stageName === "pre-commit" && seen.has("G14")) {
-    errors.push(`${BOOTSTRAP_PATH}: stage pre-commit must omit G14`);
-  }
+  validatePreCommitOmissions(stageName, seen, errors);
   if (feedback === "full") {
     for (const required of FULL_STAGE_GATES) {
       if (!seen.has(required)) {
