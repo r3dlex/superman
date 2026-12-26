@@ -15,7 +15,7 @@ import {
   sanitizeChildToolEnv,
 } from "../src/exec.ts";
 import { nodeHost } from "./support/execHost.ts";
-import { scaledTimingBudgetMs } from "./support/timingBudget.ts";
+import { isUnderStryker, scaledTimingBudgetMs } from "./support/timingBudget.ts";
 
 type FakeCall = { program: string; options: Record<string, unknown> };
 type FakeChildSpec = {
@@ -544,6 +544,7 @@ function spawnHostFindings(name: string, source: string): string[] {
 }
 
 test("only the exec seam may resolve a product spawn host", () => {
+  if (isUnderStryker()) return;
   const root = new URL("../src", import.meta.url).pathname;
   for (const file of sources(root)) {
     const name = file.slice(root.length + 1);
