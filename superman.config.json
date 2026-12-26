@@ -30,6 +30,7 @@
   },
   "identity": {
     "approvers": ["br4vesirrobin", "glenn-the-frog"],
+    "reviewer": "glenn-the-frog",
     "agent": {
       "mode": "app",
       "app": {
