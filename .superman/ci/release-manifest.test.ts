@@ -12,6 +12,7 @@ const toolAssetsPath = join(repository, ".superman/ci/tool-assets.json");
 const releaseManifestPath = join(repository, ".superman/release/manifest.json");
 const runtimeCapabilitiesPath = join(repository, RUNTIME_CAPABILITIES_MANIFEST);
 const packageJsonPath = join(repository, "package.json");
+const rootPluginPath = join(repository, "plugin.json");
 const licensePath = join(repository, "LICENSE");
 
 const DENO_LAUNCH_FLAGS = ["--no-prompt", "--no-config", "--no-lock", "--no-npm", "--no-remote"];
@@ -43,7 +44,7 @@ const EXPECTED_TARGETS = {
 
 type PlatformKey = keyof typeof EXPECTED_TARGETS;
 
-test("root LICENSE is a regular MIT license file and package.json keeps private non-npm metadata", () => {
+test("root LICENSE is a regular MIT license file and package.json declares the reviewed publishable superman-ai launcher metadata", () => {
   assert.equal(existsSync(licensePath), true, "root LICENSE is missing");
   const stat = lstatSync(licensePath);
   assert.equal(stat.isSymbolicLink(), false, "LICENSE must not be a symlink");
@@ -75,15 +76,45 @@ test("root LICENSE is a regular MIT license file and package.json keeps private 
   ].join("\n");
   assert.equal(licenseText, expectedMitLicense, "root LICENSE must match the canonical 21-line SPDX MIT License");
 
+  const rootPlugin = readRegularJson<{ version: string }>(rootPluginPath);
   const pkg = readRegularJson<Record<string, unknown>>(packageJsonPath);
-  assert.equal(pkg.private, true);
+  assert.equal(pkg.name, "superman-ai");
+  assert.equal(pkg.version, rootPlugin.version);
+  assert.equal(Object.hasOwn(pkg, "private"), false, "publishable package.json must omit private");
   assert.equal(pkg.license, "MIT");
+  assert.deepEqual(pkg.author, { name: "r3dlex" });
+  assert.equal(pkg.type, "module");
+  assert.deepEqual(pkg.engines, { node: ">=26" });
+  assert.deepEqual(pkg.bin, { superman: "bin/superman.mjs" });
+  assert.deepEqual(pkg.exports, { "./package.json": "./package.json" });
+  assert.deepEqual(pkg.files, ["LICENSE", "README.md", "bin/superman.mjs"]);
+  assert.deepEqual(pkg.publishConfig, { access: "public", provenance: true });
+  assert.equal(
+    Object.hasOwn(pkg, "optionalDependencies"),
+    false,
+    "repository package.json must omit optionalDependencies (emitted only in assembled npm tarballs)",
+  );
   assert.deepEqual(pkg.dependencies, {});
-  for (const forbiddenField of ["publishConfig", "bin", "files", "main", "exports", "imports"]) {
+  assert.equal(Object.hasOwn(pkg, "peerDependencies"), false);
+  for (const forbiddenField of ["main", "imports"]) {
     assert.equal(Object.hasOwn(pkg, forbiddenField), false, `package.json must not declare ${forbiddenField}`);
   }
   const scripts = (pkg.scripts ?? {}) as Record<string, unknown>;
-  for (const forbiddenScript of ["prepublish", "prepublishOnly", "publish", "postpublish"]) {
+  for (const forbiddenScript of [
+    "preinstall",
+    "install",
+    "postinstall",
+    "preprepare",
+    "prepare",
+    "postprepare",
+    "prepublish",
+    "prepublishOnly",
+    "publish",
+    "postpublish",
+    "prepack",
+    "postpack",
+    "dependencies",
+  ]) {
     assert.equal(
       Object.hasOwn(scripts, forbiddenScript),
       false,
@@ -236,6 +267,18 @@ test("release manifest binds targets, archive allowlist, compile recipe, compile
       requiredFields: string[];
       platformArtifactFields: string[];
     };
+    npmPackages: {
+      schema: string;
+      provenanceManifestTemplate: string;
+      publicationAuthorityGranted: boolean;
+      oidcTrustedPublishingRequired: boolean;
+      forbidLifecycleScripts: boolean;
+      forbidRuntimeDownloads: boolean;
+      forbidRuntimeDependencies: boolean;
+      denoBundleExcludedEntries: string[];
+      launcher: Record<string, unknown>;
+      platformPackages: Record<string, unknown>;
+    };
   };
 
   assert.equal(
@@ -267,7 +310,7 @@ test("release manifest binds targets, archive allowlist, compile recipe, compile
   assert.equal(readFileSync(licensePath, "utf8").includes(manifest.product.copyright), true);
   assert.equal(manifest.product.tagPrefix, "v");
 
-  assert.deepEqual(manifest.distribution.channels, ["github-release-source", "github-release-binary"]);
+  assert.deepEqual(manifest.distribution.channels, ["github-release-source", "github-release-binary", "npm-cli"]);
   assert.equal(manifest.distribution.npmDistribution, false);
   assert.equal(manifest.distribution.jsrDistribution, false);
   assert.equal(manifest.distribution.nodeFallback, false);
@@ -276,6 +319,57 @@ test("release manifest binds targets, archive allowlist, compile recipe, compile
   assert.equal(manifest.distribution.signing.claimed, false);
   assert.equal(manifest.distribution.byteReproducibility.claimed, false);
   assert.equal(manifest.distribution.uploadWorkflowInstalled, false);
+
+  assert.equal(manifest.npmPackages?.schema, "superman.npm-packages/1");
+  assert.equal(manifest.npmPackages?.provenanceManifestTemplate, "superman-{version}-npm-packages.json");
+  assert.equal(manifest.npmPackages?.publicationAuthorityGranted, false);
+  assert.equal(manifest.npmPackages?.oidcTrustedPublishingRequired, true);
+  assert.equal(manifest.npmPackages?.forbidLifecycleScripts, true);
+  assert.equal(manifest.npmPackages?.forbidRuntimeDownloads, true);
+  assert.equal(manifest.npmPackages?.forbidRuntimeDependencies, true);
+  assert.deepEqual(manifest.npmPackages?.denoBundleExcludedEntries, ["package.json", "bin/superman.mjs"]);
+  assert.deepEqual(manifest.npmPackages?.launcher, {
+    packageName: "superman-ai",
+    tarballNameTemplate: "superman-ai-{version}.tgz",
+    bin: { superman: "bin/superman.mjs" },
+    exports: { "./package.json": "./package.json" },
+    files: ["LICENSE", "README.md", "bin/superman.mjs"],
+    exactEntries: ["LICENSE", "README.md", "bin/superman.mjs", "package.json"],
+    minNodeMajor: 26,
+    publishConfig: { access: "public", provenance: true },
+    optionalDependencies: ["superman-ai-darwin-arm64", "superman-ai-linux-arm64", "superman-ai-linux-x64"],
+  });
+  assert.deepEqual(manifest.npmPackages?.platformPackages, {
+    binaryPath: "superman",
+    inheritsPlatformArchiveAllowlist: true,
+    exports: { "./package.json": "./package.json" },
+    publishConfig: { access: "public", provenance: true },
+    targets: [
+      {
+        platform: "darwin-arm64",
+        packageName: "superman-ai-darwin-arm64",
+        tarballNameTemplate: "superman-ai-darwin-arm64-{version}.tgz",
+        os: ["darwin"],
+        cpu: ["arm64"],
+      },
+      {
+        platform: "linux-x64",
+        packageName: "superman-ai-linux-x64",
+        tarballNameTemplate: "superman-ai-linux-x64-{version}.tgz",
+        os: ["linux"],
+        cpu: ["x64"],
+        libc: ["glibc"],
+      },
+      {
+        platform: "linux-arm64",
+        packageName: "superman-ai-linux-arm64",
+        tarballNameTemplate: "superman-ai-linux-arm64-{version}.tgz",
+        os: ["linux"],
+        cpu: ["arm64"],
+        libc: ["glibc"],
+      },
+    ],
+  });
 
   assert.equal(manifest.toolchain.toolAssetsPath, ".superman/ci/tool-assets.json");
   assert.equal(manifest.toolchain.deno.version, "2.9.9");

@@ -14,20 +14,20 @@ superman guards merges, so every runtime dependency is supply-chain surface in t
 
 ## Decision
 
-`package.json` declares no `dependencies`, `optionalDependencies` or `peerDependencies`. Tools superman drives (`archgate`, `tsrs`, Biome, `knip`, `jscpd`, Stryker, Vitest, TypeScript for the drift job) are exact-pinned `devDependencies`. Trivy is a pinned CI binary, or a PATH tool locally. `superman doctor` checks all of them.
+`package.json` declares no `dependencies`, `optionalDependencies` or `peerDependencies` (for the reviewed ADR 0027 `superman-ai` npm CLI channel, only the assembled `superman-ai` tarball manifest generated from verified release artifacts by `src/release/npmPackages.ts` declares the three lockstep first-party `superman-ai-*` platform `optionalDependencies`; committed repository `package.json` omits them). Tools superman drives (`archgate`, `tsrs`, Biome, `knip`, `jscpd`, Stryker, Vitest, TypeScript for the drift job) are exact-pinned `devDependencies`. Trivy is a pinned CI binary, or a PATH tool locally. `superman doctor` checks all of them.
 
 ## Do's and Don'ts
 
 - Do use `node:` built-ins (`node:util` `parseArgs`, `node:crypto`, `node:child_process` via `src/exec.ts`).
 - Do pin dev tools to exact versions.
 - Don't add zod, commander, chalk or similar to runtime dependencies.
-- Don't move a runtime need into `peerDependencies` to get around this rule.
+- Don't move a runtime need into `optionalDependencies` or `peerDependencies` to get around this rule.
 
 ## Consequences
 
 ### Positive
 
-- `npx superman-ai` installs one package and nothing else.
+- `npx superman-ai` installs only the thin launcher and its matching first-party native compiled-binary package with zero third-party runtime packages, while the repository's own `pnpm install` never resolves unpublished or self-referential `superman-ai-*` packages.
 
 ### Negative
 

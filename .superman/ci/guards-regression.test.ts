@@ -689,3 +689,254 @@ test("SUP-012 callback coverage exercises all branches including clean package.j
     ],
   );
 });
+
+function validPublishablePackageJson(version = "0.1.0"): Record<string, unknown> {
+  return {
+    name: "superman-ai",
+    version,
+    license: "MIT",
+    author: { name: "r3dlex" },
+    type: "module",
+    engines: { node: ">=26" },
+    bin: { superman: "bin/superman.mjs" },
+    exports: { "./package.json": "./package.json" },
+    files: ["LICENSE", "README.md", "bin/superman.mjs"],
+    publishConfig: { access: "public", provenance: true },
+    scripts: { test: "vitest run", lint: "biome ci" },
+    dependencies: {},
+  };
+}
+
+function validNpmReleaseManifest(): Record<string, unknown> {
+  return JSON.parse(readFileSync(join(REPO_ROOT, ".superman/release/manifest.json"), "utf8")) as Record<
+    string,
+    unknown
+  >;
+}
+
+test("SUP-001 accepts publishable superman-ai package.json without optionalDependencies and rejects any optionalDependencies entry", async (t) => {
+  const cleanArch = createArchgateRepo(t, "SUP-001", "zero-runtime-deps", "0003-zero-runtime-deps-typescript-only.md");
+  cleanArch.write("package.json", JSON.stringify(validPublishablePackageJson("0.1.0"), null, 2));
+  assert.equal(cleanArch.check().status, 0);
+
+  const badArch = createArchgateRepo(t, "SUP-001", "zero-runtime-deps", "0003-zero-runtime-deps-typescript-only.md");
+  badArch.write(
+    "package.json",
+    JSON.stringify({
+      ...validPublishablePackageJson("0.1.0"),
+      optionalDependencies: {
+        "superman-ai-darwin-arm64": "0.1.0",
+        chalk: "5.3.0",
+      },
+    }),
+  );
+  const badRes = badArch.check();
+  assert.equal(badRes.status, 1, badRes.output);
+  const sup001Messages = JSON.stringify(JSON.parse(badRes.stdout).results);
+  assert.match(sup001Messages, /Runtime dependency \\"superman-ai-darwin-arm64\\" in optionalDependencies/u);
+  assert.match(sup001Messages, /Runtime dependency \\"chalk\\" in optionalDependencies/u);
+
+  const cb = createCallbackRepo(t, {
+    "package.json": JSON.stringify(validPublishablePackageJson("0.1.0")),
+  });
+  assert.deepEqual(await cb.check("SUP-001-zero-runtime-deps.rules.ts", "no-runtime-deps"), []);
+
+  cb.write(
+    "package.json",
+    JSON.stringify({
+      ...validPublishablePackageJson("0.1.0"),
+      optionalDependencies: { "superman-ai-darwin-arm64": "0.1.0" },
+    }),
+  );
+  assert.deepEqual(
+    (await cb.check("SUP-001-zero-runtime-deps.rules.ts", "no-runtime-deps")).map((f) => f.message),
+    ['Runtime dependency "superman-ai-darwin-arm64" in optionalDependencies'],
+  );
+});
+
+test("SUP-017 enforces publishable package.json without optionalDependencies, release npmPackages allowlist, and launcher safety under pinned Archgate", (t) => {
+  const clean = createArchgateRepo(
+    t,
+    "SUP-017",
+    "npm-cli-artifacts",
+    "0027-npm-cli-and-merge-authorized-automated-release.md",
+  );
+  clean.write("plugin.json", JSON.stringify({ name: "superman", version: "0.1.0" }));
+  clean.write("package.json", JSON.stringify(validPublishablePackageJson("0.1.0"), null, 2));
+  clean.write(".superman/release/manifest.json", JSON.stringify(validNpmReleaseManifest(), null, 2));
+  clean.write("src/templates/npmLauncher.ts", readFileSync(join(REPO_ROOT, "src/templates/npmLauncher.ts"), "utf8"));
+  clean.write("src/release/npmPackages.ts", readFileSync(join(REPO_ROOT, "src/release/npmPackages.ts"), "utf8"));
+  const ok = clean.check();
+  assert.equal(ok.status, 0, ok.output);
+
+  const broken = createArchgateRepo(
+    t,
+    "SUP-017",
+    "npm-cli-artifacts",
+    "0027-npm-cli-and-merge-authorized-automated-release.md",
+  );
+  broken.write("plugin.json", JSON.stringify({ name: "superman", version: "0.2.0" }));
+  broken.write(
+    "package.json",
+    JSON.stringify({
+      ...validPublishablePackageJson("0.1.0"),
+      private: true,
+      optionalDependencies: { "superman-ai-darwin-arm64": "0.1.0" },
+      scripts: { postinstall: "node fetch-binary.mjs" },
+    }),
+  );
+  broken.write(
+    ".superman/release/manifest.json",
+    JSON.stringify({ distribution: { channels: ["github-release-source"] }, allowlist: {} }),
+  );
+  broken.write(
+    "src/templates/npmLauncher.ts",
+    'import { get } from "node:https";\nimport { execSync } from "node:child_process";\nexport const h = { postinstall: "run", a: get, b: execSync("id") };\n',
+  );
+  const bad = broken.check();
+  assert.equal(bad.status, 1, bad.output);
+  const messages = (JSON.parse(bad.stdout).results as Array<{ violations: Array<{ message: string }> }>)
+    .flatMap((r) => r.violations.map((v) => v.message))
+    .join("\n");
+  assert.match(messages, /must omit private/u);
+  assert.match(messages, /must omit optionalDependencies/u);
+  assert.match(messages, /disagrees with canonical plugin\.json version "0\.2\.0"/u);
+  assert.match(messages, /scripts\.postinstall is forbidden/u);
+  assert.match(messages, /Runtime download or network API is forbidden/u);
+  assert.match(messages, /Shell-spawning child_process API/u);
+  assert.match(messages, /Lifecycle script or publication-authority escalation is forbidden/u);
+  assert.match(messages, /release manifest must declare top-level npmPackages policy/u);
+});
+
+test("SUP-017 callback coverage exercises all publishable-launcher-manifest branches", async (t) => {
+  const cb = createCallbackRepo(t, {
+    "package.json": JSON.stringify({
+      ...validPublishablePackageJson("0.1.0"),
+      scripts: undefined,
+      dependencies: undefined,
+    }),
+    "README.md": "ignored\n",
+  });
+  assert.deepEqual(
+    await cb.check("SUP-017-npm-cli-artifacts.rules.ts", "publishable-launcher-manifest", {
+      scopedFiles: ["README.md"],
+    }),
+    [],
+  );
+  assert.deepEqual(await cb.check("SUP-017-npm-cli-artifacts.rules.ts", "publishable-launcher-manifest"), []);
+
+  cb.write("plugin.json", JSON.stringify({ version: "0.1.0" }));
+  cb.write("package.json", JSON.stringify(validPublishablePackageJson("0.1.0")));
+  assert.deepEqual(await cb.check("SUP-017-npm-cli-artifacts.rules.ts", "publishable-launcher-manifest"), []);
+
+  cb.write("plugin.json", "[]");
+  assert.deepEqual(await cb.check("SUP-017-npm-cli-artifacts.rules.ts", "publishable-launcher-manifest"), []);
+  cb.write("package.json", "[]");
+  assert.equal((await cb.check("SUP-017-npm-cli-artifacts.rules.ts", "publishable-launcher-manifest")).length, 1);
+
+  cb.write("plugin.json", JSON.stringify({ version: "0.2.0" }));
+  cb.write(
+    "package.json",
+    JSON.stringify({
+      name: "wrong",
+      version: "0.1.0",
+      private: false,
+      license: "Apache-2.0",
+      type: "commonjs",
+      author: "wrong",
+      engines: null,
+      bin: {},
+      exports: {},
+      files: [],
+      main: "index.js",
+      publishConfig: {},
+      optionalDependencies: { "superman-ai-darwin-arm64": "0.1.0" },
+      peerDependencies: { chalk: "5.3.0" },
+      dependencies: { chalk: "5.3.0" },
+      scripts: "not-an-object",
+    }),
+  );
+  assert.equal((await cb.check("SUP-017-npm-cli-artifacts.rules.ts", "publishable-launcher-manifest")).length, 16);
+
+  cb.write(
+    "package.json",
+    JSON.stringify({
+      ...validPublishablePackageJson("0.1.0"),
+      version: "0.1.0-alpha.1",
+      imports: { "#x": "./x.js" },
+      scripts: { prepublishOnly: "echo nope", test: "vitest run" },
+    }),
+  );
+  assert.equal((await cb.check("SUP-017-npm-cli-artifacts.rules.ts", "publishable-launcher-manifest")).length, 3);
+
+  cb.write(
+    "package.json",
+    JSON.stringify({
+      ...validPublishablePackageJson("0.1.0"),
+      version: 123,
+    }),
+  );
+  assert.equal((await cb.check("SUP-017-npm-cli-artifacts.rules.ts", "publishable-launcher-manifest")).length, 1);
+});
+
+test("SUP-017 callback coverage exercises all npm-release-allowlist and npm-launcher-safety branches", async (t) => {
+  const cb = createCallbackRepo(t, {
+    ".superman/release/manifest.json": JSON.stringify(validNpmReleaseManifest()),
+    "src/templates/npmLauncher.ts": 'export const safe = "ok";\n',
+    "README.md": "ignored\n",
+  });
+  assert.deepEqual(
+    await cb.check("SUP-017-npm-cli-artifacts.rules.ts", "npm-release-allowlist", { scopedFiles: ["README.md"] }),
+    [],
+  );
+  assert.deepEqual(await cb.check("SUP-017-npm-cli-artifacts.rules.ts", "npm-release-allowlist"), []);
+  assert.deepEqual(await cb.check("SUP-017-npm-cli-artifacts.rules.ts", "npm-launcher-safety"), []);
+
+  cb.write(".superman/release/manifest.json", "[]");
+  assert.equal((await cb.check("SUP-017-npm-cli-artifacts.rules.ts", "npm-release-allowlist")).length, 1);
+
+  cb.write(".superman/release/manifest.json", JSON.stringify({ distribution: null, allowlist: null }));
+  assert.equal((await cb.check("SUP-017-npm-cli-artifacts.rules.ts", "npm-release-allowlist")).length, 3);
+
+  cb.write(
+    ".superman/release/manifest.json",
+    JSON.stringify({
+      ...validNpmReleaseManifest(),
+      distribution: {
+        channels: ["github-release-source", "github-release-binary", "npm-cli"],
+        jsrDistribution: true,
+        nodeFallback: false,
+      },
+      allowlist: { forbiddenExclusions: [] },
+    }),
+  );
+  assert.equal((await cb.check("SUP-017-npm-cli-artifacts.rules.ts", "npm-release-allowlist")).length, 2);
+
+  cb.write(
+    ".superman/release/manifest.json",
+    JSON.stringify({
+      ...validNpmReleaseManifest(),
+      distribution: {
+        channels: ["github-release-source", "github-release-binary", "npm-cli"],
+        jsrDistribution: false,
+        nodeFallback: true,
+      },
+    }),
+  );
+  assert.equal((await cb.check("SUP-017-npm-cli-artifacts.rules.ts", "npm-release-allowlist")).length, 1);
+
+  cb.write(
+    ".superman/release/manifest.json",
+    JSON.stringify({
+      ...validNpmReleaseManifest(),
+      npmPackages: { schema: "wrong", launcher: {}, platformPackages: {} },
+    }),
+  );
+  assert.equal((await cb.check("SUP-017-npm-cli-artifacts.rules.ts", "npm-release-allowlist")).length, 3);
+
+  cb.write(
+    "src/release/npmPackages.ts",
+    'const a = fetch("https://registry.npmjs.org");\nspawnSync("sh", ["-c", "id"]);\nchild_process.exec("uname");\nconst p = { publicationAuthorityGranted: true };\n',
+  );
+  assert.equal((await cb.check("SUP-017-npm-cli-artifacts.rules.ts", "npm-launcher-safety")).length, 4);
+});
