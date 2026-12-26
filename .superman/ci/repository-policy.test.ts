@@ -51,7 +51,7 @@ test("critical-campaign.json and quality.mutation.critical in bootstrap.json nam
   assert.equal(campaignIds.length, 8, "the critical campaign must hold each group once");
 });
 
-test("superman.config.json protects the release assets, the harness catalogs and the package.json publishing fields", () => {
+test("superman.config.json protects the release assets, the harness catalogs and settings, and the package.json publishing fields", () => {
   const cfg = readRegularJson<{
     paths: { protected: string[]; protectedFields: Array<{ file: string; pointers: string[] }> };
   }>(configPath);
@@ -70,8 +70,17 @@ test("superman.config.json protects the release assets, the harness catalogs and
       `superman.config.json must protect package.json ${pointer}`,
     );
   }
-  for (const glob of [".claude-plugin/**", ".codex-plugin/**", ".agents/plugins/**"]) {
+  for (const glob of [".claude-plugin/**", ".codex-plugin/**", ".agents/plugins/**", ".github/plugin/**"]) {
     assert.equal(cfg.paths.protected.includes(glob), true, `missing protected glob: ${glob}`);
+  }
+  for (const settingsPath of [
+    ".claude/settings.json",
+    ".codex/config.toml",
+    "opencode.json",
+    "opencode.jsonc",
+    ".github/copilot/settings.json",
+  ]) {
+    assert.equal(cfg.paths.protected.includes(settingsPath), true, `missing protected settings path: ${settingsPath}`);
   }
 });
 
