@@ -119,7 +119,7 @@ const PLATFORMS = [
   },
 ];
 
-const REVIEWED_ARCHGATE_VERSION = "0.63.0";
+const REVIEWED_ARCHGATE_VERSION = "0.63.1";
 
 function expression(body: string): string {
   return `\${{ ${body} }}`;
@@ -2264,8 +2264,8 @@ function assertCiNodeVersionPin(ci: ParsedCi): void {
     assert.equal(nodeSteps.length, 1, `expected 1 actions/setup-node step in ${job.id}`);
     assert.equal(
       nodeSteps[0].with["node-version"],
-      "'26.15.0'",
-      `actions/setup-node node-version in ${job.id} must pin exact 26.15.0 for runner fleet parity`,
+      "'26.15.1'",
+      `actions/setup-node node-version in ${job.id} must pin exact 26.15.1 for runner fleet parity`,
     );
   }
 }

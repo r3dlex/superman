@@ -61,6 +61,37 @@ The Node and Lefthook moves leave `qualityInputsHash` unchanged, so they carry n
 
 Trivy reported a CRITICAL in the transitive vite 8.3.5 (via vitest 5.1.2's declared range): vite RCE through the `__vite-browser-external` virtual module, fixed in 8.3.7 (published 2026-11-09). André chose the minimal fixed version. PR #148 merged the change on 2026-12-17: vite became a reviewed direct devDependency at 8.3.7, its four `protectedFields` pointers joined `superman.config.json`, its lockfile digest joined the pr-policy resolution profile, and `superman.ratchet.json` was refreshed with a citation of this decision, `.scratch/tool-pins-2026-12/spec.md#5`. That refresh recomputed `qualityInputsHash` and carried `mutationScore` over from main without measuring it. This section is the record that citation names.
 
+### 6. Round 3 (2026-12-25/26): protected library, Archgate 0.63.1, and CI Node pin upgrade
+
+As of 2026-12-26T09:22Z, verified against primary sources (npm registry, nodejs.org, GitHub releases) under ADR-0022's strict 24-hour minimum release-age rule across all 103 newly added or updated direct and transitive packages in `pnpm-lock.yaml` (youngest accepted npm entry: `archgate@0.63.1` at 30.8 hours; second youngest: `vite@8.4.6` at 52.1 hours; zero `minimumReleaseAgeExclude` entries, SUP-012):
+
+| Tool | From | To | Published (UTC) | Age at verification |
+| --- | --- | --- | --- | --- |
+| archgate | 0.63.0 | 0.63.1 | 2026-12-25T02:31:56.492Z | 30.8h |
+| pnpm | 12.29.0 | 12.30.1 | 2026-12-17T08:34:04Z | 216.8h |
+| @biomejs/biome | 2.6.11 | 2.6.12 | 2026-12-22T20:10:54Z | 85.2h |
+| @stryker-mutator/core & @stryker-mutator/vitest-runner | 10.1.1 | 10.2.0 | 2026-12-18T17:13:05Z | 184.2h |
+| jscpd | 5.4.3 | 5.4.4 | 2026-12-17T17:17:04Z | 208.1h |
+| knip | 6.56.0 | 6.58.0 | 2026-12-23T18:16:24Z | 63.1h |
+| tsrs | 7.1.0-rc.4 | 7.1.0 | 2026-12-18T18:41:33Z | 182.7h |
+| typescript | 7.1.1-rc | 7.1.2 | 2026-12-17T21:07:07Z | 204.3h |
+| vite | 8.3.7 | 8.4.6 | 2026-12-24T05:15:29.329Z | 52.1h |
+| node (CI `actions/setup-node` in `.github/workflows/ci.yml`) | 26.15.0 | 26.15.1 | 2026-12-17T15:17:57Z | 210.1h |
+
+**pnpm 12.31.0 deferred to round 4:** published `2026-12-25T01:15:20.624Z` (npm dist-tag `latest`), 32.1h old at this round's `2026-12-26T09:22Z` verification and therefore eligible under the 24h rule, but not selected in round 3; deferred to keep the round-3 lockfile/ratchet refresh atomic. The 24h minimum-release-age rule is satisfied by the pinned `12.30.1` (216.8h at verification). Round 4 should re-verify and take `12.31.0` or newer.
+
+**ADR-0022 release-age verification (`archgate 0.63.1` & `vite 8.4.6` aged >24h):** Both `archgate 0.63.1` (published `2026-12-25T02:31:56.492Z`, cleared ADR-0022 at `2026-12-26T02:32Z`, 30.8h old) and `vite 8.4.6` (published `2026-12-24T05:15:29.329Z`, 52.1h old) are strictly past the 24-hour `minimumReleaseAge` window. Regenerating `pnpm-lock.yaml` (`74ea817164381280ef0680cc1923b8ffa3cbba60efc3419d59d8fff00384d040`) succeeded with zero `minimumReleaseAgeExclude` overrides (`✓ Lockfile passes supply-chain policies`, all 103 added/updated direct & transitive packages verified >24h old). For `archgate 0.63.1` (`archgate/cli` commit `ee8d0249c4e014b3244119ccdb1f256309e0478b`), `.superman/ci/tool-assets.json` pins archive and binary SHA-256s for `darwin-arm64` (`5b6d02fb…` / `7ded2b9f…`), `linux-x64` (`e460128a…` / `341cd9a7…`), and the André-approved `linux-arm64` self-build (`d5f6f738…` / `45ce6eeb…`, built in `node:26-bookworm@sha256:b355f0cc26c413eda7a4e04be3d14a992b5aa37ee2a5d772f626f01f77c47255` with Bun `1.4.5`, upstream suite `3047 pass / 42 skip / 0 fail`, published as prerelease `archgate-v0.63.1-linux-arm64` alongside `LICENSE.md` `ba2620b7…`).
+
+**Deno `2.9.10` held for a bridged cutover:** `deno` and `denort` stay at `2.9.9` in this `spec`-kind PR because G4 forbids modifying `src/templates/runtime.ts` and `test/{hook.precommit,release.compile,release.conformance,release.manifest,gate.denoParity}.test.ts` in a `spec/*` PR, and those suites assert `2.9.9` directly against the runtime binary in CI. Moving Deno to `2.9.10` requires a small prerequisite `ticket/*` bridge (accepting `2.9.9`/`2.9.10` or reading `.superman/runtime.json`) before the `spec/*` cutover, matching the Lefthook `2.3.2 -> 2.3.3` split in Decision #4.
+
+**tsrs / TypeScript stable pair:** `tsrs 7.1.0` embeds stable TypeScript `7.1.2` (`Version 7.1.2 (tsrs 7.1.0, microsoft/TypeScript@715a8bf8d11b)`), retiring the `7.1.0-rc.4` / `7.1.1-rc` release-candidate pair together.
+
+**jscpd 5.4.4 5-line clone floor measurement (`jscpdPct`: `0` -> `0.026058767732991442`):** Over the 211 scanned / 215 total `src/**/*.ts` corpus at `2103b247` (95,937 lines, 690,712 tokens), `jscpd 5.4.3` reported `0` clones (`percentage: 0`), whereas `jscpd 5.4.4` detects 5 pre-existing 5-line clones at the exact `minLines: 5` boundary (25 duplicated lines, 273 duplicated tokens, `percentage: 0.026058767732991442` in `src/affected/elixirMix.ts`, `src/audit/recovery.ts`, `src/cache/remoteWriter.ts`/`src/cache/safetyLedgerWriter.ts`, `src/release-tree.ts`/`src/release/assemble.ts`, and `src/templates/ci.ts`). Because G5 requires `proposedPct` on a spec-kind baseline refresh to match `validated.total.percentage` exactly (`src/gates/jscpd.ts`), `superman.ratchet.json` records `jscpdPct: 0.026058767732991442`.
+
+**Unchanged and deferred pins:** `deno` (`2.9.9`), `bun` (`1.4.5`, as `bun 1.5.0` broke Archgate tests), `node` ARM64 candidate-build helper (`26.15.0` in `.github/workflows/archgate-linux-arm64-candidate.yml` and `.superman/deno-bootstrap/archgate-arm64-build.ts`, while CI `.github/workflows/ci.yml` moves to `26.15.1`), `trivy` (`0.77.0`), `vitest` / `@vitest/coverage-v8` (`5.1.2`), `c8` (`12.0.0`), `@types/node` (`26.6.12`), `lefthook` (`2.3.3`), `@colbymchenry/codegraph` (`1.6.7`), and all GitHub Actions SHAs remain unchanged.
+
+**Protected-half / product-half split and ratchet refresh:** Because G4 forbids `spec/*` branches (`spec/tool-pins-2026-12-25`, landing on `.scratch/tool-pins-2026-12/` under GC04 lane resolution) from modifying `src/**` or `test/**` and forbids `ticket/*` branches from modifying protected paths, this spec-kind PR updates the protected pin sites (`package.json`, `pnpm-lock.yaml`, `.superman/ci/bootstrap.json`, `.superman/ci/tool-assets.json`, `superman.lock.json`, `biome.json`, `knip.json`, `.github/workflows/ci.yml`, `.github/workflows/archgate-linux-arm64-candidate.yml`, `.superman/deno-bootstrap/**`, `.superman/ci/**`) and refreshes `superman.ratchet.json` (`qualityInputsHash` `77e062c879576323ffb603a510955ef62fe2a12783f3381621669d4873f282d0` recomputed under `superman.bootstrap-quality/4`, citing `.scratch/tool-pins-2026-12/spec.md#6`). A directly sequenced `Kind: refactor` ticket PR follows immediately after merge to align `src/templates/lock.ts`, `src/templates/comments.ts`, `src/gates/stageQuality.ts` / `src/gates/strykerEngine.ts` fallback constants if any, and `test/**` pin fixture strings with no behavior change.
+
 ## Test seams
 
 Existing reviewed-pin oracle suites are the seams; each pin slice goes red at its oracle first, then green:

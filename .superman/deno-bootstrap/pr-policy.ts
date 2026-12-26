@@ -322,6 +322,7 @@ function effectivePolicy(base: string): { paths: Set<string>; findings: Finding[
                 "818367ab5c0417db5ebb7f12bed66cdbb4df03003eb14e0e917218cb0f0ca592",
                 "4dc42b7441290980eb05098e09070983cf44845aa9b3994ac7eab679ec6837a2",
                 "13671e28ee7279540e19dfeea8db2eeafa48f50cf0074e46585d0e1153f4ce95",
+                "74ea817164381280ef0680cc1923b8ffa3cbba60efc3419d59d8fff00384d040",
               ].includes(
                 createHash("sha256")
                   .update(readAt(revision, "pnpm-lock.yaml") ?? "")

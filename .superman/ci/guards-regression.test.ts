@@ -66,7 +66,7 @@ function createArchgateRepo(t: TestContext, adr: string, slug: string, why: stri
       const command = ARCHGATE_BIN ?? process.execPath;
       const version = spawnSync(command, [...ARCHGATE_LAUNCHER, "--version"], { env: ENV, encoding: "utf8" });
       assert.equal(version.status, 0, version.stderr);
-      assert.equal(version.stdout.trim(), "0.63.0");
+      assert.equal(version.stdout.trim(), "0.63.1");
       const result = spawnSync(
         command,
         [...ARCHGATE_LAUNCHER, "check", "--adr", adr, "--strict", "--output", "json", ...args],

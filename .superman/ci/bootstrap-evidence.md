@@ -3150,3 +3150,19 @@ Upstream archgate v0.63.0 publishes no linux-arm64 asset (release matrix has no 
 Published as prerelease `archgate-v0.63.0-linux-arm64` after André approved the exact archive digest in session: archive sha256 `df4947b90150fe5e19fc6eb636892e61ece6a0af279a485163c09577ae30d08a`, binary sha256 `a029e324126ae2e2635a50fb6d8715ab1e1d4b6c5f8ec070a77d6d4c080e285d`; the published archive is binary-only (`archgate`, mode 0755) with `LICENSE.md` as a separate release asset, matching the 2026-11-28 precedent. The downloaded release asset was re-hashed after publication and matches both digests. `tool-assets.json` registers the new URL and both digests; the 0.61.0 archive digest `a8b860ae…` is blocklisted in the wizard so it cannot be republished under the new tag.
 
 Engine note: Archgate 0.63.0 bundles meriyah 7.4.3, which rejects Annex B HTML-open comments in `ctx.ast`; SUP-011 now falls back to its text scan for files containing `<!--` (see spec decision 3). All other 0.61.0-era engine assumptions re-verified green under 0.63.0.
+
+## Tool pins update — Round 3 and Archgate 0.63.1 (2026-12-25/26)
+
+Spec: `.scratch/tool-pins-2026-12/spec.md` (decision 6). Reviewed pins updated strictly past ADR-0022's 24-hour release-age window (all 103 added/updated direct and transitive packages in `pnpm-lock.yaml` sha256 `74ea817164381280ef0680cc1923b8ffa3cbba60efc3419d59d8fff00384d040` verified >24h old; youngest `archgate@0.63.1` published `2026-12-25T02:31:56.492Z`, 30.8h old; zero `minimumReleaseAgeExclude` entries): archgate 0.63.1, pnpm 12.30.1, @biomejs/biome 2.6.12, @stryker-mutator/core and @stryker-mutator/vitest-runner 10.2.0, jscpd 5.4.4, knip 6.58.0, tsrs 7.1.0 with embedded typescript 7.1.2, vite 8.4.6, and CI Node 26.15.1. Deno stays at 2.9.9 and Bun stays at 1.4.5.
+
+### Registered Archgate 0.63.1 assets and linux-arm64 self-build — 2026-12-25/26
+
+Upstream archgate v0.63.1 (source commit `ee8d0249c4e014b3244119ccdb1f256309e0478b`) publishes no linux-arm64 asset, so the reviewed self-build route was repeated in `node:26-bookworm@sha256:b355f0cc26c413eda7a4e04be3d14a992b5aa37ee2a5d772f626f01f77c47255` with checksum-verified Bun 1.4.5: upstream suite **3047 pass / 42 skip / 0 fail**, compiled for `bun-linux-arm64`, published as prerelease `archgate-v0.63.1-linux-arm64` after André's approval alongside separate `LICENSE.md` asset (`sha256` `ba2620b7ea415be897d780eee25262366c81f808707daf5087bff81407b2a81c`). The 0.63.0 archive digest (`df4947b9…`) is blocklisted in `.superman/deno-bootstrap/archgate-linux-arm64-wizard.ts`.
+
+| Platform | Archive SHA-256 | Binary SHA-256 |
+| --- | --- | --- |
+| `darwin-arm64` | `5b6d02fb186666e7f449172c953cb84d899a2db20398fcdf501b242cdcc01043` | `7ded2b9f2697802d2eaf2a77c3b117d13b8e22d25936c05bc6d963c0a1441230` |
+| `linux-x64` | `e460128ac131fb10bbe8596608445db32709824d654d204981935e108f742f1f` | `341cd9a778c2303d694d88665df58313acfb8b228cebea8de0fc6c5e1061fddf` |
+| `linux-arm64` | `d5f6f738bc29bea673a9a1bf0f73c27999235be300748b3863c34b7797f616d3` | `45ce6eeba54a2c4a5f37d57f14c9a24518b3f1718ff13d788fd00102cc09c483` |
+
+**ADR check summary (`darwin-arm64`, verified `archgate 0.63.1` binary `7ded2b9f…` on `fea2b5ab`):** `archgate check --strict --output json` exited 0 (`"pass": true, "total": 22, "passed": 22, "failed": 0, "warnings": 0, "errors": 0, "ruleErrors": 0, "suppressed": 0`, including `SUP-017`). Canonical v4 `qualityInputsHash`: `77e062c879576323ffb603a510955ef62fe2a12783f3381621669d4873f282d0`; exact `jscpdPct` over the 211 scanned / 215 total `src/**/*.ts` corpus at `2103b247`: `0.026058767732991442`.

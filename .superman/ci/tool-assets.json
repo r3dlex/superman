@@ -1,21 +1,23 @@
 {
   "archgate": {
-    "version": "0.63.0",
+    "version": "0.63.1",
     "status": "accepted",
-    "approval": "tool pins update 2026-12-13 (spec decision 2, .scratch/tool-pins-2026-12/spec.md; Andre approved exact archive sha256 df4947b90150fe5e19fc6eb636892e61ece6a0af279a485163c09577ae30d08a; linux-arm64 self-build of archgate/cli 22df2f144b410c8519b8fca4c4a41829376c2e15 in node:26-bookworm@sha256:b355f0cc26c413eda7a4e04be3d14a992b5aa37ee2a5d772f626f01f77c47255 with checksum-verified Bun 1.4.5, upstream suite 3048 pass / 42 skip / 0 fail; upstream v0.63.0 darwin-arm64/linux-x64 archive digests verified against release .sha256 files 2026-12-13)",
-    "sourceCommit": "22df2f144b410c8519b8fca4c4a41829376c2e15",
+    "approval": "tool pins update 2026-12-25/26 (spec decision 6, .scratch/tool-pins-2026-12/spec.md; Andre approved exact archive sha256 d5f6f738bc29bea673a9a1bf0f73c27999235be300748b3863c34b7797f616d3; linux-arm64 self-build of archgate/cli ee8d0249c4e014b3244119ccdb1f256309e0478b in node:26-bookworm@sha256:b355f0cc26c413eda7a4e04be3d14a992b5aa37ee2a5d772f626f01f77c47255 with checksum-verified Bun 1.4.5, upstream suite 3047 pass / 42 skip / 0 fail; upstream v0.63.1 darwin-arm64/linux-x64 archive and binary digests verified against release .sha256 files 2026-12-26)",
+    "sourceCommit": "ee8d0249c4e014b3244119ccdb1f256309e0478b",
     "darwin-arm64": {
-      "url": "https://github.com/archgate/cli/releases/download/v0.63.0/archgate-darwin-arm64.tar.gz",
-      "sha256": "96df56739d237ef80952ea6702d926e2b5462cb98708d7c7689b7057046d1310"
+      "url": "https://github.com/archgate/cli/releases/download/v0.63.1/archgate-darwin-arm64.tar.gz",
+      "sha256": "5b6d02fb186666e7f449172c953cb84d899a2db20398fcdf501b242cdcc01043",
+      "binarySha256": "7ded2b9f2697802d2eaf2a77c3b117d13b8e22d25936c05bc6d963c0a1441230"
     },
     "linux-x64": {
-      "url": "https://github.com/archgate/cli/releases/download/v0.63.0/archgate-linux-x64.tar.gz",
-      "sha256": "cafbb67308b06df13a03c6e5409026de9694d2092de439613d5946198fad1cd1"
+      "url": "https://github.com/archgate/cli/releases/download/v0.63.1/archgate-linux-x64.tar.gz",
+      "sha256": "e460128ac131fb10bbe8596608445db32709824d654d204981935e108f742f1f",
+      "binarySha256": "341cd9a778c2303d694d88665df58313acfb8b228cebea8de0fc6c5e1061fddf"
     },
     "linux-arm64": {
-      "url": "https://github.com/r3dlex/superman/releases/download/archgate-v0.63.0-linux-arm64/archgate-linux-arm64.tar.gz",
-      "sha256": "df4947b90150fe5e19fc6eb636892e61ece6a0af279a485163c09577ae30d08a",
-      "binarySha256": "a029e324126ae2e2635a50fb6d8715ab1e1d4b6c5f8ec070a77d6d4c080e285d"
+      "url": "https://github.com/r3dlex/superman/releases/download/archgate-v0.63.1-linux-arm64/archgate-linux-arm64.tar.gz",
+      "sha256": "d5f6f738bc29bea673a9a1bf0f73c27999235be300748b3863c34b7797f616d3",
+      "binarySha256": "45ce6eeba54a2c4a5f37d57f14c9a24518b3f1718ff13d788fd00102cc09c483"
     }
   },
   "trivy": {

@@ -1,6 +1,6 @@
 {
-  "jscpdPct": 0,
+  "jscpdPct": 0.026058767732991442,
   "mutationScore": 99.03298628659995,
-  "qualityInputsHash": "449d50f35c4d0736e23cedc6edca152b94b9f61c7efde840b0cb770ea04339ef",
-  "decision": ".scratch/tool-pins-2026-12/spec.md#5"
+  "qualityInputsHash": "77e062c879576323ffb603a510955ef62fe2a12783f3381621669d4873f282d0",
+  "decision": ".scratch/tool-pins-2026-12/spec.md#6"
 }

@@ -53,7 +53,7 @@ test("the declared floor covers the start-up the sequenced run pays", () => {
 
 test("the measurement excludes exactly the declared literal mutators, through the option Stryker reads", () => {
   const declared = strykerConfig as { mutator?: { excludedMutations?: string[] }; ignoredMutators?: unknown };
-  assert.equal(declared.ignoredMutators, undefined, "ignoredMutators is not a Stryker 10.1.1 option");
+  assert.equal(declared.ignoredMutators, undefined, "ignoredMutators is not a Stryker 10.2.0 option");
   assert.deepEqual([...(declared.mutator?.excludedMutations ?? [])].sort(), [
     "ArrayDeclaration",
     "ObjectLiteral",

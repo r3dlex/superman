@@ -44,15 +44,15 @@ function fixture(t: TestContext, adr: string, slug: string, why: string) {
       assert.equal(version.status, 0, version.stderr);
       assert.equal(
         version.stdout.trim(),
-        "0.63.0",
-        "Use a verified 0.63.0 binary via ARCHGATE_BIN; the npm shim may reuse an old shared cache",
+        "0.63.1",
+        "Use a verified 0.63.1 binary via ARCHGATE_BIN; the npm shim may reuse an old shared cache",
       );
       const selection = selectedAdr === null ? [] : ["--adr", selectedAdr];
       const result = spawnSync(command, [...launcher, "check", ...selection, "--strict", "--output", "json", ...args], {
         cwd: root,
         env,
         encoding: "utf8",
-        timeout: 5_000,
+        timeout: 15_000,
       });
       assert.ifError(result.error);
       return { status: result.status, stdout: result.stdout, output: `${result.stdout}${result.stderr}` };
@@ -61,7 +61,7 @@ function fixture(t: TestContext, adr: string, slug: string, why: string) {
       const shim = join(source, "node_modules/@biomejs/biome/bin/biome");
       const version = spawnSync(process.execPath, [shim, "--version"], { cwd: root, env, encoding: "utf8" });
       assert.equal(version.status, 0, version.stderr);
-      assert.equal(version.stdout.trim(), "Version: 2.6.11");
+      assert.equal(version.stdout.trim(), "Version: 2.6.12");
       const result = spawnSync(
         process.execPath,
         [shim, "lint", "--only=suspicious/noDebugger", "--error-on-warnings", file],
