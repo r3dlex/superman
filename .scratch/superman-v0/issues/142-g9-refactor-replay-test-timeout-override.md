@@ -9,7 +9,7 @@
 **Kind:** behavior
 
 1. Add REFACTOR_REPLAY_TEST_TIMEOUT_MS = 180_000 next to the existing timeout constants in src/gates/replay.ts.
-2. In runRefactorReplay, build testArgv for vitest commands by appending --no-cache (when absent) and --testTimeout=180000 (when no --testTimeout* flag is already present). Non-vitest runners and behavior replay are untouched.
+2. In runRefactorReplay, build testArgv for vitest commands by appending --no-cache (when absent) and --testTimeout=180000 (when no --testTimeout* or --test-timeout* flag is already present). Non-vitest runners and behavior replay are untouched.
 3. Update the existing argv assertion in test/gate.replay.test.ts to expect ["exec", "vitest", "run", "--no-cache", "--testTimeout=180000"].
 4. Add red-first tests proving: (a) a pre-configured --testTimeout is not duplicated; (b) --testTimeout=180000 is appended when absent; (c) non-vitest runners receive no --testTimeout.
 
