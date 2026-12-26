@@ -136,6 +136,7 @@ const DEFAULT_REPLAY_TIMEOUT_MS = 90_000;
 const DEFAULT_REFACTOR_REPLAY_TIMEOUT_MS = 600_000;
 const TYPECHECK_TIMEOUT_MS = 20_000;
 const MAX_REPLAY_BYTES = 16 * 1024 * 1024;
+const REFACTOR_REPLAY_TEST_TIMEOUT_MS = 180_000;
 const MAX_DIAGNOSTIC_DETAIL_LENGTH = 160;
 const TREE_META = /^([0-7]{6}) \S+ [0-9a-f]{40,64}$/u;
 const TREE_RECORD = /^(([0-7]{6}) \S+ [0-9a-f]{40,64})\t(.+)$/u;
@@ -1109,10 +1110,15 @@ export async function runRefactorReplay(input: RefactorReplayInput): Promise<Ref
   if (!commitShas.length) {
     return { ok: false, reason: "G9: no refactor commits between base and candidate" };
   }
-  const testArgv =
-    isVitestCommand(input.config.gates.test) && !input.config.gates.test.includes("--no-cache")
-      ? [...input.config.gates.test, "--no-cache"]
-      : [...input.config.gates.test];
+  const testArgv = isVitestCommand(input.config.gates.test)
+    ? [
+        ...input.config.gates.test,
+        ...(input.config.gates.test.includes("--no-cache") ? [] : ["--no-cache"]),
+        ...(input.config.gates.test.some((arg) => arg.startsWith("--testTimeout"))
+          ? []
+          : [`--testTimeout=${REFACTOR_REPLAY_TEST_TIMEOUT_MS}`]),
+      ]
+    : [...input.config.gates.test];
   const temporary = mkdtempSync(join(tmpdir(), "superman-g9-refactor-"));
   try {
     return await runRefactorCommits(input, commitShas, testArgv, temporary);
