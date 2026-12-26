@@ -1703,6 +1703,26 @@ test("runRefactorReplay appends --testTimeout=180000 for vitest without existing
   expect(vitestRun?.args).toEqual(["exec", "vitest", "run", "--no-cache", "--testTimeout=180000"]);
 });
 
+test("runRefactorReplay adds no --testTimeout for non-vitest runners", async () => {
+  const c1 = "1".repeat(40);
+  const host = responderHost([
+    [(c) => c.program === "git" && c.args.includes("rev-list"), { stdout: `${c1}\n` }],
+    ...gitSnapshotRows(),
+    [(c) => c.program === "cargo" && c.args[0] === "test", { status: 0 }],
+  ]);
+  const result = await runRefactorReplay({
+    cwd: "/repo",
+    baseSha: BASE,
+    candidateSha: c1,
+    config: makeConfig({ test: ["cargo", "test"] }),
+    host: host.host,
+  });
+  expect(result.ok, result.reason).toBe(true);
+  const cargoRun = host.calls.find((c) => c.program === "cargo");
+  expect(cargoRun?.args).toEqual(["test"]);
+  expect(cargoRun?.args.some((arg) => arg.startsWith("--testTimeout") || arg.startsWith("--test-timeout"))).toBe(false);
+});
+
 test("runRefactorReplay stops on the first red intermediate commit and records its SHA", async () => {
   const c1 = "1".repeat(40);
   const c2 = "2".repeat(40);
