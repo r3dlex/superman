@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -16,9 +17,72 @@ const repository = resolve(import.meta.dirname, "../..");
 const retiredCandidateWorkflowPath = join(repository, ".github/workflows/deno-candidate.yml");
 const ciWorkflowPath = join(repository, ".github/workflows/ci.yml");
 const policyPath = join(repository, ".superman/ci/bootstrap.json");
+const executionProfilesPath = join(repository, ".superman/ci/execution-profiles.json");
 const runtimeEnvPath = join(repository, RUNTIME_ENV_MANIFEST);
 const toolAssetsPath = join(repository, ".superman/ci/tool-assets.json");
 const isolated = fixtureEnvironment();
+
+const PR_SLOW_SHARD_COUNT = 8;
+const NIGHTLY_SHARD_COUNT = 6;
+const NIGHTLY_BOOTSTRAP_GATES = ["G1", "G2", "G3", "G5", "G7", "G10", "G11", "G13"] as const;
+const FROZEN_PNPM_INSTALL = "pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile";
+
+const PINNED_CHECKOUT = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1";
+const PINNED_SETUP_NODE = "actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce";
+const PINNED_PNPM_SETUP = "pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115";
+const PINNED_UPLOAD_ARTIFACT = "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9";
+const PINNED_DOWNLOAD_ARTIFACT = "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333";
+
+const PINNED_ACTIONS = new Set([
+  PINNED_CHECKOUT,
+  PINNED_SETUP_NODE,
+  PINNED_PNPM_SETUP,
+  PINNED_UPLOAD_ARTIFACT,
+  PINNED_DOWNLOAD_ARTIFACT,
+]);
+
+const PRESERVED_BASE_PROFILES: Readonly<Record<string, { jobs: readonly string[]; profileHash: string }>> = {
+  "linux-x64-precision5570": {
+    jobs: ["bootstrap (ubuntu-24.04)", "g6-slow"],
+    profileHash: "8cdf75b26e6d74e270b76867b1eba70012e45975df75978e216054bdf9c3126d",
+  },
+  "darwin-arm64-mbp": {
+    jobs: ["bootstrap (macos-15)"],
+    profileHash: "e7618851ebb0a8493389eb78a3cca09e1b2f17750a1cf619f00397203e8a46d5",
+  },
+  "darwin-arm64-mini": {
+    jobs: ["bootstrap (macos-15)"],
+    profileHash: "a28ed3803a0e7ff7376d96e11489c3c5fc71df85e69ba2242f294804bb7a0eea",
+  },
+  "linux-arm64-colima": {
+    jobs: ["bootstrap (ubuntu-24.04-arm)"],
+    profileHash: "38416fcbbd6863b4469621256fdc618dc5866549ce41037c79e0e71bac484739",
+  },
+  "linux-arm64-mini-1": {
+    jobs: ["bootstrap (ubuntu-24.04-arm)"],
+    profileHash: "209f706b0da09fc4faf26d2a823044c5850f8686cfcf31db2b102ec551f09520",
+  },
+  "linux-arm64-mini-2": {
+    jobs: ["bootstrap (ubuntu-24.04-arm)"],
+    profileHash: "8a1c02e8eba2f18245ad6f58c79ea82d21be274cc68063ce692ea8247e6c3816",
+  },
+  "linux-x64-5": {
+    jobs: ["bootstrap (ubuntu-24.04)", "g6-slow"],
+    profileHash: "d232e663a4104270c29dd9ca5b1f7de4c86ea869de7df11227aadfb7faf8cd71",
+  },
+  "linux-x64-6": {
+    jobs: ["bootstrap (ubuntu-24.04)", "g6-slow"],
+    profileHash: "c163c90f9765c1319057cef2ac83ebf7d527a8595907648a6b0fe89c18067416",
+  },
+  "linux-x64-7": {
+    jobs: ["bootstrap (ubuntu-24.04)", "g6-slow"],
+    profileHash: "bf373696cc4a7b91705844b2be9cde36eaabdc2101ac2057299eb48d29e58b20",
+  },
+  "linux-x64-8": {
+    jobs: ["bootstrap (ubuntu-24.04)", "g6-slow"],
+    profileHash: "18ed9ca1efe7c33f209045b00f1e6aa8be66439a14744a86c04ce0ef54102d48",
+  },
+};
 
 const REVIEWED_FLAGS = [
   "--no-prompt",
@@ -35,6 +99,8 @@ const REVIEWED_FLAGS = [
 const BLANKET_GRANT = ["--allow", "all"].join("-");
 const BLANKET_SHORT = ["-", "A"].join("");
 
+const LINUX_X64_RUNNER = ["self-hosted", "Linux", "X64", "r3dlex-org"];
+
 const PLATFORMS = [
   {
     os: "macos-15",
@@ -44,7 +110,7 @@ const PLATFORMS = [
   {
     os: "ubuntu-24.04",
     platform: "linux-x64",
-    runner: ["self-hosted", "Linux", "X64", "r3dlex-org"],
+    runner: LINUX_X64_RUNNER,
   },
   {
     os: "ubuntu-24.04-arm",
@@ -59,9 +125,15 @@ function expression(body: string): string {
   return `\${{ ${body} }}`;
 }
 
+const G6_SLOW_FAN_IN_IF = expression("!cancelled() && github.event_name == 'pull_request'");
+const G6_SLOW_SINGLE_IF = "needs.g6-slow-plan.result == 'success' && needs.g6-slow-plan.outputs.mode == 'single'";
+const G6_SLOW_SHARDED_IF =
+  "needs.g6-slow-plan.result == 'success' && needs.g6-slow-plan.outputs.mode == 'sharded-refresh'";
+
 type SourceLine = { indent: number; text: string; blank: boolean };
 
 type WorkflowStep = {
+  id?: string;
   name?: string;
   uses?: string;
   run?: string;
@@ -76,6 +148,9 @@ type WorkflowJob = {
   runsOn?: string;
   timeoutMinutes?: string;
   if?: string;
+  failFast?: string;
+  needs: string[];
+  outputs: Record<string, string>;
   env: Record<string, string>;
   legs: Record<string, string>[];
   steps: WorkflowStep[];
@@ -126,6 +201,26 @@ function readMapping(lines: SourceLine[], indent: number): Record<string, string
     if (split) values[split.key] = split.value;
   }
   return values;
+}
+
+function parseNeedsValue(raw: string, innerLines: SourceLine[]): string[] {
+  const trimmed = raw.trim();
+  if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
+    return trimmed
+      .slice(1, -1)
+      .split(",")
+      .map((item) => item.trim())
+      .filter(Boolean);
+  }
+  if (trimmed.length > 0) return [trimmed];
+  const out: string[] = [];
+  for (const line of innerLines) {
+    if (!line.blank && line.indent === 6 && line.text.startsWith("- ")) {
+      const value = line.text.slice(2).trim();
+      if (value) out.push(value);
+    }
+  }
+  return out;
 }
 
 function readMatrixLegs(lines: SourceLine[]): Record<string, string>[] {
@@ -210,7 +305,8 @@ function parseStep(lines: SourceLine[]): WorkflowStep {
       index = scan;
       continue;
     }
-    if (split.key === "name") step.name = split.value;
+    if (split.key === "id") step.id = split.value;
+    else if (split.key === "name") step.name = split.value;
     else if (split.key === "uses") step.uses = split.value;
     else if (split.key === "if") step.if = split.value;
     index++;
@@ -235,7 +331,7 @@ function readSteps(lines: SourceLine[]): WorkflowStep[] {
 }
 
 function parseJob(id: string, block: SourceLine[]): WorkflowJob {
-  const job: WorkflowJob = { id, env: {}, legs: [], steps: [] };
+  const job: WorkflowJob = { id, needs: [], outputs: {}, env: {}, legs: [], steps: [] };
   let index = 0;
   while (index < block.length) {
     const line = block[index];
@@ -268,6 +364,18 @@ function parseJob(id: string, block: SourceLine[]): WorkflowJob {
       index++;
       continue;
     }
+    if (split.key === "needs") {
+      const inner = readBlock(block, index + 1, 6);
+      job.needs = parseNeedsValue(split.value, inner.lines);
+      index = inner.next;
+      continue;
+    }
+    if (split.key === "outputs") {
+      const inner = readBlock(block, index + 1, 6);
+      job.outputs = readMapping(inner.lines, 6);
+      index = inner.next;
+      continue;
+    }
     if (split.key === "env") {
       const inner = readBlock(block, index + 1, 6);
       job.env = readMapping(inner.lines, 6);
@@ -276,6 +384,8 @@ function parseJob(id: string, block: SourceLine[]): WorkflowJob {
     }
     if (split.key === "strategy") {
       const inner = readBlock(block, index + 1, 6);
+      const strategyMap = readMapping(inner.lines, 6);
+      if (strategyMap["fail-fast"] !== undefined) job.failFast = strategyMap["fail-fast"];
       job.legs = readMatrixLegs(inner.lines);
       index = inner.next;
       continue;
@@ -358,6 +468,7 @@ type Producer = {
   jobId: string;
   os: string;
   platform: string;
+  shard: string;
   runner: string[];
 };
 
@@ -401,6 +512,7 @@ function producersOf(workflowPath: string, workflow: WorkflowPolicy): Producer[]
         jobId: job.id,
         os: leg.os ?? "",
         platform: leg.platform ?? "",
+        shard: leg.shard ?? "",
         runner: parseRunner(leg.runner ?? job.runsOn),
       });
     }
@@ -443,35 +555,39 @@ function commandLines(job: WorkflowJob): string[] {
 function jobText(job: WorkflowJob): string {
   const parts: string[] = [job.id, job.name ?? "", job.runsOn ?? "", job.if ?? ""];
   for (const [key, value] of Object.entries(job.env)) parts.push(`${key}=${value}`);
+  for (const [key, value] of Object.entries(job.outputs)) parts.push(`${key}=${value}`);
   for (const step of job.steps) {
-    parts.push(step.name ?? "", step.uses ?? "", step.if ?? "", step.run ?? "");
+    parts.push(step.id ?? "", step.name ?? "", step.uses ?? "", step.if ?? "", step.run ?? "");
     for (const [key, value] of Object.entries(step.with)) parts.push(`${key}=${value}`);
     for (const [key, value] of Object.entries(step.env)) parts.push(`${key}=${value}`);
   }
   return parts.join("\n");
 }
 
-function conditionsOf(job: WorkflowJob): string[] {
-  const conditions: string[] = [];
-  if (job.if) conditions.push(job.if);
-  for (const step of job.steps) if (step.if) conditions.push(step.if);
-  return conditions;
-}
-
 const ENVIRONMENT_CONDITION = /\benv\.[A-Za-z_]/u;
 const FILE_PRESENCE_CONDITION = /\b(?:hashFiles|fileExists)\(/u;
 const OUTCOME_CONDITION = /\b(?:success|failure|cancelled)\(/u;
+const ALWAYS_JOB_CONDITION = /\balways\(/u;
 const AVAILABILITY_PROBE = /\b(?:command -v|type -p)\s|\bwhich\s+[A-Za-z_]/u;
 const FILE_PRESENCE_PROBE = /\btest\s+-[ef]\s|\[\s+-[ef]\s/u;
 const ENVIRONMENT_BRANCH = /\btest\s+-[nz]\s+"?\$\{|\[\s+-[nz]\s+"?\$\{/u;
 
 function switchFindings(job: WorkflowJob): string[] {
   const findings: string[] = [];
-  for (const condition of conditionsOf(job)) {
-    if (ENVIRONMENT_CONDITION.test(condition))
-      findings.push(`the workflow selects on an environment variable: ${condition}`);
-    if (FILE_PRESENCE_CONDITION.test(condition)) findings.push(`the workflow selects on file presence: ${condition}`);
-    if (OUTCOME_CONDITION.test(condition)) findings.push(`the workflow selects on a previous outcome: ${condition}`);
+  if (job.if) {
+    if (ENVIRONMENT_CONDITION.test(job.if)) findings.push(`the workflow selects on an environment variable: ${job.if}`);
+    if (FILE_PRESENCE_CONDITION.test(job.if)) findings.push(`the workflow selects on file presence: ${job.if}`);
+    if (ALWAYS_JOB_CONDITION.test(job.if)) findings.push(`the workflow uses always() on a job condition: ${job.if}`);
+    const allowedFanInCancelGuard = job.id === "g6-slow" && job.if === G6_SLOW_FAN_IN_IF;
+    if (!allowedFanInCancelGuard && OUTCOME_CONDITION.test(job.if))
+      findings.push(`the workflow selects on a previous outcome: ${job.if}`);
+  }
+  for (const step of job.steps) {
+    if (!step.if) continue;
+    if (ENVIRONMENT_CONDITION.test(step.if))
+      findings.push(`the workflow selects on an environment variable: ${step.if}`);
+    if (FILE_PRESENCE_CONDITION.test(step.if)) findings.push(`the workflow selects on file presence: ${step.if}`);
+    if (OUTCOME_CONDITION.test(step.if)) findings.push(`the workflow selects on a previous outcome: ${step.if}`);
   }
   for (const line of commandLines(job)) {
     if (AVAILABILITY_PROBE.test(line)) findings.push(`the workflow probes tool availability: ${line}`);
@@ -615,6 +731,7 @@ function platformFindings(job: WorkflowJob): string[] {
 const LEVEL_CONTEXTS: Record<string, string[]> = {
   workflow: ["github", "inputs", "vars", "secrets"],
   job: ["github", "inputs", "vars", "secrets", "needs", "strategy", "matrix"],
+  "job-outputs": ["github", "inputs", "vars", "secrets", "needs", "strategy", "matrix", "steps"],
   step: ["github", "inputs", "vars", "secrets", "needs", "strategy", "matrix", "runner", "env", "job", "steps"],
 };
 
@@ -662,11 +779,28 @@ function sourceBindingFindings(workflow: WorkflowPolicy, job: WorkflowJob): stri
   return findings;
 }
 
-function stepOrderFindings(job: WorkflowJob): string[] {
-  const findings: string[] = [];
-  const denoInstallIdx = job.steps.findIndex(
+function denoProvisionIndex(job: WorkflowJob): number {
+  return job.steps.findIndex(
     (step) => (step.run ?? "").includes("SUPERMAN_DENO_BIN") && (step.run ?? "").includes("extract-zip.ts"),
   );
+}
+
+function frozenPnpmInstallFindings(job: WorkflowJob): string[] {
+  const findings: string[] = [];
+  const installSteps = job.steps.filter((step) => (step.run ?? "").includes("pnpm install"));
+  if (installSteps.length !== 1) {
+    findings.push(`job ${job.id} must declare exactly one pnpm install step, found ${installSteps.length}`);
+    return findings;
+  }
+  if ((installSteps[0].run ?? "").trim() !== FROZEN_PNPM_INSTALL) {
+    findings.push(`job ${job.id} pnpm install must be exact "${FROZEN_PNPM_INSTALL}"`);
+  }
+  return findings;
+}
+
+function stepOrderFindings(job: WorkflowJob): string[] {
+  const findings: string[] = [];
+  const denoInstallIdx = denoProvisionIndex(job);
   const preInstallIdx = job.steps.findIndex((step) => (step.run ?? "").includes("src/main.ts gate ci --gate G8"));
   const pnpmSetupIdx = job.steps.findIndex((step) => (step.uses ?? "").startsWith("pnpm/action-setup@"));
   const pnpmInstallIdx = job.steps.findIndex((step) => (step.run ?? "").includes("pnpm install"));
@@ -680,6 +814,33 @@ function stepOrderFindings(job: WorkflowJob): string[] {
     findings.push(`job ${job.id} must run pre-install policy before pnpm/action-setup`);
   if (preInstallIdx >= 0 && pnpmInstallIdx >= 0 && preInstallIdx >= pnpmInstallIdx)
     findings.push(`job ${job.id} must run pre-install policy before pnpm install`);
+  if (pnpmSetupIdx >= 0 && pnpmInstallIdx >= 0 && pnpmSetupIdx >= pnpmInstallIdx)
+    findings.push(`job ${job.id} must run pnpm/action-setup before pnpm install`);
+  return [...findings, ...frozenPnpmInstallFindings(job)];
+}
+
+function nightlyShardOrderFindings(job: WorkflowJob): string[] {
+  const findings: string[] = [];
+  const denoInstallIdx = denoProvisionIndex(job);
+  const pnpmSetupIdx = job.steps.findIndex((step) => (step.uses ?? "").startsWith("pnpm/action-setup@"));
+  const pnpmInstallIdx = job.steps.findIndex((step) => (step.run ?? "").includes("pnpm install"));
+  if (denoInstallIdx < 0) findings.push(`job ${job.id} does not provision checksum-locked Deno`);
+  if (pnpmSetupIdx < 0) findings.push(`job ${job.id} does not run pnpm/action-setup`);
+  if (pnpmInstallIdx < 0) findings.push(`job ${job.id} does not run pnpm install`);
+  if (denoInstallIdx >= 0 && pnpmSetupIdx >= 0 && denoInstallIdx >= pnpmSetupIdx)
+    findings.push(`job ${job.id} must provision Deno before pnpm/action-setup`);
+  if (pnpmSetupIdx >= 0 && pnpmInstallIdx >= 0 && pnpmSetupIdx >= pnpmInstallIdx)
+    findings.push(`job ${job.id} must run pnpm/action-setup before pnpm install`);
+  return [...findings, ...frozenPnpmInstallFindings(job)];
+}
+
+function denoOnlyFindings(job: WorkflowJob): string[] {
+  const findings: string[] = [];
+  if (denoProvisionIndex(job) < 0) findings.push(`job ${job.id} does not provision checksum-locked Deno`);
+  if (job.steps.some((step) => (step.uses ?? "").startsWith("pnpm/action-setup@")))
+    findings.push(`Deno-only job ${job.id} must not run pnpm/action-setup`);
+  if (job.steps.some((step) => (step.run ?? "").includes("pnpm install")))
+    findings.push(`Deno-only job ${job.id} must not run pnpm install`);
   return findings;
 }
 
@@ -712,6 +873,7 @@ function archgateStepContentFindings(jobId: string, step: WorkflowStep): string[
   const script = extractNodeHeredoc(step.run ?? "");
   if (!script) return [`job ${jobId} archgate provisioning must embed a node --input-type=module heredoc`];
   const code = stripJsLineComments(script);
+  const singleToolArchgate = jobId !== "bootstrap";
   const checks: Array<[boolean, string]> = [
     [Boolean(step.env.EXPECTED_PLATFORM), `job ${jobId} archgate provisioning omits EXPECTED_PLATFORM`],
     [code.includes("EXPECTED_PLATFORM"), `job ${jobId} archgate provisioning skips platform check`],
@@ -734,7 +896,7 @@ function archgateStepContentFindings(jobId: string, step: WorkflowStep): string[
     ],
     [code.includes("--version"), `job ${jobId} archgate provisioning does not verify --version`],
     [
-      jobId !== "g6-slow" || /versionOutput\.trim\(\)\s*!==\s*archgatePolicy\.version/u.test(code),
+      !singleToolArchgate || /versionOutput\.trim\(\)\s*!==\s*archgatePolicy\.version/u.test(code),
       `job ${jobId} archgate provisioning does not enforce pinned archgate version`,
     ],
     [
@@ -766,18 +928,25 @@ function archgateEnvForwardingFindings(job: WorkflowJob): string[] {
   return findings;
 }
 
-function archgateProvisioningFindings(job: WorkflowJob): string[] {
+function archgateProvisioningFindings(job: WorkflowJob, options?: { requiresPreInstallG8?: boolean }): string[] {
   const installIdx = job.steps.findIndex(isArchgateInstallStep);
   if (installIdx < 0) return [`job ${job.id} does not provision checksum-locked archgate`];
   const findings = archgateStepContentFindings(job.id, job.steps[installIdx]);
-  const preInstallIdx = job.steps.findIndex((step) => (step.run ?? "").includes("src/main.ts gate ci --gate G8"));
+  const requiresPreInstall = options?.requiresPreInstallG8 ?? true;
+  if (requiresPreInstall) {
+    const preInstallIdx = job.steps.findIndex((step) => (step.run ?? "").includes("src/main.ts gate ci --gate G8"));
+    if (preInstallIdx < 0 || installIdx <= preInstallIdx)
+      findings.push(`job ${job.id} must provision archgate after pre-install policy`);
+  } else {
+    const pnpmInstallIdx = job.steps.findIndex((step) => (step.run ?? "").includes("pnpm install"));
+    if (pnpmInstallIdx < 0 || installIdx <= pnpmInstallIdx)
+      findings.push(`job ${job.id} must provision archgate after pnpm install`);
+  }
   const gateIdx = job.steps.findIndex(
     (step) =>
       (step.run ?? "").includes(COVERAGE_COLLECTOR) ||
       ((step.run ?? "").includes("src/main.ts gate ") && !(step.run ?? "").includes("--gate G8")),
   );
-  if (preInstallIdx < 0 || installIdx <= preInstallIdx)
-    findings.push(`job ${job.id} must provision archgate after pre-install policy`);
   if (gateIdx < 0 || installIdx >= gateIdx)
     findings.push(`job ${job.id} must provision archgate before coverage/gate execution`);
   return [...findings, ...archgateEnvForwardingFindings(job)];
@@ -845,20 +1014,72 @@ function legacyScriptCutoverFindings(job: WorkflowJob): string[] {
   return findings;
 }
 
-function cliGateCutoverFindings(ci: { bootstrap: WorkflowJob; g6Slow: WorkflowJob }): string[] {
-  const findings = [...legacyScriptCutoverFindings(ci.bootstrap), ...legacyScriptCutoverFindings(ci.g6Slow)];
-  const expectedJobs: Array<[WorkflowJob, string, string]> = [
+function cliGateCutoverFindings(jobs: readonly WorkflowJob[]): string[] {
+  const findings = jobs.flatMap(legacyScriptCutoverFindings);
+  const byId = new Map(jobs.map((job) => [job.id, job]));
+  const expectedJobs: Array<[string, string, string[]]> = [
     [
-      ci.bootstrap,
+      "bootstrap",
       `"bootstrap (${GH_EXPR_OPEN} matrix.os }})"`,
-      `src/main.ts gate ${GH_EXPR_OPEN} (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 'nightly' || 'ci' }} --receipt .superman-ci/bootstrap.json`,
+      [
+        "src/main.ts gate ci --gate G8",
+        "src/main.ts gate ci --receipt .superman-ci/bootstrap.json",
+        ...NIGHTLY_BOOTSTRAP_GATES.map(
+          (gate) => `src/main.ts gate nightly --gate ${gate} --receipt .superman-ci/nightly-${gate.toLowerCase()}.json`,
+        ),
+      ],
     ],
-    [ci.g6Slow, '"g6-slow"', "src/main.ts gate ci --gate G6 --mutation-lane slow --receipt .superman-ci/g6-slow.json"],
+    [
+      "nightly-g6-shard",
+      `"nightly-g6-shard (${GH_EXPR_OPEN} matrix.shard }})"`,
+      [
+        `src/main.ts gate nightly --gate G6 --mutation-shard ${GH_EXPR_OPEN} matrix.shard }}/${NIGHTLY_SHARD_COUNT} --receipt .superman-ci/nightly-g6-shard-${GH_EXPR_OPEN} matrix.shard }}.json`,
+      ],
+    ],
+    [
+      "nightly-g6-shard-wave-1",
+      `"nightly-g6-shard (${GH_EXPR_OPEN} matrix.shard }})"`,
+      [
+        `src/main.ts gate nightly --gate G6 --mutation-shard ${GH_EXPR_OPEN} matrix.shard }}/${NIGHTLY_SHARD_COUNT} --receipt .superman-ci/nightly-g6-shard-${GH_EXPR_OPEN} matrix.shard }}.json`,
+      ],
+    ],
+    [
+      "nightly-corpus-merge",
+      '"nightly-corpus-merge"',
+      [
+        `src/main.ts gate nightly-merge --shards "$RUNNER_TEMP/nightly-g6-shards-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" --expected-shards ${NIGHTLY_SHARD_COUNT} --receipt .superman-ci/nightly-corpus-merge.json`,
+      ],
+    ],
+    ["g6-slow-plan", '"g6-slow-plan"', ['src/main.ts gate slow-plan >> "$GITHUB_OUTPUT"']],
+    [
+      "g6-slow-shard",
+      `"g6-slow-shard (${GH_EXPR_OPEN} matrix.shard }})"`,
+      [
+        "src/main.ts gate ci --gate G8",
+        `src/main.ts gate ci --gate G6 --mutation-lane slow --mutation-shard ${GH_EXPR_OPEN} matrix.shard }}/${PR_SLOW_SHARD_COUNT} --shard-leg linux-x64 --receipt .superman-ci/g6-slow-shard-${GH_EXPR_OPEN} matrix.shard }}.json`,
+      ],
+    ],
+    [
+      "g6-slow",
+      '"g6-slow"',
+      [
+        "src/main.ts gate ci --gate G8",
+        "src/main.ts gate ci --gate G6 --mutation-lane slow --receipt .superman-ci/g6-slow.json",
+        `src/main.ts gate slow-merge --shards "$RUNNER_TEMP/g6-slow-shards-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" --expected-shards ${PR_SLOW_SHARD_COUNT} --shard-leg linux-x64 --receipt .superman-ci/g6-slow.json`,
+      ],
+    ],
   ];
-  for (const [job, expectedJobName, expectedCommand] of expectedJobs) {
+  for (const [jobId, expectedJobName, expectedCommands] of expectedJobs) {
+    const job = byId.get(jobId);
+    if (!job) {
+      findings.push(`missing expected job ${jobId}`);
+      continue;
+    }
     const cliInvocations = denoInvocations(job).filter((inv) => inv.script === "src/main.ts");
-    if (!cliInvocations.some((inv) => inv.line.includes(expectedCommand))) {
-      findings.push(`job ${job.id} does not invoke ${expectedCommand}`);
+    for (const expectedCommand of expectedCommands) {
+      if (!cliInvocations.some((inv) => inv.line.includes(expectedCommand))) {
+        findings.push(`job ${job.id} does not invoke ${expectedCommand}`);
+      }
     }
     for (const inv of cliInvocations) {
       findings.push(...cliInvocationIdentityFindings(job, inv, expectedJobName));
@@ -942,44 +1163,138 @@ function readRequiredChecks(): RequiredCheck[] {
   return policy.requiredChecks;
 }
 
-function readCi(): {
+type ParsedCi = {
   source: string;
   workflow: WorkflowPolicy;
   producers: Producer[];
   bootstrap: WorkflowJob;
+  nightlyG6Shard: WorkflowJob;
+  nightlyG6ShardWave1: WorkflowJob;
+  nightlyCorpusMerge: WorkflowJob;
+  g6SlowPlan: WorkflowJob;
+  g6SlowShard: WorkflowJob;
   g6Slow: WorkflowJob;
-} {
+};
+
+function requireJob(workflow: WorkflowPolicy, id: string): WorkflowJob {
+  const found = workflow.jobs.find((job) => job.id === id);
+  assert.ok(found, `ci.yml declares no ${id} job`);
+  return found;
+}
+
+function readCi(): ParsedCi {
   const source = readFileSync(ciWorkflowPath, "utf8");
   const workflow = parseWorkflow(source);
-  const bootstrap = workflow.jobs.find((job) => job.id === "bootstrap");
-  const g6Slow = workflow.jobs.find((job) => job.id === "g6-slow");
-  assert.ok(bootstrap, "ci.yml declares no bootstrap job");
-  assert.ok(g6Slow, "ci.yml declares no g6-slow job");
-  return { source, workflow, producers: producersOf(".github/workflows/ci.yml", workflow), bootstrap, g6Slow };
+  const bootstrap = requireJob(workflow, "bootstrap");
+  const nightlyG6Shard = requireJob(workflow, "nightly-g6-shard");
+  const nightlyG6ShardWave1 = requireJob(workflow, "nightly-g6-shard-wave-1");
+  const nightlyCorpusMerge = requireJob(workflow, "nightly-corpus-merge");
+  const g6SlowPlan = requireJob(workflow, "g6-slow-plan");
+  const g6SlowShard = requireJob(workflow, "g6-slow-shard");
+  const g6Slow = requireJob(workflow, "g6-slow");
+  return {
+    source,
+    workflow,
+    producers: producersOf(".github/workflows/ci.yml", workflow),
+    bootstrap,
+    nightlyG6Shard,
+    nightlyG6ShardWave1,
+    nightlyCorpusMerge,
+    g6SlowPlan,
+    g6SlowShard,
+    g6Slow,
+  };
 }
 
 function readRuntimeEnv(): RuntimeEnvManifest {
   return JSON.parse(readFileSync(runtimeEnvPath, "utf8")) as RuntimeEnvManifest;
 }
 
-test("ci.yml produces exactly the recorded required check producers with exact runners and timeouts", () => {
+function canonicalSort(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonicalSort);
+  if (typeof value !== "object" || value === null) return value;
+  return Object.fromEntries(
+    Object.keys(value as Record<string, unknown>)
+      .sort()
+      .map((key) => [key, canonicalSort((value as Record<string, unknown>)[key])]),
+  );
+}
+
+function canonicalProfileHashOf(profile: Record<string, unknown>): string {
+  const { profileHash: _ignored, ...rest } = profile;
+  return createHash("sha256")
+    .update(JSON.stringify(canonicalSort(rest)))
+    .digest("hex");
+}
+
+function profileHardwareIdentity(profile: Record<string, unknown>): Record<string, unknown> {
+  const { id: _id, jobs: _jobs, profileHash: _hash, ...hardware } = profile;
+  return hardware;
+}
+
+test("ci.yml produces all required check producers plus corpus shard/plan/merge jobs with exact SHA-pinned actions, runners, and timeouts", () => {
   const ci = readCi();
   const required = readRequiredChecks();
-  assert.deepEqual(ci.producers.map((producer) => producer.job).sort(), required.map((check) => check.job).sort());
   for (const check of required) {
     assert.equal(check.workflow, ".github/workflows/ci.yml");
     assert.equal(check.app, "github-actions");
     assert.equal(check.appId, 15368);
-    assert.ok(ci.producers.some((producer) => producer.job === check.job));
+    assert.ok(
+      ci.producers.some((producer) => producer.job === check.job),
+      `missing required check ${check.job}`,
+    );
   }
+  const expectedProducers = [
+    "bootstrap (macos-15)",
+    "bootstrap (ubuntu-24.04)",
+    "bootstrap (ubuntu-24.04-arm)",
+    "g6-slow",
+    "g6-slow-plan",
+    ...Array.from({ length: PR_SLOW_SHARD_COUNT }, (_, idx) => `g6-slow-shard (${idx})`),
+    ...Array.from({ length: NIGHTLY_SHARD_COUNT }, (_, idx) => `nightly-g6-shard (${idx})`),
+    "nightly-corpus-merge",
+  ].sort();
+  assert.deepEqual(ci.producers.map((producer) => producer.job).sort(), expectedProducers);
+  assert.deepEqual(
+    ci.workflow.jobs.map((job) => job.id),
+    [
+      "bootstrap",
+      "nightly-g6-shard",
+      "nightly-g6-shard-wave-1",
+      "nightly-corpus-merge",
+      "g6-slow",
+      "g6-slow-plan",
+      "g6-slow-shard",
+    ],
+  );
   assert.deepEqual(platformFindings(ci.bootstrap), []);
-  const slow = ci.producers.find((producer) => producer.job === "g6-slow");
-  assert.deepEqual(slow?.runner, ["self-hosted", "Linux", "X64", "r3dlex-org"]);
+  for (const jobId of ["g6-slow-plan", "g6-slow-shard", "g6-slow", "nightly-corpus-merge"]) {
+    const matching = ci.producers.filter((producer) => producer.jobId === jobId);
+    assert.ok(matching.length > 0, `no producers for ${jobId}`);
+    for (const producer of matching) assert.deepEqual(producer.runner, LINUX_X64_RUNNER, `${producer.job} runner`);
+  }
   assert.equal(
     ci.bootstrap.timeoutMinutes,
     `${expression("(github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 60 || 75")}`,
   );
+  assert.equal(ci.nightlyG6Shard.timeoutMinutes, "60");
+  assert.equal(ci.nightlyG6ShardWave1.timeoutMinutes, "60");
+  assert.equal(ci.nightlyCorpusMerge.timeoutMinutes, "15");
+  assert.equal(ci.g6SlowPlan.timeoutMinutes, "15");
+  assert.equal(ci.g6SlowShard.timeoutMinutes, "60");
   assert.equal(ci.g6Slow.timeoutMinutes, "300");
+
+  for (const job of ci.workflow.jobs) {
+    for (const step of job.steps) {
+      if (step.uses !== undefined) {
+        assert.equal(
+          PINNED_ACTIONS.has(step.uses),
+          true,
+          `job ${job.id} uses unpinned or unreviewed action ${step.uses}`,
+        );
+      }
+    }
+  }
 
   const regrouped = mutate(
     ci.source,
@@ -989,6 +1304,268 @@ test("ci.yml produces exactly the recorded required check producers with exact r
   const regroupedFindings = platformFindings(parseWorkflow(regrouped).jobs[0]);
   assert.equal(regroupedFindings.length, 1);
   assert.match(regroupedFindings[0], /r3dlex-linux-arm64/u);
+});
+
+test("ci.yml enforces D25 nightly two-wave K=6 corpus sharding, main-only guards, pre-download cleanup, run-unique shard staging, and nightly-corpus-merge", () => {
+  const ci = readCi();
+  for (const job of [ci.bootstrap, ci.nightlyG6Shard, ci.nightlyG6ShardWave1, ci.nightlyCorpusMerge]) {
+    const first = job.steps[0];
+    assert.ok(first, `job ${job.id} has no steps`);
+    assert.equal(first.name, "The nightly runs on main only", `job ${job.id} must guard main before checkout`);
+    assert.equal(
+      first.if,
+      "(github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref != 'refs/heads/main'",
+    );
+    assert.match(first.run ?? "", /exit 1/u);
+  }
+
+  assert.deepEqual(ci.nightlyG6Shard.needs, ["bootstrap"]);
+  assert.equal(
+    ci.nightlyG6Shard.if,
+    "(github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && needs.bootstrap.result == 'success'",
+  );
+  assert.equal(ci.nightlyG6Shard.failFast, "false");
+  assert.deepEqual(
+    ci.nightlyG6Shard.legs.map((leg) => ({
+      shard: leg.shard,
+      platform: leg.platform,
+      runner: parseRunner(leg.runner),
+    })),
+    PLATFORMS.map((entry, idx) => ({ shard: String(idx), platform: entry.platform, runner: entry.runner })),
+  );
+
+  assert.deepEqual(ci.nightlyG6ShardWave1.needs, ["nightly-g6-shard"]);
+  assert.equal(
+    ci.nightlyG6ShardWave1.if,
+    "(github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && needs.nightly-g6-shard.result == 'success'",
+  );
+  assert.equal(ci.nightlyG6ShardWave1.failFast, "false");
+  assert.deepEqual(
+    ci.nightlyG6ShardWave1.legs.map((leg) => ({
+      shard: leg.shard,
+      platform: leg.platform,
+      runner: parseRunner(leg.runner),
+    })),
+    PLATFORMS.map((entry, idx) => ({ shard: String(idx + 3), platform: entry.platform, runner: entry.runner })),
+  );
+
+  for (const waveJob of [ci.nightlyG6Shard, ci.nightlyG6ShardWave1]) {
+    const upload = waveJob.steps.find((step) => step.uses === PINNED_UPLOAD_ARTIFACT);
+    assert.ok(upload, `${waveJob.id} must upload its shard receipt`);
+    assert.equal(upload.if, "always()");
+    assert.equal(
+      upload.with.name,
+      `nightly-g6-shard-attempt-${expression("github.run_attempt")}-${expression("matrix.shard")}`,
+    );
+    assert.equal(upload.with.path, `.superman-ci/nightly-g6-shard-${expression("matrix.shard")}.json`);
+  }
+
+  assert.deepEqual(ci.nightlyCorpusMerge.needs, ["nightly-g6-shard", "nightly-g6-shard-wave-1"]);
+  assert.equal(
+    ci.nightlyCorpusMerge.if,
+    "(github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && needs.nightly-g6-shard.result == 'success' && needs.nightly-g6-shard-wave-1.result == 'success'",
+  );
+  assert.deepEqual(denoOnlyFindings(ci.nightlyCorpusMerge), []);
+
+  const nightlyCleanIdx = ci.nightlyCorpusMerge.steps.findIndex(
+    (step) => step.run === 'rm -rf "$RUNNER_TEMP/nightly-g6-shards-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"',
+  );
+  const nightlyDownloadIdx = ci.nightlyCorpusMerge.steps.findIndex((step) => step.uses === PINNED_DOWNLOAD_ARTIFACT);
+  const nightlyMergeIdx = ci.nightlyCorpusMerge.steps.findIndex((step) =>
+    (step.run ?? "").includes("src/main.ts gate nightly-merge"),
+  );
+  assert.ok(nightlyCleanIdx >= 0, "nightly-corpus-merge must clean its run-unique shard staging directory");
+  assert.ok(nightlyDownloadIdx > nightlyCleanIdx, "nightly-corpus-merge download must follow pre-download cleanup");
+  assert.ok(nightlyMergeIdx > nightlyDownloadIdx, "nightly-corpus-merge gate must follow download-artifact");
+
+  const nightlyDownload = ci.nightlyCorpusMerge.steps[nightlyDownloadIdx];
+  const runSuffix = `${expression("github.run_id")}-${expression("github.run_attempt")}`;
+  assert.equal(nightlyDownload.with.pattern, `nightly-g6-shard-attempt-${expression("github.run_attempt")}-*`);
+  assert.equal(nightlyDownload.with.path, `${expression("runner.temp")}/nightly-g6-shards-${runSuffix}`);
+  assert.equal(nightlyDownload.with["merge-multiple"], "true");
+  assert.equal(
+    (ci.nightlyCorpusMerge.steps[nightlyMergeIdx].run ?? "").includes(expression("runner.temp")),
+    false,
+    "nightly-merge run script must reference $RUNNER_TEMP via shell env, not direct runner.temp GHA interpolation",
+  );
+
+  const bootstrapUnshardedNightly = ci.bootstrap.steps.some((step) =>
+    /src\/main\.ts gate nightly(?! --gate G(?:1|2|3|5|7|10|11|13)\b)/u.test(step.run ?? ""),
+  );
+  assert.equal(bootstrapUnshardedNightly, false, "bootstrap must not run unsharded whole-scope G6 on nightly");
+  const nightlyBootstrapMasquerade = ci.bootstrap.steps.some((step) =>
+    /src\/main\.ts gate nightly [^\n]*--receipt \.superman-ci\/bootstrap\.json/u.test(step.run ?? ""),
+  );
+  assert.equal(
+    nightlyBootstrapMasquerade,
+    false,
+    "single-gate nightly steps must not write .superman-ci/bootstrap.json",
+  );
+});
+
+test("ci.yml enforces D26 PR g6-slow-plan, K=8 g6-slow-shard matrix, pre-download cleanup, run-unique shard staging, and fail-closed g6-slow fan-in", () => {
+  const ci = readCi();
+
+  assert.equal(ci.g6SlowPlan.if, "github.event_name == 'pull_request'");
+  assert.deepEqual(ci.g6SlowPlan.needs, []);
+  assert.equal(ci.g6SlowPlan.outputs.mode, expression("steps.plan.outputs.mode"));
+  assert.deepEqual(denoOnlyFindings(ci.g6SlowPlan), []);
+  const planStep = ci.g6SlowPlan.steps.find((step) => step.id === "plan");
+  assert.ok(planStep, "g6-slow-plan must declare step id: plan");
+  assert.match(planStep.run ?? "", /src\/main\.ts gate slow-plan >> "\$GITHUB_OUTPUT"/u);
+
+  assert.deepEqual(ci.g6SlowShard.needs, ["g6-slow-plan"]);
+  assert.equal(
+    ci.g6SlowShard.if,
+    "github.event_name == 'pull_request' && needs.g6-slow-plan.result == 'success' && needs.g6-slow-plan.outputs.mode == 'sharded-refresh'",
+  );
+  assert.equal(ci.g6SlowShard.failFast, "false");
+  assert.deepEqual(
+    ci.g6SlowShard.legs.map((leg) => leg.shard),
+    Array.from({ length: PR_SLOW_SHARD_COUNT }, (_, idx) => String(idx)),
+  );
+  const shardUpload = ci.g6SlowShard.steps.find((step) => step.uses === PINNED_UPLOAD_ARTIFACT);
+  assert.ok(shardUpload, "g6-slow-shard must upload attempt-scoped shard artifact");
+  assert.equal(shardUpload.if, "always()");
+  assert.equal(
+    shardUpload.with.name,
+    `g6-slow-shard-attempt-${expression("github.run_attempt")}-${expression("matrix.shard")}`,
+  );
+  assert.equal(shardUpload.with.path, `.superman-ci/g6-slow-shard-${expression("matrix.shard")}.json`);
+
+  assert.deepEqual(ci.g6Slow.needs, ["g6-slow-plan", "g6-slow-shard"]);
+  assert.equal(ci.g6Slow.if, G6_SLOW_FAN_IN_IF);
+
+  const planGuardIdx = ci.g6Slow.steps.findIndex(
+    (step) =>
+      step.if ===
+      "needs.g6-slow-plan.result != 'success' || (needs.g6-slow-plan.outputs.mode != 'single' && needs.g6-slow-plan.outputs.mode != 'sharded-refresh')",
+  );
+  assert.ok(planGuardIdx >= 0, "g6-slow must fail closed when g6-slow-plan fails or outputs an unknown mode");
+  assert.match(ci.g6Slow.steps[planGuardIdx].run ?? "", /exit 1/u);
+
+  const slowPnpmSetup = ci.g6Slow.steps.find((step) => step.uses === PINNED_PNPM_SETUP);
+  const slowPnpmInstall = ci.g6Slow.steps.find((step) => (step.run ?? "").includes("pnpm install"));
+  const slowArchgateInstall = ci.g6Slow.steps.find(isArchgateInstallStep);
+  const slowSingleGate = ci.g6Slow.steps.find((step) =>
+    (step.run ?? "").includes("src/main.ts gate ci --gate G6 --mutation-lane slow --receipt .superman-ci/g6-slow.json"),
+  );
+  assert.equal(slowPnpmSetup?.if, G6_SLOW_SINGLE_IF, "g6-slow must skip pnpm/action-setup outside mode=single");
+  assert.equal(slowPnpmInstall?.if, G6_SLOW_SINGLE_IF, "g6-slow must skip pnpm install outside mode=single");
+  assert.equal(slowArchgateInstall?.if, G6_SLOW_SINGLE_IF, "g6-slow must skip Archgate install outside mode=single");
+  assert.equal(slowSingleGate?.if, G6_SLOW_SINGLE_IF, "g6-slow unsharded G6 step must run strictly on mode=single");
+
+  const slowCleanIdx = ci.g6Slow.steps.findIndex(
+    (step) => step.run === 'rm -rf "$RUNNER_TEMP/g6-slow-shards-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"',
+  );
+  const slowDownloadIdx = ci.g6Slow.steps.findIndex((step) => step.uses === PINNED_DOWNLOAD_ARTIFACT);
+  const slowMergeIdx = ci.g6Slow.steps.findIndex((step) => (step.run ?? "").includes("src/main.ts gate slow-merge"));
+  const shardResultGuardIdx = ci.g6Slow.steps.findIndex(
+    (step) => step.if === `${G6_SLOW_SHARDED_IF} && needs.g6-slow-shard.result != 'success'`,
+  );
+  const slowUploadIdx = ci.g6Slow.steps.findIndex((step) => step.uses === PINNED_UPLOAD_ARTIFACT);
+
+  assert.ok(slowCleanIdx > planGuardIdx, "g6-slow pre-download cleanup must follow the plan guard");
+  assert.equal(ci.g6Slow.steps[slowCleanIdx].if, G6_SLOW_SHARDED_IF);
+  assert.ok(slowDownloadIdx > slowCleanIdx, "g6-slow download-artifact must follow pre-download cleanup");
+  assert.ok(slowMergeIdx > slowDownloadIdx, "g6-slow slow-merge must follow download-artifact");
+  assert.ok(
+    shardResultGuardIdx > slowMergeIdx,
+    "g6-slow must run slow-merge before the shard matrix result guard so diagnostic failure receipts emit",
+  );
+  assert.ok(slowUploadIdx > shardResultGuardIdx, "g6-slow upload-artifact must run last");
+
+  const slowDownload = ci.g6Slow.steps[slowDownloadIdx];
+  const runSuffix = `${expression("github.run_id")}-${expression("github.run_attempt")}`;
+  assert.equal(slowDownload.if, G6_SLOW_SHARDED_IF);
+  assert.equal(slowDownload.with.pattern, `g6-slow-shard-attempt-${expression("github.run_attempt")}-*`);
+  assert.equal(slowDownload.with.path, `${expression("runner.temp")}/g6-slow-shards-${runSuffix}`);
+  assert.equal(slowDownload.with["merge-multiple"], "true");
+
+  assert.equal(ci.g6Slow.steps[slowMergeIdx].if, G6_SLOW_SHARDED_IF);
+  assert.equal(
+    (ci.g6Slow.steps[slowMergeIdx].run ?? "").includes(expression("runner.temp")),
+    false,
+    "slow-merge run script must reference $RUNNER_TEMP via shell env, not direct runner.temp GHA interpolation",
+  );
+  assert.match(ci.g6Slow.steps[shardResultGuardIdx].run ?? "", /exit 1/u);
+  assert.equal(ci.g6Slow.steps[slowUploadIdx].if, "always()");
+  assert.equal(ci.g6Slow.steps[slowUploadIdx].with.name, "g6-slow");
+  assert.equal(ci.g6Slow.steps[slowUploadIdx].with.path, ".superman-ci/g6-slow.json");
+});
+
+test("execution-profiles.json preserves all 10 base profiles byte-for-byte and adds 10 *-shards sibling profiles in exact bijection with ci.yml", () => {
+  const doc = JSON.parse(readFileSync(executionProfilesPath, "utf8")) as {
+    version: number;
+    profiles: Array<Record<string, unknown>>;
+  };
+  assert.equal(doc.version, 1);
+  assert.equal(doc.profiles.length, 20);
+  const byId = new Map(doc.profiles.map((profile) => [String(profile.id), profile]));
+  assert.equal(byId.size, 20, "execution-profiles.json must declare 20 unique profile IDs");
+
+  const linuxX64ShardJobs = [
+    "g6-slow-plan",
+    ...Array.from({ length: PR_SLOW_SHARD_COUNT }, (_, idx) => `g6-slow-shard (${idx})`),
+    "nightly-g6-shard (1)",
+    "nightly-g6-shard (4)",
+    "nightly-corpus-merge",
+  ];
+  const macosArm64ShardJobs = ["nightly-g6-shard (0)", "nightly-g6-shard (3)"];
+  const linuxArm64ShardJobs = ["nightly-g6-shard (2)", "nightly-g6-shard (5)"];
+
+  let linuxX64ShardRunnerCount = 0;
+  for (const [baseId, expectedBase] of Object.entries(PRESERVED_BASE_PROFILES)) {
+    const baseProfile = byId.get(baseId);
+    assert.ok(baseProfile, `missing preserved base profile ${baseId}`);
+    assert.deepEqual(baseProfile.jobs, expectedBase.jobs, `base profile ${baseId} jobs must stay unchanged`);
+    assert.equal(
+      baseProfile.profileHash,
+      expectedBase.profileHash,
+      `base profile ${baseId} profileHash must stay unchanged for main merge-ready admission`,
+    );
+    assert.equal(baseProfile.profileHash, canonicalProfileHashOf(baseProfile), `canonical hash mismatch on ${baseId}`);
+
+    const shardId = `${baseId}-shards`;
+    const shardProfile = byId.get(shardId);
+    assert.ok(shardProfile, `missing sibling shard profile ${shardId}`);
+    assert.equal(
+      shardProfile.profileHash,
+      canonicalProfileHashOf(shardProfile),
+      `canonical hash mismatch on ${shardId}`,
+    );
+    assert.deepEqual(
+      profileHardwareIdentity(shardProfile),
+      profileHardwareIdentity(baseProfile),
+      `${shardId} hardware/runner/inventory/access metadata must match ${baseId}`,
+    );
+    const platform = String(shardProfile.platform);
+    const shardJobs = shardProfile.jobs as string[];
+    for (const job of shardJobs) {
+      assert.equal((baseProfile.jobs as string[]).includes(job), false, `${shardId} job ${job} overlaps ${baseId}`);
+    }
+    const runners = shardProfile.approvedRunners as Array<{ id: number; name: string }>;
+    if (platform === "linux-x64") {
+      assert.deepEqual(shardJobs, linuxX64ShardJobs, `linux-x64 shard jobs mismatch on ${shardId}`);
+      linuxX64ShardRunnerCount += runners.length;
+    } else if (platform === "macos-arm64") {
+      assert.deepEqual(shardJobs, macosArm64ShardJobs, `macos-arm64 shard jobs mismatch on ${shardId}`);
+    } else if (platform === "linux-arm64") {
+      assert.deepEqual(shardJobs, linuxArm64ShardJobs, `linux-arm64 shard jobs mismatch on ${shardId}`);
+    } else {
+      assert.fail(`unexpected platform ${platform} on ${shardId}`);
+    }
+  }
+  assert.equal(linuxX64ShardRunnerCount, PR_SLOW_SHARD_COUNT);
+
+  const ci = readCi();
+  const registeredJobs = [...new Set(doc.profiles.flatMap((profile) => profile.jobs as string[]))].sort();
+  const producedJobs = [...new Set(ci.producers.map((producer) => producer.job))].sort();
+  assert.deepEqual(
+    registeredJobs,
+    producedJobs,
+    "execution-profiles.json jobs must form an exact bijection with ci.yml",
+  );
 });
 
 test("retired candidate workflow and inert template are deleted", () => {
@@ -1002,44 +1579,48 @@ test("retired candidate workflow and inert template are deleted", () => {
   }
 });
 
-test("ci.yml provisions Deno before pre-install policy and before pnpm install in both jobs", () => {
+test("ci.yml enforces Deno, G8 pre-install, pnpm/action-setup, and frozen pnpm install ordering across all jobs", () => {
   const ci = readCi();
   assert.deepEqual(stepOrderFindings(ci.bootstrap), []);
+  assert.deepEqual(stepOrderFindings(ci.g6SlowShard), []);
   assert.deepEqual(stepOrderFindings(ci.g6Slow), []);
+  assert.deepEqual(nightlyShardOrderFindings(ci.nightlyG6Shard), []);
+  assert.deepEqual(nightlyShardOrderFindings(ci.nightlyG6ShardWave1), []);
+  assert.deepEqual(denoOnlyFindings(ci.g6SlowPlan), []);
+  assert.deepEqual(denoOnlyFindings(ci.nightlyCorpusMerge), []);
   assert.match(ci.source, /binarySha256/u, "ci.yml must verify binarySha256 checksums");
 
-  const reordered = mutate(
-    ci.source,
-    "run: pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile",
-    "run: echo noop",
+  const missingInstall = mutate(ci.source, `run: ${FROZEN_PNPM_INSTALL}`, "run: echo noop");
+  const orderErrors = stepOrderFindings(parseWorkflow(missingInstall).jobs[0]);
+  assert.ok(orderErrors.some((msg) => /pnpm install/u.test(msg)));
+
+  const unfrozenInstall = mutate(ci.source, `run: ${FROZEN_PNPM_INSTALL}`, "run: pnpm install --frozen-lockfile");
+  const unfrozenErrors = stepOrderFindings(parseWorkflow(unfrozenInstall).jobs[0]);
+  assert.ok(unfrozenErrors.some((msg) => /--ignore-scripts --ignore-pnpmfile/u.test(msg)));
+
+  const swappedPnpm = ci.source.replace(
+    /(\n {6}- uses: pnpm\/action-setup@[^\n]+\n {8}env:\n {10}npm_config_cache: [^\n]+\n {8}with:\n {10}dest: [^\n]+)(\n {6}- run: pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile)/u,
+    "$2$1",
   );
-  const orderErrors = stepOrderFindings(parseWorkflow(reordered).jobs[0]);
-  assert.equal(orderErrors.length, 1);
-  assert.match(orderErrors[0], /pnpm install/u);
+  assert.notEqual(swappedPnpm, ci.source);
+  const swappedErrors = stepOrderFindings(parseWorkflow(swappedPnpm).jobs[0]);
+  assert.ok(swappedErrors.some((msg) => /pnpm\/action-setup before pnpm install/u.test(msg)));
 });
 
-test("ci.yml switches bootstrap, nightly, g6-slow, and pre-install to src/main.ts gate with execution identities", () => {
+test("ci.yml switches bootstrap, nightly shards/merge, g6-slow-plan/shards/merge, and pre-install to src/main.ts gate with execution identities", () => {
   const ci = readCi();
-  assert.deepEqual(cliGateCutoverFindings(ci), []);
+  assert.deepEqual(cliGateCutoverFindings(ci.workflow.jobs), []);
 
   const reverted = mutate(
     ci.source,
     "src/main.ts gate ci --gate G6 --mutation-lane slow --receipt .superman-ci/g6-slow.json",
     `${RETIRED_STAGE_EVALUATOR} --stage ci --gate G6 --mutation-lane slow --receipt .superman-ci/g6-slow.json`,
   );
-  const revertedParsed = parseWorkflow(reverted);
-  const revertedFindings = cliGateCutoverFindings({
-    bootstrap: revertedParsed.jobs[0],
-    g6Slow: revertedParsed.jobs[1],
-  });
+  const revertedFindings = cliGateCutoverFindings(parseWorkflow(reverted).jobs);
   assert.ok(revertedFindings.some((msg) => /raw-gates\.ts/u.test(msg)));
 
   const missingJob = mutate(ci.source, 'SUPERMAN_JOB="g6-slow"', 'SUPERMAN_JOB="wrong-job"');
-  const missingJobParsed = parseWorkflow(missingJob);
-  const jobFindings = cliGateCutoverFindings({
-    bootstrap: missingJobParsed.jobs[0],
-    g6Slow: missingJobParsed.jobs[1],
-  });
+  const jobFindings = cliGateCutoverFindings(parseWorkflow(missingJob).jobs);
   assert.ok(jobFindings.some((msg) => /SUPERMAN_JOB="g6-slow"/u.test(msg)));
 });
 
@@ -1062,9 +1643,23 @@ function assertArchgateScriptsParse(t: TestContext, jobs: WorkflowJob[]): void {
   }
 }
 
+function mutateG6SlowBlock(source: string, pattern: RegExp | string, replacement: string): string {
+  const marker = "\n  g6-slow:\n";
+  const endMarker = "\n  g6-slow-plan:\n";
+  const idx = source.indexOf(marker);
+  const endIdx = source.indexOf(endMarker, idx + marker.length);
+  assert.notEqual(idx, -1, "g6-slow job block absent from ci.yml");
+  assert.notEqual(endIdx, -1, "g6-slow-plan job block absent after g6-slow in ci.yml");
+  const head = source.slice(0, idx);
+  const block = source.slice(idx, endIdx);
+  const tail = source.slice(endIdx);
+  const mutatedBlock = block.replace(pattern, replacement);
+  assert.notEqual(mutatedBlock, block, `mutation did not match g6-slow block: ${pattern}`);
+  return `${head}${mutatedBlock}${tail}`;
+}
+
 function assertG6SlowArchgateMutation(source: string, pattern: RegExp, replacement: string, expected: RegExp): void {
-  const mutated = source.replace(pattern, replacement);
-  assert.notEqual(mutated, source, `mutation did not match ci.yml: ${pattern}`);
+  const mutated = mutateG6SlowBlock(source, pattern, replacement);
   const job = parseWorkflow(mutated).jobs.find((entry) => entry.id === "g6-slow");
   assert.ok(job, "mutated ci.yml must retain g6-slow");
   const findings = archgateProvisioningFindings(job);
@@ -1127,7 +1722,7 @@ const G6_SLOW_ARCHGATE_MUTATIONS: Array<[RegExp, string, RegExp]> = [
     /pinned archgate version/u,
   ],
   [
-    /(\n {6}- name: Verify platform and install checksum-locked Archgate\n {8}env:\n) {10}EXPECTED_PLATFORM: linux-x64/u,
+    /(\n {6}- name: Verify platform and install checksum-locked Archgate(?:\n {8}if: [^\n]+)?\n {8}env:\n) {10}EXPECTED_PLATFORM: linux-x64/u,
     "$1          OTHER_VAR: linux-x64",
     /omits EXPECTED_PLATFORM/u,
   ],
@@ -1146,11 +1741,11 @@ const G6_SLOW_ARCHGATE_MUTATIONS: Array<[RegExp, string, RegExp]> = [
 function assertG6SlowArchgateMutations(source: string): void {
   for (const [pattern, replacement, expected] of G6_SLOW_ARCHGATE_MUTATIONS)
     assertG6SlowArchgateMutation(source, pattern, replacement, expected);
-  const swapped = source.replace(
+  const swapped = mutateG6SlowBlock(
+    source,
     /(\n {6}- name: Verify platform and install checksum-locked Archgate[\s\S]*?\n {10}NODE)(\n {6}- name: G6 slow lane via superman gate ci[\s\S]*?--receipt \.superman-ci\/g6-slow\.json)/u,
     "$2$1",
   );
-  assert.notEqual(swapped, source, "ordering mutation did not match g6-slow steps");
   const swappedJob = parseWorkflow(swapped).jobs.find((entry) => entry.id === "g6-slow");
   assert.ok(swappedJob, "swapped ci.yml must retain g6-slow");
   const orderFindings = archgateProvisioningFindings(swappedJob);
@@ -1158,7 +1753,7 @@ function assertG6SlowArchgateMutations(source: string): void {
   assert.match(orderFindings[0], /before coverage\/gate execution/u);
 }
 
-test("ci.yml provisions checksum-locked archgate onto ARCHGATE_BIN and GITHUB_PATH before src/main.ts gate in both jobs", (t) => {
+test("ci.yml provisions checksum-locked archgate onto ARCHGATE_BIN and GITHUB_PATH before src/main.ts gate in every dependency-installing job", (t) => {
   const ci = readCi();
   const assets = JSON.parse(readFileSync(toolAssetsPath, "utf8")) as {
     archgate?: { version?: string; "linux-x64"?: { url?: string; sha256?: string } };
@@ -1168,36 +1763,59 @@ test("ci.yml provisions checksum-locked archgate onto ARCHGATE_BIN and GITHUB_PA
   assert.ok((assets.archgate?.["linux-x64"]?.url ?? "").startsWith("https://github.com/"));
 
   assert.deepEqual(archgateProvisioningFindings(ci.bootstrap), []);
+  assert.deepEqual(archgateProvisioningFindings(ci.g6SlowShard), []);
   assert.deepEqual(archgateProvisioningFindings(ci.g6Slow), []);
+  assert.deepEqual(archgateProvisioningFindings(ci.nightlyG6Shard, { requiresPreInstallG8: false }), []);
+  assert.deepEqual(archgateProvisioningFindings(ci.nightlyG6ShardWave1, { requiresPreInstallG8: false }), []);
+
   const slowInstall = ci.g6Slow.steps.find(isArchgateInstallStep);
   assert.ok(slowInstall, "g6-slow must include an archgate provisioning step");
+  assert.equal(slowInstall.if, G6_SLOW_SINGLE_IF);
   assert.equal(slowInstall.env.EXPECTED_PLATFORM, "linux-x64");
-  assertArchgateScriptsParse(t, [ci.bootstrap, ci.g6Slow]);
+  assertArchgateScriptsParse(t, [ci.bootstrap, ci.nightlyG6Shard, ci.nightlyG6ShardWave1, ci.g6SlowShard, ci.g6Slow]);
   assertG6SlowArchgateMutations(ci.source);
 });
 
 test("ci.yml never evaluates retired Node CI scripts or carries shell fallback operators", () => {
   const ci = readCi();
-  assert.deepEqual(fallbackFindings(ci.bootstrap), []);
-  assert.deepEqual(fallbackFindings(ci.g6Slow), []);
+  for (const job of ci.workflow.jobs) {
+    assert.deepEqual(fallbackFindings(job), [], job.id);
+  }
   const fallback = mutate(ci.source, "src/main.ts gate ci --gate G8", ".superman/ci/pr-policy.ts");
   const findings = fallbackFindings(parseWorkflow(fallback).jobs[0]);
   assert.equal(findings.length, 1);
   assert.match(findings[0], /retired Node surface/u);
 });
 
-test("ci.yml selects nothing by environment, file presence or tool availability", () => {
+test("ci.yml selects nothing by environment, file presence, tool availability, or outcome condition outside g6-slow's exact !cancelled() fan-in guard", () => {
   const ci = readCi();
-  assert.deepEqual(switchFindings(ci.bootstrap), []);
-  assert.deepEqual(switchFindings(ci.g6Slow), []);
-  const byAvailability = mutate(
-    ci.source,
-    "run: pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile",
-    "run: command -v deno",
-  );
+  for (const job of ci.workflow.jobs) {
+    assert.deepEqual(switchFindings(job), [], job.id);
+  }
+  const byAvailability = mutate(ci.source, `run: ${FROZEN_PNPM_INSTALL}`, "run: command -v deno");
   const findings = switchFindings(parseWorkflow(byAvailability).jobs[0]);
   assert.equal(findings.length, 1);
   assert.match(findings[0], /availability/u);
+
+  const alwaysFanIn = mutateG6SlowBlock(
+    ci.source,
+    `if: ${G6_SLOW_FAN_IN_IF}`,
+    `if: ${expression("always() && github.event_name == 'pull_request'")}`,
+  );
+  const alwaysJob = parseWorkflow(alwaysFanIn).jobs.find((job) => job.id === "g6-slow");
+  assert.ok(alwaysJob);
+  assert.match(switchFindings(alwaysJob).join("\n"), /uses always\(\) on a job condition/u);
+
+  const unguardedCancel = mutateG6SlowBlock(ci.source, `if: ${G6_SLOW_FAN_IN_IF}`, `if: ${expression("!cancelled()")}`);
+  const unguardedJob = parseWorkflow(unguardedCancel).jobs.find((job) => job.id === "g6-slow");
+  assert.ok(unguardedJob);
+  assert.match(switchFindings(unguardedJob).join("\n"), /previous outcome/u);
+
+  const otherCancelled = mutate(ci.source, "if: github.event_name == 'pull_request'", `if: ${G6_SLOW_FAN_IN_IF}`);
+  const otherFindings = parseWorkflow(otherCancelled)
+    .jobs.filter((job) => job.id !== "g6-slow")
+    .flatMap(switchFindings);
+  assert.ok(otherFindings.some((msg) => /previous outcome/u.test(msg)));
 });
 
 test("ci.yml carries the reviewed permission profile, no blanket grant, no banned Deno subcommand, and env -i allowlist matching runtime-env.json", () => {
@@ -1206,14 +1824,14 @@ test("ci.yml carries the reviewed permission profile, no blanket grant, no banne
   assert.equal(runtimeEnv.mode, "env-i-allowlist");
   assert.equal(runtimeEnv.fixed.DENO_NO_UPDATE_CHECK, "1");
   assert.equal(runtimeEnv.fixed.DENO_NO_PACKAGE_JSON, "1");
-  for (const job of [ci.bootstrap, ci.g6Slow]) {
-    assert.deepEqual(permissionProfileFindings(job), []);
-    assert.deepEqual(blanketFindings(job), []);
-    assert.deepEqual(directDenoFindings(job), []);
-    assert.deepEqual(envAllowlistFindings(job, runtimeEnv), []);
+  for (const job of ci.workflow.jobs) {
+    assert.deepEqual(permissionProfileFindings(job), [], job.id);
+    assert.deepEqual(blanketFindings(job), [], job.id);
+    assert.deepEqual(directDenoFindings(job), [], job.id);
+    assert.deepEqual(envAllowlistFindings(job, runtimeEnv), [], job.id);
   }
   const allEnvKeys = new Set(
-    [ci.bootstrap, ci.g6Slow].flatMap((job) => denoInvocations(job).flatMap((inv) => Object.keys(inv.envAssignments))),
+    ci.workflow.jobs.flatMap((job) => denoInvocations(job).flatMap((inv) => Object.keys(inv.envAssignments))),
   );
   for (const key of runtimeEnv.allowlist) {
     assert.equal(allEnvKeys.has(key), true, `runtime-env.json allowlist var ${key} not passed in ci.yml`);
@@ -1242,11 +1860,7 @@ test("ci.yml carries the reviewed permission profile, no blanket grant, no banne
   assert.equal(envFindings.length, 1);
   assert.match(envFindings[0], /SECRET_LEAK/u);
 
-  const banned = mutate(
-    ci.source,
-    "run: pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile",
-    'run: "$SUPERMAN_DENO_BIN" test .superman/ci',
-  );
+  const banned = mutate(ci.source, `run: ${FROZEN_PNPM_INSTALL}`, 'run: "$SUPERMAN_DENO_BIN" test .superman/ci');
   assert.equal(directDenoFindings(parseWorkflow(banned).jobs[0]).length, 1);
 });
 
@@ -1330,12 +1944,18 @@ test("ci.yml hands the shell of every step that starts superman to superman, so 
   assert.match(otherDeno[0], /non-superman Deno/u);
 });
 
-async function assertCiPnpmInstallPolicy(ci: ReturnType<typeof readCi>): Promise<void> {
+async function assertCiPnpmInstallPolicy(ci: ParsedCi): Promise<void> {
   assert.deepEqual(await sup010Findings(ci.source, ".github/workflows/ci.yml"), []);
   const runSuffix = `${expression("github.run_id")}-${expression("github.run_attempt")}`;
+  const pnpmJobs: Array<[WorkflowJob, string]> = [
+    [ci.bootstrap, "bootstrap"],
+    [ci.nightlyG6Shard, "nightly-g6-shard"],
+    [ci.nightlyG6ShardWave1, "nightly-g6-shard-wave-1"],
+    [ci.g6SlowShard, "g6-slow-shard"],
+    [ci.g6Slow, "g6-slow"],
+  ];
   const bootstrapDest = `${expression("runner.temp")}/setup-pnpm-bootstrap-${runSuffix}`;
   const bootstrapCache = `${expression("runner.temp")}/npm-cache-bootstrap-${runSuffix}`;
-  const slowDest = `${expression("runner.temp")}/setup-pnpm-g6-slow-${runSuffix}`;
   const slowCache = `${expression("runner.temp")}/npm-cache-g6-slow-${runSuffix}`;
 
   for (const [from, to, expected] of [
@@ -1363,10 +1983,9 @@ async function assertCiPnpmInstallPolicy(ci: ReturnType<typeof readCi>): Promise
     assert.match(findings[0], expected);
   }
 
-  for (const [job, expectedDest, expectedCache] of [
-    [ci.bootstrap, bootstrapDest, bootstrapCache],
-    [ci.g6Slow, slowDest, slowCache],
-  ] as const) {
+  for (const [job, slug] of pnpmJobs) {
+    const expectedDest = `${expression("runner.temp")}/setup-pnpm-${slug}-${runSuffix}`;
+    const expectedCache = `${expression("runner.temp")}/npm-cache-${slug}-${runSuffix}`;
     const pnpmSteps = job.steps.filter((step) => (step.uses ?? "").startsWith("pnpm/action-setup@"));
     assert.equal(pnpmSteps.length, 1, `expected 1 pnpm/action-setup step in ${job.id}`);
     assert.equal(pnpmSteps[0].with.dest, expectedDest, `pnpm/action-setup dest in ${job.id}`);
@@ -1374,8 +1993,8 @@ async function assertCiPnpmInstallPolicy(ci: ReturnType<typeof readCi>): Promise
   }
 }
 
-function assertCiNodeVersionPin(ci: ReturnType<typeof readCi>): void {
-  for (const job of [ci.bootstrap, ci.g6Slow]) {
+function assertCiNodeVersionPin(ci: ParsedCi): void {
+  for (const job of ci.workflow.jobs) {
     const nodeSteps = job.steps.filter((step) => (step.uses ?? "").startsWith("actions/setup-node@"));
     assert.equal(nodeSteps.length, 1, `expected 1 actions/setup-node step in ${job.id}`);
     assert.equal(
@@ -1386,7 +2005,7 @@ function assertCiNodeVersionPin(ci: ReturnType<typeof readCi>): void {
   }
 }
 
-async function assertCiToolInstallPolicy(ci: ReturnType<typeof readCi>): Promise<void> {
+async function assertCiToolInstallPolicy(ci: ParsedCi): Promise<void> {
   const nodeRunSuffix = `\${process.env.GITHUB_RUN_ID}-\${process.env.GITHUB_RUN_ATTEMPT}`;
   for (const [from, to, expected] of [
     [
@@ -1398,6 +2017,46 @@ async function assertCiToolInstallPolicy(ci: ReturnType<typeof readCi>): Promise
       `\`superman-\${tool}-bootstrap-${nodeRunSuffix}\``,
       `\`superman-\${tool}\``,
       /joins `process\.env\.RUNNER_TEMP` with ``superman-\$\{tool\}``/u,
+    ],
+    [
+      `\`superman-deno-nightly-g6-shard-${nodeRunSuffix}\``,
+      "'superman-deno'",
+      /joins `process\.env\.RUNNER_TEMP` with `'superman-deno'`/u,
+    ],
+    [
+      `\`superman-archgate-nightly-g6-shard-${nodeRunSuffix}\``,
+      `\`superman-archgate-bootstrap-${nodeRunSuffix}\``,
+      /ending in -nightly-g6-shard-\$\{process\.env\.GITHUB_RUN_ID\}-\$\{process\.env\.GITHUB_RUN_ATTEMPT\}/u,
+    ],
+    [
+      `\`superman-deno-nightly-g6-shard-wave-1-${nodeRunSuffix}\``,
+      "'superman-deno'",
+      /joins `process\.env\.RUNNER_TEMP` with `'superman-deno'`/u,
+    ],
+    [
+      `\`superman-archgate-nightly-g6-shard-wave-1-${nodeRunSuffix}\``,
+      `\`superman-archgate-bootstrap-${nodeRunSuffix}\``,
+      /ending in -nightly-g6-shard-wave-1-\$\{process\.env\.GITHUB_RUN_ID\}-\$\{process\.env\.GITHUB_RUN_ATTEMPT\}/u,
+    ],
+    [
+      `\`superman-deno-nightly-corpus-merge-${nodeRunSuffix}\``,
+      "'superman-deno'",
+      /joins `process\.env\.RUNNER_TEMP` with `'superman-deno'`/u,
+    ],
+    [
+      `\`superman-deno-g6-slow-plan-${nodeRunSuffix}\``,
+      "'superman-deno'",
+      /joins `process\.env\.RUNNER_TEMP` with `'superman-deno'`/u,
+    ],
+    [
+      `\`superman-deno-g6-slow-shard-${nodeRunSuffix}\``,
+      "'superman-deno'",
+      /joins `process\.env\.RUNNER_TEMP` with `'superman-deno'`/u,
+    ],
+    [
+      `\`superman-archgate-g6-slow-shard-${nodeRunSuffix}\``,
+      `\`superman-archgate-g6-slow-${nodeRunSuffix}\``,
+      /ending in -g6-slow-shard-\$\{process\.env\.GITHUB_RUN_ID\}-\$\{process\.env\.GITHUB_RUN_ATTEMPT\}/u,
     ],
     [
       `\`superman-deno-g6-slow-${nodeRunSuffix}\``,
@@ -1447,11 +2106,23 @@ test("ci.yml installs pnpm and tools per runner, pins Node, uses valid contexts,
 
   assert.deepEqual(contextFindings(ci.workflow.env, "workflow"), []);
   for (const job of ci.workflow.jobs) {
-    assert.deepEqual(contextFindings(job.env, "job"), []);
-    for (const step of job.steps) assert.deepEqual(contextFindings(step.env, "step"), []);
-    assert.deepEqual(rawDumpFindings(job), []);
-    assert.deepEqual(sourceBindingFindings(ci.workflow, job), []);
+    assert.deepEqual(contextFindings(job.env, "job"), [], job.id);
+    assert.deepEqual(contextFindings(job.outputs, "job-outputs"), [], job.id);
+    for (const step of job.steps) assert.deepEqual(contextFindings(step.env, "step"), [], job.id);
+    assert.deepEqual(rawDumpFindings(job), [], job.id);
+    assert.deepEqual(sourceBindingFindings(ci.workflow, job), [], job.id);
   }
+  const invalidJobEnv = mutate(
+    ci.source,
+    "  g6-slow-plan:\n    name: g6-slow-plan",
+    `  g6-slow-plan:\n    name: g6-slow-plan\n    env:\n      BAD_STEPS_REF: ${expression("steps.plan.outputs.mode")}`,
+  );
+  const mutatedPlan = parseWorkflow(invalidJobEnv).jobs.find((job) => job.id === "g6-slow-plan");
+  assert.ok(mutatedPlan);
+  assert.match(
+    contextFindings(mutatedPlan.env, "job").join("\n"),
+    /the job environment BAD_STEPS_REF names steps, which that level does not have/u,
+  );
 
   assert.deepEqual(await publishedViolations(ci.source, ".github/workflows/ci.yml"), []);
   const activated = mutate(ci.source, "run: pnpm install", "run: superman gate ci\n      - run: pnpm install");

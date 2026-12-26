@@ -324,6 +324,395 @@
         "privilegedSecrets": false
       },
       "profileHash": "18ed9ca1efe7c33f209045b00f1e6aa8be66439a14744a86c04ce0ef54102d48"
+    },
+    {
+      "id": "linux-x64-precision5570-shards",
+      "platform": "linux-x64",
+      "runnerGroup": "default",
+      "runsOn": ["self-hosted", "Linux", "X64", "r3dlex-org"],
+      "trustProfile": "linux-x64",
+      "available": true,
+      "environmentKind": "existing-native",
+      "jobs": [
+        "g6-slow-plan",
+        "g6-slow-shard (0)",
+        "g6-slow-shard (1)",
+        "g6-slow-shard (2)",
+        "g6-slow-shard (3)",
+        "g6-slow-shard (4)",
+        "g6-slow-shard (5)",
+        "g6-slow-shard (6)",
+        "g6-slow-shard (7)",
+        "nightly-g6-shard (1)",
+        "nightly-g6-shard (4)",
+        "nightly-corpus-merge"
+      ],
+      "os": "linux",
+      "arch": "x64",
+      "runnerGroupId": 1,
+      "approvedRunners": [
+        {
+          "id": 200,
+          "name": "r3dlex-linux-x64-1"
+        },
+        {
+          "id": 201,
+          "name": "r3dlex-linux-x64-2"
+        },
+        {
+          "id": 202,
+          "name": "r3dlex-linux-x64-3"
+        },
+        {
+          "id": 203,
+          "name": "r3dlex-linux-x64-4"
+        }
+      ],
+      "nativeInventory": {
+        "recordedAt": "2026-12-12T12:00:00Z",
+        "host": "andre-precision5570",
+        "runnerVersion": "2.334.0"
+      },
+      "access": {
+        "tokenPermission": "read-only",
+        "persistedCredentials": false,
+        "privilegedSecrets": false
+      },
+      "profileHash": "6d7d5bbe2ee7c81a59cca5638e26b48a74d78069803b174eb8e9b202233f0c84"
+    },
+    {
+      "id": "darwin-arm64-mbp-shards",
+      "platform": "macos-arm64",
+      "runnerGroup": "default",
+      "runsOn": ["self-hosted", "macOS", "ARM64", "r3dlex-org"],
+      "trustProfile": "mac-arm64-primary",
+      "available": true,
+      "environmentKind": "existing-native",
+      "jobs": ["nightly-g6-shard (0)", "nightly-g6-shard (3)"],
+      "os": "macos",
+      "arch": "arm64",
+      "runnerGroupId": 1,
+      "approvedRunners": [
+        {
+          "id": 210,
+          "name": "r3dlex-mbp-arm64-1"
+        },
+        {
+          "id": 211,
+          "name": "r3dlex-mbp-arm64-2"
+        }
+      ],
+      "nativeInventory": {
+        "recordedAt": "2026-12-12T12:00:00Z",
+        "host": "MacBook-Pro-von-Andre.local",
+        "runnerVersion": "2.334.0"
+      },
+      "access": {
+        "tokenPermission": "read-only",
+        "persistedCredentials": false,
+        "privilegedSecrets": false
+      },
+      "profileHash": "4ae7805c516e9a14cc594bd563ea971443287f5e99f0bfd1110eb8d19b73eb19"
+    },
+    {
+      "id": "darwin-arm64-mini-shards",
+      "platform": "macos-arm64",
+      "runnerGroup": "default",
+      "runsOn": ["self-hosted", "macOS", "ARM64", "r3dlex-org"],
+      "trustProfile": "mac-arm64-primary",
+      "available": true,
+      "environmentKind": "existing-native",
+      "jobs": ["nightly-g6-shard (0)", "nightly-g6-shard (3)"],
+      "os": "macos",
+      "arch": "arm64",
+      "runnerGroupId": 1,
+      "approvedRunners": [
+        {
+          "id": 7,
+          "name": "r3dlex-runner-1"
+        },
+        {
+          "id": 8,
+          "name": "r3dlex-runner-2"
+        }
+      ],
+      "nativeInventory": {
+        "recordedAt": "2026-12-12T12:00:00Z",
+        "host": "Mini-von-Redlex",
+        "runnerVersion": "2.334.0"
+      },
+      "access": {
+        "tokenPermission": "read-only",
+        "persistedCredentials": false,
+        "privilegedSecrets": false
+      },
+      "profileHash": "5797559c3efab45ec059a5f35fdfdea7857877601590ce84fa65c6f57b823313"
+    },
+    {
+      "id": "linux-arm64-colima-shards",
+      "platform": "linux-arm64",
+      "runnerGroup": "default",
+      "runsOn": ["self-hosted", "Linux", "ARM64", "r3dlex-linux-arm64"],
+      "trustProfile": "linux-arm64-standard",
+      "available": true,
+      "environmentKind": "existing-native",
+      "jobs": ["nightly-g6-shard (2)", "nightly-g6-shard (5)"],
+      "os": "linux",
+      "arch": "arm64",
+      "runnerGroupId": 1,
+      "approvedRunners": [
+        {
+          "id": 214,
+          "name": "r3dlex-linux-arm64-1"
+        },
+        {
+          "id": 215,
+          "name": "r3dlex-linux-arm64-2"
+        }
+      ],
+      "nativeInventory": {
+        "recordedAt": "2026-12-12T12:00:00Z",
+        "host": "colima",
+        "runnerVersion": "2.334.0"
+      },
+      "access": {
+        "tokenPermission": "read-only",
+        "persistedCredentials": false,
+        "privilegedSecrets": false
+      },
+      "profileHash": "38ee59879f40117666e20f27ae20329210ec461f0fa7e3f33196df309b3c2563"
+    },
+    {
+      "id": "linux-arm64-mini-1-shards",
+      "platform": "linux-arm64",
+      "runnerGroup": "default",
+      "runsOn": ["self-hosted", "Linux", "ARM64", "r3dlex-linux-arm64"],
+      "trustProfile": "linux-arm64-standard",
+      "available": true,
+      "environmentKind": "existing-native",
+      "jobs": ["nightly-g6-shard (2)", "nightly-g6-shard (5)"],
+      "os": "linux",
+      "arch": "arm64",
+      "runnerGroupId": 1,
+      "approvedRunners": [
+        {
+          "id": 208,
+          "name": "r3dlex-linux-arm64-mini-1"
+        }
+      ],
+      "nativeInventory": {
+        "recordedAt": "2026-12-12T12:00:00Z",
+        "host": "d2456fb4d751",
+        "runnerVersion": "2.334.0"
+      },
+      "access": {
+        "tokenPermission": "read-only",
+        "persistedCredentials": false,
+        "privilegedSecrets": false
+      },
+      "profileHash": "7752e4c5f8ca8cfe5b6974a42a8ccae81b3f4b05283f0dcd3d8ea28f4484df2a"
+    },
+    {
+      "id": "linux-arm64-mini-2-shards",
+      "platform": "linux-arm64",
+      "runnerGroup": "default",
+      "runsOn": ["self-hosted", "Linux", "ARM64", "r3dlex-linux-arm64"],
+      "trustProfile": "linux-arm64-standard",
+      "available": true,
+      "environmentKind": "existing-native",
+      "jobs": ["nightly-g6-shard (2)", "nightly-g6-shard (5)"],
+      "os": "linux",
+      "arch": "arm64",
+      "runnerGroupId": 1,
+      "approvedRunners": [
+        {
+          "id": 209,
+          "name": "r3dlex-linux-arm64-mini-2"
+        }
+      ],
+      "nativeInventory": {
+        "recordedAt": "2026-12-12T12:00:00Z",
+        "host": "7017be7e338a",
+        "runnerVersion": "2.334.0"
+      },
+      "access": {
+        "tokenPermission": "read-only",
+        "persistedCredentials": false,
+        "privilegedSecrets": false
+      },
+      "profileHash": "69a702f688d14471fd96677824c19e5f839d8c7afa1be390cb433e3ac98c39a8"
+    },
+    {
+      "id": "linux-x64-5-shards",
+      "platform": "linux-x64",
+      "runnerGroup": "default",
+      "runsOn": ["self-hosted", "Linux", "X64", "r3dlex-org"],
+      "trustProfile": "linux-x64",
+      "available": true,
+      "environmentKind": "existing-native",
+      "jobs": [
+        "g6-slow-plan",
+        "g6-slow-shard (0)",
+        "g6-slow-shard (1)",
+        "g6-slow-shard (2)",
+        "g6-slow-shard (3)",
+        "g6-slow-shard (4)",
+        "g6-slow-shard (5)",
+        "g6-slow-shard (6)",
+        "g6-slow-shard (7)",
+        "nightly-g6-shard (1)",
+        "nightly-g6-shard (4)",
+        "nightly-corpus-merge"
+      ],
+      "os": "linux",
+      "arch": "x64",
+      "runnerGroupId": 1,
+      "approvedRunners": [
+        {
+          "id": 233,
+          "name": "r3dlex-linux-x64-5"
+        }
+      ],
+      "nativeInventory": {
+        "recordedAt": "2026-12-24T15:15:00Z",
+        "host": "723e91b5dfa8",
+        "runnerVersion": "2.338.2"
+      },
+      "access": {
+        "tokenPermission": "read-only",
+        "persistedCredentials": false,
+        "privilegedSecrets": false
+      },
+      "profileHash": "2c45d6c819c64e288f82a6fa20944d430e254b839f2d604db042afc492d4a936"
+    },
+    {
+      "id": "linux-x64-6-shards",
+      "platform": "linux-x64",
+      "runnerGroup": "default",
+      "runsOn": ["self-hosted", "Linux", "X64", "r3dlex-org"],
+      "trustProfile": "linux-x64",
+      "available": true,
+      "environmentKind": "existing-native",
+      "jobs": [
+        "g6-slow-plan",
+        "g6-slow-shard (0)",
+        "g6-slow-shard (1)",
+        "g6-slow-shard (2)",
+        "g6-slow-shard (3)",
+        "g6-slow-shard (4)",
+        "g6-slow-shard (5)",
+        "g6-slow-shard (6)",
+        "g6-slow-shard (7)",
+        "nightly-g6-shard (1)",
+        "nightly-g6-shard (4)",
+        "nightly-corpus-merge"
+      ],
+      "os": "linux",
+      "arch": "x64",
+      "runnerGroupId": 1,
+      "approvedRunners": [
+        {
+          "id": 241,
+          "name": "r3dlex-linux-x64-6"
+        }
+      ],
+      "nativeInventory": {
+        "recordedAt": "2026-12-24T15:15:00Z",
+        "host": "97ee8e4129c6",
+        "runnerVersion": "2.338.2"
+      },
+      "access": {
+        "tokenPermission": "read-only",
+        "persistedCredentials": false,
+        "privilegedSecrets": false
+      },
+      "profileHash": "da162b4e34725b87d6db64902a627c2d8d936c8b49fe644013afc8d0900811e7"
+    },
+    {
+      "id": "linux-x64-7-shards",
+      "platform": "linux-x64",
+      "runnerGroup": "default",
+      "runsOn": ["self-hosted", "Linux", "X64", "r3dlex-org"],
+      "trustProfile": "linux-x64",
+      "available": true,
+      "environmentKind": "existing-native",
+      "jobs": [
+        "g6-slow-plan",
+        "g6-slow-shard (0)",
+        "g6-slow-shard (1)",
+        "g6-slow-shard (2)",
+        "g6-slow-shard (3)",
+        "g6-slow-shard (4)",
+        "g6-slow-shard (5)",
+        "g6-slow-shard (6)",
+        "g6-slow-shard (7)",
+        "nightly-g6-shard (1)",
+        "nightly-g6-shard (4)",
+        "nightly-corpus-merge"
+      ],
+      "os": "linux",
+      "arch": "x64",
+      "runnerGroupId": 1,
+      "approvedRunners": [
+        {
+          "id": 242,
+          "name": "r3dlex-linux-x64-7"
+        }
+      ],
+      "nativeInventory": {
+        "recordedAt": "2026-12-24T15:15:00Z",
+        "host": "d28ff656452d",
+        "runnerVersion": "2.338.2"
+      },
+      "access": {
+        "tokenPermission": "read-only",
+        "persistedCredentials": false,
+        "privilegedSecrets": false
+      },
+      "profileHash": "bad1bc41a20f6739529b243a22f6f030bf2251631d3d2505a0ceb88abf177481"
+    },
+    {
+      "id": "linux-x64-8-shards",
+      "platform": "linux-x64",
+      "runnerGroup": "default",
+      "runsOn": ["self-hosted", "Linux", "X64", "r3dlex-org"],
+      "trustProfile": "linux-x64",
+      "available": true,
+      "environmentKind": "existing-native",
+      "jobs": [
+        "g6-slow-plan",
+        "g6-slow-shard (0)",
+        "g6-slow-shard (1)",
+        "g6-slow-shard (2)",
+        "g6-slow-shard (3)",
+        "g6-slow-shard (4)",
+        "g6-slow-shard (5)",
+        "g6-slow-shard (6)",
+        "g6-slow-shard (7)",
+        "nightly-g6-shard (1)",
+        "nightly-g6-shard (4)",
+        "nightly-corpus-merge"
+      ],
+      "os": "linux",
+      "arch": "x64",
+      "runnerGroupId": 1,
+      "approvedRunners": [
+        {
+          "id": 243,
+          "name": "r3dlex-linux-x64-8"
+        }
+      ],
+      "nativeInventory": {
+        "recordedAt": "2026-12-24T15:15:00Z",
+        "host": "1d45bbaa99c8",
+        "runnerVersion": "2.338.2"
+      },
+      "access": {
+        "tokenPermission": "read-only",
+        "persistedCredentials": false,
+        "privilegedSecrets": false
+      },
+      "profileHash": "9c042ae035c12778c59dc4730e84f5208b85fa3e0a429f100750c16181ee01b6"
     }
   ]
 }
