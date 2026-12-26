@@ -32,6 +32,7 @@ import { type GateRunnerOptions, runStageGate } from "../src/gates/gateRunner.ts
 import { preCommit } from "../src/gates/preCommit.ts";
 import { evaluateFullStageQuality, type StageQualityOptions } from "../src/gates/stageQuality.ts";
 import { configTemplate } from "../src/templates/config.ts";
+import { RELEASE_VERSION } from "../src/version.ts";
 import { cleanAffectedEnv } from "./support/affectedEnv.ts";
 import { responderHost } from "./support/execHost.ts";
 
@@ -1101,7 +1102,7 @@ describe("affected/providers glob, projects, links, and provider resolution", ()
       typecheck: { mode: "verified-projects", projects: [] },
     });
     const projectsP = resolveProviders(cfg).find((p: { id: string }) => p.id === "projects") as AffectedProvider;
-    expect(projectsP.version).toBe("superman 0.1.0");
+    expect(projectsP.version).toBe(`superman ${RELEASE_VERSION}`);
     expect(await projectsP.detect(makeRepoCtx(makeConfig(), [], []))).toBe(false);
     expect(
       await projectsP.detect(

@@ -30,6 +30,7 @@ import {
 } from "../src/release/assemble.ts";
 import { loadReleasePolicy } from "../src/release/manifest.ts";
 import { decodeTarGz, encodeTarGz, type TarEntry, writeOctal } from "../src/release/tar.ts";
+import { RELEASE_VERSION } from "../src/version.ts";
 import { prepareOnce } from "./support/prepareOnce.ts";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -50,14 +51,14 @@ prepareOnce(() => {
   writeFileSync(sharedRepoBin, Buffer.from("#!/bin/fake\n"), { mode: 0o755 });
   sharedRepoSource = assembleSourceBundle({
     policy: sharedPolicy,
-    version: "0.1.0",
+    version: RELEASE_VERSION,
     sourceRoot: REPO_ROOT,
     overlaySkills: ["ship", "adr-rule"],
     outputDir: sharedRepoOutDir,
   });
   sharedRepoPlatform = assemblePlatformBundle({
     policy: sharedPolicy,
-    version: "0.1.0",
+    version: RELEASE_VERSION,
     platform: "darwin-arm64",
     sourceRoot: REPO_ROOT,
     binaryPath: sharedRepoBin,
@@ -465,8 +466,8 @@ test("isAllowlistedBundlePath enforces source vs platform allowlists, forbidden 
 });
 
 test("assembleSourceBundle and assemblePlatformBundle write deterministic archives with matching overlay and schema digests", () => {
-  expect(sharedRepoSource.archiveFile).toBe("superman-0.1.0-source.tar.gz");
-  expect(sharedRepoSource.writtenPath).toBe(join(sharedRepoOutDir, "superman-0.1.0-source.tar.gz"));
+  expect(sharedRepoSource.archiveFile).toBe(`superman-${RELEASE_VERSION}-source.tar.gz`);
+  expect(sharedRepoSource.writtenPath).toBe(join(sharedRepoOutDir, `superman-${RELEASE_VERSION}-source.tar.gz`));
   expect(existsSync(sharedRepoSource.writtenPath as string)).toBe(true);
   const expectedTreeHash = sha256Hex(
     Object.entries(sharedRepoSource.fileDigests)
@@ -475,7 +476,7 @@ test("assembleSourceBundle and assemblePlatformBundle write deterministic archiv
   );
   expect(sharedRepoSource.treeSha256).toBe(expectedTreeHash);
 
-  expect(sharedRepoPlatform.archiveFile).toBe("superman-0.1.0-darwin-arm64.tar.gz");
+  expect(sharedRepoPlatform.archiveFile).toBe(`superman-${RELEASE_VERSION}-darwin-arm64.tar.gz`);
   expect(sharedRepoPlatform.binaryPathInArchive).toBe("superman");
   expect(sharedRepoPlatform.overlayHashes).toEqual(sharedRepoSource.overlayHashes);
   expect(sharedRepoPlatform.schemaDigests).toEqual(sharedRepoSource.schemaDigests);

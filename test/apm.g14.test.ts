@@ -46,6 +46,7 @@ import {
   validateRepoReleaseVersions,
   validateSourceTreeReleaseVersion,
 } from "../src/releaseVersion.ts";
+import { RELEASE_VERSION } from "../src/version.ts";
 import {
   createRevisionTreeView,
   evaluateAtomicVersionFieldAllowance,
@@ -56,6 +57,8 @@ import { affectedConfig } from "./support/changeModel.ts";
 import { type Call, nodeHost, type Reply, responderHost } from "./support/execHost.ts";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const LIVE_RELEASE_VERSION: string = RELEASE_VERSION;
+const DRIFTED_APM_BUNDLE_VERSION = LIVE_RELEASE_VERSION === "0.4.0" ? "0.5.0" : "0.4.0";
 const tempDirs: string[] = [];
 
 afterEach(() => {
@@ -1042,7 +1045,7 @@ describe("Ticket 82 Slice 1: metadata-only apm.yml, committed apm.lock.yaml, and
     symlinkSync(join(repo, "package.json"), join(repo, "apm.yml"));
     expect(validateRepoReleaseVersions(repo).issues.some((i) => i.includes("symlink"))).toBe(true);
 
-    const sourceCheck = validateSourceTreeReleaseVersion(REPO_ROOT, "0.1.0", "r3dlex/superman", "r3dlex");
+    const sourceCheck = validateSourceTreeReleaseVersion(REPO_ROOT, RELEASE_VERSION, "r3dlex/superman", "r3dlex");
     expect(sourceCheck.ok, sourceCheck.issues.join("; ")).toBe(true);
 
     const policy = structuredClone(loadReleasePolicy(REPO_ROOT));
@@ -1050,7 +1053,7 @@ describe("Ticket 82 Slice 1: metadata-only apm.yml, committed apm.lock.yaml, and
     policy.manifest.allowlist.sourceArchive.required.push("plugin.json", "apm.yml");
     const bundle = assembleSourceBundle({
       policy,
-      version: "0.1.0",
+      version: RELEASE_VERSION,
       sourceRoot: REPO_ROOT,
       overlaySkills: ["ship", "adr-rule"],
     });
@@ -1061,14 +1064,14 @@ describe("Ticket 82 Slice 1: metadata-only apm.yml, committed apm.lock.yaml, and
     writeFileSync(
       join(extractedDir, "apm.yml"),
       renderApmManifest({
-        version: "0.4.0",
+        version: DRIFTED_APM_BUNDLE_VERSION,
         description: "Drifted bundle description",
         author: "other-author",
       }),
       "utf8",
     );
     expect(verifyExtractedBundleTree(extractedDir, opts).issues).toEqual([
-      'apm.yml version "0.4.0" disagrees with plugin.json "0.1.0"',
+      `apm.yml version "${DRIFTED_APM_BUNDLE_VERSION}" disagrees with plugin.json "${RELEASE_VERSION}"`,
       "apm.yml description disagrees with plugin.json description",
       "apm.yml author disagrees with plugin.json author.name",
     ]);

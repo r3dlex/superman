@@ -14,6 +14,7 @@ import {
   type NpmLauncherTemplateInput,
   renderNpmLauncher,
 } from "../src/templates/npmLauncher.ts";
+import { RELEASE_VERSION } from "../src/version.ts";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const DEAD_REGISTRY = "http://127.0.0.1:1";
@@ -83,7 +84,7 @@ test("renderNpmLauncher is deterministic, free of comments/downloads/shells, and
   expect(renderedA).toContain("shell: false");
   expect(renderedA).not.toMatch(/\/\/|\/\*|\bfetch\b|\bhttps?\b|\bnet\b|\btls\b|\bdns\b|\bDeno\b|shell:\s*true/u);
   const defaultsRendered = renderNpmLauncher();
-  expect(defaultsRendered).toContain('"0.1.0"');
+  expect(defaultsRendered).toContain(JSON.stringify(RELEASE_VERSION));
   expect(defaultsRendered).toContain('".claude-plugin/plugin.json"');
   expect(renderNpmLauncher({ minNodeMajor: 1 })).toContain("const MIN_NODE_MAJOR = 1;");
   expect(renderNpmLauncher({ version: "0.1.0--rc.1" })).toContain('"0.1.0--rc.1"');

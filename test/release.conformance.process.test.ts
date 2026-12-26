@@ -6,6 +6,7 @@ import { afterEach, expect, test } from "vitest";
 import { assembleSourceBundle, embeddedSchemaDigests, extractVerifiedTarGz } from "../src/release/assemble.ts";
 import { runPublicCliConformance } from "../src/release/conformance.ts";
 import { loadReleasePolicy } from "../src/release/manifest.ts";
+import { RELEASE_VERSION } from "../src/version.ts";
 import { nodeHost } from "./support/execHost.ts";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -25,7 +26,7 @@ test("TDD slice (a): public CLI conformance passes against an extracted source r
   const policy = loadReleasePolicy(REPO_ROOT);
   const assembled = assembleSourceBundle({
     policy,
-    version: "0.1.0",
+    version: RELEASE_VERSION,
     sourceRoot: REPO_ROOT,
     overlaySkills: ["ship", "adr-rule"],
   });

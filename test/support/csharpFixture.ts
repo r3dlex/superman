@@ -6,6 +6,7 @@ import { evaluateChangeModel } from "../../src/affected/model.ts";
 import type { AffectedReceiptBlock, ChangedFile } from "../../src/affected/types.ts";
 import { run } from "../../src/cli.ts";
 import type { SupermanConfig } from "../../src/config.ts";
+import { RELEASE_VERSION } from "../../src/version.ts";
 import * as recorded from "../fixtures/dotnet-11.0.101.ts";
 import { cleanAffectedEnv, gitIn, inMemoryDiff } from "./affectedEnv.ts";
 import { nodeHost, responderHost } from "./execHost.ts";
@@ -284,7 +285,7 @@ export function expectProviderFailure(model: AffectedReceiptBlock, dotnetReason:
   expect(model.providers).toEqual([
     {
       id: "csharp",
-      version: "superman 0.1.0",
+      version: `superman ${RELEASE_VERSION}`,
       precision: "project",
       confidence: "heuristic",
       status: "error",

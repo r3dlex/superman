@@ -24,6 +24,7 @@ import { buildFixtureReleaseArchive, isAllowlistedReleasePath } from "../src/rel
 import { configTemplate } from "../src/templates/config.ts";
 import { lockTemplate } from "../src/templates/lock.ts";
 import { DENO_VERSION } from "../src/templates/runtime.ts";
+import { RELEASE_VERSION } from "../src/version.ts";
 import { nodeHost } from "./support/execHost.ts";
 import { git, initRepo } from "./support/git.ts";
 
@@ -306,7 +307,7 @@ describe("fake-executable stdio session smoke and gate non-participation", () =>
     expect(recorded.argv).toEqual(["serve", "--mcp", "--no-watch", "--path", canonicalRoot]);
     expect(recorded.env).toEqual(CODEGRAPH_OPT_OUT_ENV);
     expect(recorded.requestMethod).toBe("initialize");
-    expect(recorded.clientInfo).toEqual({ name: "superman-doctor", version: "0.1.0" });
+    expect(recorded.clientInfo).toEqual({ name: "superman-doctor", version: RELEASE_VERSION });
     expect(recorded.events).toEqual(["started", "stdin-eof", "ignored-index-write", "initialized", "shutdown-clean"]);
   });
 
@@ -441,7 +442,7 @@ describe("fake-executable stdio session smoke and gate non-participation", () =>
     }
     const archive = buildFixtureReleaseArchive({
       sourceRoot: fileURLToPath(new URL("..", import.meta.url)),
-      version: "0.1.0",
+      version: RELEASE_VERSION,
       repo: "r3dlex/superman",
       owner: "r3dlex",
       overlaySkills: ["ship", "adr-rule"],

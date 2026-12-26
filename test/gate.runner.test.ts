@@ -19,6 +19,7 @@ import { run } from "../src/cli.ts";
 import { runStageGate as rawRunStageGate } from "../src/gates/gateRunner.ts";
 import { runMergeReady } from "../src/merge-ready.ts";
 import { configTemplate } from "../src/templates/config.ts";
+import { RELEASE_VERSION } from "../src/version.ts";
 import {
   cleanAffectedEnv,
   POISONED_AMBIENT_ENV,
@@ -1994,7 +1995,7 @@ describe("runStageGate — unit branch coverage via responderHost", () => {
     expect(npRes.code, npRes.stderr).toBe(0);
     const npReceipt = JSON.parse(readFileSync(npRes.receipt as string, "utf8"));
     expect(npReceipt.baseSha).toBe(nightlyPrevSha);
-    expect(npReceipt.tools).toEqual({ superman: "0.1.0", node: process.versions.node, biome: "2.4.10" });
+    expect(npReceipt.tools).toEqual({ superman: RELEASE_VERSION, node: process.versions.node, biome: "2.4.10" });
   });
 
   test("runStageGate nightly honors an explicit --base override", async () => {
@@ -2410,7 +2411,7 @@ describe("runStageGate — unit branch coverage via responderHost", () => {
       expect(receipt.stage).toBe("scoped");
       expect(receipt.scope).toEqual(["G4"]);
       expect(receipt.satisfiesFullBar).toBe(false);
-      expect(receipt.tools).toEqual({ superman: "0.1.0", deno: "2.9.8" });
+      expect(receipt.tools).toEqual({ superman: RELEASE_VERSION, deno: "2.9.8" });
       expect(Object.hasOwn(receipt.tools, "node")).toBe(false);
     } finally {
       if (prevRuntime === undefined) delete runtimeHolder[runtimeKey];
