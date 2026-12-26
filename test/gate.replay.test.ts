@@ -1594,7 +1594,7 @@ test("runRefactorReplay fails closed on git rev-list errors and empty commit ran
   expect(emptyRange.reason).toContain("no refactor commits");
 });
 
-test("runRefactorReplay passes an all-green three-commit history with --no-cache and sanitized env", async () => {
+test("runRefactorReplay passes an all-green three-commit history with --no-cache, --testTimeout override, and sanitized env", async () => {
   const c1 = "1".repeat(40);
   const c2 = "2".repeat(40);
   const c3 = "3".repeat(40);
@@ -1624,7 +1624,7 @@ test("runRefactorReplay passes an all-green three-commit history with --no-cache
   const vitestRuns = greenHost.calls.filter((c) => c.program === "pnpm" && c.args.includes("vitest"));
   expect(vitestRuns).toHaveLength(3);
   for (const run of vitestRuns) {
-    expect(run.args).toEqual(["exec", "vitest", "run", "--no-cache"]);
+    expect(run.args).toEqual(["exec", "vitest", "run", "--no-cache", "--testTimeout=180000"]);
     expect(run.env?.CI).toBe("true");
     expect(run.env?.NO_COLOR).toBe("1");
     expect(run.env?.TSRS_FAST).toBeUndefined();
@@ -1663,6 +1663,44 @@ test("runRefactorReplay runs custom non-Vitest runners without appending --no-ca
   });
   expect(customOk.ok).toBe(true);
   expect(customHost.calls.find((c) => c.program === "cargo")?.args).toEqual(["test"]);
+});
+
+test("runRefactorReplay does not duplicate --testTimeout when already configured", async () => {
+  const c1 = "1".repeat(40);
+  const host = responderHost([
+    [(c) => c.program === "git" && c.args.includes("rev-list"), { stdout: `${c1}\n` }],
+    ...gitSnapshotRows(),
+    [(c) => c.program === "pnpm" && c.args.includes("vitest"), { status: 0 }],
+  ]);
+  const result = await runRefactorReplay({
+    cwd: "/repo",
+    baseSha: BASE,
+    candidateSha: c1,
+    config: makeConfig({ test: ["pnpm", "exec", "vitest", "run", "--testTimeout=30000"] }),
+    host: host.host,
+  });
+  expect(result.ok, result.reason).toBe(true);
+  const vitestRun = host.calls.find((c) => c.program === "pnpm" && c.args.includes("vitest"));
+  expect(vitestRun?.args).toEqual(["exec", "vitest", "run", "--testTimeout=30000", "--no-cache"]);
+});
+
+test("runRefactorReplay appends --testTimeout=180000 for vitest without existing timeout flag", async () => {
+  const c1 = "1".repeat(40);
+  const host = responderHost([
+    [(c) => c.program === "git" && c.args.includes("rev-list"), { stdout: `${c1}\n` }],
+    ...gitSnapshotRows(),
+    [(c) => c.program === "pnpm" && c.args.includes("vitest"), { status: 0 }],
+  ]);
+  const result = await runRefactorReplay({
+    cwd: "/repo",
+    baseSha: BASE,
+    candidateSha: c1,
+    config: makeConfig({ test: ["pnpm", "exec", "vitest", "run", "--no-cache"] }),
+    host: host.host,
+  });
+  expect(result.ok, result.reason).toBe(true);
+  const vitestRun = host.calls.find((c) => c.program === "pnpm" && c.args.includes("vitest"));
+  expect(vitestRun?.args).toEqual(["exec", "vitest", "run", "--no-cache", "--testTimeout=180000"]);
 });
 
 test("runRefactorReplay stops on the first red intermediate commit and records its SHA", async () => {
