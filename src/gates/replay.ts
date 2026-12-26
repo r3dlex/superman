@@ -1110,15 +1110,18 @@ export async function runRefactorReplay(input: RefactorReplayInput): Promise<Ref
   if (!commitShas.length) {
     return { ok: false, reason: "G9: no refactor commits between base and candidate" };
   }
-  const testArgv = isVitestCommand(input.config.gates.test)
+  const configuredTestArgv = input.config.gates.test;
+  const testArgv = isVitestCommand(configuredTestArgv)
     ? [
-        ...input.config.gates.test,
-        ...(input.config.gates.test.includes("--no-cache") ? [] : ["--no-cache"]),
-        ...(input.config.gates.test.some((arg) => arg.startsWith("--testTimeout"))
+        ...configuredTestArgv,
+        ...(configuredTestArgv.includes("--no-cache") ? [] : ["--no-cache"]),
+        ...(configuredTestArgv.some(
+          (arg) => arg.startsWith("--testTimeout") || arg.startsWith("--test-timeout"),
+        )
           ? []
           : [`--testTimeout=${REFACTOR_REPLAY_TEST_TIMEOUT_MS}`]),
       ]
-    : [...input.config.gates.test];
+    : [...configuredTestArgv];
   const temporary = mkdtempSync(join(tmpdir(), "superman-g9-refactor-"));
   try {
     return await runRefactorCommits(input, commitShas, testArgv, temporary);
