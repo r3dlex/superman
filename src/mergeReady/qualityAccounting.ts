@@ -1,6 +1,5 @@
-import type { CommentsGateConfig } from "../config.ts";
+import type { CommentsGateConfig, SupermanConfig } from "../config.ts";
 import { asObject, nonEmptyText } from "../core/json.ts";
-import { isCommentGateEnabled } from "../gates/commentGate.ts";
 import { type CoverageInventoryPolicy, parseCoverageInventoryPolicy } from "../gates/coverage.ts";
 import {
   MUTATION_SHARD_ALGORITHM,
@@ -16,11 +15,13 @@ import {
   type G11DelegationDeclaration,
   type GateObservation,
   type GateStatusDeclaration,
+  gatesArmedByConfig,
   type RuleUnarmedDeclaration,
   resolveG11Delegation,
   type StageInventoryMap,
   validateRuleUnarmed,
   validateStagePolicy,
+  withArmedGates,
 } from "../gates/qualityPolicy.ts";
 import { validateReceiptCoverage, validateReplayAndQuality } from "./coverageReplay.ts";
 import type { CoverageRetirementDecision } from "./coverageRetirement.ts";
@@ -41,6 +42,7 @@ export type QualityAccountingContext = {
   coveragePolicy: PolicyLoadResult;
   coverageRetirement?: CoverageRetirementDecision;
   commentsConfig?: CommentsGateConfig;
+  wikiConfig?: SupermanConfig["gates"]["wiki"];
   prKind?: "spec" | "ticket" | "chore";
   ticketKind?: TicketKind;
   paired: readonly PairedJobReceipt[];
@@ -679,6 +681,7 @@ function validateRuleUnarmedList(
 
 type AccountingContext = {
   expectedGates: readonly string[];
+  armedGates: readonly string[];
   declarations: readonly GateStatusDeclaration[];
   ruleDeclarations: readonly RuleUnarmedDeclaration[];
   g11Delegations: readonly G11DelegationDeclaration[];
@@ -737,6 +740,12 @@ function validateGateEntry(
     return;
   }
   if (gate === "G11" && status === "pass") track.g11PassedPlatforms.add(leg);
+  if (status === "unarmed" && ctx.armedGates.includes(gate)) {
+    reasons.push(
+      `execution identity: job ${jobName}: ${gate}: superman.config.json arms this gate, so an unarmed result is refused`,
+    );
+    return;
+  }
   const observation: GateObservation = {
     gate,
     status: status as GateObservation["status"],
@@ -877,10 +886,8 @@ export function evaluateQualityAccounting(input: QualityAccountingContext): stri
   for (const err of stageCheck.errors) reasons.push(`execution identity: bootstrap.json: ${err}`);
   const ciStage = stagesObj ? asObject(stagesObj.ci) : undefined;
   const rawExpectedGates = ciStage ? (stringArray(ciStage.gates) ?? []) : [];
-  const expectedGates =
-    isCommentGateEnabled(input.commentsConfig) && !rawExpectedGates.includes("G13")
-      ? [...rawExpectedGates, "G13"]
-      : rawExpectedGates;
+  const armedGates = gatesArmedByConfig({ wiki: input.wikiConfig, comments: input.commentsConfig });
+  const expectedGates = withArmedGates(rawExpectedGates, armedGates);
 
   let coveragePolicy: CoverageInventoryPolicy | undefined;
   let requireCoverage = false;
@@ -898,6 +905,7 @@ export function evaluateQualityAccounting(input: QualityAccountingContext): stri
 
   const ctx: AccountingContext = {
     expectedGates,
+    armedGates,
     declarations: parseGateDeclarations(input.bootstrap.declarations, reasons),
     ruleDeclarations: parseRuleDeclarations(input.bootstrap.ruleDeclarations, reasons),
     g11Delegations: parseG11Delegations(input.bootstrap.delegations, reasons),

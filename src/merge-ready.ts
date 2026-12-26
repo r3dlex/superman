@@ -875,6 +875,7 @@ async function check(config: SupermanConfig, context: Context, number: string): 
     ticketKind,
     paired: context.evidence.paired,
     commentsConfig: config.gates.comments,
+    wikiConfig: config.gates.wiki,
     shard: shardEvidence,
     tree: shardTree,
   });

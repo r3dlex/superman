@@ -1,4 +1,4 @@
-import type { CommentsGateConfig } from "../config.ts";
+import type { CommentsGateConfig, SupermanConfig } from "../config.ts";
 import { asObject, nonEmptyText } from "../core/json.ts";
 import { type ReviewedSelfHostedProfile, validateSelfHostedRouting } from "../gates/ciAccounting.ts";
 import type { ShardMergeMetadata } from "../gates/mutationShard.ts";
@@ -43,6 +43,7 @@ export type ExecutionIdentityInput = {
   bundle: ProtectedPolicyBundle;
   coverageRetirement?: CoverageRetirementDecision;
   commentsConfig: CommentsGateConfig | undefined;
+  wikiConfig?: SupermanConfig["gates"]["wiki"];
   prKind?: "spec" | "ticket" | "chore";
   ticketKind?: TicketKind;
   paired: readonly PairedJobReceipt[];
@@ -639,6 +640,7 @@ export function evaluateExecutionIdentities(input: ExecutionIdentityInput): Exec
         coveragePolicy: input.bundle.coverage,
         coverageRetirement: input.coverageRetirement,
         commentsConfig: input.commentsConfig,
+        wikiConfig: input.wikiConfig,
         prKind: input.prKind,
         ticketKind: input.ticketKind,
         paired: input.paired,

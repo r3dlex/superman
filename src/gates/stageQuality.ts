@@ -78,10 +78,12 @@ import {
   evaluateGateStatus,
   type G11DelegationDeclaration,
   type GateStatusDeclaration,
+  gatesArmedByConfig,
   type PolicyStage,
   type RuleUnarmedDeclaration,
   type StageInventoryMap,
   validateStagePolicy,
+  withArmedGates,
 } from "./qualityPolicy.ts";
 import {
   lookupEngineQualityProfile,
@@ -2023,16 +2025,14 @@ function buildStageMeta(options: StageQualityOptions, env: Record<string, string
 
 function selectStageGates(options: StageQualityOptions, stageGates: readonly string[]): string[] {
   if (options.gate) return [options.gate];
-  const addComments = isCommentGateEnabled(options.commentsConfig) && !stageGates.includes("G13");
-  const next = addComments ? [...stageGates, "G13"] : [...stageGates];
-  if (
-    isWazaGateEnabled(options.wazaConfig) &&
-    (options.stage === "pre-pr" || options.stage === "ci") &&
-    !next.includes("G15")
-  ) {
-    next.push("G15");
+  const armed = gatesArmedByConfig({
+    wiki: options.config?.gates.wiki,
+    comments: options.commentsConfig,
+  });
+  if (isWazaGateEnabled(options.wazaConfig) && (options.stage === "pre-pr" || options.stage === "ci")) {
+    armed.push("G15");
   }
-  return next;
+  return withArmedGates(stageGates, armed);
 }
 
 function stagePolicyInputs(

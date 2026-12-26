@@ -10,6 +10,7 @@ import type { PolicyLoadResult } from "../src/mergeReady/policyLoader.ts";
 import { evaluateQualityAccounting } from "../src/mergeReady/qualityAccounting.ts";
 import type { NativePlatformId, PairedJobReceipt } from "../src/mergeReady/types.ts";
 import { configTemplate } from "../src/templates/config.ts";
+import { vaultPolicyTemplate, wikiIndexTemplate, wikiLogTemplate } from "../src/templates/vault.ts";
 import { cleanAffectedEnv, gitIn } from "./support/affectedEnv.ts";
 import { nodeHost } from "./support/execHost.ts";
 
@@ -60,11 +61,13 @@ function encodeBase64(text: string): string {
   return Buffer.from(text, "utf8").toString("base64");
 }
 
-function makeConfigJson(comments?: unknown): Json {
+function makeConfigJson(comments?: unknown, wiki?: unknown): Json {
   const config = JSON.parse(validConfigText) as Json;
   const gates = config.gates as Json;
   if (comments === undefined) delete gates.comments;
   else gates.comments = comments;
+  if (wiki === undefined) delete gates.wiki;
+  else gates.wiki = wiki;
   return config;
 }
 
@@ -217,9 +220,7 @@ function makeProfiles(): Json {
 
 function makeLegReceipt(leg: "mac" | "x64", extraResults: Json[] = [], scopeOverride?: string[]): Json {
   const isMac = leg === "mac";
-  const scope =
-    scopeOverride ??
-    (extraResults.some((entry) => entry.gate === "G13") ? [...BASE_STAGE_GATES, "G13"] : [...BASE_STAGE_GATES]);
+  const scope = scopeOverride ?? [...BASE_STAGE_GATES, ...new Set(extraResults.map((entry) => entry.gate as string))];
   return {
     schema: "superman.receipt/1",
     kind: "gate.ci",
@@ -668,7 +669,18 @@ function installPassTools(binDir: string): void {
   }
 }
 
-function createStageRepo(stageGates: string[]): {
+const WIKI_SCAFFOLD: Record<string, string> = {
+  ".superman/vault/vault.json": vaultPolicyTemplate(),
+  ".superman/vault/raw/.gitkeep": "",
+  ".superman/vault/candidates/.gitkeep": "",
+  "wiki/index.md": wikiIndexTemplate(),
+  "wiki/log.md": wikiLogTemplate(),
+};
+
+function createStageRepo(
+  stageGates: string[],
+  wikiFiles?: Record<string, string>,
+): {
   cwd: string;
   baseSha: string;
   env: Record<string, string | undefined>;
@@ -697,6 +709,7 @@ function createStageRepo(stageGates: string[]): {
   gates.knip = { enabled: false };
   gates.jscpd = { enabled: false };
   gates.comments = { enabled: true, sources: BUILTIN_SOURCES };
+  if (wikiFiles) gates.wiki = { enabled: true };
   const bootstrap = {
     version: 1,
     tools: { archgate: "0.61.0", biome: "2.6.4", knip: "6.43.0", jscpd: "5.4.2", trivy: "0.76.1" },
@@ -751,6 +764,7 @@ function createStageRepo(stageGates: string[]): {
     ".superman/comment-baselines.json": `${JSON.stringify({ version: 1, exclude: ["pnpm-lock.yaml"], directives: [], counts: {} }, null, 2)}\n`,
     "biome.json": `${JSON.stringify(validBiome, null, 2)}\n`,
     "config/clean.yaml": "ok: true\n",
+    ...wikiFiles,
   });
   gitIn(cwd, "add", "-A");
   gitIn(cwd, "commit", "-m", "base");
@@ -882,6 +896,21 @@ describe("merge-ready G13 requirement from evaluated protected superman.config.j
   });
 });
 
+describe("merge-ready G12 requirement from evaluated protected superman.config.json", () => {
+  test("merge-ready refuses a PR whose CI receipts omit G12 when protected superman.config.json enables the wiki gate and ci stage list omits G12", async () => {
+    const res = await runMergeReadyScenario({
+      config: makeConfigJson(undefined, { enabled: true }),
+      receipts: {
+        "gates-darwin-arm64": makeLegReceipt("mac", [{ gate: "G12", status: "pass" }]),
+        "gates-linux-x64": makeLegReceipt("x64"),
+      },
+    });
+    expect(res.code).toBe(1);
+    expect(res.stderr).toContain("job gates (ubuntu-24.04): missing required gate result: G12");
+    expect(res.stderr).not.toContain("job gates (macos-15): missing required gate result: G12");
+  });
+});
+
 describe("merge-ready quality accounting for superman.config.json comments gate", () => {
   const legs = new Map<string, NativePlatformId>([["bootstrap (ubuntu-24.04)", "linux-x64"]]);
   const absentCoverage: PolicyLoadResult = { status: "absent" };
@@ -991,6 +1020,47 @@ describe("merge-ready quality accounting for superman.config.json comments gate"
   });
 });
 
+describe("merge-ready quality accounting for superman.config.json wiki gate", () => {
+  const legs = new Map<string, NativePlatformId>([["bootstrap (ubuntu-24.04)", "linux-x64"]]);
+  const absentCoverage: PolicyLoadResult = { status: "absent" };
+  const declaredUnarmed: Json = {
+    ...makeBootstrap(),
+    declarations: [
+      { gate: "G12", stage: "ci", leg: "linux-x64", status: "unarmed", reason: "wiki gate is not activated" },
+    ],
+  };
+  const unarmedResult = { gate: "G12", status: "unarmed", reason: "wiki gate is not activated" };
+
+  test("quality accounting refuses a declared unarmed G12 when superman.config.json enables the wiki gate", () => {
+    const reasons = evaluateQualityAccounting({
+      bootstrap: declaredUnarmed,
+      coveragePolicy: absentCoverage,
+      wikiConfig: { enabled: true },
+      paired: makeDirectPaired([...passingBaseGateResults(), unarmedResult]),
+      legPlatforms: legs,
+    });
+    expect(reasons).toEqual([
+      "execution identity: job bootstrap (ubuntu-24.04): G12: superman.config.json arms this gate, so an unarmed result is refused",
+    ]);
+  });
+
+  test.each<{ label: string; wikiConfig: { enabled: boolean } | undefined }>([
+    { label: "omitted wikiConfig", wikiConfig: undefined },
+    { label: "disabled wikiConfig", wikiConfig: { enabled: false } },
+  ])("quality accounting accepts a missing or a declared unarmed G12 for $label", ({ wikiConfig }) => {
+    for (const results of [passingBaseGateResults(), [...passingBaseGateResults(), unarmedResult]]) {
+      const reasons = evaluateQualityAccounting({
+        bootstrap: declaredUnarmed,
+        coveragePolicy: absentCoverage,
+        wikiConfig,
+        paired: makeDirectPaired(results),
+        legPlatforms: legs,
+      });
+      expect(reasons).toEqual([]);
+    }
+  });
+});
+
 describe("gate pre-pr, ci, and nightly G13 deduplication under gates.comments.enabled", () => {
   test.each([
     { label: "omits G13", stageGates: ["G10"] },
@@ -1049,4 +1119,55 @@ describe("gate pre-pr, ci, and nightly G13 deduplication under gates.comments.en
       ]);
     },
   );
+});
+
+describe("gate pre-pr, ci, and nightly run G12 under gates.wiki.enabled", () => {
+  const PUSH_TO_MAIN = { GITHUB_ACTIONS: "true", GITHUB_EVENT_NAME: "push", GITHUB_REF: "refs/heads/main" };
+
+  async function runStage(stage: "pre-pr" | "ci" | "nightly", repo: ReturnType<typeof createStageRepo>) {
+    const receiptPath = `.superman-ci/${stage}.json`;
+    const res = await cliRun(["gate", stage, "--base", repo.baseSha, "--receipt", receiptPath], {
+      cwd: repo.cwd,
+      host: nodeHost(),
+      env: stage === "ci" ? { ...repo.env, ...PUSH_TO_MAIN, GITHUB_SHA: repo.baseSha } : repo.env,
+    });
+    const receipt = JSON.parse(readFileSync(join(repo.cwd, receiptPath), "utf8")) as {
+      results: { gate: string; status: string }[];
+    };
+    return { res, g12: receipt.results.filter((entry) => entry.gate === "G12") };
+  }
+
+  test.each([
+    { label: "omits G12", stageGates: ["G10"] },
+    { label: "explicitly names G12", stageGates: ["G10", "G12"] },
+  ])("each stage records exactly one passing G12 result when its stage list $label", async ({ stageGates }) => {
+    const repo = createStageRepo(stageGates, WIKI_SCAFFOLD);
+    for (const stage of ["pre-pr", "ci", "nightly"] as const) {
+      const { res, g12 } = await runStage(stage, repo);
+      expect(res.code, `${stage}: ${res.stderr}`).toBe(0);
+      expect(g12, stage).toEqual([expect.objectContaining({ gate: "G12", status: "pass" })]);
+    }
+  });
+
+  test("each stage fails on a wiki page that the index omits when its stage list omits G12", async () => {
+    const repo = createStageRepo(["G10"], {
+      ...WIKI_SCAFFOLD,
+      "wiki/orphan.md": "---\ntype: Concept\ntitle: Orphan\n---\n\n# Orphan\n",
+    });
+    for (const stage of ["pre-pr", "ci", "nightly"] as const) {
+      const { res, g12 } = await runStage(stage, repo);
+      expect(res.code, stage).toBe(1);
+      expect(res.stderr, stage).toContain("wiki/orphan.md");
+      expect(g12, stage).toEqual([expect.objectContaining({ gate: "G12", status: "fail" })]);
+    }
+  });
+
+  test("no stage records a G12 result when the wiki gate is off and its stage list omits G12", async () => {
+    const repo = createStageRepo(["G10"]);
+    for (const stage of ["pre-pr", "ci", "nightly"] as const) {
+      const { res, g12 } = await runStage(stage, repo);
+      expect(res.code, `${stage}: ${res.stderr}`).toBe(0);
+      expect(g12, stage).toEqual([]);
+    }
+  });
 });
