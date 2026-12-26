@@ -63,7 +63,24 @@ test("superman.config.json protects the release assets, the harness catalogs and
   );
   const pkgProtected = cfg.paths.protectedFields.find((entry) => entry.file === "package.json");
   assert.ok(pkgProtected, "superman.config.json must declare package.json protectedFields");
-  for (const pointer of ["/private", "/license", "/publishConfig"]) {
+  for (const pointer of [
+    "/name",
+    "/author",
+    "/type",
+    "/repository",
+    "/homepage",
+    "/bugs",
+    "/private",
+    "/license",
+    "/publishConfig",
+    "/bin",
+    "/main",
+    "/exports",
+    "/imports",
+    "/files",
+    "/optionalDependencies",
+    "/peerDependencies",
+  ]) {
     assert.equal(
       pkgProtected.pointers.includes(pointer),
       true,
