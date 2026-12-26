@@ -236,6 +236,9 @@
     "archgate": {
       "strict": true
     },
+    "wiki": {
+      "enabled": true
+    },
     "comments": {
       "enabled": true,
       "sources": {

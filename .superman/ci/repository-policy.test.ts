@@ -22,7 +22,7 @@ test("bootstrap.json holds the gate declarations, the G11 delegations and the de
     );
   for (const leg of legs) {
     for (const stage of ["pre-pr", "ci", "nightly"] as const) {
-      assert.equal(hasDecl("G12", stage, leg, "unarmed"), true, `missing G12 unarmed for ${stage}/${leg}`);
+      assert.equal(hasDecl("G12", stage, leg, "unarmed"), false, `retired G12 unarmed declaration for ${stage}/${leg}`);
       assert.equal(hasDecl("G6", stage, leg, "n/a"), true, `missing G6 n/a for ${stage}/${leg}`);
       assert.equal(hasDecl("G8", stage, leg, "n/a"), true, `missing G8 n/a for ${stage}/${leg}`);
       assert.equal(hasDecl("G9", stage, leg, "n/a"), true, `missing G9 n/a for ${stage}/${leg}`);
@@ -107,4 +107,11 @@ test("superman.config.json names glenn-the-frog as the review identity among its
   }>(configPath);
   assert.equal(cfg.identity.reviewer, "glenn-the-frog");
   assert.equal(cfg.identity.approvers.includes("glenn-the-frog"), true);
+});
+
+test("superman.config.json arms the G12 wiki gate through gates.wiki.enabled", () => {
+  const cfg = readRegularJson<{
+    gates: { wiki?: { enabled?: boolean } };
+  }>(configPath);
+  assert.equal(cfg.gates.wiki?.enabled, true, "superman.config.json must arm G12 through gates.wiki.enabled");
 });

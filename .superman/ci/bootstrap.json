@@ -150,69 +150,6 @@
   ],
   "declarations": [
     {
-      "gate": "G12",
-      "stage": "pre-pr",
-      "leg": "darwin-arm64",
-      "status": "unarmed",
-      "reason": "wiki gate G12 is unarmed until spec/superman-v0-wiki-gate-activate after ticket 28"
-    },
-    {
-      "gate": "G12",
-      "stage": "pre-pr",
-      "leg": "linux-x64",
-      "status": "unarmed",
-      "reason": "wiki gate G12 is unarmed until spec/superman-v0-wiki-gate-activate after ticket 28"
-    },
-    {
-      "gate": "G12",
-      "stage": "pre-pr",
-      "leg": "linux-arm64",
-      "status": "unarmed",
-      "reason": "wiki gate G12 is unarmed until spec/superman-v0-wiki-gate-activate after ticket 28"
-    },
-    {
-      "gate": "G12",
-      "stage": "ci",
-      "leg": "darwin-arm64",
-      "status": "unarmed",
-      "reason": "wiki gate G12 is unarmed until spec/superman-v0-wiki-gate-activate after ticket 28"
-    },
-    {
-      "gate": "G12",
-      "stage": "ci",
-      "leg": "linux-x64",
-      "status": "unarmed",
-      "reason": "wiki gate G12 is unarmed until spec/superman-v0-wiki-gate-activate after ticket 28"
-    },
-    {
-      "gate": "G12",
-      "stage": "ci",
-      "leg": "linux-arm64",
-      "status": "unarmed",
-      "reason": "wiki gate G12 is unarmed until spec/superman-v0-wiki-gate-activate after ticket 28"
-    },
-    {
-      "gate": "G12",
-      "stage": "nightly",
-      "leg": "darwin-arm64",
-      "status": "unarmed",
-      "reason": "wiki gate G12 is unarmed until spec/superman-v0-wiki-gate-activate after ticket 28"
-    },
-    {
-      "gate": "G12",
-      "stage": "nightly",
-      "leg": "linux-x64",
-      "status": "unarmed",
-      "reason": "wiki gate G12 is unarmed until spec/superman-v0-wiki-gate-activate after ticket 28"
-    },
-    {
-      "gate": "G12",
-      "stage": "nightly",
-      "leg": "linux-arm64",
-      "status": "unarmed",
-      "reason": "wiki gate G12 is unarmed until spec/superman-v0-wiki-gate-activate after ticket 28"
-    },
-    {
       "gate": "G4",
       "stage": "nightly",
       "leg": "darwin-arm64",
