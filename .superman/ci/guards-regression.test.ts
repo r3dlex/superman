@@ -216,7 +216,7 @@ test("SUP-008 passes on real ci.yml and fails when if: false, --affected on nigh
   );
   affectedNightly.write(
     ".github/workflows/ci.yml",
-    realCi.replace("--receipt .superman-ci/bootstrap.json", "--affected --receipt .superman-ci/bootstrap.json"),
+    realCi.replace("src/main.ts gate nightly ", "src/main.ts gate nightly --affected "),
   );
   const affectedResult = affectedNightly.check();
   assert.equal(affectedResult.status, 1, affectedResult.output);
