@@ -52,6 +52,10 @@ Source: docs/adr/0019-per-runner-pnpm-install.md
   5. matched tool-provisioning steps that record neither an isolated `join`/`resolve` call nor a referenced isolated env path (including `${VAR:?...}`) for the enclosing YAML job ID.
 - Both rules are active on `.github/workflows/ci.yml` (`deno-candidate.yml` was retired).
 
+## Amendment 2026-12-26 — Step C retires the twin; the job-scoped `superman-deno-bootstrap` slug is unchanged
+
+`spec/superman-v0-deno-bootstrap-retire-activate` (Step C) deletes the `.superman/deno-bootstrap/` twin, and this record keeps its `superman-deno-bootstrap` install-slug example unchanged: the slug is job-scoped (`superman-<tool>-<job>-<run_id>-<attempt>`, tool `deno`, job `bootstrap`) and names the `bootstrap` job's Deno install directory under `RUNNER_TEMP` in `ci.yml`, not the retired twin. Step C repoints the coverage step to `src/main.ts gate coverage` and renames no install directory. See the same-date amendment of docs/adr/0019-per-runner-pnpm-install.md.
+
 ## References
 
 - docs/adr/0019-per-runner-pnpm-install.md

@@ -6,7 +6,7 @@ const THIRD_PARTY = /^(?:npm|jsr|https?):/u;
 const THIRD_PARTY_SPECIFIER = /(?:\bfrom|\bimport|\bdeclare\s+module|\brequire)\s*\(?\s*["'](?:npm:|jsr:|https?:\/\/)/u;
 
 const SOURCE = /\.[cm]?[jt]sx?$/u;
-const DENO_SOURCE = /^(?:src\/|\.superman\/deno-bootstrap\/|\.scratch\/superman-v0\/)/u;
+const DENO_SOURCE = /^src\//u;
 const DENO_CONFIG = /(?:^|\/)(?:deno\.jsonc?|import_map\.json)$/u;
 
 function parseJsonc(text: string): unknown {

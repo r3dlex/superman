@@ -1,16 +1,7 @@
 {
   "$schema": "https://unpkg.com/knip@6.56.0/schema.json",
-  "entry": [
-    ".superman/deno-bootstrap/pr-policy.ts",
-    ".superman/deno-bootstrap/raw-gates.ts",
-    ".superman/deno-bootstrap/coverage.ts",
-    ".superman/deno-bootstrap/archgate-linux-arm64-wizard.ts",
-    ".superman/deno-bootstrap/archgate-arm64-build.ts",
-    ".superman/deno-bootstrap/provision-tools.ts",
-    ".superman/deno-bootstrap/**/*.test.ts",
-    ".superman/ci/**/*.test.ts"
-  ],
-  "project": ["src/**/*.ts", "test/**/*.ts", ".superman/ci/**/*.ts", ".superman/deno-bootstrap/**/*.ts"],
+  "entry": [".superman/ci/**/*.test.ts"],
+  "project": ["src/**/*.ts", "test/**/*.ts", ".superman/ci/**/*.ts"],
   "ignore": [".archgate/**", ".scratch/superman-v0/**", "vitest.config.ts"],
   "ignoreDependencies": ["c8"],
   "ignoreBinaries": ["tput"]
