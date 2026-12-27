@@ -328,6 +328,20 @@ _Avoid_: selection miss, cache miss
 The identity of a gate/target execution and its complete inputs. Matching keys alone do not establish current permission to reuse a pass.
 _Avoid_: cache id, fingerprint
 
+### Latency evidence
+
+**Wall time (`wallMs`)**:
+The actual elapsed value `max(wall, phaseSum)` for an attempt, not capped by a lane deadline and used for cost accounting, p95 and P99.
+_Avoid_: budget-capped wall time
+
+**High-load sample**:
+An attempt whose one-minute load average divided by logical CPU count is at least 1 when the attempt starts. A slow lane is budget routing, not a machine-load measurement.
+_Avoid_: slow lane, busy machine (without the normalized measurement)
+
+**P99**:
+The nearest-rank 99th percentile of `wallMs`, including failed and timed-out attempts and excluding PR `n/a` results. It is evidence, not a target or waiver by itself.
+_Avoid_: automatic performance guarantee
+
 ### Versioning and distribution
 
 **Release version**:
