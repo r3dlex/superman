@@ -1,7 +1,8 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { isUnderStryker } from "./timingBudget.ts";
 
-function newestBackupRoot(repoRoot: string): string | null {
+function oldestBackupRoot(repoRoot: string): string | null {
   const tempDir = join(repoRoot, ".stryker-tmp");
   let names: string[];
   try {
@@ -9,31 +10,28 @@ function newestBackupRoot(repoRoot: string): string | null {
   } catch {
     return null;
   }
-  let newest: { path: string; mtimeMs: number } | null = null;
+  let oldest: { path: string; mtimeMs: number } | null = null;
   for (const name of names) {
     if (!name.startsWith("backup-")) continue;
     const path = join(tempDir, name);
     try {
       const stat = statSync(path);
       if (!stat.isDirectory()) continue;
-      if (newest === null || stat.mtimeMs > newest.mtimeMs) newest = { path, mtimeMs: stat.mtimeMs };
+      if (oldest === null || stat.mtimeMs < oldest.mtimeMs) oldest = { path, mtimeMs: stat.mtimeMs };
     } catch {}
   }
-  return newest?.path ?? null;
+  return oldest?.path ?? null;
 }
 
 export function liveRepoFileReader(repoRoot: string): (relativePath: string) => Buffer | undefined {
-  const backupRoot = newestBackupRoot(repoRoot);
+  const backupRoot = isUnderStryker() ? oldestBackupRoot(repoRoot) : null;
+  const roots = backupRoot === null ? [repoRoot] : [backupRoot, repoRoot];
   return (relativePath: string) => {
-    if (backupRoot !== null) {
+    for (const root of roots) {
       try {
-        return readFileSync(join(backupRoot, relativePath));
+        return readFileSync(join(root, relativePath));
       } catch {}
     }
-    try {
-      return readFileSync(join(repoRoot, relativePath));
-    } catch {
-      return undefined;
-    }
+    return undefined;
   };
 }
