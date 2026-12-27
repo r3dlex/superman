@@ -345,6 +345,8 @@
         "g6-slow-shard (7)",
         "nightly-g6-shard (1)",
         "nightly-g6-shard (4)",
+        "nightly-g6-shard (7)",
+        "nightly-g6-shard (10)",
         "nightly-corpus-merge"
       ],
       "os": "linux",
@@ -378,7 +380,7 @@
         "persistedCredentials": false,
         "privilegedSecrets": false
       },
-      "profileHash": "6d7d5bbe2ee7c81a59cca5638e26b48a74d78069803b174eb8e9b202233f0c84"
+      "profileHash": "eedaed38dbdb0845f5e1011be7ce3b7cb7ead7e71c7823627f0a5f2c67bfad3a"
     },
     {
       "id": "darwin-arm64-mbp-shards",
@@ -388,7 +390,7 @@
       "trustProfile": "mac-arm64-primary",
       "available": true,
       "environmentKind": "existing-native",
-      "jobs": ["nightly-g6-shard (0)", "nightly-g6-shard (3)"],
+      "jobs": ["nightly-g6-shard (0)", "nightly-g6-shard (3)", "nightly-g6-shard (6)", "nightly-g6-shard (9)"],
       "os": "macos",
       "arch": "arm64",
       "runnerGroupId": 1,
@@ -412,7 +414,7 @@
         "persistedCredentials": false,
         "privilegedSecrets": false
       },
-      "profileHash": "4ae7805c516e9a14cc594bd563ea971443287f5e99f0bfd1110eb8d19b73eb19"
+      "profileHash": "13725b641d63b676bcc4ed12e7c2ce59d81595fbd81fdc2b2c083caedd5a383c"
     },
     {
       "id": "darwin-arm64-mini-shards",
@@ -422,7 +424,7 @@
       "trustProfile": "mac-arm64-primary",
       "available": true,
       "environmentKind": "existing-native",
-      "jobs": ["nightly-g6-shard (0)", "nightly-g6-shard (3)"],
+      "jobs": ["nightly-g6-shard (0)", "nightly-g6-shard (3)", "nightly-g6-shard (6)", "nightly-g6-shard (9)"],
       "os": "macos",
       "arch": "arm64",
       "runnerGroupId": 1,
@@ -446,7 +448,7 @@
         "persistedCredentials": false,
         "privilegedSecrets": false
       },
-      "profileHash": "5797559c3efab45ec059a5f35fdfdea7857877601590ce84fa65c6f57b823313"
+      "profileHash": "dea659217e0f3bb93656314ce57af822d8348a241934af2ca40df157a369f978"
     },
     {
       "id": "linux-arm64-colima-shards",
@@ -456,7 +458,7 @@
       "trustProfile": "linux-arm64-standard",
       "available": true,
       "environmentKind": "existing-native",
-      "jobs": ["nightly-g6-shard (2)", "nightly-g6-shard (5)"],
+      "jobs": ["nightly-g6-shard (2)", "nightly-g6-shard (5)", "nightly-g6-shard (8)", "nightly-g6-shard (11)"],
       "os": "linux",
       "arch": "arm64",
       "runnerGroupId": 1,
@@ -480,7 +482,7 @@
         "persistedCredentials": false,
         "privilegedSecrets": false
       },
-      "profileHash": "38ee59879f40117666e20f27ae20329210ec461f0fa7e3f33196df309b3c2563"
+      "profileHash": "2ebda104961d8b6ebbaadeba65af8d0049a09a832509a561ece7ae3281d19a4b"
     },
     {
       "id": "linux-arm64-mini-1-shards",
@@ -490,7 +492,7 @@
       "trustProfile": "linux-arm64-standard",
       "available": true,
       "environmentKind": "existing-native",
-      "jobs": ["nightly-g6-shard (2)", "nightly-g6-shard (5)"],
+      "jobs": ["nightly-g6-shard (2)", "nightly-g6-shard (5)", "nightly-g6-shard (8)", "nightly-g6-shard (11)"],
       "os": "linux",
       "arch": "arm64",
       "runnerGroupId": 1,
@@ -510,7 +512,7 @@
         "persistedCredentials": false,
         "privilegedSecrets": false
       },
-      "profileHash": "7752e4c5f8ca8cfe5b6974a42a8ccae81b3f4b05283f0dcd3d8ea28f4484df2a"
+      "profileHash": "70ba7f882ab5ad6df4fabc142e8510618d48e9cc5397cc1ae215166afc262169"
     },
     {
       "id": "linux-arm64-mini-2-shards",
@@ -520,7 +522,7 @@
       "trustProfile": "linux-arm64-standard",
       "available": true,
       "environmentKind": "existing-native",
-      "jobs": ["nightly-g6-shard (2)", "nightly-g6-shard (5)"],
+      "jobs": ["nightly-g6-shard (2)", "nightly-g6-shard (5)", "nightly-g6-shard (8)", "nightly-g6-shard (11)"],
       "os": "linux",
       "arch": "arm64",
       "runnerGroupId": 1,
@@ -540,7 +542,7 @@
         "persistedCredentials": false,
         "privilegedSecrets": false
       },
-      "profileHash": "69a702f688d14471fd96677824c19e5f839d8c7afa1be390cb433e3ac98c39a8"
+      "profileHash": "7b02bd8536211869f195e16418eb8fe889c1bc6333aaf6705325f39f60d147a8"
     },
     {
       "id": "linux-x64-5-shards",
@@ -562,6 +564,8 @@
         "g6-slow-shard (7)",
         "nightly-g6-shard (1)",
         "nightly-g6-shard (4)",
+        "nightly-g6-shard (7)",
+        "nightly-g6-shard (10)",
         "nightly-corpus-merge"
       ],
       "os": "linux",
@@ -583,7 +587,7 @@
         "persistedCredentials": false,
         "privilegedSecrets": false
       },
-      "profileHash": "2c45d6c819c64e288f82a6fa20944d430e254b839f2d604db042afc492d4a936"
+      "profileHash": "2f18317bee9079423114930009a5a1a1a80108b7ddc9c582a274b298f672dcb8"
     },
     {
       "id": "linux-x64-6-shards",
@@ -605,6 +609,8 @@
         "g6-slow-shard (7)",
         "nightly-g6-shard (1)",
         "nightly-g6-shard (4)",
+        "nightly-g6-shard (7)",
+        "nightly-g6-shard (10)",
         "nightly-corpus-merge"
       ],
       "os": "linux",
@@ -626,7 +632,7 @@
         "persistedCredentials": false,
         "privilegedSecrets": false
       },
-      "profileHash": "da162b4e34725b87d6db64902a627c2d8d936c8b49fe644013afc8d0900811e7"
+      "profileHash": "46ef99564745ec679bde7c74b760a5239f10e02573a90fc0b98e37260a073024"
     },
     {
       "id": "linux-x64-7-shards",
@@ -648,6 +654,8 @@
         "g6-slow-shard (7)",
         "nightly-g6-shard (1)",
         "nightly-g6-shard (4)",
+        "nightly-g6-shard (7)",
+        "nightly-g6-shard (10)",
         "nightly-corpus-merge"
       ],
       "os": "linux",
@@ -669,7 +677,7 @@
         "persistedCredentials": false,
         "privilegedSecrets": false
       },
-      "profileHash": "bad1bc41a20f6739529b243a22f6f030bf2251631d3d2505a0ceb88abf177481"
+      "profileHash": "bcc4e9ed56db5172672082cbe3bdeecb8a02e36a3e18752f5c39066690fdf991"
     },
     {
       "id": "linux-x64-8-shards",
@@ -691,6 +699,8 @@
         "g6-slow-shard (7)",
         "nightly-g6-shard (1)",
         "nightly-g6-shard (4)",
+        "nightly-g6-shard (7)",
+        "nightly-g6-shard (10)",
         "nightly-corpus-merge"
       ],
       "os": "linux",
@@ -712,7 +722,7 @@
         "persistedCredentials": false,
         "privilegedSecrets": false
       },
-      "profileHash": "9c042ae035c12778c59dc4730e84f5208b85fa3e0a429f100750c16181ee01b6"
+      "profileHash": "66a4e92af0a4e2c368d73af8a4244c6811f9e1a5c7e5c69b7550b5617e112ba8"
     }
   ]
 }

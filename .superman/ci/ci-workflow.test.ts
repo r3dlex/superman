@@ -23,7 +23,7 @@ const toolAssetsPath = join(repository, ".superman/ci/tool-assets.json");
 const isolated = fixtureEnvironment();
 
 const PR_SLOW_SHARD_COUNT = 8;
-const NIGHTLY_SHARD_COUNT = 6;
+const NIGHTLY_SHARD_COUNT = 12;
 const NIGHTLY_BOOTSTRAP_GATES = ["G1", "G2", "G3", "G5", "G7", "G10", "G11", "G13"] as const;
 const FROZEN_PNPM_INSTALL = "pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile";
 
@@ -1046,6 +1046,20 @@ function cliGateCutoverFindings(jobs: readonly WorkflowJob[]): string[] {
       ],
     ],
     [
+      "nightly-g6-shard-wave-2",
+      `"nightly-g6-shard (${GH_EXPR_OPEN} matrix.shard }})"`,
+      [
+        `src/main.ts gate nightly --gate G6 --mutation-shard ${GH_EXPR_OPEN} matrix.shard }}/${NIGHTLY_SHARD_COUNT} --receipt .superman-ci/nightly-g6-shard-${GH_EXPR_OPEN} matrix.shard }}.json`,
+      ],
+    ],
+    [
+      "nightly-g6-shard-wave-3",
+      `"nightly-g6-shard (${GH_EXPR_OPEN} matrix.shard }})"`,
+      [
+        `src/main.ts gate nightly --gate G6 --mutation-shard ${GH_EXPR_OPEN} matrix.shard }}/${NIGHTLY_SHARD_COUNT} --receipt .superman-ci/nightly-g6-shard-${GH_EXPR_OPEN} matrix.shard }}.json`,
+      ],
+    ],
+    [
       "nightly-corpus-merge",
       '"nightly-corpus-merge"',
       [
@@ -1212,6 +1226,8 @@ type ParsedCi = {
   bootstrap: WorkflowJob;
   nightlyG6Shard: WorkflowJob;
   nightlyG6ShardWave1: WorkflowJob;
+  nightlyG6ShardWave2: WorkflowJob;
+  nightlyG6ShardWave3: WorkflowJob;
   nightlyCorpusMerge: WorkflowJob;
   g6SlowPlan: WorkflowJob;
   g6SlowShard: WorkflowJob;
@@ -1230,6 +1246,8 @@ function readCi(): ParsedCi {
   const bootstrap = requireJob(workflow, "bootstrap");
   const nightlyG6Shard = requireJob(workflow, "nightly-g6-shard");
   const nightlyG6ShardWave1 = requireJob(workflow, "nightly-g6-shard-wave-1");
+  const nightlyG6ShardWave2 = requireJob(workflow, "nightly-g6-shard-wave-2");
+  const nightlyG6ShardWave3 = requireJob(workflow, "nightly-g6-shard-wave-3");
   const nightlyCorpusMerge = requireJob(workflow, "nightly-corpus-merge");
   const g6SlowPlan = requireJob(workflow, "g6-slow-plan");
   const g6SlowShard = requireJob(workflow, "g6-slow-shard");
@@ -1241,6 +1259,8 @@ function readCi(): ParsedCi {
     bootstrap,
     nightlyG6Shard,
     nightlyG6ShardWave1,
+    nightlyG6ShardWave2,
+    nightlyG6ShardWave3,
     nightlyCorpusMerge,
     g6SlowPlan,
     g6SlowShard,
@@ -1303,6 +1323,8 @@ test("ci.yml produces all required check producers plus corpus shard/plan/merge 
       "bootstrap",
       "nightly-g6-shard",
       "nightly-g6-shard-wave-1",
+      "nightly-g6-shard-wave-2",
+      "nightly-g6-shard-wave-3",
       "nightly-corpus-merge",
       "g6-slow",
       "g6-slow-plan",
@@ -1321,6 +1343,8 @@ test("ci.yml produces all required check producers plus corpus shard/plan/merge 
   );
   assert.equal(ci.nightlyG6Shard.timeoutMinutes, "60");
   assert.equal(ci.nightlyG6ShardWave1.timeoutMinutes, "60");
+  assert.equal(ci.nightlyG6ShardWave2.timeoutMinutes, "60");
+  assert.equal(ci.nightlyG6ShardWave3.timeoutMinutes, "60");
   assert.equal(ci.nightlyCorpusMerge.timeoutMinutes, "15");
   assert.equal(ci.g6SlowPlan.timeoutMinutes, "15");
   assert.equal(ci.g6SlowShard.timeoutMinutes, "60");
@@ -1348,9 +1372,16 @@ test("ci.yml produces all required check producers plus corpus shard/plan/merge 
   assert.match(regroupedFindings[0], /r3dlex-linux-arm64/u);
 });
 
-test("ci.yml enforces D25 nightly two-wave K=6 corpus sharding, main-only guards, pre-download cleanup, run-unique shard staging, and nightly-corpus-merge", () => {
+test("ci.yml enforces D25 nightly four-wave K=12 corpus sharding, main-only guards, pre-download cleanup, run-unique shard staging, and nightly-corpus-merge", () => {
   const ci = readCi();
-  for (const job of [ci.bootstrap, ci.nightlyG6Shard, ci.nightlyG6ShardWave1, ci.nightlyCorpusMerge]) {
+  for (const job of [
+    ci.bootstrap,
+    ci.nightlyG6Shard,
+    ci.nightlyG6ShardWave1,
+    ci.nightlyG6ShardWave2,
+    ci.nightlyG6ShardWave3,
+    ci.nightlyCorpusMerge,
+  ]) {
     const first = job.steps[0];
     assert.ok(first, `job ${job.id} has no steps`);
     assert.equal(first.name, "The nightly runs on main only", `job ${job.id} must guard main before checkout`);
@@ -1377,7 +1408,23 @@ test("ci.yml enforces D25 nightly two-wave K=6 corpus sharding, main-only guards
   assert.equal(ci.nightlyG6ShardWave1.failFast, "false");
   assert.deepEqual(waveLegs(ci.nightlyG6ShardWave1), platformWave(3));
 
-  for (const waveJob of [ci.nightlyG6Shard, ci.nightlyG6ShardWave1]) {
+  assert.deepEqual(ci.nightlyG6ShardWave2.needs, ["nightly-g6-shard-wave-1"]);
+  assert.equal(
+    ci.nightlyG6ShardWave2.if,
+    "(github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && needs.nightly-g6-shard-wave-1.result == 'success'",
+  );
+  assert.equal(ci.nightlyG6ShardWave2.failFast, "false");
+  assert.deepEqual(waveLegs(ci.nightlyG6ShardWave2), platformWave(6));
+
+  assert.deepEqual(ci.nightlyG6ShardWave3.needs, ["nightly-g6-shard-wave-2"]);
+  assert.equal(
+    ci.nightlyG6ShardWave3.if,
+    "(github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && needs.nightly-g6-shard-wave-2.result == 'success'",
+  );
+  assert.equal(ci.nightlyG6ShardWave3.failFast, "false");
+  assert.deepEqual(waveLegs(ci.nightlyG6ShardWave3), platformWave(9));
+
+  for (const waveJob of [ci.nightlyG6Shard, ci.nightlyG6ShardWave1, ci.nightlyG6ShardWave2, ci.nightlyG6ShardWave3]) {
     const upload = waveJob.steps.find((step) => step.uses === PINNED_UPLOAD_ARTIFACT);
     assert.ok(upload, `${waveJob.id} must upload its shard receipt`);
     assert.equal(upload.if, "always()");
@@ -1388,10 +1435,15 @@ test("ci.yml enforces D25 nightly two-wave K=6 corpus sharding, main-only guards
     assert.equal(upload.with.path, `.superman-ci/nightly-g6-shard-${expression("matrix.shard")}.json`);
   }
 
-  assert.deepEqual(ci.nightlyCorpusMerge.needs, ["nightly-g6-shard", "nightly-g6-shard-wave-1"]);
+  assert.deepEqual(ci.nightlyCorpusMerge.needs, [
+    "nightly-g6-shard",
+    "nightly-g6-shard-wave-1",
+    "nightly-g6-shard-wave-2",
+    "nightly-g6-shard-wave-3",
+  ]);
   assert.equal(
     ci.nightlyCorpusMerge.if,
-    "(github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && needs.nightly-g6-shard.result == 'success' && needs.nightly-g6-shard-wave-1.result == 'success'",
+    "(github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && needs.nightly-g6-shard.result == 'success' && needs.nightly-g6-shard-wave-1.result == 'success' && needs.nightly-g6-shard-wave-2.result == 'success' && needs.nightly-g6-shard-wave-3.result == 'success'",
   );
   assert.deepEqual(denoOnlyFindings(ci.nightlyCorpusMerge), []);
 
@@ -1548,10 +1600,22 @@ test("execution-profiles.json preserves all 10 base profiles byte-for-byte and a
     ...Array.from({ length: PR_SLOW_SHARD_COUNT }, (_, idx) => `g6-slow-shard (${idx})`),
     "nightly-g6-shard (1)",
     "nightly-g6-shard (4)",
+    "nightly-g6-shard (7)",
+    "nightly-g6-shard (10)",
     "nightly-corpus-merge",
   ];
-  const macosArm64ShardJobs = ["nightly-g6-shard (0)", "nightly-g6-shard (3)"];
-  const linuxArm64ShardJobs = ["nightly-g6-shard (2)", "nightly-g6-shard (5)"];
+  const macosArm64ShardJobs = [
+    "nightly-g6-shard (0)",
+    "nightly-g6-shard (3)",
+    "nightly-g6-shard (6)",
+    "nightly-g6-shard (9)",
+  ];
+  const linuxArm64ShardJobs = [
+    "nightly-g6-shard (2)",
+    "nightly-g6-shard (5)",
+    "nightly-g6-shard (8)",
+    "nightly-g6-shard (11)",
+  ];
 
   let linuxX64ShardRunnerCount = 0;
   for (const [baseId, expectedBase] of Object.entries(PRESERVED_BASE_PROFILES)) {
@@ -1625,6 +1689,8 @@ test("ci.yml enforces Deno, G8 pre-install, pnpm/action-setup, and frozen pnpm i
   assert.deepEqual(stepOrderFindings(ci.g6Slow), []);
   assert.deepEqual(nightlyShardOrderFindings(ci.nightlyG6Shard), []);
   assert.deepEqual(nightlyShardOrderFindings(ci.nightlyG6ShardWave1), []);
+  assert.deepEqual(nightlyShardOrderFindings(ci.nightlyG6ShardWave2), []);
+  assert.deepEqual(nightlyShardOrderFindings(ci.nightlyG6ShardWave3), []);
   assert.deepEqual(denoOnlyFindings(ci.g6SlowPlan), []);
   assert.deepEqual(denoOnlyFindings(ci.nightlyCorpusMerge), []);
   assert.match(ci.source, /binarySha256/u, "ci.yml must verify binarySha256 checksums");
@@ -1806,12 +1872,22 @@ test("ci.yml provisions checksum-locked archgate onto ARCHGATE_BIN and GITHUB_PA
   assert.deepEqual(archgateProvisioningFindings(ci.g6Slow), []);
   assert.deepEqual(archgateProvisioningFindings(ci.nightlyG6Shard, { requiresPreInstallG8: false }), []);
   assert.deepEqual(archgateProvisioningFindings(ci.nightlyG6ShardWave1, { requiresPreInstallG8: false }), []);
+  assert.deepEqual(archgateProvisioningFindings(ci.nightlyG6ShardWave2, { requiresPreInstallG8: false }), []);
+  assert.deepEqual(archgateProvisioningFindings(ci.nightlyG6ShardWave3, { requiresPreInstallG8: false }), []);
 
   const slowInstall = ci.g6Slow.steps.find(isArchgateInstallStep);
   assert.ok(slowInstall, "g6-slow must include an archgate provisioning step");
   assert.equal(slowInstall.if, G6_SLOW_SINGLE_IF);
   assert.equal(slowInstall.env.EXPECTED_PLATFORM, "linux-x64");
-  assertArchgateScriptsParse(t, [ci.bootstrap, ci.nightlyG6Shard, ci.nightlyG6ShardWave1, ci.g6SlowShard, ci.g6Slow]);
+  assertArchgateScriptsParse(t, [
+    ci.bootstrap,
+    ci.nightlyG6Shard,
+    ci.nightlyG6ShardWave1,
+    ci.nightlyG6ShardWave2,
+    ci.nightlyG6ShardWave3,
+    ci.g6SlowShard,
+    ci.g6Slow,
+  ]);
   assertG6SlowArchgateMutations(ci.source);
 });
 
@@ -1922,6 +1998,8 @@ const PROVISION_FAMILIES: readonly ProvisionFamily[] = [
       "bootstrap",
       "nightly-g6-shard",
       "nightly-g6-shard-wave-1",
+      "nightly-g6-shard-wave-2",
+      "nightly-g6-shard-wave-3",
       "nightly-corpus-merge",
       "g6-slow",
       "g6-slow-plan",
@@ -1931,7 +2009,14 @@ const PROVISION_FAMILIES: readonly ProvisionFamily[] = [
   },
   {
     stepName: "Verify platform and install checksum-locked Archgate",
-    jobs: ["nightly-g6-shard", "nightly-g6-shard-wave-1", "g6-slow", "g6-slow-shard"],
+    jobs: [
+      "nightly-g6-shard",
+      "nightly-g6-shard-wave-1",
+      "nightly-g6-shard-wave-2",
+      "nightly-g6-shard-wave-3",
+      "g6-slow",
+      "g6-slow-shard",
+    ],
     directoryPrefix: (jobId) => `\`superman-archgate-${jobId}-`,
   },
 ];
@@ -2216,6 +2301,8 @@ async function assertCiPnpmInstallPolicy(ci: ParsedCi): Promise<void> {
     [ci.bootstrap, "bootstrap"],
     [ci.nightlyG6Shard, "nightly-g6-shard"],
     [ci.nightlyG6ShardWave1, "nightly-g6-shard-wave-1"],
+    [ci.nightlyG6ShardWave2, "nightly-g6-shard-wave-2"],
+    [ci.nightlyG6ShardWave3, "nightly-g6-shard-wave-3"],
     [ci.g6SlowShard, "g6-slow-shard"],
     [ci.g6Slow, "g6-slow"],
   ];
@@ -2302,6 +2389,26 @@ async function assertCiToolInstallPolicy(ci: ParsedCi): Promise<void> {
       `\`superman-archgate-nightly-g6-shard-wave-1-${nodeRunSuffix}\``,
       `\`superman-archgate-bootstrap-${nodeRunSuffix}\``,
       /ending in -nightly-g6-shard-wave-1-\$\{process\.env\.GITHUB_RUN_ID\}-\$\{process\.env\.GITHUB_RUN_ATTEMPT\}/u,
+    ],
+    [
+      `\`superman-deno-nightly-g6-shard-wave-2-${nodeRunSuffix}\``,
+      "'superman-deno'",
+      /joins `process\.env\.RUNNER_TEMP` with `'superman-deno'`/u,
+    ],
+    [
+      `\`superman-archgate-nightly-g6-shard-wave-2-${nodeRunSuffix}\``,
+      `\`superman-archgate-bootstrap-${nodeRunSuffix}\``,
+      /ending in -nightly-g6-shard-wave-2-\$\{process\.env\.GITHUB_RUN_ID\}-\$\{process\.env\.GITHUB_RUN_ATTEMPT\}/u,
+    ],
+    [
+      `\`superman-deno-nightly-g6-shard-wave-3-${nodeRunSuffix}\``,
+      "'superman-deno'",
+      /joins `process\.env\.RUNNER_TEMP` with `'superman-deno'`/u,
+    ],
+    [
+      `\`superman-archgate-nightly-g6-shard-wave-3-${nodeRunSuffix}\``,
+      `\`superman-archgate-bootstrap-${nodeRunSuffix}\``,
+      /ending in -nightly-g6-shard-wave-3-\$\{process\.env\.GITHUB_RUN_ID\}-\$\{process\.env\.GITHUB_RUN_ATTEMPT\}/u,
     ],
     [
       `\`superman-deno-nightly-corpus-merge-${nodeRunSuffix}\``,
