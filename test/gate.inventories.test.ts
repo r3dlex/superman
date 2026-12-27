@@ -9,6 +9,7 @@ import {
   type InventoryValidationResult,
   validatePolicyInventories,
 } from "../src/gates/inventories.ts";
+import { liveRepoFileReader } from "./support/strykerInPlaceOriginals.ts";
 
 const tempDirs: string[] = [];
 
@@ -1188,7 +1189,7 @@ describe("validatePolicyInventories — biome.json and live repository", () => {
 
   it("validatePolicyInventories reports at most stale disposition assumption hash errors on the live repository", () => {
     const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-    const direct = validatePolicyInventories({ root: repoRoot });
+    const direct = validatePolicyInventories({ root: repoRoot, readFile: liveRepoFileReader(repoRoot) });
     for (const error of direct.errors) {
       expect(
         error.startsWith(".superman/ci/mutation-dispositions.json: disposition ") &&
@@ -1206,12 +1207,13 @@ describe("validatePolicyInventories — biome.json and live repository", () => {
       version: number;
       dispositions: Array<{ assumptions: Array<{ path: string; sha256: string }> }>;
     };
+    const readLive = liveRepoFileReader(repoRoot);
     const alignedDispositions = {
       ...rawDispositions,
       dispositions: rawDispositions.dispositions.map((entry) => ({
         ...entry,
         assumptions: entry.assumptions.map((assumption) => {
-          const diskBytes = readFileSync(join(repoRoot, assumption.path));
+          const diskBytes = readLive(assumption.path) ?? readFileSync(join(repoRoot, assumption.path));
           return {
             path: assumption.path,
             sha256: createHash("sha256").update(diskBytes).digest("hex"),
@@ -1224,11 +1226,7 @@ describe("validatePolicyInventories — biome.json and live repository", () => {
       root: repoRoot,
       readFile: (relativePath: string) => {
         if (relativePath === ".superman/ci/mutation-dispositions.json") return alignedBuffer;
-        try {
-          return readFileSync(join(repoRoot, relativePath));
-        } catch {
-          return undefined;
-        }
+        return readLive(relativePath);
       },
     });
     expect(liveConforming).toEqual({ ok: true, errors: [] });
