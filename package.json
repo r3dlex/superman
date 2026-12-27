@@ -47,7 +47,7 @@
     "archgate": "archgate check --strict",
     "typecheck": "tsrs --noEmit",
     "test": "vitest run",
-    "coverage": "deno run --no-prompt --no-config --no-lock --no-npm --no-remote --allow-read --allow-write --allow-env --allow-run .superman/deno-bootstrap/coverage.ts",
+    "coverage": "deno run --no-prompt --no-config --no-lock --no-npm --no-remote --allow-read --allow-write --allow-env --allow-run src/main.ts gate coverage",
     "lint": "biome ci",
     "knip": "knip",
     "duplication": "jscpd --config .jscpd.json src"

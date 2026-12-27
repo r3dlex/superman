@@ -7,7 +7,7 @@ const FAST_ENV = /\bTSRS_FAST\b/u;
 const GATE_FILES = /^(superman\.config\.json|\.github\/workflows\/[^/]+\.ya?ml)$/u;
 
 const SOURCE = /\.[cm]?[jt]sx?$/u;
-const DENO_SOURCE = /^(?:src\/|\.superman\/deno-bootstrap\/|\.scratch\/superman-v0\/)/u;
+const DENO_SOURCE = /^src\//u;
 const DENO_CONFIG = /(?:^|\/)(?:deno\.jsonc?|import_map\.json)$/u;
 const DENO_LOCK = /(?:^|\/)deno\.lock$/u;
 

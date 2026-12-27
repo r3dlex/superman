@@ -5,6 +5,7 @@ dist/
 # local receipts live under .git/superman; CI receipts are artifacts
 .superman-ci/
 .stryker-tmp/
+stryker-setup-*.js
 # optional external agent context; never gate evidence
 /.codegraph/
 /.codegraph-wsl/

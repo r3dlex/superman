@@ -4,15 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
-import { pathToFileURL } from "node:url";
-import {
-  fixture,
-  fixtureEnvironment,
-  GATE_CHILD_TIMEOUT,
-  ownedSnapshot,
-  REPLAY_CHILD_TIMEOUT,
-  runOwned,
-} from "./raw-fixture.ts";
+import { fixture, fixtureEnvironment, GATE_CHILD_TIMEOUT, ownedSnapshot, runOwned } from "./raw-fixture.ts";
 
 function createHostModulesWithoutInstallState(): string {
   const host = mkdtempSync(join(tmpdir(), "superman-host-modules-"));
@@ -48,24 +40,6 @@ test("the fixture's gate child is bounded below the suite's own timeout", () => 
     GATE_CHILD_TIMEOUT < Number(declared),
     `the fixture's child (${GATE_CHILD_TIMEOUT}ms) must be below the suite's timeout (${declared}ms)`,
   );
-});
-
-test("the fixture's replay child leaves headroom above G9's replay timeout", async () => {
-  const replayUrl = pathToFileURL(resolve(import.meta.dirname, "../deno-bootstrap/replay.ts"));
-  const { REPLAY_TIMEOUT_MS } = (await import(replayUrl.href)) as { REPLAY_TIMEOUT_MS: number };
-  assert.ok(
-    REPLAY_CHILD_TIMEOUT > REPLAY_TIMEOUT_MS,
-    `the fixture's replay child (${REPLAY_CHILD_TIMEOUT}ms) must exceed G9's replay timeout (${REPLAY_TIMEOUT_MS}ms)`,
-  );
-});
-
-test("raw-fixture runGate drives the Deno operational raw-gates evaluator", (t) => {
-  const repo = fixture(t);
-  repo.commit();
-  const result = repo.runGate("G4");
-  assert.equal(result.status, 0, result.output);
-  assert.equal(result.receipt?.results?.[0]?.gate, "G4");
-  assert.equal(result.receipt?.results?.[0]?.status, "pass");
 });
 
 test("fixtureEnvironment strips inherited git, forge and app variables and disables global and system git config", () => {

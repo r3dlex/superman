@@ -7,7 +7,7 @@ import { type TestContext, test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { fixtureEnvironment, runOwned } from "./raw-fixture.ts";
 
-const COVERAGE_COLLECTOR = ".superman/deno-bootstrap/coverage.ts";
+const COVERAGE_COLLECTOR = "src/main.ts gate coverage";
 const RUNTIME_ENV_MANIFEST = ".superman/deno-bootstrap/runtime-env.json";
 const RETIRED_STAGE_EVALUATOR = ".superman/deno-bootstrap/raw-gates.ts";
 const RETIRED_POLICY_EVALUATOR = ".superman/deno-bootstrap/pr-policy.ts";
@@ -982,9 +982,10 @@ const EXEC_COMMAND = /(?:^|[;&|]\s*)exec\s/u;
 const DENO_INVOCATION = /(?:^|[\s;|&])(?:"?\$\{?(?:SUPERMAN_)?DENO_BIN\}?"?(?:\s|$|[;|&])|deno\s+\S+)/u;
 
 function nonSupermanExecFinding(jobId: string, stepName: string | undefined, command: string): string | undefined {
-  if (!EXEC_COMMAND.test(command) || command.includes("src/main.ts")) return undefined;
+  if (!EXEC_COMMAND.test(command)) return undefined;
   if (command.includes(COVERAGE_COLLECTOR))
     return `job ${jobId} hands its shell to a collector that handles no signal: ${String(stepName)}`;
+  if (command.includes("src/main.ts")) return undefined;
   if (DENO_INVOCATION.test(command))
     return `job ${jobId} hands its shell to a non-superman Deno script: ${String(stepName)}`;
   return undefined;
@@ -996,7 +997,11 @@ function shellHandoverFindings(job: WorkflowJob): string[] {
     const commands = logicalCommands(step).map(stripGhaExpressions);
     const script = step.run ?? "";
     const isOneCommand = commands.length === 1 && !HERE_DOCUMENT_OR_SUBSTITUTION.test(script);
-    if (script.includes("src/main.ts") && !(isOneCommand && HANDS_SHELL_TO_SUPERMAN.test(commands[0])))
+    if (
+      script.includes("src/main.ts") &&
+      !script.includes(COVERAGE_COLLECTOR) &&
+      !(isOneCommand && HANDS_SHELL_TO_SUPERMAN.test(commands[0]))
+    )
       findings.push(`job ${job.id} does not hand its shell to superman: ${String(step.name)}`);
     for (const command of commands) {
       const finding = nonSupermanExecFinding(job.id, step.name, command);
@@ -2051,7 +2056,7 @@ function repeatedAssignments(inv: DenoInvocation): string[] {
 
 function envIBlockCloneFindings(job: WorkflowJob, inv: DenoInvocation, reference: PassthroughReference): string[] {
   const label = `job ${job.id} env -i block for ${passthroughCommand(inv)}`;
-  const isCoverageCollector = inv.line.startsWith("env -i ") && inv.script === COVERAGE_COLLECTOR;
+  const isCoverageCollector = inv.line.startsWith("env -i ") && inv.line.includes(COVERAGE_COLLECTOR);
   if (!isSupermanPassthrough(inv) && !isCoverageCollector)
     return [`${label} is neither an ${EXEC_ENV_I}src/main.ts passthrough nor the env -i coverage collector`];
   const repeated = repeatedAssignments(inv);
@@ -2246,7 +2251,7 @@ test("ci.yml hands the shell of every step that starts superman to superman, so 
   const findingsOf = (workflow: string) => parseWorkflow(workflow).jobs.flatMap(shellHandoverFindings);
   assert.deepEqual(findingsOf(source), []);
 
-  const starts = source.split("src/main.ts gate ").length - 1;
+  const starts = source.split("exec env -i").length - 1;
   assert.ok(starts > 0);
   for (let index = 0; index < starts; index += 1) {
     const findings = findingsOf(replaceNth(source, "exec env -i", "env -i", index));

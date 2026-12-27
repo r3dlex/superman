@@ -3,7 +3,7 @@
 const DENO_HOOK_SHEBANG =
   "#!/usr/bin/env -S deno run --no-prompt --no-config --no-lock --no-npm --no-remote --allow-env --allow-run=superman";
 const RUNTIME_INTERPRETERS = new Set(["node", "deno"]);
-const DENO_SOURCE = /^(?:src\/|\.superman\/deno-bootstrap\/|\.scratch\/superman-v0\/)/u;
+const DENO_SOURCE = /^src\//u;
 
 function shebangInterpreter(line: string): string | undefined {
   if (!line.startsWith("#!")) return undefined;
