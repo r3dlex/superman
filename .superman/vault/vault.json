@@ -1,0 +1,22 @@
+{
+  "profile": 1,
+  "okf": {
+    "version": "0.2",
+    "concepts_spec": "25461dbcdd5b2f3fc9aef99c19fb7d8a94ef6149",
+    "timestamp_amendment": "ad30107c31c06aec8a7d5636e0d1058118604e6f"
+  },
+  "write_policy": {
+    "policy": "gate-1-only",
+    "raw": "explicit-gate-1-import",
+    "candidates": "ticket-or-wiki-pr",
+    "wiki": "ticket-or-wiki-pr"
+  },
+  "budgets_bytes": {
+    "concept_or_candidate": 16384,
+    "index": 32768,
+    "active_log": 131072,
+    "raw_source": 4194304,
+    "raw_total": 67108864
+  },
+  "unknown_controls": "reject"
+}
