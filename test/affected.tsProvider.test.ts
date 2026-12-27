@@ -17,6 +17,7 @@ import type { AffectedReceiptBlock, ChangedFile } from "../src/affected/types.ts
 import { run } from "../src/cli.ts";
 import { loadConfig, type SupermanConfig } from "../src/config.ts";
 import { configTemplate } from "../src/templates/config.ts";
+import { RELEASE_VERSION } from "../src/version.ts";
 import { cleanAffectedEnv, gitIn } from "./support/affectedEnv.ts";
 import { nodeHost } from "./support/execHost.ts";
 import { cpuElapsedMs, expectWithinCpuBudget, isUnderStryker } from "./support/timingBudget.ts";
@@ -221,7 +222,7 @@ describe("reverse import closure and explicit gates.test argv", () => {
     expect(model.forceFull).toBeNull();
     expect(model.providers.find((p: { id: string }) => p.id === "ts")).toMatchObject({
       id: "ts",
-      version: "superman 0.1.0",
+      version: `superman ${RELEASE_VERSION}`,
       precision: "file",
       confidence: "exact",
       status: "ok",

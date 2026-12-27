@@ -13,6 +13,7 @@ import { parseAppId } from "../src/templates/identity.ts";
 import { lefthookEffective, lefthookTemplate, lefthookVersion } from "../src/templates/lefthook.ts";
 import { lockTemplate } from "../src/templates/lock.ts";
 import { denoConfigTemplate, runtimeTemplate } from "../src/templates/runtime.ts";
+import { RELEASE_VERSION } from "../src/version.ts";
 
 function options(repoKind?: ConfigOptions["repoKind"]): ConfigOptions {
   return {
@@ -243,7 +244,7 @@ test("lockTemplate includes deno and aligns with the repository lock pins", () =
     },
     overlay: {
       repo: "r3dlex/superman",
-      version: "0.1.0",
+      version: RELEASE_VERSION,
       files: {},
     },
     tools: {

@@ -17,6 +17,7 @@ import { run as cliRun } from "../src/cli.ts";
 import type { ExecHost } from "../src/exec.ts";
 import type { Http, HttpRequest } from "../src/identity.ts";
 import { parseHttpsRemoteUrl } from "../src/remote.ts";
+import { RELEASE_VERSION } from "../src/version.ts";
 import { hangingChild } from "./helpers/hangingChild.ts";
 
 type DoctorResult = { code: 0 | 1 | 2; stdout: string; stderr: string; receipt?: string };
@@ -294,7 +295,7 @@ test("app mode passes with a verified installation, minted token and a doctor re
     repo: "r3dlex/superman",
     verdict: "pass",
     tools: {
-      superman: "0.1.0",
+      superman: RELEASE_VERSION,
       deno: "2.9.8",
       node: "v26.0.0",
       trivy: "0.76.1",

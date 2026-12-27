@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, expect, test, vi } from "vitest";
+import { RELEASE_VERSION_LINE } from "../src/version.ts";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -48,7 +49,7 @@ async function runEntry(
 }
 
 test("the Deno entry writes the reviewed version through its host and exits 0", async () => {
-  expect(await runEntry(["--version"])).toEqual({ stdout: "superman 0.1.0\n", stderr: "", code: 0 });
+  expect(await runEntry(["--version"])).toEqual({ stdout: RELEASE_VERSION_LINE, stderr: "", code: 0 });
 });
 
 test("the Deno entry writes a refused argument's usage to stderr and exits 2", async () => {
@@ -83,7 +84,7 @@ test.each([
   async (signal, code) => {
     vi.useFakeTimers();
     expect(await runEntry(["--version"], undefined, signal)).toEqual({
-      stdout: "superman 0.1.0\n",
+      stdout: RELEASE_VERSION_LINE,
       stderr: `superman: stopped by ${signal}\n`,
       code,
     });

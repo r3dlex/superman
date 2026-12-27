@@ -6,6 +6,7 @@ import type { DiffCollection } from "../src/affected/gitDiff.ts";
 import { evaluateChangeModel } from "../src/affected/model.ts";
 import type { AffectedProvider, AffectedReceiptBlock } from "../src/affected/types.ts";
 import { run } from "../src/cli.ts";
+import { RELEASE_VERSION } from "../src/version.ts";
 import { cleanAffectedEnv, gitIn } from "./support/affectedEnv.ts";
 import { affectedConfig } from "./support/changeModel.ts";
 import { nodeHost } from "./support/execHost.ts";
@@ -187,7 +188,7 @@ describe("multi-provider merging and byte stability", () => {
     expect(JSON.stringify(model1)).toBe(JSON.stringify(model2));
     expect(model1.mode).toBe("affected");
     expect(model1.providers.map((p: { id: string }) => p.id)).toEqual(["alpha", "glob", "zeta"]);
-    expect(model1.providers.find((p: { id: string }) => p.id === "glob")?.version).toBe("superman 0.1.0");
+    expect(model1.providers.find((p: { id: string }) => p.id === "glob")?.version).toBe(`superman ${RELEASE_VERSION}`);
     expect(model1.targets.map((t: { id: string }) => t.id)).toEqual(["alpha:unit-a", "glob:shared-e2e", "zeta:unit-z"]);
   });
 });

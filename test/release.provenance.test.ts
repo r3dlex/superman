@@ -21,10 +21,13 @@ import {
   type PlatformArtifactInput,
   validateReleaseProvenance,
 } from "../src/release/provenance.ts";
+import { RELEASE_VERSION } from "../src/version.ts";
 import { prepareOnce } from "./support/prepareOnce.ts";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const COMMIT_SHA = "a".repeat(40);
+const LIVE_RELEASE_VERSION: string = RELEASE_VERSION;
+const MISMATCHED_RELEASE_VERSION = LIVE_RELEASE_VERSION === "0.2.0" ? "0.3.0" : "0.2.0";
 const tempDirs: string[] = [];
 const suiteTempDirs: string[] = [];
 
@@ -54,7 +57,7 @@ prepareOnce(() => {
   const policy = loadReleasePolicy(REPO_ROOT);
   const sourceArchive = assembleSourceBundle({
     policy,
-    version: "0.1.0",
+    version: RELEASE_VERSION,
     sourceRoot: REPO_ROOT,
     overlaySkills: ["ship", "adr-rule"],
   });
@@ -64,7 +67,7 @@ prepareOnce(() => {
       writeFileSync(binPath, Buffer.from(`bin-${platform}`), { mode: 0o755 });
       const archive = assemblePlatformBundle({
         policy,
-        version: "0.1.0",
+        version: RELEASE_VERSION,
         platform,
         sourceRoot: REPO_ROOT,
         binaryPath: binPath,
@@ -100,7 +103,7 @@ prepareOnce(() => {
   ) as Record<ReleasePlatform, PlatformArtifactInput>;
   const clean = buildReleaseProvenance({
     policy,
-    version: "0.1.0",
+    version: RELEASE_VERSION,
     commitSha: COMMIT_SHA,
     workflow: "release-build",
     runId: "1",
@@ -200,7 +203,7 @@ function makePlatformInput(
     writeFileSync(binPath, Buffer.from(`bin-${platform}`), { mode: 0o755 });
     const assembled = assemblePlatformBundle({
       policy,
-      version: "0.1.0",
+      version: RELEASE_VERSION,
       platform,
       sourceRoot: REPO_ROOT,
       binaryPath: binPath,
@@ -281,7 +284,7 @@ test("buildReleaseProvenance emits every required manifest field and blocks rele
 
   const unverifiedTrivy = buildReleaseProvenance({
     policy,
-    version: "0.1.0",
+    version: RELEASE_VERSION,
     commitSha: COMMIT_SHA,
     workflow: "release-build",
     runId: "1001",
@@ -325,7 +328,7 @@ test("buildReleaseProvenance yields releaseReady true when exact-digest Trivy sc
 
   const ready = buildReleaseProvenance({
     policy,
-    version: "0.1.0",
+    version: RELEASE_VERSION,
     commitSha: COMMIT_SHA,
     workflow: "release-build",
     runId: "1001",
@@ -358,7 +361,7 @@ test("buildReleaseProvenance marks source conformance unverified and blocks rele
 
   const nonNativeSource = buildReleaseProvenance({
     policy,
-    version: "0.1.0",
+    version: RELEASE_VERSION,
     commitSha: COMMIT_SHA,
     workflow: "release-build",
     runId: "1001",
@@ -389,7 +392,7 @@ test("buildReleaseProvenance blocks releaseReady on explicit unverified Trivy st
 
   const trivyExplicitUnverified = buildReleaseProvenance({
     policy,
-    version: "0.1.0",
+    version: RELEASE_VERSION,
     commitSha: COMMIT_SHA,
     workflow: "release-build",
     runId: "1001",
@@ -413,7 +416,7 @@ test("buildReleaseProvenance blocks releaseReady on explicit unverified Trivy st
 
   const trivyDigestMismatchOnly = buildReleaseProvenance({
     policy,
-    version: "0.1.0",
+    version: RELEASE_VERSION,
     commitSha: COMMIT_SHA,
     workflow: "release-build",
     runId: "1001",
@@ -441,7 +444,7 @@ test("buildReleaseProvenance fails contradictory source or platform conformance 
 
   const contradictoryFailures = buildReleaseProvenance({
     policy,
-    version: "0.1.0",
+    version: RELEASE_VERSION,
     commitSha: COMMIT_SHA,
     workflow: "release-build",
     runId: "1001",
@@ -499,7 +502,7 @@ test("buildReleaseProvenance throws on invalid version, commitSha, workflow meta
   expect(() =>
     buildReleaseProvenance({
       policy,
-      version: "0.1.0",
+      version: RELEASE_VERSION,
       commitSha: "short",
       workflow: "w",
       runId: "1",
@@ -511,7 +514,7 @@ test("buildReleaseProvenance throws on invalid version, commitSha, workflow meta
   expect(() =>
     buildReleaseProvenance({
       policy,
-      version: "0.1.0",
+      version: RELEASE_VERSION,
       commitSha: COMMIT_SHA,
       workflow: "",
       runId: "1",
@@ -523,7 +526,7 @@ test("buildReleaseProvenance throws on invalid version, commitSha, workflow meta
   expect(() =>
     buildReleaseProvenance({
       policy,
-      version: "0.2.0",
+      version: MISMATCHED_RELEASE_VERSION,
       commitSha: COMMIT_SHA,
       workflow: "w",
       runId: "1",
@@ -535,7 +538,7 @@ test("buildReleaseProvenance throws on invalid version, commitSha, workflow meta
   expect(() =>
     buildReleaseProvenance({
       policy,
-      version: "0.1.0",
+      version: RELEASE_VERSION,
       commitSha: COMMIT_SHA,
       workflow: "w",
       runId: "1",
@@ -551,7 +554,7 @@ test("buildReleaseProvenance records failures and unknowns for missing, skipped,
 
   const partial = buildReleaseProvenance({
     policy,
-    version: "0.1.0",
+    version: RELEASE_VERSION,
     commitSha: COMMIT_SHA,
     workflow: "w",
     runId: "1",
@@ -589,7 +592,7 @@ test("buildReleaseProvenance records missing status and unknown when sourceMeasu
 
   const explicitMissingMeas = buildReleaseProvenance({
     policy,
-    version: "0.1.0",
+    version: RELEASE_VERSION,
     commitSha: COMMIT_SHA,
     workflow: "w",
     runId: "1",
@@ -618,7 +621,7 @@ test("buildReleaseProvenance marks source conformance failed on single-fault rou
   ] as const) {
     const res = buildReleaseProvenance({
       policy,
-      version: "0.1.0",
+      version: RELEASE_VERSION,
       commitSha: COMMIT_SHA,
       workflow: "w",
       runId: "1",
@@ -639,7 +642,7 @@ test("buildReleaseProvenance records single-fault platform archive and conforman
 
   const platFaults = buildReleaseProvenance({
     policy,
-    version: "0.1.0",
+    version: RELEASE_VERSION,
     commitSha: COMMIT_SHA,
     workflow: "w",
     runId: "1",
@@ -691,7 +694,7 @@ test("buildReleaseProvenance detects cross-binding mismatches across source, pla
 
   const mismatched = buildReleaseProvenance({
     policy,
-    version: "0.1.0",
+    version: RELEASE_VERSION,
     commitSha: COMMIT_SHA,
     workflow: "w",
     runId: "1",
@@ -785,7 +788,7 @@ test("buildReleaseProvenance fails independently on survived, timed-out, uncover
   ]) {
     const res = buildReleaseProvenance({
       policy,
-      version: "0.1.0",
+      version: RELEASE_VERSION,
       commitSha: COMMIT_SHA,
       workflow: "w",
       runId: "1",
@@ -808,7 +811,7 @@ test("buildReleaseProvenance fails trivyScans when an unexpected artifact entry 
 
   const extraTrivyOnly = buildReleaseProvenance({
     policy,
-    version: "0.1.0",
+    version: RELEASE_VERSION,
     commitSha: COMMIT_SHA,
     workflow: "w",
     runId: "1",
@@ -829,7 +832,7 @@ test("buildReleaseProvenance fails closed on coverage above 100 and invalid Triv
 
   const badCovAndTrivy = buildReleaseProvenance({
     policy,
-    version: "0.1.0",
+    version: RELEASE_VERSION,
     commitSha: COMMIT_SHA,
     workflow: "w",
     runId: "1",
@@ -855,7 +858,7 @@ test("buildReleaseProvenance records missing coverage and mutation unknowns insi
 
   const noMetrics = buildReleaseProvenance({
     policy,
-    version: "0.1.0",
+    version: RELEASE_VERSION,
     commitSha: COMMIT_SHA,
     workflow: "w",
     runId: "1",

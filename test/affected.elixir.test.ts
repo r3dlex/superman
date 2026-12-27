@@ -8,6 +8,7 @@ import type { AffectedReceiptBlock, ChangedFile } from "../src/affected/types.ts
 import { run } from "../src/cli.ts";
 import type { SupermanConfig } from "../src/config.ts";
 import { configTemplate } from "../src/templates/config.ts";
+import { RELEASE_VERSION } from "../src/version.ts";
 import {
   RECORDED_ELIXIR_118_VERSION_STDOUT,
   RECORDED_ELIXIR_120_VERSION_STDOUT,
@@ -257,7 +258,7 @@ describe("Elixir provider: umbrella graph, reverse dependents, and conservative 
     expect(model.providers).toEqual([
       {
         id: "elixir",
-        version: `superman 0.1.0 (recorded Elixir ${RECORDED_ELIXIR_VERSION})`,
+        version: `superman ${RELEASE_VERSION} (recorded Elixir ${RECORDED_ELIXIR_VERSION})`,
         precision: "package",
         confidence: "exact",
         status: "ok",
@@ -423,7 +424,7 @@ describe("Elixir provider: umbrella graph, reverse dependents, and conservative 
     expect(model.providers).toEqual([
       {
         id: "elixir",
-        version: `superman 0.1.0 (recorded Elixir ${RECORDED_ELIXIR_VERSION})`,
+        version: `superman ${RELEASE_VERSION} (recorded Elixir ${RECORDED_ELIXIR_VERSION})`,
         precision: "package",
         confidence: "exact",
         status: "ok",

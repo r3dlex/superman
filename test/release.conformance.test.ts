@@ -29,6 +29,7 @@ import {
 } from "../src/release/conformance-checks.ts";
 import { loadReleasePolicy } from "../src/release/manifest.ts";
 import { currentHostPlatform } from "../src/release/platform-inspect.ts";
+import { RELEASE_VERSION, RELEASE_VERSION_LINE } from "../src/version.ts";
 import { hangingChild } from "./helpers/hangingChild.ts";
 import { type Call, type Reply, responderHost } from "./support/execHost.ts";
 import { prepareOnce } from "./support/prepareOnce.ts";
@@ -203,11 +204,11 @@ function makeConformingResponderHost(options: ConformingHostOpts): { host: ExecH
     ],
     [
       (c: Call) => c.program === "/usr/bin/env" && c.args.includes("--version") && !c.args.includes("run"),
-      ov.ver ?? { status: 0, stdout: "superman 0.1.0\n" },
+      ov.ver ?? { status: 0, stdout: RELEASE_VERSION_LINE },
     ],
     [
       (c: Call) => c.program === "/usr/bin/env" && c.args.includes("--version") && c.args.includes("run"),
-      ov.ver ?? { status: 0, stdout: "superman 0.1.0\n" },
+      ov.ver ?? { status: 0, stdout: RELEASE_VERSION_LINE },
     ],
     [
       (c: Call) => c.program === "/usr/bin/env" && c.args.includes("no-such-command"),
@@ -402,7 +403,7 @@ prepareOnce(() => {
 
   const sourceBundleShipAdrRule = assembleSourceBundle({
     policy,
-    version: "0.1.0",
+    version: RELEASE_VERSION,
     sourceRoot: REPO_ROOT,
     overlaySkills: ["ship", "adr-rule"],
   });
@@ -417,7 +418,7 @@ prepareOnce(() => {
 
   const darwinPlatformBundleShipAdrRule = assemblePlatformBundle({
     policy,
-    version: "0.1.0",
+    version: RELEASE_VERSION,
     platform: "darwin-arm64",
     sourceRoot: REPO_ROOT,
     binaryPath: fakeBinaryPath,
@@ -435,7 +436,7 @@ prepareOnce(() => {
 
   const sourceBundleShip = assembleSourceBundle({
     policy,
-    version: "0.1.0",
+    version: RELEASE_VERSION,
     sourceRoot: REPO_ROOT,
     overlaySkills: ["ship"],
   });
@@ -448,7 +449,7 @@ prepareOnce(() => {
 
   const linuxPlatformBundleShip = assemblePlatformBundle({
     policy,
-    version: "0.1.0",
+    version: RELEASE_VERSION,
     platform: "linux-x64",
     sourceRoot: REPO_ROOT,
     binaryPath: fakeBinaryPath,
@@ -464,7 +465,7 @@ prepareOnce(() => {
 
   const darwinPlatformBundleShip = assemblePlatformBundle({
     policy,
-    version: "0.1.0",
+    version: RELEASE_VERSION,
     platform: "darwin-arm64",
     sourceRoot: REPO_ROOT,
     binaryPath: fakeBinaryPath,
@@ -704,7 +705,7 @@ test("verifyEmbeddedSchemaParity and assemblePlatformBundle fail on mismatched e
   expect(() =>
     assemblePlatformBundle({
       policy,
-      version: "0.1.0",
+      version: RELEASE_VERSION,
       platform: "darwin-arm64",
       sourceRoot: REPO_ROOT,
       binaryPath: fakeBinary,
@@ -1197,11 +1198,11 @@ test("runPublicCliConformance short-circuits downstream git subcommands when git
 test("runPublicCliConformance catches every individual CLI check, worktree, harness, timeout, and binary metadata violation", async () => {
   const { extractedDarwinPlatformShip: extracted } = getSharedFixtures();
   const negativeCases: Array<[string, Partial<ConformingHostOpts>, string, string?]> = [
-    ["ver status 1", { overrides: { ver: { status: 1, stdout: "superman 0.1.0\n" } } }, "argv-version-exit-0"],
+    ["ver status 1", { overrides: { ver: { status: 1, stdout: RELEASE_VERSION_LINE } } }, "argv-version-exit-0"],
     ["ver bad stdout", { overrides: { ver: { status: 0, stdout: "wrong\n" } } }, "argv-version-exit-0"],
     [
       "ver non-empty stderr",
-      { overrides: { ver: { status: 0, stdout: "superman 0.1.0\n", stderr: "warn" } } },
+      { overrides: { ver: { status: 0, stdout: RELEASE_VERSION_LINE, stderr: "warn" } } },
       "argv-version-exit-0",
     ],
     ["usage status 0", { overrides: { usage: { status: 0, stderr: "usage: superman \n" } } }, "argv-usage-exit-2"],

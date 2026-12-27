@@ -8,6 +8,7 @@ import type { AffectedReceiptBlock, ChangedFile } from "../src/affected/types.ts
 import { run } from "../src/cli.ts";
 import type { SupermanConfig } from "../src/config.ts";
 import { configTemplate } from "../src/templates/config.ts";
+import { RELEASE_VERSION } from "../src/version.ts";
 import { cleanAffectedEnv, gitIn } from "./support/affectedEnv.ts";
 import { nodeHost } from "./support/execHost.ts";
 
@@ -215,7 +216,7 @@ describe("Haskell provider — package selection, Cabal/Stack argv, and miss fix
     expect(coreModel.typecheckFallback).toBeNull();
     expect(coreModel.providers).toContainEqual({
       id: "haskell",
-      version: "superman 0.1.0",
+      version: `superman ${RELEASE_VERSION}`,
       precision: "package",
       confidence: "exact",
       status: "ok",

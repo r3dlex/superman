@@ -43,6 +43,8 @@ import { git, initRepo } from "./support/git.ts";
 import { readJsonFile } from "./support/wikiFixture.ts";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const LIVE_RELEASE_VERSION: string = RELEASE_VERSION;
+const MISMATCHED_RELEASE_VERSION = LIVE_RELEASE_VERSION === "0.2.0" ? "0.3.0" : "0.2.0";
 const tempDirs: string[] = [];
 
 afterEach(() => {
@@ -118,15 +120,15 @@ function makeFixtureSourceTree(version = "0.1.0"): string {
   return root;
 }
 
-test("root plugin.json validates against the closed Agent Plugins 1.1.0 schema and seeds 0.1.0", () => {
+test("root plugin.json validates against the closed Agent Plugins 1.1.0 schema and matches RELEASE_VERSION", () => {
   const canonical = readCanonicalReleaseVersion(REPO_ROOT);
   expect(canonical.ok).toBe(true);
   if (!canonical.ok) return;
-  expect(canonical.version).toBe("0.1.0");
-  expect(RELEASE_VERSION).toBe("0.1.0");
-  expect(RELEASE_VERSION_LINE).toBe("superman 0.1.0\n");
+  expect(parseStrictSemver(canonical.version)).toBeDefined();
+  expect(canonical.version).toBe(RELEASE_VERSION);
+  expect(RELEASE_VERSION_LINE).toBe(`superman ${RELEASE_VERSION}\n`);
   expect(canonical.manifest.$schema).toBe(AGENT_PLUGINS_SCHEMA_URL);
-  expect(renderRootPluginManifest({ version: "0.1.0" })).toEqual(canonical.manifest);
+  expect(renderRootPluginManifest({ version: RELEASE_VERSION })).toEqual(canonical.manifest);
   expect(
     renderRootPluginManifest({
       version: "1.2.3",
@@ -327,7 +329,7 @@ test("readCanonicalReleaseVersion fails closed on missing, non-directory, symlin
 test("validateRepoReleaseVersions passes on checked-in repo and refuses missing required derived files", async () => {
   const checkedIn = validateRepoReleaseVersions(REPO_ROOT);
   expect(checkedIn.ok, checkedIn.issues.join("\n")).toBe(true);
-  expect(checkedIn.canonicalVersion).toBe("0.1.0");
+  expect(checkedIn.canonicalVersion).toBe(RELEASE_VERSION);
   expect(checkedIn.checked).toEqual([
     "plugin.json",
     "package.json",
@@ -707,7 +709,7 @@ test("syncRepoReleaseVersions preserves matching bytes, updates safely with nest
 }, 300_000);
 
 test("validateSourceTreeReleaseVersion and release assembly reject missing, mismatched, symlinked, or drifted checked-in manifests", () => {
-  expect(validateSourceTreeReleaseVersion(REPO_ROOT, "0.1.0", "r3dlex/superman", "r3dlex").ok).toBe(true);
+  expect(validateSourceTreeReleaseVersion(REPO_ROOT, RELEASE_VERSION, "r3dlex/superman", "r3dlex").ok).toBe(true);
 
   const policy = loadReleasePolicy(REPO_ROOT);
   const missingRoot = makeTempDir("superman-no-plugin-");
@@ -716,22 +718,31 @@ test("validateSourceTreeReleaseVersion and release assembly reject missing, mism
   ).toThrow("plugin.json is missing");
 
   expect(() =>
-    assembleSourceBundle({ policy, version: "0.2.0", sourceRoot: REPO_ROOT, overlaySkills: ["ship"] }),
-  ).toThrow('release version "0.2.0" disagrees with canonical plugin.json version "0.1.0"');
+    assembleSourceBundle({
+      policy,
+      version: MISMATCHED_RELEASE_VERSION,
+      sourceRoot: REPO_ROOT,
+      overlaySkills: ["ship"],
+    }),
+  ).toThrow(
+    `release version "${MISMATCHED_RELEASE_VERSION}" disagrees with canonical plugin.json version "${RELEASE_VERSION}"`,
+  );
 
   const binPath = join(makeTempDir("superman-bin-rv-"), "superman");
   writeFileSync(binPath, Buffer.from("fake-bin"), { mode: 0o755 });
   expect(() =>
     assemblePlatformBundle({
       policy,
-      version: "0.2.0",
+      version: MISMATCHED_RELEASE_VERSION,
       platform: "linux-x64",
       sourceRoot: REPO_ROOT,
       binaryPath: binPath,
       overlaySkills: ["ship"],
       expectedEmbeddedSchemaDigests: embeddedSchemaDigests(),
     }),
-  ).toThrow('release version "0.2.0" disagrees with canonical plugin.json version "0.1.0"');
+  ).toThrow(
+    `release version "${MISMATCHED_RELEASE_VERSION}" disagrees with canonical plugin.json version "${RELEASE_VERSION}"`,
+  );
 
   const driftedTree = makeFixtureSourceTree("0.1.0");
   mkdirSync(join(driftedTree, ".claude-plugin"), { recursive: true });
@@ -768,7 +779,7 @@ test("release bundle verification validates allowlisted root plugin.json schema,
   policyWithRoot.manifest.allowlist.sourceArchive.required.push("plugin.json");
   const bundle = assembleSourceBundle({
     policy: policyWithRoot,
-    version: "0.1.0",
+    version: RELEASE_VERSION,
     sourceRoot: REPO_ROOT,
     overlaySkills: ["ship", "adr-rule"],
   });
@@ -777,12 +788,13 @@ test("release bundle verification validates allowlisted root plugin.json schema,
   const opts = { policy: policyWithRoot, kind: "source" as const, overlaySkills: ["ship", "adr-rule"] };
   expect(extractVerifiedTarGz(bundle.tarGz, extractDir, opts).ok).toBe(true);
 
+  const driftedClaudeVersion = LIVE_RELEASE_VERSION === "0.9.0" ? "0.9.1" : "0.9.0";
   writeJson(join(extractDir, ".claude-plugin", "plugin.json"), {
     ...readJsonFile<Record<string, unknown>>(join(extractDir, ".claude-plugin", "plugin.json")),
-    version: "0.9.0",
+    version: driftedClaudeVersion,
   });
   expect(verifyExtractedBundleTree(extractDir, opts).issues).toContain(
-    '.claude-plugin/plugin.json version "0.9.0" disagrees with plugin.json version "0.1.0"',
+    `.claude-plugin/plugin.json version "${driftedClaudeVersion}" disagrees with plugin.json version "${RELEASE_VERSION}"`,
   );
 
   rmSync(join(extractDir, ".claude-plugin", "plugin.json"));
@@ -790,13 +802,14 @@ test("release bundle verification validates allowlisted root plugin.json schema,
     "release bundle is missing required file: .claude-plugin/plugin.json",
   );
 
+  const driftedCodexVersion = LIVE_RELEASE_VERSION === "0.8.0" ? "0.8.1" : "0.8.0";
   cpSync(join(REPO_ROOT, ".claude-plugin", "plugin.json"), join(extractDir, ".claude-plugin", "plugin.json"));
   writeJson(join(extractDir, ".codex-plugin", "plugin.json"), {
     ...readJsonFile<Record<string, unknown>>(join(extractDir, ".codex-plugin", "plugin.json")),
-    version: "0.8.0",
+    version: driftedCodexVersion,
   });
   expect(verifyExtractedBundleTree(extractDir, opts).issues).toContain(
-    '.codex-plugin/plugin.json version "0.8.0" disagrees with plugin.json version "0.1.0"',
+    `.codex-plugin/plugin.json version "${driftedCodexVersion}" disagrees with plugin.json version "${RELEASE_VERSION}"`,
   );
 
   rmSync(join(extractDir, ".codex-plugin", "plugin.json"));
@@ -825,48 +838,50 @@ test("release bundle verification rejects a lockstep root manifest that disagree
   const opts = { policy, kind: "source" as const, overlaySkills: ["ship", "adr-rule"] };
   const bundle = assembleSourceBundle({
     policy,
-    version: "0.1.0",
+    version: RELEASE_VERSION,
     sourceRoot: REPO_ROOT,
     overlaySkills: ["ship", "adr-rule"],
   });
   const extractDir = makeTempDir("superman-extract-rv-version-");
   expect(extractVerifiedTarGz(bundle.tarGz, extractDir, opts).ok).toBe(true);
-  writeJson(join(extractDir, "plugin.json"), renderRootPluginManifest({ version: "0.2.0" }));
+  writeJson(join(extractDir, "plugin.json"), renderRootPluginManifest({ version: MISMATCHED_RELEASE_VERSION }));
   writeJson(join(extractDir, ".claude-plugin", "plugin.json"), {
     name: "superman",
-    version: "0.2.0",
+    version: MISMATCHED_RELEASE_VERSION,
     description: "superman",
     license: "MIT",
   });
   writeJson(join(extractDir, ".codex-plugin", "plugin.json"), {
     name: "superman",
-    version: "0.2.0",
+    version: MISMATCHED_RELEASE_VERSION,
     description: "superman",
     skills: "./skills/",
   });
   const verified = verifyExtractedBundleTree(extractDir, opts);
   expect(verified.ok).toBe(false);
-  expect(verified.issues).toContain('plugin.json version "0.2.0" disagrees with release version "0.1.0"');
+  expect(verified.issues).toContain(
+    `plugin.json version "${MISMATCHED_RELEASE_VERSION}" disagrees with release version "${RELEASE_VERSION}"`,
+  );
 });
 
 test("fixture release archive verifies extracted tree lockstep and rejects invalid or missing root manifests", () => {
-  const archive = buildFixtureReleaseArchive({ version: "0.1.0", overlaySkills: ["ship", "adr-rule"] });
+  const archive = buildFixtureReleaseArchive({ version: RELEASE_VERSION, overlaySkills: ["ship", "adr-rule"] });
   expect(archive.entries["plugin.json"]).toBeDefined();
   const rootManifest = JSON.parse(archive.entries["plugin.json"]?.toString("utf8") ?? "{}") as Record<string, unknown>;
   expect(validateRootPluginManifest(rootManifest)).toEqual([]);
-  expect(rootManifest.version).toBe("0.1.0");
+  expect(rootManifest.version).toBe(RELEASE_VERSION);
 
   const extracted = extractReleaseArchive(archive, makeTempDir("superman-rel-tree-rv-"));
   expect(verifyExtractedReleaseTree(extracted, { overlaySkills: ["ship", "adr-rule"] }).ok).toBe(true);
 
-  writeJson(join(extracted, "plugin.json"), renderRootPluginManifest({ version: "0.2.0" }));
+  writeJson(join(extracted, "plugin.json"), renderRootPluginManifest({ version: MISMATCHED_RELEASE_VERSION }));
   const drifted = verifyExtractedReleaseTree(extracted, { overlaySkills: ["ship", "adr-rule"] });
   expect(drifted.ok).toBe(false);
   expect(drifted.issues).toContain(
-    '.claude-plugin/plugin.json version "0.1.0" disagrees with plugin.json version "0.2.0"',
+    `.claude-plugin/plugin.json version "${RELEASE_VERSION}" disagrees with plugin.json version "${MISMATCHED_RELEASE_VERSION}"`,
   );
   expect(drifted.issues).toContain(
-    '.codex-plugin/plugin.json version "0.1.0" disagrees with plugin.json version "0.2.0"',
+    `.codex-plugin/plugin.json version "${RELEASE_VERSION}" disagrees with plugin.json version "${MISMATCHED_RELEASE_VERSION}"`,
   );
 
   writeJson(join(extracted, "plugin.json"), { name: "bad", version: "9.9.9" });
@@ -874,7 +889,7 @@ test("fixture release archive verifies extracted tree lockstep and rejects inval
   expect(invalidRootTree.issues).toContain('plugin.json name must be "superman"');
   expect(invalidRootTree.issues.some((i: string) => i.includes("disagrees"))).toBe(false);
 
-  writeJson(join(extracted, "plugin.json"), renderRootPluginManifest({ version: "0.1.0" }));
+  writeJson(join(extracted, "plugin.json"), renderRootPluginManifest({ version: RELEASE_VERSION }));
   writeJson(join(extracted, ".claude-plugin", "plugin.json"), { name: "bad", version: "9.9.9" });
   const invalidClaudeTree = verifyExtractedReleaseTree(extracted, { overlaySkills: ["ship", "adr-rule"] });
   expect(invalidClaudeTree.issues).toContain('.claude-plugin/plugin.json name must be "superman"');
@@ -894,10 +909,12 @@ test("fixture release archive refuses missing sourceRoot plugin.json and tampere
   ).toThrow("plugin.json is missing");
 
   expect(() =>
-    buildFixtureReleaseArchive({ sourceRoot: REPO_ROOT, version: "0.2.0", overlaySkills: ["ship"] }),
-  ).toThrow('release version "0.2.0" disagrees with canonical plugin.json version "0.1.0"');
+    buildFixtureReleaseArchive({ sourceRoot: REPO_ROOT, version: MISMATCHED_RELEASE_VERSION, overlaySkills: ["ship"] }),
+  ).toThrow(
+    `release version "${MISMATCHED_RELEASE_VERSION}" disagrees with canonical plugin.json version "${RELEASE_VERSION}"`,
+  );
 
-  const archive = buildFixtureReleaseArchive({ version: "0.1.0", overlaySkills: ["ship", "adr-rule"] });
+  const archive = buildFixtureReleaseArchive({ version: RELEASE_VERSION, overlaySkills: ["ship", "adr-rule"] });
   const encodeTampered = (version: string, mutate: (rel: string, buf: Buffer) => Buffer): Buffer => {
     const filesObj: Record<string, string> = {};
     const sumsObj: Record<string, string> = {};
@@ -919,12 +936,12 @@ test("fixture release archive refuses missing sourceRoot plugin.json and tampere
     );
   };
 
-  expect(() => decodeReleaseArchive(encodeTampered("0.2.0", (_k, v) => v))).toThrow(
-    'plugin.json version "0.1.0" disagrees with archive version "0.2.0"',
+  expect(() => decodeReleaseArchive(encodeTampered(MISMATCHED_RELEASE_VERSION, (_k, v) => v))).toThrow(
+    `plugin.json version "${RELEASE_VERSION}" disagrees with archive version "${MISMATCHED_RELEASE_VERSION}"`,
   );
   let badRootMsg = "";
   try {
-    decodeReleaseArchive(encodeTampered("0.1.0", (k, v) => (k === "plugin.json" ? Buffer.from("{bad") : v)));
+    decodeReleaseArchive(encodeTampered(RELEASE_VERSION, (k, v) => (k === "plugin.json" ? Buffer.from("{bad") : v)));
   } catch (error) {
     badRootMsg = (error as Error).message;
   }
@@ -933,7 +950,7 @@ test("fixture release archive refuses missing sourceRoot plugin.json and tampere
   let badClaudeMsg = "";
   try {
     decodeReleaseArchive(
-      encodeTampered("0.1.0", (k, v) =>
+      encodeTampered(RELEASE_VERSION, (k, v) =>
         k === ".claude-plugin/plugin.json" ? Buffer.from(`${JSON.stringify({ name: "bad", version: "9.9.9" })}\n`) : v,
       ),
     );
@@ -943,15 +960,20 @@ test("fixture release archive refuses missing sourceRoot plugin.json and tampere
   expect(badClaudeMsg).toContain('.claude-plugin/plugin.json name must be "superman"');
   expect(badClaudeMsg).not.toContain("disagrees");
 
+  const driftedArchiveClaudeVersion = LIVE_RELEASE_VERSION === "0.9.9" ? "0.9.8" : "0.9.9";
   expect(() =>
     decodeReleaseArchive(
-      encodeTampered("0.1.0", (k, v) =>
+      encodeTampered(RELEASE_VERSION, (k, v) =>
         k === ".claude-plugin/plugin.json"
-          ? Buffer.from(`${JSON.stringify({ ...JSON.parse(v.toString("utf8")), version: "0.9.9" }, null, 2)}\n`)
+          ? Buffer.from(
+              `${JSON.stringify({ ...JSON.parse(v.toString("utf8")), version: driftedArchiveClaudeVersion }, null, 2)}\n`,
+            )
           : v,
       ),
     ),
-  ).toThrow('.claude-plugin/plugin.json version "0.9.9" disagrees with plugin.json version "0.1.0"');
+  ).toThrow(
+    `.claude-plugin/plugin.json version "${driftedArchiveClaudeVersion}" disagrees with plugin.json version "${RELEASE_VERSION}"`,
+  );
 });
 
 test("inspectCopilotPluginTree verifies repository and extracted release fixtures and rejects invalid or drifted fixtures", () => {

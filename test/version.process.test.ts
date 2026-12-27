@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "vitest";
+import { RELEASE_VERSION_LINE } from "../src/version.ts";
 
 function requirePinnedDeno(deno: string, pinned: string, options: SpawnSyncOptionsWithStringEncoding): void {
   const probe = spawnSync(deno, ["--version"], options);
@@ -46,7 +47,7 @@ test("superman --version exits 0 under the pinned Deno", () => {
     }
     expect({ status: result.status, stdout: result.stdout }, result.stderr.trim()).toEqual({
       status: 0,
-      stdout: "superman 0.1.0\n",
+      stdout: RELEASE_VERSION_LINE,
     });
   } finally {
     rmSync(owned, { recursive: true, force: true });

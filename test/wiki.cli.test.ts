@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { run as rawRun } from "../src/cli.ts";
 import type { ExecHost } from "../src/exec.ts";
+import { RELEASE_VERSION } from "../src/version.ts";
 import { parseWikiCheckArgs, runWikiCheckCommand as rawRunWikiCheckCommand } from "../src/wiki/cli.ts";
 import { cleanAffectedEnv, POISONED_AMBIENT_ENV, withAmbientProcessEnv } from "./support/affectedEnv.ts";
 import { nodeHost, responderHost } from "./support/execHost.ts";
@@ -203,7 +204,7 @@ describe("wiki check CLI command execution and receipt safety", () => {
     );
     expect(rec.feedback).toBe("partial");
     expect(rec.verdict).toBe("pass");
-    expect(rec.tools.superman).toBe("0.1.0");
+    expect(rec.tools.superman).toBe(RELEASE_VERSION);
     expect(rec.durationMs).toBeGreaterThanOrEqual(0);
   });
 

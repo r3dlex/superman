@@ -16,6 +16,7 @@ import {
   verifyExtractedReleaseTree,
 } from "../src/release-tree.ts";
 import { SkillsFailure } from "../src/skills-policy.ts";
+import { RELEASE_VERSION } from "../src/version.ts";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const tempDirs: string[] = [];
@@ -79,7 +80,7 @@ function buildMinimalArchive(): ReleaseArchive {
 function buildRepoFixtureArchive(): ReleaseArchive {
   return buildFixtureReleaseArchive({
     sourceRoot: REPO_ROOT,
-    version: "0.1.0",
+    version: RELEASE_VERSION,
     overlaySkills: ["ship", "adr-rule"],
   });
 }
@@ -182,7 +183,7 @@ test("isAllowlistedReleasePath accepts only allowlisted release files and reject
 });
 
 test("buildFixtureReleaseArchive builds from canonical repo, encodes deterministically, extracts, and verifies cleanly", () => {
-  const archive = buildFixtureReleaseArchive({ version: "0.1.0", overlaySkills: ["ship", "adr-rule"] });
+  const archive = buildFixtureReleaseArchive({ version: RELEASE_VERSION, overlaySkills: ["ship", "adr-rule"] });
   expect(archive.format).toBe(RELEASE_ARCHIVE_FORMAT);
   expect(archive.entries["src/main.ts"]).toBeDefined();
   expect(archive.entries["schema/config.v1.json"]).toBeDefined();
@@ -236,7 +237,7 @@ test("buildFixtureReleaseArchive builds from canonical repo, encodes determinist
 });
 
 test("extractReleaseArchive succeeds idempotently when re-extracting over an existing extracted tree", () => {
-  const archive = buildFixtureReleaseArchive({ version: "0.1.0", overlaySkills: ["ship", "adr-rule"] });
+  const archive = buildFixtureReleaseArchive({ version: RELEASE_VERSION, overlaySkills: ["ship", "adr-rule"] });
   const decoded = decodeReleaseArchive(encodeReleaseArchive(archive));
   const extracted = makeTempDir("superman-extracted-tree-");
   extractReleaseArchive(decoded, extracted);
@@ -277,7 +278,7 @@ test("buildFixtureReleaseArchive prefers an existing LICENSE file over default l
 test("buildFixtureReleaseArchive rejects standalone runtime forwarding, empty version, and invalid overlaySkills", () => {
   const srcRoot = makeMinimalSourceRoot();
   expect(() =>
-    buildFixtureReleaseArchive({ version: "0.1.0", overlaySkills: ["ship"], runtime: { standalone: true } }),
+    buildFixtureReleaseArchive({ version: RELEASE_VERSION, overlaySkills: ["ship"], runtime: { standalone: true } }),
   ).toThrow("embedded binary assets");
   let emptyVersionErr: unknown;
   try {
