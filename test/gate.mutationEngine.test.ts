@@ -31,6 +31,7 @@ import { executeStageG6, inspectQualityRatchet, type StageMutationContext } from
 import { readStrykerInstalledVersion, readStrykerPin, STRYKER_ENGINE_DESCRIPTOR } from "../src/gates/strykerEngine.ts";
 import { createReceipt, writeReceipt } from "../src/receipt.ts";
 import { responderHost } from "./support/execHost.ts";
+import { liveRepoFileReader } from "./support/strykerInPlaceOriginals.ts";
 
 const lookupEngineQualityProfile = (
   qualityRecord as unknown as {
@@ -1336,6 +1337,7 @@ function makeInventoryFiles(
 ): Record<string, Buffer> {
   const sourceA = "defmodule A do def f(x), do: x + 0 end\n";
   const repoRoot = process.cwd();
+  const readLive = liveRepoFileReader(repoRoot);
   const baseRead = (rel: string): Buffer | undefined => {
     if (rel === ".superman/ci/mutation-dispositions.json") {
       return Buffer.from(JSON.stringify({ version: 1, dispositions }), "utf8");
@@ -1345,11 +1347,7 @@ function makeInventoryFiles(
       return val === undefined ? undefined : Buffer.from(val, "utf8");
     }
     if (rel === "lib/a.ex") return Buffer.from(sourceA, "utf8");
-    try {
-      return readFileSync(join(repoRoot, rel));
-    } catch {
-      return undefined;
-    }
+    return readLive(rel);
   };
   return new Proxy<Record<string, Buffer>>(
     {},
