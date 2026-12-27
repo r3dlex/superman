@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "vitest";
 import { RELEASE_VERSION_LINE } from "../src/version.ts";
+import { isUnderStryker } from "./support/timingBudget.ts";
 
 function requirePinnedDeno(deno: string, pinned: string, options: SpawnSyncOptionsWithStringEncoding): void {
   const probe = spawnSync(deno, ["--version"], options);
@@ -34,7 +35,14 @@ test("superman --version exits 0 under the pinned Deno", () => {
     requirePinnedDeno(deno, pinned, options);
     const entry = fileURLToPath(new URL("../src/main.ts", import.meta.url));
     expect(existsSync(entry)).toBe(true);
-    const flags = ["--no-prompt", "--no-config", "--no-lock", "--no-npm", "--no-remote"];
+    const flags = [
+      "--no-prompt",
+      "--no-config",
+      "--no-lock",
+      "--no-npm",
+      "--no-remote",
+      ...(isUnderStryker() ? ["--allow-env=__STRYKER_ACTIVE_MUTANT__"] : []),
+    ];
     const result = spawnSync(deno, ["run", ...flags, entry, "--version"], options);
     if (result.error || result.signal) {
       const cause = result.error?.message ?? `killed by ${result.signal}`;
