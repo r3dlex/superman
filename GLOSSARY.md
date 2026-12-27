@@ -134,6 +134,18 @@ _Avoid_: corpus lane (that is the nightly/PR whole-scope product mutation scope)
 The language-specific tool that generates and runs the mutants of one declared language scope for G6.
 _Avoid_: mutator (one mutation operator), mutation runner, test runner
 
+**Active engine declaration**:
+A `gates.mutation.engines` entry that measures: the variant with no `status` field, the one `isEngineDeclaration` recognizes, with the active-engine fields `schema/config.v1.json` defines, for example `language`, `tool`, `scope` and `options`. It is the only entry variant that runs a mutation measurement.
+_Avoid_: engine declaration (unqualified), measuring entry
+
+**N/A engine entry**:
+A `gates.mutation.engines` entry that declares one language unmeasured, with exactly the shape `schema/config.v1.json` requires: `language`, `status: "n/a"` and a non-empty `reason`. It runs no tool and produces no score.
+_Avoid_: n/a declaration (that is a reviewed stage and leg gate declaration in `bootstrap.json`), disabled engine
+
+**Declared unmeasured**:
+The reviewed adoption state for a repository that cannot measure yet, normatively defined by spec §5.3 (ticket 153); see §5.3 for the required config, declarations, record behavior and transitions. It is not an exemption from the full-stage gate set.
+_Avoid_: unmeasured baseline, placeholder score, exemption
+
 **Static mutant**:
 A mutant in code that runs outside a test, usually while its module loads. Stryker marks it `static`.
 _Avoid_: import-time mutant, uncovered mutant (a test may run the same code as well)
