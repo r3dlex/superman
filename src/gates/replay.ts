@@ -1115,9 +1115,7 @@ export async function runRefactorReplay(input: RefactorReplayInput): Promise<Ref
     ? [
         ...configuredTestArgv,
         ...(configuredTestArgv.includes("--no-cache") ? [] : ["--no-cache"]),
-        ...(configuredTestArgv.some(
-          (arg) => arg.startsWith("--testTimeout") || arg.startsWith("--test-timeout"),
-        )
+        ...(configuredTestArgv.some((arg) => arg.startsWith("--testTimeout") || arg.startsWith("--test-timeout"))
           ? []
           : [`--testTimeout=${REFACTOR_REPLAY_TEST_TIMEOUT_MS}`]),
       ]

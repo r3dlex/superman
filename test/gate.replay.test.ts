@@ -1665,23 +1665,25 @@ test("runRefactorReplay runs custom non-Vitest runners without appending --no-ca
   expect(customHost.calls.find((c) => c.program === "cargo")?.args).toEqual(["test"]);
 });
 
-test("runRefactorReplay does not duplicate --testTimeout when already configured", async () => {
-  const c1 = "1".repeat(40);
-  const host = responderHost([
-    [(c) => c.program === "git" && c.args.includes("rev-list"), { stdout: `${c1}\n` }],
-    ...gitSnapshotRows(),
-    [(c) => c.program === "pnpm" && c.args.includes("vitest"), { status: 0 }],
-  ]);
-  const result = await runRefactorReplay({
-    cwd: "/repo",
-    baseSha: BASE,
-    candidateSha: c1,
-    config: makeConfig({ test: ["pnpm", "exec", "vitest", "run", "--testTimeout=30000"] }),
-    host: host.host,
-  });
-  expect(result.ok, result.reason).toBe(true);
-  const vitestRun = host.calls.find((c) => c.program === "pnpm" && c.args.includes("vitest"));
-  expect(vitestRun?.args).toEqual(["exec", "vitest", "run", "--testTimeout=30000", "--no-cache"]);
+test("runRefactorReplay does not duplicate configured timeout flags", async () => {
+  for (const timeoutFlag of ["--testTimeout=30000", "--test-timeout=30000"]) {
+    const c1 = "1".repeat(40);
+    const host = responderHost([
+      [(c) => c.program === "git" && c.args.includes("rev-list"), { stdout: `${c1}\n` }],
+      ...gitSnapshotRows(),
+      [(c) => c.program === "pnpm" && c.args.includes("vitest"), { status: 0 }],
+    ]);
+    const result = await runRefactorReplay({
+      cwd: "/repo",
+      baseSha: BASE,
+      candidateSha: c1,
+      config: makeConfig({ test: ["pnpm", "exec", "vitest", "run", timeoutFlag] }),
+      host: host.host,
+    });
+    expect(result.ok, result.reason).toBe(true);
+    const vitestRun = host.calls.find((c) => c.program === "pnpm" && c.args.includes("vitest"));
+    expect(vitestRun?.args).toEqual(["exec", "vitest", "run", timeoutFlag, "--no-cache"]);
+  }
 });
 
 test("runRefactorReplay appends --testTimeout=180000 for vitest without existing timeout flag", async () => {
