@@ -2,7 +2,6 @@ import { createHash } from "node:crypto";
 import {
   chmodSync,
   cpSync,
-  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -34,6 +33,7 @@ import { hangingChild } from "./helpers/hangingChild.ts";
 import { cleanAffectedEnv, gitIn } from "./support/affectedEnv.ts";
 import { affectedConfig, memoryDiff } from "./support/changeModel.ts";
 import { nodeHost, responderHost } from "./support/execHost.ts";
+import { liveRepoFileReader } from "./support/strykerInPlaceOriginals.ts";
 
 const tempDirs: string[] = [];
 
@@ -617,12 +617,12 @@ describe("config.v1.json, policy/waza helpers, and stage policy support for Gate
       string,
       unknown
     >;
+    const readLive = liveRepoFileReader(repoRoot);
     const invReader = (stagesOverride: unknown) => (relPath: string) => {
       if (relPath === ".superman/ci/bootstrap.json") {
         return Buffer.from(JSON.stringify({ ...baseBootstrapRaw, stages: stagesOverride }), "utf8");
       }
-      const full = join(repoRoot, relPath);
-      return existsSync(full) ? readFileSync(full) : undefined;
+      return readLive(relPath);
     };
 
     const fullBase = ["G1", "G2", "G3", "G4", "G5", "G6", "G7", "G8", "G9", "G10", "G11"];

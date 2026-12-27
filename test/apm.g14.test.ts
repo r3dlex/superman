@@ -55,6 +55,7 @@ import {
 import { cleanAffectedEnv } from "./support/affectedEnv.ts";
 import { affectedConfig } from "./support/changeModel.ts";
 import { type Call, nodeHost, type Reply, responderHost } from "./support/execHost.ts";
+import { liveRepoFileReader } from "./support/strykerInPlaceOriginals.ts";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const LIVE_RELEASE_VERSION: string = RELEASE_VERSION;
@@ -1912,12 +1913,12 @@ describe("Ticket 82 Slice 2: required Gate G14, stage/policy/accounting wiring, 
       string,
       unknown
     >;
+    const readLive = liveRepoFileReader(REPO_ROOT);
     const invReader = (stagesOverride: unknown) => (relPath: string) => {
       if (relPath === ".superman/ci/bootstrap.json") {
         return Buffer.from(JSON.stringify({ ...baseBootstrapRaw, stages: stagesOverride }), "utf8");
       }
-      const full = join(REPO_ROOT, relPath);
-      return existsSync(full) ? readFileSync(full) : undefined;
+      return readLive(relPath);
     };
     expect(
       validatePolicyInventories({
