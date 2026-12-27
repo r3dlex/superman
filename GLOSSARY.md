@@ -275,12 +275,36 @@ An execution environment whose exact immutable identity and provenance have been
 _Avoid_: trusted tag, approved runner label
 
 **Hosted-runner exception**:
-A reviewed allowance to use GitHub-hosted runners for specified CI work without changing that work's gate obligations.
-_Avoid_: waiver, gate bypass, hosted-only policy
+A historical allowance to use GitHub-hosted runners for specified CI work. The 2026-11-01 quality amendment superseded it for required evidence. Section 8.6 permits only separate `overflow-advisory` work, which is not an exception to required checks.
+_Avoid_: waiver, gate bypass, hosted substitute, required fallback
 
 **Runner fallback**:
-An explicitly authorized switch from an unavailable preferred CI execution profile to a reviewed alternative. It is not automatic failover or a remedy for a failed gate.
-_Avoid_: label fallback, automatic retry
+An explicitly authorized switch from an unavailable preferred required-self-hosted profile to another reviewed profile in the same class, through protected change. It is not automatic failover, cross-provider routing, overflow, or a remedy for a failed gate.
+_Avoid_: label fallback, automatic retry, provider precedence, overflow
+
+**Full-range inventory**:
+The complete reviewed set of entries for every approved lane of the org architecture. Full-range describes coverage of every approved lane. Each entry records that lane's evidence class, exact group and labels, platform, access, and honest image or native inventory. Distinct fleets and label pools keep distinct entries. Runner ID and name are provenance only.
+_Avoid_: runner pin, single-runner profile, assumed label pool
+
+**Evidence class**:
+`required-self-hosted` or `overflow-advisory`. Evidence matching neither protected manifest is `unknown` and is excluded from every evidence pool with a named reason. Classification occurs before required pairing and outcome, coverage, mutation, ratchet, cache, version, or branch-protection accounting. Overflow never satisfies required evidence.
+_Avoid_: execution default, substitute evidence
+
+**Overflow profile manifest**:
+The protected, versioned `.superman/ci/overflow-profiles.json` schema and discovery for overflow-advisory lanes. It is separate from `.superman/ci/execution-profiles.json`, required cache keys, and `qualityInputsHash`. Matching uses reviewed group, exact labels, provider, image or native inventory, access, queue bound and cancellation policy, and job binding. Runner ID and name are provenance only.
+_Avoid_: shared runner pin, required-profile extension, ephemeral name allowlist
+
+**Overflow lane**:
+An explicitly selected route in the `overflow-advisory` class. It runs only additional argv as defined in spec §8.6 and named by its protected profile, and produces separate, non-authoritative evidence. It has no cross-provider precedence, automatic router, or failover. One activation PR enables one lane.
+_Avoid_: fallback, spare runner, burst pool, required substitute
+
+**Route substitution**:
+Retargeting a job, receipt, or artifact from one evidence class to another. `authorizedRouteChange` may not cross classes. Required route changes stay required-self-hosted, and overflow selection stays in the overflow workflow.
+_Avoid_: authorized failover, provider router, required-lane retargeting
+
+**Overflow attestation**:
+Versioned `superman.overflow-attestation/1` evidence for one overflow run, with the complete identity in spec §8.6 and forge-bound artifact verification in `merge-ready`. It is the sole output of `gate overflow --profile <id> --attestation <path>` and is not a §5.5 gate receipt. It carries separate `satisfiesRequiredEvidence: false` and `satisfiesFullBar: false` fields. It never satisfies required-check, coverage, mutation, ratchet, cache, version, or branch-protection accounting.
+_Avoid_: substitute evidence, replacement pass, waiver, full-bar receipt
 
 ### Change-aware CI
 
