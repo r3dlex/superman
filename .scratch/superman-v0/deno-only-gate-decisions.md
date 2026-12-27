@@ -1,0 +1,81 @@
+# Deno-only repository gate decisions — to-spec input
+
+**Date:** 2026-12-26. **Source:** the r3dlex/ai-tool-workspace adoption (umbrella spec decision 9, ADR 0006, ticket 06) and its executed full-stage receipt at umbrella head 80c691d (simulated merge a305f2a). Walked with André on 2026-12-26; his round-1 answers are recorded inline. Fact base re-verified at superman 079f322.
+**Status:** decisions, not implementation. Nothing here changes spec.md or the tickets on its own.
+
+## Evidence
+
+Executed full-stage receipt at umbrella head 80c691d: G1, G2, G4, G10 and G13 pass; G6, G8 and G9 are declared n/a; G12 is unarmed; G3, G5, G7 and G11 fail structurally on a Deno-only repository:
+
+- G3 runs "pnpm exec knip" unconditionally in the full stages (src/gates/stageQuality.ts:1353-1360 calls runG3Knip; src/gates/directGates.ts runG3Knip fails closed without knip.json at :1110-1111). "gates.knip.enabled" is read only by the pre-commit stage (src/gates/preCommit.ts:581, :643).
+- G5 reads its corpus from .superman/ci/bootstrap.json "quality.duplication.corpus", a single glob string defaulting to hardcoded "src/**/*.ts" (src/gates/stageQuality.ts:391-440 loadBootstrapPolicy, :432-433; same default src/gates/stageMutation.ts:917). superman.config.json cannot declare it (src/config.ts:166 has only jscpd.enabled/minTokens) and .jscpd.json is forbidden to own it (src/gates/jscpd.ts:98-107). An empty corpus returns n/a only through enforceDeclaredOutcome, so it must be declared or the gate fails (stageQuality.ts:1157-1160).
+- G7 arms on superman.lock.json existing (src/gates/directGates.ts runG7Skills) and then runs "skills verify --ci", which fails when superman.config.json carries no skills key (src/skills.ts runSkillsVerify, requireSkillsConfig). The umbrella lock is a stub with empty files.
+- G11 refuses without pnpm-lock.yaml before consulting any delegation (src/gates/directGates.ts:672-675 runG11Trivy).
+
+The reviewed n/a mechanism today: .superman/ci/bootstrap.json top-level "declarations" (gate → stage → entry; also .superman/ci/mutation-delegations.json), type GateStatusDeclaration { gate, stage, leg, status: n/a|unarmed, reason, engine?, delegatedTo? } (src/gates/qualityPolicy.ts:9-17); a non-empty reason is required and an undeclared n/a fails (evaluateGateStatus, qualityPolicy.ts:93-153). superman.config.json has no declarations field. G13 (prose comments) and G14 (APM) are armed by config switches and sit outside REQUIRED_FULL_GATES/FULL_STAGE_GATES, which hold G1-G11 only (qualityPolicy.ts:60; inventories.ts:30).
+
+init today writes (src/commands/init.ts generatedFiles():300-361): superman.config.json, superman.lock.json, the why-ADR, .archgate/adrs/GEN-001 and GEN-002 pairs, .superman/comment-baselines.json, lefthook.yml, .superman/runtime.json, .superman/deno.json, .superman/hooks/pre-commit, vault files, wiki/index.md, wiki/log.md, AGENTS.md, CODEOWNERS, .npmrc, .github/workflows/superman.yml and conditionally .superman/ci/mutation-delegations.json. It writes neither .superman/ci/tool-assets.json nor schema/config.v1.json (the schema ships in the npm launcher package, src/templates/npmLauncher.ts:21).
+
+Tool pins: versions in src/templates/lock.ts:6-17 (deno 2.9.9, archgate 0.63.0, tsrs 7.1.0-rc.4, biome 2.6.11, trivy 0.77.0, lefthook 2.3.3, node 26, pnpm 12.29.0); knip/jscpd pins live per-repo in bootstrap.json "tools". The Trivy linux-arm64 asset exists nowhere: .superman/ci/tool-assets.json:21-33 lists only linux-x64 and darwin-arm64 for trivy (archgate and deno have linux-arm64 entries); spec.md:591 carries only a prose note.
+
+Already fixed upstream at 079f322 and therefore out of scope: the CI template runs "exec superman doctor" (PR #251); init writes mutation-delegations.json.
+
+## Decisions (proposed for Gate 1)
+
+### D1 — G3 honors gates.knip.enabled in every stage that runs G3
+"gates.knip.enabled": false in superman.config.json produces a declared n/a in every stage that runs G3 (pre-pr, ci, and nightly where the stage list includes it) without requiring knip.json, pnpm or knip, declared per gate, stage and leg with a reason in bootstrap.json, reviewed at Gate 1 like every n/a. A repository with knip enabled stays fail-closed: a missing tool, a missing config or a nonzero run still fails. Extends the pre-commit behavior (preCommit.ts:581) to the full stages; contradicts nothing.
+
+### D2 — G5 corpus is protected config
+A protected "gates.jscpd.corpus" glob list in superman.config.json declares the duplication corpus (today: a single glob string in bootstrap.json "quality.duplication.corpus"); a Deno-only repository declares "scripts/**/*.ts" and "tests/**/*.ts". An empty corpus stays a declared n/a, never a silent pass, and the clone-floor check applies to the declared corpus. André answered round 1: protected config, yes; empty-corpus n/a still requires review.
+
+### D3 — G7 arms on skills-config presence; no new switch
+No "disable skills" switch. G7 arms when the skills config is present, not on lock-file existence alone; init writes the skills config and the lock atomically, so a stub lock without a config cannot exist. A repository that adopts no skills declares G7 n/a through the existing reviewed declaration path (bootstrap.json declarations), never a silent pass. The umbrella completes its real Pocock + overlay catalog through its own ticket 02 (pin mattpocock/skills at 688f28b1fffc493a91d0d92f4a41ec1a8a853194; pocock list = the twelve skills its WORKFLOW.md names; overlay = ship), which makes G7 verify an actual catalog.
+
+### D4 — G11 splits scope for repositories with no supported lockfile
+Trivy secret and misconfiguration scans remain mandatory. The vulnerable-dependency scan is an explicit reviewed n/a for a repository with no lockfile Trivy supports (Deno-only today), declared per gate, stage and leg with a reason; any future Deno scanner or SBOM support is its own spec. _Contradicts ADR 0009 (Biome and Trivy are blocking gates) in its vulnerable-dependency dimension for such repositories, but worth reopening because the secret and misconfiguration scans stay mandatory and the n/a is reviewed, never silent._ André answered round 1: split scope, yes.
+
+### D5 — init generates a candidate tool-assets.json
+init writes .superman/ci/tool-assets.json from its reviewed pin catalog (src/templates/lock.ts) with every entry at status candidate; accepted status and digest approval require human review in a spec PR, never auto-acceptance. Matches the existing candidate/accepted semantics (src/gates/toolAssets.ts; gap-decision A5). André answered round 1: candidate generation, yes; acceptance stays human.
+
+### D6 — init output carries no prose comments
+The generated hook body and CODEOWNERS carry no prose comments (ADR 0021; today src/templates/runtime.ts HOOK_BODY and src/templates/agents.ts codeownersTemplate carry them); meaning moves to names, tests and docs. André answered round 1: yes.
+
+### D7 — official Trivy linux-arm64 asset
+Add the official trivy_0.77.0_Linux-ARM64.tar.gz asset (sha256 fd74c0251b136a68532f1cdbe38c3a52c2da1b4f11b0b81f643babfbc36ca595, size 47708446) to the reviewed pins so the linux-arm64 leg runs G11 natively instead of delegating. Release age satisfies ADR 0022 (0.77.0 is far older than 24 hours).
+
+### D8 — init gains --repo-kind deno
+Extend "superman init --repo-kind ts|polyglot" (src/commands/init.ts:58) with a deno kind that renders the reviewed Deno gate shape — deno typecheck/lint/test commands, knip disabled, the jscpd corpus declared, mutation engines declared n/a with a reason — and user-owned gates like polyglot (src/commands/init.ts:210, :317 mergeAdoptedJson; src/templates/config.ts:75-89). The umbrella hand-adapted config becomes the template, so adopting Deno repositories stop hand-editing protected config.
+
+### D9 — runner App-key conflict recorded, not resolved here
+The umbrella ADR 0004 (App key available to PR jobs for the doctor step) conflicts with spec §8.5/§9.3 (no secrets in PR jobs; the App key lives only in agents environments). The CI doctor step itself is already fixed upstream and out of scope; the identity-design conflict is recorded here for a separate design discussion.
+
+## Proposed ticket breakdown (to-tickets input)
+
+Numbers avoid main (max 141) and the open PRs (138, 142):
+
+- 143 — G3 honors gates.knip.enabled in every stage that runs G3, as a declared n/a (Kind: behavior).
+- 144 — G5 corpus from protected gates.jscpd.corpus config (Kind: behavior).
+- 145 — G7 arms on skills-config presence; init writes config and lock atomically (Kind: behavior).
+- 146 — G11 split scope with a reviewed n/a for unsupported lockfiles (Kind: behavior).
+- 147 — init generates a candidate tool-assets.json (Kind: behavior).
+- 148 — init output without prose comments (Kind: behavior).
+- 149 — official Trivy linux-arm64 asset in the reviewed pins (Kind: behavior).
+- 150 — init --repo-kind deno (Kind: behavior).
+
+## Proposed test seams (André confirms)
+
+Per spec §16: each ticket red test runs the public CLI ("superman gate <stage>") in a tiny temporary Deno-only git repository with fake pnpm, knip and trivy first on PATH, asserting exit code and receipt JSON. G11 refusal-order and G7 arming get an exported-function unit test red first (runG11Trivy, runG7Skills). Real-tool process tests use the pinned tools where a ticket requires them. No network in tests.
+
+## Spec amendments this input implies (to-spec input)
+
+- §5.3 config: gates.knip.enabled full-stage semantics; gates.jscpd.corpus; skills presence arming G7.
+- §5.4 gate table rows G3, G5, G7, G11.
+- §5.2 init command cell: --repo-kind deno; candidate tool-assets.json generation.
+- §5.1 components table Trivy row and §8 CI templates: the Trivy linux-arm64 asset.
+- §16 test seams: the Deno-only repository fixture seam.
+- Amendment history entry; glossary term for the deno repo kind (domain-modeling follow-up, not in this draft).
+
+## Open questions
+
+- Hosted-runner overflow design (André: fail closed now, overflow designed in Superman later).
+- D9 identity-design conflict resolution (separate discussion).
