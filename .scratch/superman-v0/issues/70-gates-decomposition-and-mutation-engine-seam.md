@@ -4,13 +4,15 @@
 
 **What to build:** Break up the large gate orchestration monoliths under `src/gates/` per [architecture-restructuring.md](../architecture-restructuring.md) §2 and §4 without changing observable gate semantics or receipt schemas. Split `src/gates/directGates.ts` (1,132L) into one module per direct gate, slim `src/gates/stageQuality.ts` (2,195L) by extracting owned snapshot materialization and runtime-identity probing, decompose `src/gates/stageMutation.ts` (3,487L) and `src/gates/mutation.ts` (1,173L), and put Stryker, the only engine still outside it, behind the ADR 0020 port that ticket 35 built (`MutationEngineAdapter`, `79a91790:src/gates/mutationEngine.ts:170`). Move the engine declarations to `src/policy/mutationEngines.ts`, relocate `src/affected/mutationConsumer.ts` (341L) to `src/gates/mutation/changeSelection.ts` (breaking the final `affected -> gates` edge), and create the single authoritative L2 module `src/policy/mutationBudgets.ts` consolidating scattered fast, slow, refresh, and nightly mutation deadline and cap constants without changing live runtime values (consumed downward by both `src/gates/broadAudit.ts` — later `L2 src/policy/broadAudit.ts` — and `L4 src/gates/mutation/*`). Line counts and citations are to `main` at `79a91790`, and citations name that commit, because in this ticket's own PR G8 checks a citation without a commit against the changed tree (`79a91790:src/gates/gateRunner.ts:427`, `:628`). Later merges shift them: ticket 102 has (`d1cca515`), and tickets 72, 69 and 104 do so before this ticket starts.
 
-**Blocked by:** 69, 102, 104, 113, 118, spec/superman-v0-deno-bootstrap-retire-activate, spec/superman-v0-g6-moved-code
+**Blocked by:** 69, 102, 104, 113, 118, 151, spec/superman-v0-deno-bootstrap-retire-activate, spec/superman-v0-g6-moved-code
 
 **Status:** blocked
 
 **Kind:** refactor
 
 **Before this ticket:** `spec/superman-v0-wrk-rescope` sets `WRK-011` and `WRK-012` to `src/gates/**`, because this ticket moves their files (comment-policy C39 and *Per area*), and Step C sets `WRK-004` to `src/core/syntax/tsLexer.ts`. Both are merged once this ticket's blockers are.
+
+**Runtime-repairs ordering (2026-12-27):** Ticket 151 lands before this ticket and owns the new byte-streaming snapshot seam. This ticket preserves and moves that seam when extracting `src/gates/snapshot.ts`. The 151 blocker keeps readiness from bypassing the selected order.
 
 **Protected-path follow-up:** `spec/superman-v0-gates-decomposition-docs` updates the two documents that name `src/gates/mutation.ts` as the home of the lane limits, `79a91790:WORKFLOW.md:510` and `79a91790:docs/adr/0015-preferred-self-hosted-ci-with-hosted-exceptions.md:54`. `spec/superman-v0-wrk-rescope-71` sets `WRK-011`, `WRK-012`, and the Stryker record that Step C adds to the files their code then has and writes the final paths into the records.
 
