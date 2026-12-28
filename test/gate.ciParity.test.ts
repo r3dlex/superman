@@ -1594,7 +1594,7 @@ describe("CI, nightly, and g6-slow stage parity", () => {
     return { state, makeCtx };
   }
 
-  test("executeStageG6 runs fast-lane dry-run under the decoupled 960s timeout and routes over-budget selections cleanly after long critical and dry-run steps", async () => {
+  test("executeStageG6 runs fast-lane dry-run under the decoupled 1260s timeout and routes over-budget selections cleanly after long critical and dry-run steps", async () => {
     const { state, makeCtx } = createDecoupledTimeoutG6Fixture();
     await withCapturedTimeouts(async (delays) => {
       const deferred = await executeStageG6(makeCtx());
@@ -1606,7 +1606,7 @@ describe("CI, nightly, and g6-slow stage parity", () => {
         dryRunMs: 360_000,
       });
       expect(state.dryCalls).toBe(2);
-      expect(delays).toContain(960_000);
+      expect(delays).toContain(1_260_000);
     });
   });
 
@@ -1615,12 +1615,12 @@ describe("CI, nightly, and g6-slow stage parity", () => {
     await withCapturedTimeouts(async (delays) => {
       const fastPass = await executeStageG6(makeCtx());
       expect(fastPass.result.status, fastPass.result.reason).toBe("pass");
-      expect(delays).toContain(960_000);
+      expect(delays).toContain(1_260_000);
       expect(delays).toContain(300_000);
     });
   });
 
-  test("executeStageG6 caps slow-lane dry-run at 960s when remaining exceeds 960s and records slowLane.dryRunMs on n/a", async () => {
+  test("executeStageG6 caps slow-lane dry-run at 1260s when remaining exceeds 1260s and records slowLane.dryRunMs on n/a", async () => {
     const { makeCtx } = createDecoupledTimeoutG6Fixture({ critStepMs: 1_000, dryStepMs: 2_500, dryCount: 12 });
     await withCapturedTimeouts(async (delays) => {
       const slowInBudget = await executeStageG6(
@@ -1654,12 +1654,12 @@ describe("CI, nightly, and g6-slow stage parity", () => {
           selectedMutants: 12,
         },
       });
-      expect(delays).toContain(960_000);
+      expect(delays).toContain(1_260_000);
       expect(delays).not.toContain(3_599_000);
     });
   });
 
-  test("executeStageG6 caps slow-lane dry-run at remaining time when below 960s and omits quality on refusal", async () => {
+  test("executeStageG6 caps slow-lane dry-run at remaining time when below 1260s and omits quality on refusal", async () => {
     const { makeCtx } = createDecoupledTimeoutG6Fixture({
       critStepMs: 0,
       startupStepMs: 3_400_000,
@@ -1676,7 +1676,7 @@ describe("CI, nightly, and g6-slow stage parity", () => {
       expect(slowBadPrior.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
       expect(slowBadPrior.quality).toBeUndefined();
       expect(delays).toContain(200_000);
-      expect(delays).not.toContain(960_000);
+      expect(delays).not.toContain(1_260_000);
     });
   });
 
