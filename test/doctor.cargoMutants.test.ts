@@ -77,7 +77,7 @@ function makeDoctorRepo(lockTools: Record<string, string>): {
   const key = join(root, "app.pem");
   writeFileSync(key, privateKey, { mode: 0o600 });
   const perms = {
-    actions: "read",
+    actions: "write",
     checks: "read",
     contents: "write",
     metadata: "read",
