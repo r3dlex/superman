@@ -363,7 +363,7 @@ sequenceDiagram
 
 ### Adopt superman in a repository
 
-Once, in a reviewed spec-kind PR.
+Once, in a reviewed spec-kind PR. Works in any GitHub repository, public or private; `superman init` takes the deployment repository from the CI profile's `repository` and writes no repository allowlist or fixed upstream owner/repository. One deployment governs one repository: the App installation must cover it, and coverage of additional repositories is accepted silently (spec §9.3).
 
 ```text
 superman init --repo-kind ts     # configs, lock, ratchet, hook, AGENTS block, CODEOWNERS, CI

@@ -1,0 +1,22 @@
+---
+Status: accepted
+---
+
+# One deployment governs one repository; installation coverage is target membership
+
+Superman must be initializable and deployable to any GitHub repository, public or private, without this spec or a repository configuration enumerating the repositories an App installation may access. One deployment governs exactly one repository, its deployment repository, named by `forge.repo`. `superman init` takes that repository from the supplied CI profile, writes no repository allowlist, and generates no fixed upstream deployment owner or repository; the generated lock's overlay source is `--skills-repo <owner/name>` when `superman init` supplies it, otherwise the `owner/name` normalized from Superman's own `plugin.json` repository URL (absent or malformed refused), and matches `skills.catalog.repo` whenever a skills block is configured (a disagreeing preserved block is refused). The GitHub App installation's repository selection is the account owner's authority on GitHub; an adopting account supplies its own App identity installed on that account. In App mode superman verifies the expected App ID, slug, bot login, installation owner and permission set, then requires that the minted installation token's coverage includes the deployment repository; missing coverage fails closed, while additional covered repositories are accepted silently. `identity.agent.app.repos` is removed from schema, configuration and generated templates; there is no optional strict-pin mode. The language scope remains the existing `--repo-kind ts|polyglot` values and supplied CI profile; new toolchains are not part of this decision. Superman's own release metadata (plugin manifests, release-tree repository/owner defaults and license copyright) describes the Superman project, not a deployment, and stays unchanged; marketplace owner metadata rendered for Superman's own release assets is that project metadata too, not deployment-generated.
+
+## Considered Options
+
+- Keep an exact declared repository list (`identity.agent.app.repos`, as the 2026 operator decision recorded): rejected because it duplicates GitHub-side installation state in protected configuration and the spec, needs manual edits whenever the installation's repository selection changes, and makes `superman init` self-defeating on a shared multi-repository installation.
+- Keep an optional strict-pin list for high-assurance deployments: rejected because it preserves the same duplicated state and drift surface as an opt-in; the installation selection itself is the reviewed authority.
+- One central Superman instance governing many repositories through a registry: rejected because one deployment governs one repository, keeping identities, gates and receipts bound to one `forge.repo`.
+- Parameterize Superman's own release metadata in this change: rejected as unrelated to target-repository portability; those values describe the Superman project's release identity.
+
+## Consequences
+
+- Selecting an additional repository in the GitHub App installation no longer fails `doctor`, `claim` or `pr open`; only the deployment repository's absence from installation coverage fails, with the named missing repository.
+- The exact-set coverage check (a hard failure in App mode) is gone: extra installation coverage is accepted silently because the account owner controls the installation selection. Superman commands and receipts remain bound to the single `forge.repo`, and the documented credential and review-identity fences still limit agent actions.
+- This spec, the glossary and deployment-facing documentation name no repository for installation coverage; this repository's concrete App identity lives in `superman.config.json`.
+- A behavior ticket (164) removes the field from code, templates, tests and the conformance fixture and drops `repos` from the schema's required keys, keeping only an optional, ignored legacy schema acceptance so existing configurations still validate. Because `superman.config.json` is a protected path, the spec-kind protected follow-up `spec/superman-v0-remove-repos-config` removes `identity.agent.app.repos` from this repository's own configuration after the behavior PR accepts its absence; the named cleanup ticket (165) then removes the temporary optional schema acceptance and its tests.
+- Existing deployment configurations drop the key; no configuration required by this decision and no generated file writes `identity.agent.app.repos`.
