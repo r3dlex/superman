@@ -24,7 +24,7 @@ const { privateKey: APP_KEY_PEM } = generateKeyPairSync("rsa", {
   privateKeyEncoding: { type: "pkcs8", format: "pem" },
 });
 const EXPECTED_PERMISSIONS = {
-  actions: "read",
+  actions: "write",
   checks: "read",
   contents: "write",
   metadata: "read",

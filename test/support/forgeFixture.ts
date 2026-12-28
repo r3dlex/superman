@@ -15,7 +15,7 @@ export const APP_TOKEN = "ghs_installation_token";
 export const APP_NOW = 1_700_000_000_000;
 
 const EXPECTED_PERMISSIONS = {
-  actions: "read",
+  actions: "write",
   checks: "read",
   contents: "write",
   metadata: "read",

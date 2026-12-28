@@ -51,7 +51,7 @@ const { privateKey: APP_KEY } = generateKeyPairSync("rsa", {
 });
 
 const EXPECTED_PERMISSIONS = {
-  actions: "read",
+  actions: "write",
   checks: "read",
   contents: "write",
   metadata: "read",

@@ -45,7 +45,7 @@ export class IdentityError extends Error {
 }
 
 const EXPECTED_APP_PERMISSIONS: Readonly<Record<string, string>> = {
-  actions: "read",
+  actions: "write",
   checks: "read",
   contents: "write",
   metadata: "read",
