@@ -5,6 +5,7 @@ Record newest-first `YYYY-MM-DD` headings with one PR-number-keyed entry per PR 
 ## 2026-12-28
 
 - PR #291: wire the nightly G12 execution step (ticket 160) - adds the Nightly G12 scoped step mirroring G13 between the G11 and G13 steps, adds G12 to NIGHTLY_BOOTSTRAP_GATES and the :1473 allowlist regex, and removes the 2026-12-27 deferral amendment from spec.md
+- PR #296: portable deployments - replace the installation-coverage contract and specify repo-neutral `superman init` - supersedes the #288 installation-coverage declaration with target-membership coverage, adds ADR 0028and glossary terms, amends ADR 0005, documents any-repository init and adds behavior tickets 164 and 165
 
 ## 2026-12-27
 

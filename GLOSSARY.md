@@ -18,6 +18,16 @@ _Avoid_: bot account (ambiguous with the agent identity), reviewer bot
 The non-approver identity under which agents author commits and open PRs. It may be an App bot or a fork-based machine-user.
 _Avoid_: bot account (ambiguous between the two modes), r3dlex-bot (the old plan)
 
+### Deployments
+
+**Deployment repository**:
+The single repository a superman deployment governs, named by `forge.repo` in its `superman.config.json`. A deployment works in any GitHub repository; no repository allowlist or fixed upstream repository names its targets.
+_Avoid_: target repo, managed repo, allowed repo
+
+**Installation coverage**:
+The repositories a GitHub App installation can access, selected by the account owner on GitHub. Superman requires coverage of the deployment repository and does not enumerate the installation's repositories in configuration or spec.
+_Avoid_: repo allowlist, declared repositories, repos list
+
 ### Work units
 
 **Spec**:
