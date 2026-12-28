@@ -280,3 +280,5 @@ Kept by André: none (default), or any of the above
 - No persist skill, CLI command, mandate register or v0 spec amendment is introduced by this recording PR.
 
 ## Comments
+
+- 2026-12-28: CI on `0805eda` failed only `bootstrap (ubuntu-24.04-arm)` with `G2: tests failed` and no named test. The same job's coverage suite passed 230 files, and the macos-15 and ubuntu-24.04 legs passed. The earlier head `8c9896c` ARM check passed. This note retriggers CI.
