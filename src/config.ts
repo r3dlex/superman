@@ -159,6 +159,7 @@ export type SupermanConfig = {
     typecheck: ConfiguredTypecheck;
     lint: string[];
     lintStaged?: string[];
+    lintFileArguments?: "append" | "none";
     trivy?: string[];
     test: string[];
     testRelated?: string[];

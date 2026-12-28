@@ -53,6 +53,19 @@ test("the polyglot config disables knip, omits optional staged/related gates and
   expect(validateSchema(config, readSchema("config"))).toEqual([]);
 });
 
+test("the config schema accepts lintFileArguments append and none and refuses other values", () => {
+  const config = JSON.parse(configTemplate(options("polyglot"))) as { gates: Record<string, unknown> };
+  config.gates.typecheck = ["mix", "compile", "--warnings-as-errors"];
+  config.gates.lint = ["cargo", "clippy", "--workspace", "--all-targets", "--", "-D", "warnings"];
+  config.gates.test = ["mix", "test"];
+  config.gates.lintFileArguments = "none";
+  expect(validateSchema(config, readSchema("config"))).toEqual([]);
+  config.gates.lintFileArguments = "append";
+  expect(validateSchema(config, readSchema("config"))).toEqual([]);
+  config.gates.lintFileArguments = "sometimes";
+  expect(validateSchema(config, readSchema("config"))).not.toEqual([]);
+});
+
 test("the generated protected list covers every Lefthook config shape", () => {
   const config = JSON.parse(configTemplate(options())) as { paths: { protected: string[] } };
   const protectedPaths = config.paths.protected;

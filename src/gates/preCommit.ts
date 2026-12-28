@@ -562,8 +562,9 @@ export async function preCommit(cwd: string, options: PreCommitOptions = {}): Pr
   }
 
   const lintArgv = config.gates.lintStaged ?? config.gates.lint;
+  const appendLintPaths = (config.gates.lintFileArguments ?? "append") === "append";
   const tests = testCommands(scope, config);
-  const lint = [...lintArgv, ...(scope.changed.length ? ["--", ...lintPaths(scope)] : [])];
+  const lint = [...lintArgv, ...(scope.changed.length && appendLintPaths ? ["--", ...lintPaths(scope)] : [])];
   const minTokens = config.gates.jscpd?.minTokens;
   const duplication =
     config.gates.jscpd?.enabled && duplicationPaths(scope).length
