@@ -142,7 +142,7 @@ test("app mode signs an RS256 JWT and mints a one-hour installation token", asyn
     now: () => now,
   });
 
-  await expect(identity.token()).resolves.toBe("ghs_installation_token");
+  expect(await identity.token().catch(() => null)).toBe("ghs_installation_token");
 
   expect(fake.calls.map((call) => call.url)).toEqual([
     "https://api.github.com/app",
@@ -270,7 +270,11 @@ test.each<[string, Record<string, { status?: number; body: unknown }>, string]>(
     http: fake.http,
     now: () => now,
   });
-  await expect(identity.token()).rejects.toThrow(message);
+  const outcome = await identity.token().then(
+    () => "resolved",
+    (error: unknown) => (error instanceof Error ? error.message : String(error)),
+  );
+  expect(outcome).toContain(message);
 });
 
 test("app mode refuses a missing key before any network call", async () => {
@@ -347,7 +351,7 @@ test("app mode mints a token with a PKCS#1 App key", async () => {
     http: fakeHttp(appRoutes()).http,
     now: () => now,
   });
-  await expect(identity.token()).resolves.toBe("ghs_installation_token");
+  expect(await identity.token().catch(() => null)).toBe("ghs_installation_token");
 });
 
 test.each<[string, Record<string, { status?: number; body: unknown }>, string]>([
@@ -499,7 +503,11 @@ test.each<[string, Record<string, { status?: number; body: unknown }>, string]>(
       now: () => now,
     },
   );
-  await expect(identity.token()).rejects.toThrow(message);
+  const outcome = await identity.token().then(
+    () => "resolved",
+    (error: unknown) => (error instanceof Error ? error.message : String(error)),
+  );
+  expect(outcome).toContain(message);
 });
 
 test("an App response that is not JSON is a tool refusal", async () => {
@@ -527,7 +535,11 @@ test("a repository page network failure is a tool refusal", async () => {
     },
     now: () => now,
   });
-  await expect(identity.token()).rejects.toThrow("installation/repositories failed");
+  const outcome = await identity.token().then(
+    () => "resolved",
+    (error: unknown) => (error instanceof Error ? error.message : String(error)),
+  );
+  expect(outcome).toContain("installation/repositories failed");
 });
 
 test("a repository page that is not JSON is a tool refusal", async () => {
@@ -541,7 +553,11 @@ test("a repository page that is not JSON is a tool refusal", async () => {
     },
     now: () => now,
   });
-  await expect(identity.token()).rejects.toThrow("installation/repositories returned invalid JSON");
+  const outcome = await identity.token().then(
+    () => "resolved",
+    (error: unknown) => (error instanceof Error ? error.message : String(error)),
+  );
+  expect(outcome).toContain("installation/repositories returned invalid JSON");
 });
 
 test("an installation list may contain unknown entries", async () => {
@@ -567,7 +583,7 @@ test("an installation list may contain unknown entries", async () => {
     http: fake.http,
     now: () => now,
   });
-  await expect(identity.token()).resolves.toBe("ghs_installation_token");
+  expect(await identity.token().catch(() => null)).toBe("ghs_installation_token");
 });
 
 test("machine-user mode falls back to GITHUB_TOKEN", async () => {
@@ -606,7 +622,7 @@ test("app mode uses the wall clock when no clock is injected", async () => {
     env: { SUPERMAN_APP_KEY_PATH: keyFile() },
     http: fakeHttp(routes).http,
   });
-  await expect(identity.token()).resolves.toBe("ghs_installation_token");
+  expect(await identity.token().catch(() => null)).toBe("ghs_installation_token");
 });
 
 test("app mode refuses a botLogin that is listed in identity.approvers", async () => {
