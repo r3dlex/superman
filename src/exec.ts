@@ -1,6 +1,9 @@
 import { resolve } from "node:path";
 
 const DEFAULT_MAX_BYTES = 1024 * 1024;
+export const SNAPSHOT_BLOB_MAX_BYTES = 33_554_432;
+export const SNAPSHOT_BLOB_TIMEOUT_MS = 300_000;
+export const SNAPSHOT_STDERR_MAX_BYTES = 1024 * 1024;
 
 export type ExecOptions = {
   cwd?: string;
@@ -24,6 +27,13 @@ export type ExecResult = {
   stoppedEarly?: boolean;
   pid?: number;
 };
+
+export type ByteExecOptions = Omit<ExecOptions, "input" | "stopOnStdoutLine"> & {
+  stderrMaxBytes?: number;
+  onStdoutChunk: (chunk: Uint8Array) => void | Promise<void>;
+};
+
+export type ByteExecResult = Omit<ExecResult, "stdout" | "stoppedEarly">;
 
 type CommandOptions = {
   args: string[];
@@ -195,6 +205,30 @@ async function read(
   return chunks.join("");
 }
 
+async function readBytes(
+  stream: ReadableStream<Uint8Array>,
+  limit: number,
+  overflow: () => void,
+  sink: (chunk: Uint8Array) => void | Promise<void>,
+  fail: (error: unknown) => void,
+): Promise<string> {
+  let size = 0;
+  for await (const chunk of stream) {
+    size += chunk.byteLength;
+    if (size > limit) {
+      overflow();
+      break;
+    }
+    try {
+      await sink(chunk);
+    } catch (error) {
+      fail(error);
+      break;
+    }
+  }
+  return "";
+}
+
 async function writeInput(stream: WritableStream<Uint8Array> | undefined, input: Uint8Array): Promise<void> {
   if (!stream) return;
   const writer = stream.getWriter();
@@ -257,11 +291,17 @@ function canceled(by: Stop, program: string, pid?: number): ExecResult {
   return { status: null, signal: null, stdout: "", stderr: "", pid, error: { code: "ECANCELED", message } };
 }
 
+type ByteRun = {
+  onStdoutChunk: (chunk: Uint8Array) => void | Promise<void>;
+  stderrMaxBytes?: number;
+};
+
 async function run(
   argv: readonly string[],
   options: ExecOptions,
   host: ExecHost,
   detached: boolean,
+  byte?: ByteRun,
 ): Promise<ExecResult> {
   if (!argv.length || argv.some((entry) => typeof entry !== "string" || !entry)) {
     throw new Error("exec needs a non-empty argv array of non-empty strings");
@@ -304,6 +344,8 @@ async function run(
   let timedOut = false;
   let overflowed = false;
   let stoppedEarly = false;
+  let byteFailed = false;
+  let byteError: unknown;
   const kill = () => {
     if (detached && child.pid > 0) {
       try {
@@ -329,18 +371,20 @@ async function run(
         },
       }
     : undefined;
+  const stdoutOverflow = () => {
+    overflowed = true;
+    kill();
+  };
   const outcome = Promise.all([
     inputBytes === undefined ? Promise.resolve() : writeInput(child.stdin, inputBytes),
-    read(
-      child.stdout,
-      limit,
-      () => {
-        overflowed = true;
-        kill();
-      },
-      stdoutStop,
-    ),
-    read(child.stderr, limit, () => {
+    byte
+      ? readBytes(child.stdout, limit, stdoutOverflow, byte.onStdoutChunk, (error) => {
+          byteFailed = true;
+          byteError = error;
+          kill();
+        })
+      : read(child.stdout, limit, stdoutOverflow, stdoutStop),
+    read(child.stderr, byte?.stderrMaxBytes ?? limit, () => {
       if (!overflowed) {
         overflowed = true;
         kill();
@@ -354,6 +398,7 @@ async function run(
   });
   if (timer) clearTimeout(timer);
   if (stop) return canceled(stop, argv[0], child.pid);
+  if (byteFailed) throw byteError;
   const [, stdout, stderr, status] = ended as Awaited<typeof outcome>;
   const result: ExecResult = {
     status: status.signal ? null : status.code,
@@ -380,6 +425,22 @@ export async function exec(
   host: ExecHost = productHost(),
 ): Promise<ExecResult> {
   return run(argv, options, host, false);
+}
+
+export async function execBytes(
+  argv: readonly string[],
+  options: ByteExecOptions,
+  host: ExecHost = productHost(),
+): Promise<ByteExecResult> {
+  const { onStdoutChunk, stderrMaxBytes, ...execOptions } = options;
+  const result = await run(argv, execOptions, host, false, { onStdoutChunk, stderrMaxBytes });
+  return {
+    status: result.status,
+    signal: result.signal,
+    stderr: result.stderr,
+    error: result.error,
+    pid: result.pid,
+  };
 }
 
 export async function execText(

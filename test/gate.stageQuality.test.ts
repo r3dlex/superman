@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
+  chmodSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -17,12 +18,13 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { afterAll, describe, expect, test } from "vitest";
 import { run as cliRun } from "../src/cli.ts";
+import type { ExecHost } from "../src/exec.ts";
 import { canonicalProfileHash, type ExecutionProfile } from "../src/gates/executionProfiles.ts";
 import { runStageGate } from "../src/gates/gateRunner.ts";
 import { computeSourceDigest } from "../src/gates/qualityRecord.ts";
 import { evaluateFullStageQuality } from "../src/gates/stageQuality.ts";
 import { configTemplate } from "../src/templates/config.ts";
-import { type Reply, type Row, responderHost } from "./support/execHost.ts";
+import { nodeHost, type Reply, type Row, responderHost } from "./support/execHost.ts";
 
 const directories: string[] = [];
 const FIXED_NOW = () => new Date("2026-12-07T12:00:00.000Z");
@@ -2292,11 +2294,10 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
         candBlobs: { collide: "file-content", "collide/child.ts": "nested" },
         extraRows: [
           [
-            ({ program, args }) =>
-              program === "git" && args[0] === "show" && args[1] === `${SHA_HEAD}:collide/child.ts`,
+            ({ program, args }) => program === "git" && args[0] === "show" && args[1] === `${SHA_HEAD}:collide`,
             () => {
               seenDuringWrite = readdirSync(isolatedTmp).filter((n) => n.startsWith("superman-snap-"));
-              return { stdout: "nested" };
+              return { stdout: "file-content" };
             },
           ],
         ],
@@ -4720,5 +4721,364 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
     });
     expect(res.code, res.stderr).toBe(0);
     expect(res.results[0]).toMatchObject({ gate: "G5", status: "pass" });
+  });
+});
+
+describe("ticket 151 binary snapshot materialization", () => {
+  const HR_PATH = "docs/RIB PPT Template 2025_Full Master.potx";
+  const HR_SIZE = 20_096_903;
+
+  function writeHrBinary(root: string): Buffer {
+    const bytes = Buffer.alloc(HR_SIZE);
+    for (let index = 0; index < bytes.length; index += 1) bytes[index] = (index * 31 + 17) % 256;
+    bytes.set([0x00, 0xff, 0xfe, 0x80, 0xc3, 0x28, 0xe2, 0x82, 0xac], 0);
+    const destination = join(root, HR_PATH);
+    mkdirSync(dirname(destination), { recursive: true });
+    writeFileSync(destination, bytes);
+    return bytes;
+  }
+
+  function shellQuote(value: string): string {
+    return "'" + value.replaceAll("'", "'\\''") + "'";
+  }
+
+  function writeExecutable(root: string, name: string, content: string): void {
+    const path = join(root, name);
+    writeFileSync(path, content, "utf8");
+    chmodSync(path, 0o755);
+  }
+
+  test("real-Git pre-pr G10 streams the HR-shaped binary through the live owned snapshot and cleans it", async () => {
+    const repo = makeFixtureRepo();
+    const expectedBytes = writeHrBinary(repo.cwd);
+    git(repo.cwd, "add", ".");
+    git(repo.cwd, "commit", "-m", "hr binary");
+    const evaluatedSha = git(repo.cwd, "rev-parse", "HEAD");
+    const isolatedTmp = realpathSync(mkdtempSync(join(tmpdir(), "superman-151-pre-pr-tmp-")));
+    const observationDir = realpathSync(mkdtempSync(join(tmpdir(), "superman-151-observation-")));
+    const binDir = realpathSync(mkdtempSync(join(tmpdir(), "superman-151-bin-")));
+    directories.push(isolatedTmp, observationDir, binDir);
+    const observation = join(observationDir, "observation.txt");
+    const biomeScript = [
+      "#!/bin/sh",
+      'if [ "$1" = "--version" ]; then',
+      "  printf 'Version: 2.4.10\\n'",
+      "  exit 0",
+      "fi",
+      'dest="$PWD"/' + shellQuote(HR_PATH),
+      "{",
+      "  printf 'cwd=%s\\n' \"$PWD\"",
+      "  printf 'tmp_begin\\n'",
+      '  ls -1 "$TMPDIR"',
+      "  printf 'tmp_end\\n'",
+      "  printf 'destination_bytes=%s\\n' \"$(wc -c < \"$dest\" | tr -d ' ')\"",
+      '  printf \'destination_oid=%s\\n\' "$(git hash-object --no-filters "$dest")"',
+      "  printf 'evaluated_oid=%s\\n' \"$(git -C " +
+        shellQuote(repo.cwd) +
+        " rev-parse " +
+        shellQuote(evaluatedSha + ":" + HR_PATH) +
+        ')"',
+      '  if cmp -s "$dest" ' + shellQuote(join(repo.cwd, HR_PATH)) + "; then",
+      "    printf 'bytes_equal=yes\\n'",
+      "  else",
+      "    printf 'bytes_equal=no\\n'",
+      "  fi",
+      "} > " + shellQuote(observation),
+      "printf '{\"diagnostics\":[]}\\n'",
+    ].join("\n");
+    writeExecutable(binDir, "biome", biomeScript);
+    writeExecutable(
+      binDir,
+      "pnpm",
+      ["#!/bin/sh", 'if [ "$1" = "exec" ]; then', "  shift", "fi", 'exec "$@"', ""].join("\n"),
+    );
+    const commands: string[] = [];
+    const result = await evaluateFullStageQuality({
+      root: repo.cwd,
+      stage: "pre-pr",
+      baseSha: repo.baseSha,
+      evaluatedSha,
+      branch: "ticket/demo-151",
+      leg: "linux-x64",
+      gate: "G10",
+      host: nodeHost(commands),
+      env: { TMPDIR: isolatedTmp, PATH: binDir + ":" + (process.env.PATH ?? "") },
+      now: FIXED_NOW,
+    });
+    expect(result.code, result.stderr).toBe(0);
+    const observed = readFileSync(observation, "utf8");
+    const snapshotCwd = observed.match(/^cwd=(.*)$/mu)?.[1] ?? "";
+    expect(snapshotCwd).not.toBe("");
+    expect(snapshotCwd).not.toBe(repo.cwd);
+    expect(observed).toContain("superman-snap-");
+    expect(observed).toContain("destination_bytes=" + HR_SIZE);
+    expect(observed).toContain("bytes_equal=yes");
+    const expectedOid = git(repo.cwd, "rev-parse", evaluatedSha + ":" + HR_PATH);
+    expect(observed).toContain("destination_oid=" + expectedOid);
+    expect(observed).toContain("evaluated_oid=" + expectedOid);
+    expect(readFileSync(join(repo.cwd, HR_PATH))).toEqual(expectedBytes);
+    expect(existsSync(snapshotCwd)).toBe(false);
+
+    expect(readdirSync(isolatedTmp)).toEqual([]);
+    expect(
+      commands.some((command) => command.startsWith("git cat-file --batch-check=") && command.endsWith(" -Z")),
+    ).toBe(true);
+  });
+
+  type HostCommand = InstanceType<ExecHost["Command"]>;
+  type HostChild = ReturnType<HostCommand["spawn"]>;
+  type HostOptions = ConstructorParameters<ExecHost["Command"]>[1];
+
+  function commandWrapperHost(
+    cwd: string,
+    command: (program: string, options: HostOptions) => HostCommand,
+    wrap: (program: string, options: HostOptions, delegate: HostCommand) => HostChild,
+  ): ExecHost {
+    return {
+      Command: class {
+        private readonly delegate: HostCommand;
+        constructor(
+          private readonly program: string,
+          private readonly options: HostOptions,
+        ) {
+          this.delegate = command(program, options);
+        }
+        spawn(): HostChild {
+          return wrap(this.program, this.options, this.delegate);
+        }
+      } as unknown as ExecHost["Command"],
+      kill() {},
+      cwd: () => cwd,
+    };
+  }
+
+  test("snapshot production constants and injected per-blob cap boundaries are exact", async () => {
+    const module = await import("../src/exec.ts");
+    const constants = module as unknown as {
+      SNAPSHOT_BLOB_MAX_BYTES?: number;
+      SNAPSHOT_BLOB_TIMEOUT_MS?: number;
+      SNAPSHOT_STDERR_MAX_BYTES?: number;
+    };
+    expect(constants.SNAPSHOT_BLOB_MAX_BYTES).toBe(33_554_432);
+    expect(constants.SNAPSHOT_BLOB_TIMEOUT_MS).toBe(300_000);
+    expect(constants.SNAPSHOT_STDERR_MAX_BYTES).toBe(1024 * 1024);
+
+    const repo = makeFixtureRepo();
+    const cap = 1024 * 1024;
+    const capPath = "docs/exact-cap.bin";
+    const capBytes = Buffer.alloc(cap);
+    capBytes.set([0x00, 0xff, 0xfe, 0x80, 0xc3, 0x28], 0);
+    const capDestination = join(repo.cwd, capPath);
+    mkdirSync(dirname(capDestination), { recursive: true });
+    writeFileSync(capDestination, capBytes);
+    git(repo.cwd, "add", ".");
+    git(repo.cwd, "commit", "-m", "cap boundary");
+    const evaluatedSha = git(repo.cwd, "rev-parse", "HEAD");
+    const commands: string[] = [];
+    const real = nodeHost(commands);
+    const host = commandWrapperHost(
+      repo.cwd,
+      (program, options) =>
+        program === "git" && options.args[0] !== "status"
+          ? new real.Command(program, options)
+          : new repo.host.Command(program, options),
+      (_program, _options, delegate) => delegate.spawn(),
+    );
+    const evaluate = (isolatedTmp: string, maxBytes: number) =>
+      evaluateFullStageQuality({
+        root: repo.cwd,
+        stage: "pre-pr",
+        baseSha: repo.baseSha,
+        evaluatedSha,
+        branch: "ticket/demo-151",
+        leg: "linux-x64",
+        gate: "G10",
+        host,
+        env: { TMPDIR: isolatedTmp },
+        now: FIXED_NOW,
+        snapshotBlobMaxBytes: maxBytes,
+      });
+    const exactTmp = realpathSync(mkdtempSync(join(tmpdir(), "superman-151-exact-cap-")));
+    directories.push(exactTmp);
+    const exact = await evaluate(exactTmp, cap);
+    expect(exact.code, exact.stderr).toBe(0);
+    expect(readdirSync(exactTmp)).toEqual([]);
+
+    const overTmp = realpathSync(mkdtempSync(join(tmpdir(), "superman-151-over-cap-")));
+    directories.push(overTmp);
+    const over = await evaluate(overTmp, cap - 1);
+    expect(over.code).toBe(1);
+    expect(over.results[0]).toMatchObject({ gate: "G10", status: "fail", kind: "incomplete-report" });
+    expect(over.stderr).toContain(capPath);
+    expect(over.stderr).toContain(String(cap));
+    expect(over.stderr).toContain(`per-blob cap ${cap - 1}`);
+    expect(readdirSync(overTmp)).toEqual([]);
+    expect(
+      commands.some((command) => command.startsWith("git cat-file --batch-check=") && command.endsWith(" -Z")),
+    ).toBe(true);
+  });
+
+  test("snapshot stderr overflow is ENOBUFS with pre-pr cause and cleanup", async () => {
+    const repo = setupVirtualStage({
+      extraRows: [
+        [({ program, args }) => program === "git" && args[0] === "show", { stderr: "x".repeat(1024 * 1024 + 1) }],
+      ],
+    });
+    const isolatedTmp = realpathSync(mkdtempSync(join(tmpdir(), "superman-151-stderr-")));
+    directories.push(isolatedTmp);
+    const result = await evaluateFullStageQuality({
+      root: repo.root,
+      stage: "pre-pr",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "ticket/demo-151",
+      leg: "linux-x64",
+      gate: "G10",
+      host: repo.host,
+      env: { TMPDIR: isolatedTmp },
+      now: FIXED_NOW,
+    });
+    expect(result.code).toBe(1);
+    expect(result.results[0]).toMatchObject({ gate: "G10", status: "fail", kind: "incomplete-report" });
+    expect(result.stderr).toContain("failed to materialize evaluated commit snapshot");
+    expect(result.stderr).toContain("ENOBUFS");
+    expect(readdirSync(isolatedTmp)).toEqual([]);
+  });
+
+  test("injected snapshot timeout kills and awaits the blob child with ETIMEDOUT cause", async () => {
+    const repo = setupVirtualStage();
+    const isolatedTmp = realpathSync(mkdtempSync(join(tmpdir(), "superman-151-timeout-")));
+    directories.push(isolatedTmp);
+    const kills: string[] = [];
+    const host = commandWrapperHost(
+      repo.root,
+      (program, options) => new repo.host.Command(program, options),
+      (program, options, delegate) => {
+        if (program !== "git" || options.args[0] !== "show") return delegate.spawn();
+        let stdoutController: ReadableStreamDefaultController<Uint8Array> | undefined;
+        const stdout = new ReadableStream<Uint8Array>({
+          start(controller) {
+            stdoutController = controller;
+          },
+        });
+        const stderr = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.close();
+          },
+        });
+        let settle: (value: { code: number; signal: string | null }) => void = () => {};
+        const status = new Promise<{ code: number; signal: string | null }>((resolve) => {
+          settle = resolve;
+        });
+        let finished = false;
+        let fallbackTimer: ReturnType<typeof setTimeout> | undefined;
+        const finish = (signal: string | null) => {
+          if (finished) return;
+          finished = true;
+          if (fallbackTimer) clearTimeout(fallbackTimer);
+          try {
+            stdoutController?.close();
+          } catch {}
+          settle({ code: 0, signal });
+        };
+        fallbackTimer = setTimeout(() => finish(null), 50);
+        return {
+          pid: 1,
+          stdout,
+          stderr,
+          status,
+          kill(signal: string) {
+            kills.push(signal);
+            finish(signal);
+          },
+        };
+      },
+    );
+    const result = await evaluateFullStageQuality({
+      root: repo.root,
+      stage: "pre-pr",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "ticket/demo-151",
+      leg: "linux-x64",
+      gate: "G10",
+      host,
+      env: { TMPDIR: isolatedTmp },
+      now: FIXED_NOW,
+      snapshotBlobTimeoutMs: 5,
+    });
+    expect(result.code).toBe(1);
+    expect(result.results[0]).toMatchObject({ gate: "G10", status: "fail", kind: "incomplete-report" });
+    expect(result.stderr).toContain("ETIMEDOUT");
+    expect(kills).toEqual(["SIGTERM"]);
+    expect(readdirSync(isolatedTmp)).toEqual([]);
+  });
+
+  test("real-Git G6 base snapshot preserves the HR-shaped binary, census, report shape, and cleanup", async () => {
+    const repo = makeFixtureRepo();
+    const expectedBytes = writeHrBinary(repo.cwd);
+    git(repo.cwd, "add", ".");
+    git(repo.cwd, "commit", "-m", "binary base");
+    const baseSha = git(repo.cwd, "rev-parse", "HEAD");
+    writeFile(
+      repo.cwd,
+      "src/feature.ts",
+      "export function add(a: number, b: number): number {\n  return a + b + 1;\n}\n",
+    );
+    git(repo.cwd, "add", ".");
+    git(repo.cwd, "commit", "-m", "candidate");
+    const evaluatedSha = git(repo.cwd, "rev-parse", "HEAD");
+    const isolatedTmp = realpathSync(mkdtempSync(join(tmpdir(), "superman-151-g6-real-")));
+    directories.push(isolatedTmp);
+    const commands: string[] = [];
+    const real = nodeHost(commands);
+    let baseSnapshotCwd = "";
+    let baseSnapshotOid = "";
+    let baseBytesEqual = false;
+    const host = commandWrapperHost(
+      repo.cwd,
+      (program, options) =>
+        program === "git" && options.args[0] !== "status"
+          ? new real.Command(program, options)
+          : new repo.host.Command(program, options),
+      (program, options, delegate) => {
+        if (program === "pnpm" && options.args.includes("stryker") && !options.args.includes("--dryRunOnly")) {
+          const callCwd = options.cwd ?? repo.cwd;
+          if (callCwd !== repo.cwd) {
+            baseSnapshotCwd = callCwd;
+            const destination = join(callCwd, HR_PATH);
+            baseBytesEqual = readFileSync(destination).equals(expectedBytes);
+            baseSnapshotOid = execFileSync("git", ["hash-object", "--no-filters", destination], {
+              encoding: "utf8",
+            }).trim();
+          }
+        }
+        return delegate.spawn();
+      },
+    );
+    const result = await evaluateFullStageQuality({
+      root: repo.cwd,
+      stage: "ci",
+      baseSha,
+      evaluatedSha,
+      branch: "ticket/demo-151",
+      leg: "linux-x64",
+      gate: "G6",
+      host,
+      env: { TMPDIR: isolatedTmp },
+      now: FIXED_NOW,
+    });
+    expect(result.code, result.stderr).toBe(0);
+    expect(result.results[0]).toMatchObject({ gate: "G6", status: "pass" });
+    expect(result.quality).toMatchObject({ existingSelectors: ["src/feature.ts"] });
+    expect(baseSnapshotCwd).not.toBe("");
+    expect(baseSnapshotCwd).not.toBe(repo.cwd);
+    expect(baseBytesEqual).toBe(true);
+    expect(baseSnapshotOid).toBe(git(repo.cwd, "rev-parse", baseSha + ":" + HR_PATH));
+    expect(existsSync(baseSnapshotCwd)).toBe(false);
+    expect(readdirSync(isolatedTmp)).toEqual([]);
+    expect(
+      commands.some((command) => command.startsWith("git cat-file --batch-check=") && command.endsWith(" -Z")),
+    ).toBe(true);
   });
 });
