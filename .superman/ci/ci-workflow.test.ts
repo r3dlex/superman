@@ -1347,7 +1347,7 @@ test("ci.yml produces all required check producers plus corpus shard/plan/merge 
   assert.equal(ci.nightlyG6ShardWave3.timeoutMinutes, "60");
   assert.equal(ci.nightlyCorpusMerge.timeoutMinutes, "15");
   assert.equal(ci.g6SlowPlan.timeoutMinutes, "15");
-  assert.equal(ci.g6SlowShard.timeoutMinutes, "90");
+  assert.equal(ci.g6SlowShard.timeoutMinutes, "135");
   assert.equal(ci.g6Slow.timeoutMinutes, "300");
 
   for (const job of ci.workflow.jobs) {
