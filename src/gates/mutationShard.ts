@@ -8,8 +8,8 @@ import { isRegularFileMode, unpackTarget } from "./effectiveConfig.ts";
 export const MUTATION_SHARD_ALGORITHM = "lpt-blob-bytes/1";
 export const MUTATION_SHARD_LEG_ORDER = ["darwin-arm64", "linux-x64", "linux-arm64"] as const;
 export const NIGHTLY_SHARD_STRYKER_MS = 50 * 60_000;
-export const SLOW_SHARD_STRYKER_MS = 3_300_000;
-export const SLOW_SHARD_JOB_CAP_MS = 3_600_000;
+export const SLOW_SHARD_STRYKER_MS = 4_500_000;
+export const SLOW_SHARD_JOB_CAP_MS = 5_400_000;
 
 export type MutationShardLeg = (typeof MUTATION_SHARD_LEG_ORDER)[number];
 

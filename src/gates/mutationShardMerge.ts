@@ -27,6 +27,7 @@ import {
   type ShardMergeEntry,
   type ShardMergeMetadata,
   type ShardCounts as SharedShardCounts,
+  SLOW_SHARD_JOB_CAP_MS,
 } from "./mutationShard.ts";
 import { classifyBranch } from "./pathPolicy.ts";
 import { lookupEngineQualityProfile, type QualityProfileRecord, readQualityRecord } from "./qualityRecord.ts";
@@ -840,23 +841,24 @@ function validateShardDeadlines(
   qualityShard: Record<string, unknown>,
   index: number,
   fail: DetailFailure = incomplete,
+  jobCapMs: number = SHARD_JOB_CAP_MS,
 ): { ok: true } | { ok: false; failure: MergeFailure } {
   if (qualityShard.deadlineMs !== undefined) {
     if (
       !Number.isSafeInteger(qualityShard.deadlineMs) ||
       (qualityShard.deadlineMs as number) <= 0 ||
-      (qualityShard.deadlineMs as number) >= SHARD_JOB_CAP_MS
+      (qualityShard.deadlineMs as number) >= jobCapMs
     ) {
       return {
         ok: false,
-        failure: fail(`shard ${String(index)} deadlineMs must be strictly below ${String(SHARD_JOB_CAP_MS)}`),
+        failure: fail(`shard ${String(index)} deadlineMs must be strictly below ${String(jobCapMs)}`),
       };
     }
   }
-  if (qualityShard.jobCapMs !== undefined && qualityShard.jobCapMs !== SHARD_JOB_CAP_MS) {
+  if (qualityShard.jobCapMs !== undefined && qualityShard.jobCapMs !== jobCapMs) {
     return {
       ok: false,
-      failure: fail(`shard ${String(index)} jobCapMs must equal ${String(SHARD_JOB_CAP_MS)}`),
+      failure: fail(`shard ${String(index)} jobCapMs must equal ${String(jobCapMs)}`),
     };
   }
   if (qualityShard.dryRunSkipped !== undefined && qualityShard.dryRunSkipped !== true) {
@@ -2467,7 +2469,7 @@ function validateSlowShard(
       failure: fail(`slow shard ${String(index)} excluded disagrees with quality.shard counts`),
     };
   }
-  const boundsCheck = validateShardDeadlines(qualityShard, index, fail);
+  const boundsCheck = validateShardDeadlines(qualityShard, index, fail, SLOW_SHARD_JOB_CAP_MS);
   if (!boundsCheck.ok) return boundsCheck;
   const agreement = validateG6Agreement(g6Result, counts, countsCheck.mutationScore, notMeasured.list, index, fail);
   if (!agreement.ok) return agreement;

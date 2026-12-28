@@ -8,6 +8,7 @@ Record newest-first `YYYY-MM-DD` headings with one PR-number-keyed entry per PR 
 - PR #296: portable deployments - replace the installation-coverage contract and specify repo-neutral `superman init` - supersedes the #288 installation-coverage declaration with target-membership coverage, adds ADR 0028and glossary terms, amends ADR 0005, documents any-repository init and adds behavior tickets 164 and 165
 - PR #299: ticket 167 - raise Stryker dry-run count budget and PR slow-shard internal deadline - DRY_RUN_COUNT_MS 660_000 -> 960_000, SLOW_SHARD_STRYKER_MS 2_700_000 -> 3_300_000, SLOW_SHARD_JOB_CAP_MS 3_600_000 unchanged; protected follow-up spec/superman-v0-mutation-budget-retune
 - PR #301: raise the g6-slow-shard job cap to 90 minutes - ci.yml g6-slow-shard timeout-minutes 60 -> 90 and ci-workflow contract pin; first half of the retune before the accompanying ticket PR raises internal deadline/job-cap constants
+- PR #302: ticket 169 - raise Stryker dry-run count budget and PR slow-shard budgets again - DRY_RUN_COUNT_MS 960_000 -> 1_260_000, SLOW_SHARD_STRYKER_MS 3_300_000 -> 4_500_000, SLOW_SHARD_JOB_CAP_MS 3_600_000 -> 5_400_000, slow-merge cap validation parameterized; protected follow-up spec/superman-v0-mutation-budget-retune
 
 ## 2026-12-27
 
