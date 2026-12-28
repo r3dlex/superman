@@ -4403,7 +4403,7 @@ describe("runStageGate — sharded g6-slow CLI/runner validation, prKind, and re
       leg: slowPlanCliLegOrder()[0],
       shardWeights: [1, 1],
       qualityInputsHash: fixture.hash,
-      deadlineMs: 2_700_000,
+      deadlineMs: 3_300_000,
       jobCapMs: 3_600_000,
       dryRunSkipped: true,
     });

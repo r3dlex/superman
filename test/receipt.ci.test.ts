@@ -919,7 +919,7 @@ describe("slow g6-slow merge aggregate receipt schema", () => {
             ownedBytes: shard.totalBytes,
             criticalCases: [],
             criticalCaseIds: [],
-            deadlineMs: 2_700_000,
+            deadlineMs: 3_300_000,
             jobCapMs: 3_600_000,
             dryRunSkipped: true,
             shardWeights: [1],

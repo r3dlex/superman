@@ -612,17 +612,17 @@ describe("ticket 102 parameterized lpt-blob-bytes/1 and shared shard merge contr
     shards: [entry],
   } satisfies ShardMergeMetadata;
 
-  test("exports shared ShardCounts, ShardMergeEntry, and ShardMergeMetadata types and the 45m/60m slow shard deadlines", async () => {
+  test("exports shared ShardCounts, ShardMergeEntry, and ShardMergeMetadata types and the 55m/60m slow shard deadlines", async () => {
     const mod = (await import("../src/gates/mutationShard.ts")) as unknown as Record<string, unknown>;
     expect(metadata.algorithm).toBe("lpt-blob-bytes/1");
     expect(metadata.shards[0]?.changedLineBlockingSurvivors).toBe(0);
-    expect(mod.SLOW_SHARD_STRYKER_MS).toBe(2_700_000);
-    expect(mod.SLOW_SHARD_STRYKER_MS).toBe(45 * 60_000);
+    expect(mod.SLOW_SHARD_STRYKER_MS).toBe(3_300_000);
+    expect(mod.SLOW_SHARD_STRYKER_MS).toBe(55 * 60_000);
     expect(mod.SLOW_SHARD_JOB_CAP_MS).toBe(3_600_000);
     expect(mod.SLOW_SHARD_JOB_CAP_MS).toBe(60 * 60_000);
     const slowShardStrykerMs = mod.SLOW_SHARD_STRYKER_MS as number;
     const slowShardJobCapMs = mod.SLOW_SHARD_JOB_CAP_MS as number;
-    expect(slowShardJobCapMs - slowShardStrykerMs).toBe(15 * 60_000);
+    expect(slowShardJobCapMs - slowShardStrykerMs).toBe(5 * 60_000);
     expect(slowShardStrykerMs).toBeLessThan(slowShardJobCapMs);
   });
 
