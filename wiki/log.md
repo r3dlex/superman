@@ -2,6 +2,10 @@
 
 Record newest-first `YYYY-MM-DD` headings with one PR-number-keyed entry per PR before review.
 
+## 2026-12-28
+
+- PR #291: wire the nightly G12 execution step (ticket 160) - adds the Nightly G12 scoped step mirroring G13 between the G11 and G13 steps, adds G12 to NIGHTLY_BOOTSTRAP_GATES and the :1473 allowlist regex, and removes the 2026-12-27 deferral amendment from spec.md
+
 ## 2026-12-27
 
 - PR #290: defer the nightly G12 claim and bring ticket 160 - appends a dated deferral amendment to spec.md superseding the nightly G12 execution clauses and brings the wiring follow-up ticket

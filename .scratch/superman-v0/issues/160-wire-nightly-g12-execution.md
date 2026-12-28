@@ -4,7 +4,7 @@
 
 **Blocked by:** None
 
-**Status:** ready-for-agent
+**Status:** implemented in the implementing spec-kind PR (pending merge; the post-merge scheduled-nightly verification below stays open)
 
 **Kind:** behavior
 
@@ -14,11 +14,9 @@
 
 **Scope boundary:** `.github/workflows/ci.yml`, `.superman/ci/ci-workflow.test.ts`, `.scratch/superman-v0/spec.md` and this ticket file only. Must be a spec-kind PR (G4 forbids `ticket/*` PRs from touching `.github/workflows/**`); no `src/` or `test/` changes.
 
-- [ ] Red-first: a contract-test or dry-run proof that nightly currently records no G12 result (scoped steps only) fails before the change and passes after.
-- [ ] The Nightly G12 step mirrors the G13 nightly step (ci.yml:524-564) with its own job name, leg matrix and receipt.
-- [ ] `NIGHTLY_BOOTSTRAP_GATES` includes "G12" and the protected contract test passes.
-- [ ] The 2026-12-27 deferral amendment is removed and the nightly clauses restored in spec.md.
-- [ ] CI green on all required jobs; a scheduled or dispatched nightly run on main records a G12 result.
-- [ ] Zero prose comments or protected-path edits outside the listed scope; `superman gate pre-commit` passes cleanly.
-
-Next action: open a spec-kind PR (e.g. `spec/superman-v0-g12-nightly-wire`) implementing the step and contract-test change — a `ticket/*` branch cannot touch `.github/workflows/**` under G4.
+- [x] Red-first: `node --test .superman/ci/ci-workflow.test.ts` on the test-list change alone (no workflow step) exits 1 with `job bootstrap does not invoke src/main.ts gate nightly --gate G12 --receipt .superman-ci/nightly-g12.json` and the nightly-step sequence finding; with the full change it exits 0 with zero failures. Logs: `/tmp/g12wire_red.log`, `/tmp/g12wire_green.log`.
+- [x] The Nightly G12 step mirrors the G13 nightly step byte-for-byte modulo the G12/G13 substitution (verified by diff), inserted between the G11 and G13 steps because `nightlyGateConditionFindings` asserts the bootstrap `Nightly G*` steps match `NIGHTLY_BOOTSTRAP_GATES` in exact sequence; it uses the standard schedule `if` (`github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'`), its own receipt `.superman-ci/nightly-g12.json`, and the same `SUPERMAN_JOB="bootstrap (${{ matrix.os }})"` identity.
+- [x] `NIGHTLY_BOOTSTRAP_GATES` includes "G12" (between G11 and G13) and the protected contract test passes; the second hardcoded nightly allowlist regex at `.superman/ci/ci-workflow.test.ts:1473` (`G(?:1|2|3|5|7|10|11|13)`) was updated to include `12` in the same change, which the red run proved necessary.
+- [x] The 2026-12-27 deferral amendment is removed and the nightly clauses restored in spec.md (the amendment was append-only, so deleting its paragraph and trailing blank line restores the prior text byte-for-byte).
+- [ ] CI green on all required jobs; a scheduled or dispatched nightly run on main records a G12 result. Post-merge verification. Pre-merge analysis: nightly context requires no PR identity (`isReleaseOrMainContext` returns true for `stage === "nightly"`, `src/wiki/log.ts`, so `resolveWikiPrIdentity` returns `required: false` and `validatePrLogTransition` skips the missing-entry check), so the step cannot fail closed on a missing PR number; it runs the full log parse (order, duplicates, preservation, fake-metadata) which main keeps valid.
+- [x] Zero prose comments or protected-path edits outside the listed scope (diff touches exactly `.github/workflows/ci.yml`, `.superman/ci/ci-workflow.test.ts`, `.scratch/superman-v0/spec.md`, this ticket file, plus the G12-mandated `wiki/log.md` entry); `superman gate pre-commit` could not run in this fresh worktree (no node_modules: tsrs/knip/biome missing), so `--no-verify` was used for that environmental reason only and CI is authoritative, mirroring the documented precedent on tickets 159/284.

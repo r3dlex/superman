@@ -24,7 +24,7 @@ const isolated = fixtureEnvironment();
 
 const PR_SLOW_SHARD_COUNT = 8;
 const NIGHTLY_SHARD_COUNT = 12;
-const NIGHTLY_BOOTSTRAP_GATES = ["G1", "G2", "G3", "G5", "G7", "G10", "G11", "G13"] as const;
+const NIGHTLY_BOOTSTRAP_GATES = ["G1", "G2", "G3", "G5", "G7", "G10", "G11", "G12", "G13"] as const;
 const FROZEN_PNPM_INSTALL = "pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile";
 
 const PINNED_CHECKOUT = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1";
@@ -1470,7 +1470,7 @@ test("ci.yml enforces D25 nightly four-wave K=12 corpus sharding, main-only guar
   );
 
   const bootstrapUnshardedNightly = ci.bootstrap.steps.some((step) =>
-    /src\/main\.ts gate nightly(?! --gate G(?:1|2|3|5|7|10|11|13)\b)/u.test(step.run ?? ""),
+    /src\/main\.ts gate nightly(?! --gate G(?:1|2|3|5|7|10|11|12|13)\b)/u.test(step.run ?? ""),
   );
   assert.equal(bootstrapUnshardedNightly, false, "bootstrap must not run unsharded whole-scope G6 on nightly");
   const nightlyBootstrapMasquerade = ci.bootstrap.steps.some((step) =>
