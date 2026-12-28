@@ -316,7 +316,6 @@ describe("change-aware gate scopes", () => {
       tests: { mode: "affected", targets: [], argvs: [] },
       critical: { mode: "full", cache: "never", targets: cases.map((entry) => entry.id).sort() },
     });
-    const twinCases = ".superman/deno-bootstrap/critical/";
     const criticalRuns = docsOnly.recorded.filter((argv) => argv.startsWith("pnpm exec vitest run --config "));
     expect(
       criticalRuns.map((argv) => {
@@ -326,7 +325,7 @@ describe("change-aware gate scopes", () => {
     ).toEqual(
       expect.arrayContaining(
         cases.map((entry) => ({
-          config: entry.case.startsWith(twinCases) ? `${twinCases}vitest.config.mjs` : "vitest.config.ts",
+          config: "vitest.config.ts",
           cached: false,
           case: entry.case,
         })),
@@ -370,7 +369,6 @@ describe("change-aware gate scopes", () => {
       tests: { mode: "affected", targets: [], argvs: [] },
       critical: { mode: "full", cache: "never", targets: cases.map((entry) => entry.id).sort() },
     });
-    const twinCases = ".superman/deno-bootstrap/critical/";
     const criticalRuns = docsOnly.recorded.filter((argv) => argv.startsWith("pnpm exec vitest run --config "));
     expect(
       criticalRuns.map((argv) => {
@@ -380,7 +378,7 @@ describe("change-aware gate scopes", () => {
     ).toEqual(
       expect.arrayContaining(
         cases.map((entry) => ({
-          config: entry.case.startsWith(twinCases) ? `${twinCases}vitest.config.mjs` : "vitest.config.ts",
+          config: "vitest.config.ts",
           cached: false,
           case: entry.case,
         })),

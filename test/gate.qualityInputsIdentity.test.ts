@@ -1068,10 +1068,10 @@ describe("superman.bootstrap-quality/4 recipe beside /3", () => {
     expect(nonGitOnlyRes.ok).toBe(true);
     expect(blobCounts.get(`${"2".repeat(40)}:${BOOTSTRAP_PATH}`)).toBe(1);
     expect(blobCounts.get(`${"2".repeat(40)}:${STRYKER_PATH}`)).toBe(1);
-    expect(blobCounts.get(`${"2".repeat(40)}:.superman/deno-bootstrap/quality.ts`)).toBe(1);
+    expect(blobCounts.get(`${"2".repeat(40)}:.superman/deno-bootstrap/quality.ts`)).toBeUndefined();
   });
 
-  test("handles /4 success when /3 fails on missing fixed policy input, non-regular gitOnly twin, and disk twin fallback", async () => {
+  test("handles /4 success and /3 ignoring untracked fixed inputs and twin files", async () => {
     const fixture = createRecipeFixture();
     delete fixture.files[".npmrc"];
     fixture.files[BOOTSTRAP_PATH] = JSON.stringify(fixture.bootstrap);
@@ -1121,7 +1121,10 @@ describe("superman.bootstrap-quality/4 recipe beside /3", () => {
         fixture.files[path] === undefined ? undefined : { content: fixture.files[path], mode: "100644" },
     });
     expect(unchangedFailV3.ok).toBe(false);
-    if (!unchangedFailV3.ok) expect(unchangedFailV3.result.reason).toContain("missing from the candidate: .npmrc");
+    if (!unchangedFailV3.ok) {
+      expect(unchangedFailV3.result.reason).toContain("qualityInputsHash mismatch");
+      expect(unchangedFailV3.result.reason).not.toContain("missing from the candidate: .npmrc");
+    }
 
     const rekeyFailV3FallsToRefresh = await inspectQualityRatchet("G6", {
       root: "/virtual",
@@ -1162,8 +1165,8 @@ describe("superman.bootstrap-quality/4 recipe beside /3", () => {
       delete f.files[".superman/deno-bootstrap/quality.ts"];
       delete f.files[".superman/deno-bootstrap/replay.ts"];
     });
-    expect(symlinkTwinV3).not.toBe(regularTwinV3);
-    expect(symlinkTwinV3).toBe(noTwinV3);
+    expect(symlinkTwinV3).toBe(regularTwinV3);
+    expect(noTwinV3).toBe(regularTwinV3);
 
     const diskRoot = mkdtempSync(join(tmpdir(), "superman-v3-disk-twin-"));
     TEMP_DIRS.push(diskRoot);

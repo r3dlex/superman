@@ -2779,7 +2779,7 @@ describe("exhaustive boundary, schema, control, attribution, timeout, and compar
     expect(shouldRerunFaultControls(["docs/src/", "docs/test/"], customCases)).toBe(false);
   });
 
-  it("executeFreshCriticalCases selects bootstrap critical vitest.config.mjs when present, falls back to vitest.config.ts when absent, and uses root config for ordinary cases", async () => {
+  it("executeFreshCriticalCases always uses vitest.config.ts even when a bootstrap critical config is present, and uses root config for ordinary cases", async () => {
     const critCase = ".superman/deno-bootstrap/critical/path-and-process-safety.critical.test.ts";
     const critConfig = ".superman/deno-bootstrap/critical/vitest.config.mjs";
 
@@ -2803,7 +2803,7 @@ describe("exhaustive boundary, schema, control, attribution, timeout, and compar
       "vitest",
       "run",
       "--config",
-      critConfig,
+      "vitest.config.ts",
       "--no-cache",
       "--reporter=json",
       "--outputFile",

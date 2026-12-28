@@ -431,12 +431,6 @@ describe("gate ci --affected push-on-base, H/B/M diff separation, nightly refusa
       mutation: {
         critical: [
           {
-            id: "crit-bootstrap",
-            module: ".superman/deno-bootstrap/raw-gates.ts",
-            case: ".superman/deno-bootstrap/critical/policy-selection-and-result-completeness.critical.test.ts",
-            runner: "vitest",
-          },
-          {
             id: "crit-vitest",
             module: "src/gates/pathPolicy.ts",
             case: "test/crit-vitest.test.ts",
@@ -453,12 +447,8 @@ describe("gate ci --affected push-on-base, H/B/M diff separation, nightly refusa
     },
   });
 
-  const critBootstrapPrefix =
-    "pnpm exec vitest run --config .superman/deno-bootstrap/critical/vitest.config.mjs --no-cache --reporter=json";
   const critOrdinaryPrefix = "pnpm exec vitest run --config vitest.config.ts --no-cache --reporter=json";
   const critNodeCmd = "node --test --test-concurrency=1 test/crit-node.mjs";
-  const critBootstrapCase =
-    ".superman/deno-bootstrap/critical/policy-selection-and-result-completeness.critical.test.ts";
   const critOrdinaryCase = "test/crit-vitest.test.ts";
   const ranFullOrdinary = (recorded: string[]): boolean =>
     recorded.some((cmd: string) => cmd.startsWith("pnpm exec vitest run") && !cmd.includes(".test."));
@@ -524,9 +514,6 @@ describe("gate ci --affected push-on-base, H/B/M diff separation, nightly refusa
       "test/core.test.ts": "export const ok = true;\n",
       "test/crit-vitest.test.ts": "export const ok = true;\n",
       "test/crit-node.mjs": "import test from 'node:test'; test('ok', () => {});\n",
-      ".superman/deno-bootstrap/critical/vitest.config.mjs": "export default {};\n",
-      ".superman/deno-bootstrap/critical/policy-selection-and-result-completeness.critical.test.ts":
-        "export const ok = true;\n",
       ".superman/ci/bootstrap.json": bootstrapCritical,
     };
     return { cwd, baseSha, mockFiles };
@@ -585,7 +572,6 @@ describe("gate ci --affected push-on-base, H/B/M diff separation, nightly refusa
     expect(coreRecorded.some((cmd: string) => cmd.includes("tsrs --noEmit -p packages/core/tsconfig.json"))).toBe(true);
     expect(coreRecorded.some((cmd: string) => cmd.includes("tsrs --noEmit -p packages/app/tsconfig.json"))).toBe(false);
     expect(coreRecorded.some((cmd: string) => cmd.includes("vitest run packages/core"))).toBe(true);
-    expect(ranCritical(coreRecorded, critBootstrapPrefix, critBootstrapCase)).toBe(true);
     expect(ranCritical(coreRecorded, critOrdinaryPrefix, critOrdinaryCase)).toBe(true);
     expect(coreRecorded.includes(critNodeCmd)).toBe(true);
   });
@@ -610,7 +596,6 @@ describe("gate ci --affected push-on-base, H/B/M diff separation, nightly refusa
     );
     expect(docsRes.code, docsRes.stderr).toBe(0);
     const docsRecorded = docsMock.host.calls.map((c) => [c.program, ...c.args].join(" "));
-    expect(ranCritical(docsRecorded, critBootstrapPrefix, critBootstrapCase)).toBe(true);
     expect(ranCritical(docsRecorded, critOrdinaryPrefix, critOrdinaryCase)).toBe(true);
     expect(docsRecorded.includes(critNodeCmd)).toBe(true);
     expect(docsRecorded.some((cmd: string) => cmd.includes("vitest run packages/core"))).toBe(false);
@@ -638,7 +623,6 @@ describe("gate ci --affected push-on-base, H/B/M diff separation, nightly refusa
     expect(fullRes.code, fullRes.stderr).toBe(0);
     const fullRecorded = fullMock.host.calls.map((c) => [c.program, ...c.args].join(" "));
     expect(ranFullOrdinary(fullRecorded)).toBe(true);
-    expect(ranCritical(fullRecorded, critBootstrapPrefix, critBootstrapCase)).toBe(true);
     expect(ranCritical(fullRecorded, critOrdinaryPrefix, critOrdinaryCase)).toBe(true);
     expect(fullRecorded.includes(critNodeCmd)).toBe(true);
     expect(fullRecorded.some((cmd: string) => cmd.includes("vitest run packages/core"))).toBe(false);

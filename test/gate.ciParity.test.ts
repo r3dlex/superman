@@ -4129,11 +4129,9 @@ describe("CI, nightly, and g6-slow stage parity", () => {
     }
   });
 
-  test("executeStageG6 falls back to disk for executable policy inputs and bootstrap checker files", async () => {
+  test("executeStageG6 falls back to disk for executable policy inputs and ignores bootstrap checker files", async () => {
     const { srcA, strykerCfg, hashFor, makeCtx } = createStageMutationRatchetHarness();
     const bootDir = makeDir("superman-b7-boot-");
-    writeFile(bootDir, ".superman/deno-bootstrap/quality.ts", "// q\n");
-    writeFile(bootDir, ".superman/deno-bootstrap/replay.ts", "// r\n");
     writeFile(bootDir, "src/a.ts", srcA);
     writeFile(bootDir, ".superman/ci/bootstrap.json", "{}");
     writeFile(bootDir, "pnpm-lock.yaml", "lockfileVersion: '9.0'\n");
@@ -4146,16 +4144,10 @@ describe("CI, nightly, and g6-slow stage parity", () => {
     chmodSync(join(bootDir, "exec-policy.txt"), 0o755);
     const bootHash = hashFor(
       [
-        [".superman/ci/bootstrap.json", "{}"],
-        ["pnpm-lock.yaml", "lockfileVersion: '9.0'\n"],
-        [".npmrc", "a=1\n"],
-        [".jscpd.json", "{}"],
         ["stryker.config.json", strykerCfg],
-        ["vitest.config.ts", "export default {};\n"],
-        ["tsconfig.json", "{}"],
         ["exec-policy.txt", "exec\n", "100755"],
       ],
-      { checker: sha256("// q\n"), snapshotRunner: sha256("// r\n") },
+      { checker: "superman-cli", snapshotRunner: "superman-cli" },
     );
     const bootRatchet = JSON.stringify({ jscpdPct: 0, mutationScore: 80, qualityInputsHash: bootHash });
     const bootRes = await executeStageG6(
@@ -4170,6 +4162,21 @@ describe("CI, nightly, and g6-slow stage parity", () => {
       ),
     );
     expect(bootRes.result, bootRes.result.reason).toMatchObject({ gate: "G6", status: "n/a" });
+
+    writeFile(bootDir, ".superman/deno-bootstrap/quality.ts", "export const ignoredChecker = 1;\n");
+    writeFile(bootDir, ".superman/deno-bootstrap/replay.ts", "export const ignoredReplay = 1;\n");
+    const twinIgnoredRes = await executeStageG6(
+      makeCtx(
+        { base: bootRatchet, cand: bootRatchet, extra: {} },
+        {
+          root: bootDir,
+          scanRoot: bootDir,
+          policyInputs: ["exec-policy.txt"],
+          readGitBlob: async (_sha, p) => (p === "superman.ratchet.json" ? bootRatchet : undefined),
+        },
+      ),
+    );
+    expect(twinIgnoredRes.result, twinIgnoredRes.result.reason).toMatchObject({ gate: "G6", status: "n/a" });
   });
 
   test("executeStageG6 rejects malformed base or versioned ratchets, first-init hash mismatches, and same-hash score lowering", async () => {
@@ -6025,11 +6032,7 @@ describe("CI, nightly, and g6-slow stage parity", () => {
     );
     expect(incIgnoreDrift.result.reason).toContain("qualityInputsHash mismatch");
 
-    const qTs = "// quality checker\n";
-    const rTs = "// replay runner\n";
     const bootBlobs: Record<string, string> = {
-      ".superman/deno-bootstrap/quality.ts": qTs,
-      ".superman/deno-bootstrap/replay.ts": rTs,
       ".superman/ci/bootstrap.json": "{}",
       "pnpm-lock.yaml": "lock: 1\n",
       ".npmrc": "x=1\n",
@@ -6038,36 +6041,15 @@ describe("CI, nightly, and g6-slow stage parity", () => {
       "vitest.config.ts": "export default {};\n",
       "tsconfig.json": "{}",
     };
-    const bootHash = makeHash(
-      [
-        blobId(".superman/ci/bootstrap.json", bootBlobs[".superman/ci/bootstrap.json"]),
-        blobId("pnpm-lock.yaml", bootBlobs["pnpm-lock.yaml"]),
-        blobId(".npmrc", bootBlobs[".npmrc"]),
-        blobId(".jscpd.json", bootBlobs[".jscpd.json"]),
-        blobId("stryker.config.json", bootBlobs["stryker.config.json"]),
-        blobId("vitest.config.ts", bootBlobs["vitest.config.ts"]),
-        blobId("tsconfig.json", bootBlobs["tsconfig.json"]),
-      ],
-      { checker: sha256(qTs), snapshotRunner: sha256(rTs) },
-    );
+    const bootHash = makeHash([], { checker: "superman-cli", snapshotRunner: "superman-cli" });
     const bootRatchet = JSON.stringify({ jscpdPct: 0, mutationScore: 90, qualityInputsHash: bootHash });
     const bootPass = await runRatchetPolicy(
       { ...bootBlobs, baseRatchet: bootRatchet, candRatchet: bootRatchet },
       {
         policyInputs: ["untracked-default.json"],
         hasDeclaredPolicyInputs: false,
-        baseFiles: [
-          "src/a.ts",
-          ".superman/deno-bootstrap/quality.ts",
-          ".superman/deno-bootstrap/replay.ts",
-          "superman.ratchet.json",
-        ],
-        candidateFiles: [
-          "src/a.ts",
-          ".superman/deno-bootstrap/quality.ts",
-          ".superman/deno-bootstrap/replay.ts",
-          "superman.ratchet.json",
-        ],
+        baseFiles: ["src/a.ts", "superman.ratchet.json"],
+        candidateFiles: ["src/a.ts", "superman.ratchet.json"],
       },
     );
     expect(bootPass.result.status, bootPass.result.reason).toBe("pass");
@@ -9632,7 +9614,7 @@ describe("G6 worker TMPDIR isolation, slow-refresh headroom, nightly single-corp
       writeFile(dir, ".superman/deno-bootstrap/runtime-config.json", JSON.stringify({ launchFlags: ["--no-prompt"] }));
       const fallbackCfg = stageQualityMod.buildRuntimeIdentity({ scanRoot: dir });
       expect(fallbackCfg.digests).toBeUndefined();
-      expect(fallbackCfg.launchFlags).toEqual(["--no-prompt"]);
+      expect(fallbackCfg.launchFlags).toBeUndefined();
     } finally {
       if (prevDeno === undefined) delete g.Deno;
       else g.Deno = prevDeno;

@@ -449,29 +449,7 @@ export async function computeQualityInputsHash(
   recipe: 3 | 4 = 4,
 ): Promise<{ ok: true; hash: string } | { ok: false; reason: string }> {
   const allTracked = new Set([...params.baseFiles, ...params.candidateFiles]);
-  let checkerBytes: Buffer | undefined;
-  let replayBytes: Buffer | undefined;
-  if (recipe === 3) {
-    const readBootstrapFile = async (rel: string): Promise<Buffer | undefined> => {
-      if (params.gitOnly) {
-        const info = await params.readGitBlobInfo?.(params.evaluatedSha, rel);
-        if (!info || !isRegularFileMode(info.mode)) return undefined;
-        return Buffer.from(info.content, "utf8");
-      }
-      const blob = await params.readGitBlob(params.evaluatedSha, rel);
-      if (blob !== undefined) return Buffer.from(blob, "utf8");
-      const disk = join(params.root, rel);
-      return existsSync(disk) ? readFileSync(disk) : undefined;
-    };
-    [checkerBytes, replayBytes] = await Promise.all([
-      readBootstrapFile(".superman/deno-bootstrap/quality.ts"),
-      readBootstrapFile(".superman/deno-bootstrap/replay.ts"),
-    ]);
-  }
-  const hasBootstrapChecker = checkerBytes !== undefined && replayBytes !== undefined;
-  const fixedInputs = hasBootstrapChecker
-    ? [...FIXED_QUALITY_POLICY_INPUTS]
-    : FIXED_QUALITY_POLICY_INPUTS.filter((p) => allTracked.has(p));
+  const fixedInputs = FIXED_QUALITY_POLICY_INPUTS.filter((p) => allTracked.has(p));
   const ignoreInputs = [...allTracked].filter((p) => {
     const base = posix.basename(p);
     return base === ".gitignore" || base === ".ignore";
@@ -522,8 +500,8 @@ export async function computeQualityInputsHash(
           scopes,
           execution,
           critical: params.mutationPolicy.critical,
-          checker: hasBootstrapChecker ? sha256Hex(checkerBytes as Buffer) : "superman-cli",
-          snapshotRunner: hasBootstrapChecker ? sha256Hex(replayBytes as Buffer) : "superman-cli",
+          checker: "superman-cli",
+          snapshotRunner: "superman-cli",
         };
   return { ok: true, hash: createHash("sha256").update(JSON.stringify(payload)).digest("hex") };
 }
@@ -1039,13 +1017,10 @@ export async function inspectStrykerSlowLane(
       };
     }
   }
-  const blobCache = new Map<string, string | undefined>();
   let blobReadFailure: string | undefined;
   const entriesFor = (sha: string): Map<string, { path: string; mode: string }> =>
     sha === params.baseSha ? baseEntryByPath : candidateEntryByPath;
   const readGitBlob = async (sha: string, path: string): Promise<string | undefined> => {
-    const key = `${sha}:${path}`;
-    if (blobCache.has(key)) return blobCache.get(key);
     const content = await showBlob(params.root, sha, path, target);
     if (content === undefined) {
       const entry = entriesFor(sha).get(path);
@@ -1053,7 +1028,6 @@ export async function inspectStrykerSlowLane(
         blobReadFailure ??= `G6: failed to read Git blob ${sha}:${path}`;
       }
     }
-    blobCache.set(key, content);
     return content;
   };
   const readGitBlobInfo = async (sha: string, path: string): Promise<GitBlobInfo | undefined> => {

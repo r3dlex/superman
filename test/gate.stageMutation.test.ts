@@ -8924,62 +8924,20 @@ test("G6 slow-lane inspection detects policy input trees, modes, and Git blob re
   expect(source.hash).toMatch(/^[a-f0-9]{64}$/u);
 });
 
-test("G6 slow-lane inspection caches repeated blobs and stays Git-tree-only over disk bootstrap files", async () => {
-  const bootstrap = slowBootstrapJson({
-    policyInputs: [".superman/deno-bootstrap/quality.ts"],
-  });
-  const qualityText = "export const qualityChecker = true;\n";
-  const cachedCase = slowValidCase({
-    bootstrap,
-    candidateExtra: { ".superman/deno-bootstrap/quality.ts": { content: qualityText } },
-    hashPolicies: {
-      ".superman/deno-bootstrap/quality.ts": qualityText,
-    },
-  });
-  let qualityShows = 0;
-  const cached = await inspectSlow({
-    base: {},
-    candidate: cachedCase.candidate,
-    show: (sha, path) => {
-      if (sha === MERGE_SHA && path === ".superman/deno-bootstrap/quality.ts") {
-        qualityShows += 1;
-        return qualityShows === 1 ? { stdout: qualityText } : { status: 128, stderr: "missing" };
-      }
-      return undefined;
-    },
-  });
-  expect(cached.inspection.ok, cached.inspection.ok ? "" : cached.inspection.reason).toBe(true);
-  expect(qualityShows).toBe(1);
-
+test("G6 slow-lane inspection stays Git-tree-only over disk files", async () => {
   const diskRoot = makeDir("superman-slow-git-only-");
-  writeFile(diskRoot, ".superman/deno-bootstrap/quality.ts", "disk quality checker\n");
-  writeFile(diskRoot, ".superman/deno-bootstrap/replay.ts", "disk replay runner\n");
-  const gitOnlyCase = slowValidCase();
+  writeFile(diskRoot, "stryker-target.json", "// target\n");
+  symlinkSync("stryker-target.json", join(diskRoot, "stryker.config.json"));
+  const gitOnlyCase = slowValidCase({
+    candidateExtra: { "stryker.config.json": { content: '{"testRunner":"vitest"}' } },
+    hashPolicies: { "stryker.config.json": '{"testRunner":"vitest"}' },
+  });
   const gitOnly = await inspectSlow({
     base: {},
     candidate: gitOnlyCase.candidate,
     root: diskRoot,
   });
   expect(gitOnly.inspection.ok, gitOnly.inspection.ok ? "" : gitOnly.inspection.reason).toBe(true);
-
-  const direct = await inspectQualityRatchet("G6", {
-    root: diskRoot,
-    scanRoot: diskRoot,
-    evaluatedSha: MERGE_SHA,
-    baseSha: BASE_SHA,
-    branch: "spec/demo-102",
-    baseFiles: ["superman.ratchet.json"],
-    candidateFiles: ["superman.ratchet.json"],
-    policyInputs: [],
-    tools: {},
-    mutationPolicy: { scope: ["src/**/*.ts"], critical: [] },
-    readGitBlob: async (_sha: string, path: string) =>
-      path === "superman.ratchet.json"
-        ? slowRatchetJson(slowLaneHash({ tools: {}, policies: {}, mutationScope: ["src/**/*.ts"] }))
-        : undefined,
-    gitOnly: true,
-  } as unknown as Parameters<typeof inspectQualityRatchet>[1]);
-  expect(direct.ok, direct.ok ? "" : direct.result.reason).toBe(true);
 });
 
 test("G6 slow-lane inspection extracts tools/policy inputs and defaults quality policy", async () => {
@@ -9951,36 +9909,29 @@ test("G6 inspectQualityRatchet reads policy inputs from disk when not git-only a
   });
 
   const checkerDir = makeDir("superman-ratchet-disk-");
-  const checkerText = "export const checker = 1;\n";
-  const replayText = "export const replay = 1;\n";
   const fixedTexts = slowFixedPolicyTexts();
-  writeFile(checkerDir, ".superman/deno-bootstrap/quality.ts", checkerText);
-  writeFile(checkerDir, ".superman/deno-bootstrap/replay.ts", replayText);
   for (const [path, text] of Object.entries(fixedTexts)) writeFile(checkerDir, path, text);
-  const checkerHex = createHash("sha256").update(checkerText).digest("hex");
-  const replayHex = createHash("sha256").update(replayText).digest("hex");
   const checkerHash = slowLaneHash({
     tools: { stryker: "10.1.1", typescript: "5.9.3" },
     policies: fixedTexts,
-    checker: checkerHex,
-    snapshotRunner: replayHex,
+    checker: "superman-cli",
+    snapshotRunner: "superman-cli",
   });
-  const checker = await inspectDisk(checkerDir, slowRatchetJson(checkerHash), ["superman.ratchet.json"]);
+  const checker = await inspectDisk(checkerDir, slowRatchetJson(checkerHash), [
+    ...Object.keys(fixedTexts),
+    "superman.ratchet.json",
+  ]);
   expect(checker.ok, checker.ok ? "" : checker.result.reason).toBe(true);
 });
 
 test("G6 inspectQualityRatchet reads Git-only checker blobs, handles missing readGitBlobInfo, and falls back to disk ratchet", async () => {
   const dir = makeDir("superman-ratchet-git-");
-  const qualityText = "export const qualityChecker = 1;\n";
-  const replayText = "export const replayRunner = 1;\n";
   const fixedTexts = slowFixedPolicyTexts();
-  const checkerHex = createHash("sha256").update(qualityText).digest("hex");
-  const replayHex = createHash("sha256").update(replayText).digest("hex");
   const gitHash = slowLaneHash({
     tools: { stryker: "10.1.1", typescript: "5.9.3" },
     policies: fixedTexts,
-    checker: checkerHex,
-    snapshotRunner: replayHex,
+    checker: "superman-cli",
+    snapshotRunner: "superman-cli",
   });
   const gitRatchet = slowRatchetJson(gitHash);
   const gitOnly = await inspectQualityRatchet("G6", {
@@ -9989,15 +9940,13 @@ test("G6 inspectQualityRatchet reads Git-only checker blobs, handles missing rea
     evaluatedSha: MERGE_SHA,
     baseSha: BASE_SHA,
     branch: "spec/demo-102",
-    baseFiles: ["superman.ratchet.json"],
-    candidateFiles: ["superman.ratchet.json"],
+    baseFiles: [...Object.keys(fixedTexts), "superman.ratchet.json"],
+    candidateFiles: [...Object.keys(fixedTexts), "superman.ratchet.json"],
     policyInputs: [],
     tools: { stryker: "10.1.1", typescript: "5.9.3" },
     mutationPolicy: { scope: ["src/**/*.ts", "!**/*.test.ts"], critical: [] },
     readGitBlob: async (_sha: string, path: string) => (path === "superman.ratchet.json" ? gitRatchet : undefined),
     readGitBlobInfo: async (_sha: string, path: string) => {
-      if (path === ".superman/deno-bootstrap/quality.ts") return { content: qualityText, mode: "100644" };
-      if (path === ".superman/deno-bootstrap/replay.ts") return { content: replayText, mode: "100644" };
       if (Object.hasOwn(fixedTexts, path)) return { content: fixedTexts[path], mode: "100644" };
       return undefined;
     },

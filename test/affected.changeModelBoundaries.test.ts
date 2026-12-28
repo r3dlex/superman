@@ -2372,7 +2372,6 @@ describe("gate integration with affected selection and typecheck/test execution"
     const root = makeStageQualityRoot();
     const fullFiles: Record<string, string> = {
       ...gateRepoFiles,
-      ".superman/deno-bootstrap/critical/vitest.config.mjs": "export default {};\n",
       ".superman/deno-bootstrap/critical/sample.critical.test.ts": "export const ok = true;\n",
     };
     const hFull = makeStageQualityHost(root, gateBaseSha, gateHeadSha, fullFiles);
@@ -2436,15 +2435,6 @@ describe("gate integration with affected selection and typecheck/test execution"
       hFull.calls.some(
         (c: { program: string; args: string[] }) =>
           c.program === "pnpm" && c.args.includes("vitest.config.ts") && !c.args.includes("sample.critical.test.ts"),
-      ),
-    ).toBe(true);
-    expect(
-      hFull.calls.some(
-        (c: { program: string; args: string[] }) =>
-          c.program === "pnpm" &&
-          c.args.includes(".superman/deno-bootstrap/critical/vitest.config.mjs") &&
-          c.args.includes("--no-cache") &&
-          c.args.includes(".superman/deno-bootstrap/critical/sample.critical.test.ts"),
       ),
     ).toBe(true);
     expect(

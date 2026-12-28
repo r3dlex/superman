@@ -681,7 +681,7 @@ function enforceDeclaredOutcome(result: ReceiptResultInput, d: GateDispatchConte
 }
 
 function criticalCaseRuns(scanRoot: string, model: AffectedReceiptBlock): { id: string; argv: string[] }[] {
-  return model.criticalAcceptance.cases.map((entry) => ({ id: entry.id, argv: criticalCaseArgv(scanRoot, entry) }));
+  return model.criticalAcceptance.cases.map((entry) => ({ id: entry.id, argv: criticalCaseArgv(entry) }));
 }
 
 function stageTestArgv(options: StageQualityOptions, stageCache: StageGateCacheContext): readonly string[] {
@@ -727,7 +727,7 @@ function buildDirectCtx(d: GateDispatchContext, fullTreeForKnip = false): Direct
   const typecheckCommands = g2Plan.typecheckArgvs;
   const criticalTestArgvs =
     g2Scope?.critical.argvs ??
-    (d.stageCache.active ? d.policy.mutation.critical.map((entry) => criticalCaseArgv(d.scanRoot, entry)) : []);
+    (d.stageCache.active ? d.policy.mutation.critical.map((entry) => criticalCaseArgv(entry)) : []);
   const activeCache = d.stageCache.active ? d.stageCache : undefined;
   const cacheRunG2Unit: DirectGateContext["cacheRunG2Unit"] = activeCache
     ? async (unit, executeFresh) => {
@@ -1633,7 +1633,7 @@ function readRuntimeDiskEvidence(scanRoot: string | undefined): {
   const assets = readJsonFileInRoot(scanRoot, ".superman/ci/tool-assets.json");
   const rawDigests = asObject(assets?.deno)?.digests;
   const digests: Record<string, string> = {};
-  let configRelPath = ".superman/deno-bootstrap/runtime-config.json";
+  let configRelPath: string | undefined;
   if (Array.isArray(rawDigests)) {
     for (const item of rawDigests) {
       const obj = asObject(item);
@@ -1646,7 +1646,7 @@ function readRuntimeDiskEvidence(scanRoot: string | undefined): {
       if (safePath) digests[name] = createHash("sha256").update(readFileSync(safePath)).digest("hex");
     }
   }
-  const configDoc = readJsonFileInRoot(scanRoot, configRelPath);
+  const configDoc = configRelPath ? readJsonFileInRoot(scanRoot, configRelPath) : undefined;
   const rawFlags = configDoc?.launchFlags;
   const launchFlags =
     Array.isArray(rawFlags) && rawFlags.length > 0 && rawFlags.every((f) => nonEmptyText(f) !== undefined)

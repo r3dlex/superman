@@ -24,8 +24,6 @@ export const LANE_LIMITS: Record<
 const SINGLE_REPLAY_CAP_MS = 120_000;
 const CRITICAL_CASE_TIMEOUT_MS = 600_000;
 const TOOL_MAX_BYTES = 16 * 1024 * 1024;
-const CRITICAL_CASE_DIR_PREFIX = ".superman/deno-bootstrap/critical/";
-const CRITICAL_VITEST_CONFIG = ".superman/deno-bootstrap/critical/vitest.config.mjs";
 
 type MutationPhase =
   "startup" | "dryRun" | "baseRun" | "candidateRun" | "controls" | "replays" | "reporting" | "cleanup";
@@ -1154,21 +1152,17 @@ function numericCount(value: unknown): number {
   return typeof value === "number" ? value : 0;
 }
 
-export function criticalCaseArgv(root: string, entry: CriticalCaseSpec, outputFile?: string): string[] {
+export function criticalCaseArgv(entry: CriticalCaseSpec, outputFile?: string): string[] {
   if (entry.runner === "node-test") {
     return ["node", "--test", "--test-concurrency=1", entry.case];
   }
-  const config =
-    entry.case.startsWith(CRITICAL_CASE_DIR_PREFIX) && existsSync(join(root, CRITICAL_VITEST_CONFIG))
-      ? CRITICAL_VITEST_CONFIG
-      : "vitest.config.ts";
   return [
     "pnpm",
     "exec",
     "vitest",
     "run",
     "--config",
-    config,
+    "vitest.config.ts",
     "--no-cache",
     "--reporter=json",
     ...(outputFile ? ["--outputFile", outputFile] : []),
@@ -1219,7 +1213,7 @@ export async function executeFreshCriticalCases(options: {
     const reportDir = entry.runner === "vitest" ? mkdtempSync(join(tmpdir(), "superman-crit-")) : undefined;
     const outputFile = reportDir ? join(reportDir, "report.json") : undefined;
     const argv = outputFile
-      ? criticalCaseArgv(options.root, entry, outputFile)
+      ? criticalCaseArgv(entry, outputFile)
       : ["node", "--test", "--test-concurrency=1", entry.case];
     try {
       const run = await runTool(
