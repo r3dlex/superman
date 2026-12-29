@@ -919,6 +919,15 @@ describe("collectProtectedRevisions", () => {
           return fixture;
         })(),
       ],
+      [
+        "multi-digit pin components and a multi-character prerelease",
+        nestedVariant({
+          manifest: {
+            devDependencies: { vitest: "12.34.56-beta.1", "@vitejs/plugin-vue": "5.22.44" },
+          },
+          tools: { vitest: "12.34.56-beta.1" },
+        }),
+      ],
     ];
     for (const [label, fixture] of variants) {
       const out = await collectProtectedRevisions(cwd, ["base"], undefined, revHost({ base: fixture }).host);
