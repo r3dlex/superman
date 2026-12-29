@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 
 import type { ExecHost } from "../src/exec.ts";
 import {
@@ -365,31 +365,83 @@ describe("git facts", () => {
   });
 
   test("an existing helper ignores an unknown timeoutMs override on base and honors it on candidate", async () => {
-    const fake = fakeGitHost({ afterMs: 1000, stdout: "ok output\n" });
-    const options = {
-      host: fake.host,
-      env: { ...process.env },
-      timeoutMs: 300,
-    } as unknown as Parameters<typeof repoRoot>[1];
-    expect(await repoRoot("x", options)).toBeUndefined();
-    expect(fake.childKills).toEqual(["SIGTERM"]);
+    vi.useFakeTimers();
+    try {
+      const fake = fakeGitHost({ afterMs: 1000, stdout: "ok output\n" });
+      const pending = repoRoot("x", { host: fake.host, env: { ...process.env }, timeoutMs: 300 });
+      await vi.advanceTimersByTimeAsync(299);
+      const killsBeforeTimeout = [...fake.childKills];
+      await vi.advanceTimersByTimeAsync(1);
+      const killsAtTimeout = [...fake.childKills];
+      await vi.advanceTimersByTimeAsync(700);
+      expect(killsBeforeTimeout).toEqual([]);
+      expect(killsAtTimeout).toEqual(["SIGTERM"]);
+      expect(await pending).toBeUndefined();
+      expect(fake.childKills).toEqual(["SIGTERM"]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   test("a short timeoutMs override expires a hanging Git child with operation context and cleanup", async () => {
-    const fake = fakeGitHost({ afterMs: 1000, stderr: "fatal: hanging git\n", stdout: "partial stdout\n" });
-    const env = { ...process.env, GIT_SHIM_SECRET: "do-not-print-this-secret" };
-    const started = Date.now();
     const gitFact = requireGitFact();
-    const result = await gitFact("x", ["status", "--short"], { host: fake.host, env, timeoutMs: 300 });
-    expect(Date.now() - started).toBeLessThan(1000);
-    expect(result.ok).toBe(false);
-    if (!result.ok) {
-      expect(result.stderr).toBe("git status --short timed out after 300ms\nfatal: hanging git");
-      expect(result.stderr).not.toContain("do-not-print-this-secret");
-      expect(result.stderr).not.toContain("GIT_SHIM_SECRET");
+    vi.useFakeTimers();
+    try {
+      const fake = fakeGitHost({ afterMs: 1000, stderr: "fatal: hanging git\n", stdout: "partial stdout\n" });
+      const env = { ...process.env, GIT_SHIM_SECRET: "do-not-print-this-secret" };
+      let settled = false;
+      const pending = gitFact("x", ["status", "--short"], { host: fake.host, env, timeoutMs: 300 }).then((value) => {
+        settled = true;
+        return value;
+      });
+      await vi.advanceTimersByTimeAsync(299);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(settled).toBe(true);
+      await vi.advanceTimersByTimeAsync(700);
+      const result = await pending;
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.stderr).toBe("git status --short timed out after 300ms\nfatal: hanging git");
+        expect(result.stderr).not.toContain("do-not-print-this-secret");
+        expect(result.stderr).not.toContain("GIT_SHIM_SECRET");
+      }
+      expect(fake.calls[0]).toMatchObject({ program: "git", args: ["status", "--short"] });
+      expect(fake.childKills).toEqual(["SIGTERM"]);
+    } finally {
+      vi.useRealTimers();
     }
-    expect(fake.calls[0]).toMatchObject({ program: "git", args: ["status", "--short"] });
-    expect(fake.childKills).toEqual(["SIGTERM"]);
+  });
+
+  test("omitting timeoutMs arms the default 300000ms timeout on a hanging Git child", async () => {
+    const gitFact = requireGitFact();
+    vi.useFakeTimers();
+    try {
+      const fake = fakeGitHost({ afterMs: 350_000, stderr: "fatal: still waiting\n" });
+      let settled = false;
+      const pending = gitFact("x", ["fetch", "origin"], { host: fake.host, env: { ...process.env } }).then((value) => {
+        settled = true;
+        return value;
+      });
+      await vi.advanceTimersByTimeAsync(299_999);
+      const settledBeforeTimeout = settled;
+      const killsBeforeTimeout = [...fake.childKills];
+      await vi.advanceTimersByTimeAsync(1);
+      const settledAtTimeout = settled;
+      const killsAtTimeout = [...fake.childKills];
+      await vi.advanceTimersByTimeAsync(50_000);
+      expect(settledBeforeTimeout).toBe(false);
+      expect(killsBeforeTimeout).toEqual([]);
+      expect(settledAtTimeout).toBe(true);
+      expect(killsAtTimeout).toEqual(["SIGTERM"]);
+      expect(await pending).toEqual({
+        ok: false,
+        code: null,
+        stderr: "git fetch origin timed out after 300000ms\nfatal: still waiting",
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   test("an explicit timeout override keeps successful output, preserves failing Git stderr, and avoids secret leaks", async () => {
@@ -424,19 +476,26 @@ describe("git facts", () => {
   });
 
   test("expiry on a Git path that would fail preserves the operation and captured stderr", async () => {
-    const fake = fakeGitHost({ status: 7, afterMs: 1000, stderr: "error: still running\n" });
     const gitFact = requireGitFact();
-    const result = await gitFact("x", ["fetch", "origin"], {
-      host: fake.host,
-      env: { ...process.env },
-      timeoutMs: 300,
-    });
-    expect(result).toEqual({
-      ok: false,
-      code: null,
-      stderr: "git fetch origin timed out after 300ms\nerror: still running",
-    });
-    expect(fake.childKills).toEqual(["SIGTERM"]);
+    vi.useFakeTimers();
+    try {
+      const fake = fakeGitHost({ status: 7, afterMs: 1000, stderr: "error: still running\n" });
+      const pending = gitFact("x", ["fetch", "origin"], {
+        host: fake.host,
+        env: { ...process.env },
+        timeoutMs: 300,
+      });
+      await vi.advanceTimersByTimeAsync(300);
+      await vi.advanceTimersByTimeAsync(700);
+      expect(await pending).toEqual({
+        ok: false,
+        code: null,
+        stderr: "git fetch origin timed out after 300ms\nerror: still running",
+      });
+      expect(fake.childKills).toEqual(["SIGTERM"]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   test("parseLsTreeZ parses NUL-delimited ls-tree entries and rejects malformed records", () => {
