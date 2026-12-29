@@ -443,3 +443,77 @@ test("an unwritable generated file path fails closed with exit 2", async () => {
   );
   expect(result).toEqual({ code: 2, stdout: "", stderr: "init: cannot write .npmrc\n" });
 });
+
+test("re-init preserves enabled: false with only N/A engine entries byte-stably in ts and polyglot configs", async () => {
+  for (const repoKind of ["ts", "polyglot"] as const) {
+    const cwd = fixture();
+    const args = repoKind === "polyglot" ? ["--repo-kind", "polyglot"] : [];
+    expect((await init(cwd, args)).code, repoKind).toBe(0);
+    const configPath = join(cwd, "superman.config.json");
+    const parsed = JSON.parse(readFileSync(configPath, "utf8")) as { gates: Record<string, unknown> };
+    if (repoKind === "polyglot") {
+      parsed.gates.typecheck = ["pytest"];
+      parsed.gates.lint = ["ruff", "check"];
+      parsed.gates.test = ["pytest"];
+    }
+    parsed.gates.mutation = {
+      enabled: false,
+      engines: [{ language: repoKind === "ts" ? "ts" : "python", status: "n/a", reason: "declared unmeasured" }],
+    };
+    const before = `${JSON.stringify(parsed, null, 2)}\n`;
+    writeFileSync(configPath, before);
+    const rerun = await init(cwd, args);
+    expect(rerun, repoKind).toEqual({ code: 0, stdout: "init: ok\n", stderr: "" });
+    expect(readFileSync(configPath, "utf8"), repoKind).toBe(before);
+  }
+});
+
+test("re-init refuses enabled: false with an active engine or enabled: true with only N/A engine entries", async () => {
+  const cases = [
+    {
+      label: "enabled false with active engine",
+      mutation: {
+        enabled: false,
+        engines: [{ language: "ts", tool: "stryker", scope: ["src/**/*.ts"], options: [] }],
+      },
+    },
+    {
+      label: "enabled false with empty engines",
+      mutation: {
+        enabled: false,
+        engines: [],
+      },
+    },
+    {
+      label: "enabled true with only n/a entries",
+      mutation: {
+        enabled: true,
+        engines: [{ language: "ts", status: "n/a", reason: "no tests" }],
+      },
+    },
+  ];
+  for (const item of cases) {
+    const cwd = fixture();
+    expect((await init(cwd)).code, item.label).toBe(0);
+    const configPath = join(cwd, "superman.config.json");
+    const parsed = JSON.parse(readFileSync(configPath, "utf8")) as { gates: Record<string, unknown> };
+    parsed.gates.mutation = item.mutation;
+    writeFileSync(configPath, `${JSON.stringify(parsed, null, 2)}\n`);
+    const refused = await init(cwd);
+    expect(refused.code, item.label).toBe(1);
+    expect(refused.stderr, item.label).toContain("init: superman.config.json differs; rerun with --force");
+  }
+
+  const polyCwd = fixture();
+  expect((await init(polyCwd, ["--repo-kind", "polyglot"])).code).toBe(0);
+  const polyConfigPath = join(polyCwd, "superman.config.json");
+  const polyParsed = JSON.parse(readFileSync(polyConfigPath, "utf8")) as { gates: Record<string, unknown> };
+  polyParsed.gates.mutation = {
+    enabled: false,
+    engines: [{ language: "ts", tool: "stryker", scope: ["src/**/*.ts"], options: [] }],
+  };
+  writeFileSync(polyConfigPath, `${JSON.stringify(polyParsed, null, 2)}\n`);
+  expect((await init(polyCwd, ["--repo-kind", "polyglot", "--force"])).code).toBe(0);
+  const polyRestored = JSON.parse(readFileSync(polyConfigPath, "utf8")) as { gates: Record<string, unknown> };
+  expect(polyRestored.gates.mutation).toBeUndefined();
+});

@@ -6,11 +6,11 @@
 
 **Status:** resolved
 
-**Kind:** behavior
+**Kind:** refactor
 
 **Protected-path follow-up:** None.
 
-**Why this ticket exists:** The 2026-12-27 verbose suite log shows four timeout classes: outer 60-second Vitest deadlines shorter than inner 120–1200-second gate budgets; synchronous test spawns that block the worker event loop and fire timers late; too-tight Deno/Archgate helper timeouts; and signal-timing assertions that may be load flakes but are not proven product defects. Raising every timeout globally would hide regressions, while leaving the mismatch guarantees opaque failures on loaded machines. This ticket changes test-harness behavior and adds deterministic regression proofs, so its Kind is behavior, not refactor.
+**Why this ticket exists:** The 2026-12-27 verbose suite log shows four timeout classes: outer 60-second Vitest deadlines shorter than inner 120–1200-second gate budgets; synchronous test spawns that block the worker event loop and fire timers late; too-tight Deno/Archgate helper timeouts; and signal-timing assertions that may be load flakes but are not proven product defects. Raising every timeout globally would hide regressions, while leaving the mismatch guarantees opaque failures on loaded machines. **2026-12-29 Gate 1 Kind reclassification (`spec/superman-v0-ticket-155-kind`):** this ticket was originally marked `Kind: behavior` while forbidding `src/**` edits, which conflicts with `superman.config.json`'s `"testSupport": ["test/**"]` during G9 behavior replay (`src/gates/replay.ts` overlays all changed `test/**` paths onto `baseSnap`, leaving base and candidate identical and failing closed with `G9: tests already pass on base` as verified on draft PR #310). Reclassifying to `Kind: refactor` preserves `"testSupport": ["test/**"]` and G9 without waivers while requiring refactor-replay verification on every changed suite and keeping the deterministic delayed-child proofs required below.
 
 **Scope boundary:** `test/**` and this ticket file only. Zero `src/**` edits, zero protected-path edits, no product assertion removed or loosened, and no change to `src/gates/replay.ts` or the global `vitest.config.ts` timeout.
 

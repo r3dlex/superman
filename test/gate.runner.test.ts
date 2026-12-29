@@ -4804,7 +4804,7 @@ describe("runStageGate — scoped prKind fallback and shard option validation br
     );
     expectRefused(
       await runWith({
-        enabled: true,
+        enabled: false,
         engines: [{ language: "ts", status: "n/a", reason: "not used" }],
       }),
       "--mutation-shard requires an effective Stryker mutation engine",

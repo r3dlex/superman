@@ -627,6 +627,7 @@ describe("G5 jscpd config, ignore-range detection, and full-corpus report valida
       snapshot: snap,
       corpusFiles: ["src/a.ts"],
       expectedVersion: "5.4.2",
+      baselinePct: 0,
       host: boundaryDateHost.host,
       now: fixedNow,
     });
@@ -1435,6 +1436,60 @@ describe("G5 jscpd config, ignore-range detection, and full-corpus report valida
         })
       ).ok,
     ).toBe(true);
+
+    const bothUndefined = await evaluateFullCorpusDuplication({
+      snapshot: snap,
+      corpusFiles: ["src/a.ts"],
+      expectedVersion: "5.4.2",
+      host: makeOkHost(),
+    });
+    expect(bothUndefined).toEqual({
+      ok: false,
+      kind: "policy-refusal",
+      reason: "G5: missing approved duplication baseline (neither baselinePct nor proposedPct is defined)",
+      toolVersion: "5.4.2",
+    });
+
+    const threeCaseTable: Array<{
+      label: string;
+      baselinePct?: number;
+      proposedPct?: number;
+      expectedOk: boolean;
+      expectedReason?: string;
+    }> = [
+      { label: "defined baselinePct passes at or below floor", baselinePct: 0, expectedOk: true },
+      {
+        label: "undefined baselinePct with matching proposedPct passes",
+        proposedPct: 0,
+        expectedOk: true,
+      },
+      {
+        label: "undefined baselinePct with mismatched proposedPct refuses forged mismatch",
+        proposedPct: 2,
+        expectedOk: false,
+        expectedReason: "forged proposed jscpdPct",
+      },
+      {
+        label: "both baselinePct and proposedPct undefined refuses explicitly",
+        expectedOk: false,
+        expectedReason: "missing approved duplication baseline",
+      },
+    ];
+    for (const row of threeCaseTable) {
+      const outcome = await evaluateFullCorpusDuplication({
+        snapshot: snap,
+        corpusFiles: ["src/a.ts"],
+        expectedVersion: "5.4.2",
+        baselinePct: row.baselinePct,
+        proposedPct: row.proposedPct,
+        host: makeOkHost(),
+      });
+      expect(outcome.ok, row.label).toBe(row.expectedOk);
+      if (!outcome.ok && row.expectedReason) {
+        expect(outcome.kind, row.label).toBe("policy-refusal");
+        expect(outcome.reason, row.label).toContain(row.expectedReason);
+      }
+    }
 
     const smallSnap = makeWorkspace({
       ".jscpd.json": JSON.stringify({ minTokens: 50, minLines: 5 }),

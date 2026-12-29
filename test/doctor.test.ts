@@ -1965,3 +1965,46 @@ test("doctor handles unreadable PATH dirs, symlink loops, execute-only binaries,
     chmodSync(execOnlyBin, 0o644);
   }
 });
+
+test("doctor reports reviewed unmeasured declaration for enabled: false and preserves legacy skip for absent gates.mutation", async () => {
+  const leg = `${process.platform}-${process.arch}`;
+  const unmeasured = fixture();
+  const cfgPath = join(unmeasured.root, "superman.config.json");
+  const cfg = JSON.parse(readFileSync(cfgPath, "utf8")) as { gates: Record<string, unknown> };
+  cfg.gates.mutation = {
+    enabled: false,
+    engines: [{ language: "python", status: "n/a", reason: "no python mutation engine yet" }],
+  };
+  writeFileSync(cfgPath, `${JSON.stringify(cfg, null, 2)}\n`);
+  const missingRes = await doctor(unmeasured, baseRoutes(), environment(unmeasured));
+  expect(missingRes.code).toBe(1);
+  expect(missingRes.stderr).toContain(".superman/ci/bootstrap.json");
+
+  mkdirSync(join(unmeasured.root, ".superman", "ci"), { recursive: true });
+  writeFileSync(
+    join(unmeasured.root, ".superman", "ci", "bootstrap.json"),
+    JSON.stringify({
+      version: 1,
+      declarations: (["pre-pr", "ci", "nightly"] as const).flatMap((stage) => [
+        { gate: "G5", stage, leg, status: "n/a", reason: "declared unmeasured (gate1.md#1)" },
+        { gate: "G6", stage, leg, status: "n/a", reason: "declared unmeasured (gate1.md#1)" },
+      ]),
+    }),
+  );
+  const okRes = await doctor(unmeasured, baseRoutes(), environment(unmeasured));
+  expect(okRes.code, okRes.stderr).toBe(0);
+  expect(okRes.stdout).toContain("declared unmeasured");
+
+  const absent = fixture();
+  const absentCfgPath = join(absent.root, "superman.config.json");
+  const absentCfg = JSON.parse(readFileSync(absentCfgPath, "utf8")) as { gates: Record<string, unknown> };
+  delete absentCfg.gates.mutation;
+  writeFileSync(absentCfgPath, `${JSON.stringify(absentCfg, null, 2)}\n`);
+  const absentRes = await doctor(absent, baseRoutes(), environment(absent));
+  expect(absentRes.code, absentRes.stderr).toBe(0);
+  expect(absentRes.stdout).not.toContain("declared unmeasured");
+  const absentReceipt = JSON.parse(readFileSync(absentRes.receipt as string, "utf8")) as {
+    results: { gate: string }[];
+  };
+  expect(absentReceipt.results.some((r) => r.gate === "mutation-engines")).toBe(false);
+});
