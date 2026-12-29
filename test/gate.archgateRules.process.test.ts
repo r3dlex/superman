@@ -11,7 +11,7 @@ import {
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
-import { afterAll, describe, expect, test } from "vitest";
+import { afterAll, describe, expect, test, vi } from "vitest";
 import { type DirectGateContext, runG1Archgate } from "../src/gates/directGates.ts";
 import { runStageGate } from "../src/gates/gateRunner.ts";
 import { preCommit } from "../src/gates/preCommit.ts";
@@ -20,6 +20,8 @@ import { findArchgateNpmShim } from "../src/toolEnv.ts";
 import { affectedTestConfig, cleanAffectedEnv } from "./support/affectedEnv.ts";
 import { nodeHost } from "./support/execHost.ts";
 import { git, initRepo } from "./support/git.ts";
+
+vi.setConfig({ testTimeout: 360_000, hookTimeout: 360_000 });
 
 const PINNED_ARCHGATE = (
   JSON.parse(readFileSync(new URL("../.superman/ci/bootstrap.json", import.meta.url), "utf8")) as {

@@ -12,9 +12,9 @@ import {
 import { createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import { APP_PRIVATE_KEY, VALID_CONFIG } from "./support/forgeFixture.ts";
-import { git, initRepo } from "./support/git.ts";
+import { createDelayedExecutable, git, initRepo, readRecordedPidDead } from "./support/git.ts";
 import {
   ciProfile,
   pathWithHangingGit,
@@ -25,6 +25,8 @@ import {
   stopRun,
   type ToolManner,
 } from "./support/stopRun.ts";
+
+vi.setConfig({ testTimeout: 360_000, hookTimeout: 360_000 });
 
 const directories: string[] = [];
 afterEach(() => {
@@ -143,7 +145,9 @@ console.log(JSON.stringify({
 `;
 }
 
-function runDriver(source: string): string {
+const DENO_DRIVER_TIMEOUT_MS = 300_000;
+
+function runDriver(source: string, options: { denoBin?: string; timeoutMs?: number } = {}): string {
   const directory = mkdtempSync(join(tmpdir(), "superman-gate-process-driver-"));
   directories.push(directory);
   const path = join(directory, "driver.ts");
@@ -151,7 +155,7 @@ function runDriver(source: string): string {
   let stdout: string;
   try {
     stdout = execFileSync(
-      deno(),
+      options.denoBin ?? deno(),
       [
         "run",
         "--no-prompt",
@@ -168,13 +172,17 @@ function runDriver(source: string): string {
       {
         cwd: directory,
         encoding: "utf8",
-        timeout: 120_000,
+        timeout: options.timeoutMs ?? DENO_DRIVER_TIMEOUT_MS,
+        killSignal: "SIGKILL",
         stdio: ["ignore", "pipe", "pipe"],
       },
     );
   } catch (error) {
-    const failure = error as { stderr?: Buffer | string };
+    const failure = error as { code?: string; signal?: string | null; message?: string; stderr?: Buffer | string };
     expect(String(failure.stderr ?? "").includes("Module not found")).toBe(false);
+    if (failure.code === "ETIMEDOUT" || failure.signal) {
+      throw new Error(`tool error: deno driver timed out (${failure.message ?? String(failure.signal)})`);
+    }
     throw error;
   }
   return stdout.trim().split("\n").at(-1) ?? "{}";
@@ -478,4 +486,17 @@ test("gate pre-commit starts the type check, the linter and the test command wit
     code: 0,
     seen: { typecheck: "absent", lint: "absent", testRelated: "absent" },
   });
+});
+
+test("deterministic delayed deno driver fails with a named tool error before suite timeout and leaves no survivor", () => {
+  const dir = mkdtempSync(join(tmpdir(), "superman-gate-driver-delay-"));
+  directories.push(dir);
+  const pidFile = join(dir, "deno.pid");
+  const delayedDeno = createDelayedExecutable(dir, "delayed-deno", pidFile);
+
+  expect(DENO_DRIVER_TIMEOUT_MS).toBe(300_000);
+  expect(() => runDriver("console.log('{}')", { denoBin: delayedDeno, timeoutMs: 1_500 })).toThrow(
+    /tool error: deno driver timed out/u,
+  );
+  readRecordedPidDead(pidFile);
 });

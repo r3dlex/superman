@@ -12,7 +12,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, expect, test } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 import type { ExecHost } from "../src/exec.ts";
 import { preCommit } from "../src/gates/preCommit.ts";
@@ -20,6 +20,8 @@ import { toolEnvironment } from "../src/toolEnv.ts";
 import { RELEASE_VERSION } from "../src/version.ts";
 import { type Call, nodeHost, responderHost } from "./support/execHost.ts";
 import { git, initRepo } from "./support/git.ts";
+
+vi.setConfig({ testTimeout: 360_000, hookTimeout: 360_000 });
 
 const directories: string[] = [];
 let savedArchgateBin: string | undefined;

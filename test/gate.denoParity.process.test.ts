@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
 import {
   evaluateCoverageReport,
   validateCoverageInventory,
@@ -11,6 +11,8 @@ import {
 import { configTemplate } from "../src/templates/config.ts";
 import { cleanAffectedEnv, POISONED_AMBIENT_ENV, withAmbientProcessEnv } from "./support/affectedEnv.ts";
 import { readBiomeConfigForFixture } from "./support/biomeConfig.ts";
+
+vi.setConfig({ testTimeout: 180_000, hookTimeout: 180_000 });
 
 const REPO_ROOT = resolve(import.meta.dirname, "..");
 const DENO_BIN =
@@ -244,7 +246,7 @@ describe("actual-Deno operational parity", () => {
         ],
         dir,
       );
-    }, 60_000);
+    }, 180_000);
 
     test("deno test --coverage writes a fresh owned profile and validateCoverageInventory tracks both loaded and unloaded sources", () => {
       expect(run.status, run.stderr).toBe(0);

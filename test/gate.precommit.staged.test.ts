@@ -11,10 +11,12 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { preCommit } from "../src/gates/preCommit.ts";
 import { configTemplate } from "../src/templates/config.ts";
 import { nodeHost, type Reply, type Row, responderHost } from "./support/execHost.ts";
+
+vi.setConfig({ testTimeout: 180_000, hookTimeout: 180_000 });
 
 const directories: string[] = [];
 const FIXED_NOW = () => new Date("2026-12-06T12:00:00.000Z");

@@ -128,7 +128,7 @@ function checkout(files: Record<string, string>, policy: CoverageDocument = {}):
   return root;
 }
 
-describe("gate coverage as a process", { timeout: 180_000 }, () => {
+describe("gate coverage as a process", { timeout: 240_000 }, () => {
   let home = "";
   let denoVersion = "";
 

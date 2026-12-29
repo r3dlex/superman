@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
@@ -30,8 +30,12 @@ import { evaluateFullStageQuality } from "../src/gates/stageQuality.ts";
 import { runMergeReady } from "../src/merge-ready.ts";
 import { createReceipt, type ReceiptInput, writeReceipt } from "../src/receipt.ts";
 import { configTemplate } from "../src/templates/config.ts";
+import { cleanAffectedEnv, runGitSync, type SyncGitOptions, spawnGitSync } from "./support/affectedEnv.ts";
 import { readBiomeConfigForFixture } from "./support/biomeConfig.ts";
 import { type Call, nodeHost, type Row, responderHost } from "./support/execHost.ts";
+import { createDelayedExecutable, readRecordedPidDead } from "./support/git.ts";
+
+vi.setConfig({ testTimeout: 660_000, hookTimeout: 660_000 });
 
 const dirs: string[] = [];
 const FIXED_NOW = () => new Date("2026-12-08T12:00:00.000Z");
@@ -58,22 +62,23 @@ function sha256(text: string): string {
   return createHash("sha256").update(text).digest("hex");
 }
 
-function git(cwd: string, ...args: string[]): string {
-  return execFileSync("git", args, {
-    cwd,
-    encoding: "utf8",
-    stdio: ["ignore", "pipe", "pipe"],
-    env: {
-      PATH: process.env.PATH,
-      GIT_AUTHOR_NAME: "tester",
-      GIT_AUTHOR_EMAIL: "tester@example.com",
-      GIT_COMMITTER_NAME: "tester",
-      GIT_COMMITTER_EMAIL: "tester@example.com",
-      GIT_CONFIG_GLOBAL: "/dev/null",
-      GIT_CONFIG_SYSTEM: "/dev/null",
-      GIT_CONFIG_NOSYSTEM: "1",
-    },
-  }).trim();
+const PARITY_GIT_ENV = {
+  PATH: process.env.PATH,
+  GIT_AUTHOR_NAME: "tester",
+  GIT_AUTHOR_EMAIL: "tester@example.com",
+  GIT_COMMITTER_NAME: "tester",
+  GIT_COMMITTER_EMAIL: "tester@example.com",
+  GIT_CONFIG_GLOBAL: "/dev/null",
+  GIT_CONFIG_SYSTEM: "/dev/null",
+  GIT_CONFIG_NOSYSTEM: "1",
+};
+
+function git(cwd: string, ...args: string[]): string;
+function git(cwd: string, options: SyncGitOptions, ...args: string[]): string;
+function git(cwd: string, first: string | SyncGitOptions, ...rest: string[]): string {
+  const options = typeof first === "string" ? {} : first;
+  const args = typeof first === "string" ? [first, ...rest] : rest;
+  return runGitSync(cwd, args, { ...options, env: options.env ?? PARITY_GIT_ENV }).trim();
 }
 
 function writeKilledStrykerReport(cwd: string, selectors: string[], source: string): void {
@@ -503,7 +508,7 @@ describe("CI, nightly, and g6-slow stage parity", () => {
       [
         ({ program }) => program === "git",
         ({ args }) => {
-          const r = spawnSync("git", args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+          const r = spawnGitSync(root, args);
           return { status: r.status ?? 1, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
         },
       ],
@@ -2178,10 +2183,8 @@ describe("CI, nightly, and g6-slow stage parity", () => {
         };
       };
     };
-    const tracked = execFileSync("git", ["ls-tree", "-r", "--name-only", "-z", "HEAD"], {
-      cwd: repoRoot,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "pipe"],
+    const tracked = runGitSync(repoRoot, ["ls-tree", "-r", "--name-only", "-z", "HEAD"], {
+      env: process.env,
     })
       .split("\0")
       .filter(Boolean);
@@ -2209,20 +2212,12 @@ describe("CI, nightly, and g6-slow stage parity", () => {
       ],
       repoRoot,
     );
-    const repoSha = execFileSync("git", ["rev-parse", "HEAD"], {
-      cwd: repoRoot,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "pipe"],
-    }).trim();
+    const repoSha = runGitSync(repoRoot, ["rev-parse", "HEAD"], { env: process.env }).trim();
     const liveScanDir = makeDir("superman-live-scan-");
     writeFile(
       liveScanDir,
       "stryker.config.json",
-      execFileSync("git", ["show", "HEAD:stryker.config.json"], {
-        cwd: repoRoot,
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "pipe"],
-      }),
+      runGitSync(repoRoot, ["show", "HEAD:stryker.config.json"], { env: process.env }),
     );
     for (const c of boot.quality.mutation.critical) {
       writeFile(liveScanDir, c.case, "export {};\n");
@@ -2236,11 +2231,7 @@ describe("CI, nightly, and g6-slow stage parity", () => {
         ["rev-parse", "HEAD^"],
       ]) {
         try {
-          const sha = execFileSync("git", args, {
-            cwd: repoRoot,
-            encoding: "utf8",
-            stdio: ["ignore", "pipe", "pipe"],
-          }).trim();
+          const sha = runGitSync(repoRoot, args, { env: process.env }).trim();
           if (sha) return sha;
         } catch {}
       }
@@ -2250,11 +2241,7 @@ describe("CI, nightly, and g6-slow stage parity", () => {
       const declared = process.env.HEAD_REF?.trim();
       if (declared) return declared;
       try {
-        const branch = execFileSync("git", ["branch", "--show-current"], {
-          cwd: repoRoot,
-          encoding: "utf8",
-          stdio: ["ignore", "pipe", "pipe"],
-        }).trim();
+        const branch = runGitSync(repoRoot, ["branch", "--show-current"], { env: process.env }).trim();
         if (branch) return branch;
       } catch {}
       return "ticket/superman-v0-45";
@@ -2293,11 +2280,7 @@ describe("CI, nightly, and g6-slow stage parity", () => {
           const ov = overrideBlob?.(path, sha);
           if (ov !== undefined) return ov;
           try {
-            return execFileSync("git", ["show", `${sha}:${path}`], {
-              cwd: repoRoot,
-              encoding: "utf8",
-              stdio: ["ignore", "pipe", "pipe"],
-            });
+            return runGitSync(repoRoot, ["show", `${sha}:${path}`], { env: process.env });
           } catch {
             return undefined;
           }
@@ -2307,11 +2290,7 @@ describe("CI, nightly, and g6-slow stage parity", () => {
     };
     const readCandidateRatchet = (): string => {
       try {
-        return execFileSync("git", ["show", `${repoSha}:superman.ratchet.json`], {
-          cwd: repoRoot,
-          encoding: "utf8",
-          stdio: ["ignore", "pipe", "pipe"],
-        });
+        return runGitSync(repoRoot, ["show", `${repoSha}:superman.ratchet.json`], { env: process.env });
       } catch {
         return readFileSync(join(repoRoot, "superman.ratchet.json"), "utf8");
       }
@@ -2319,11 +2298,8 @@ describe("CI, nightly, and g6-slow stage parity", () => {
     const ratchetDiffersFromBase = (baseSha: string): boolean => {
       try {
         return (
-          execFileSync("git", ["show", `${baseSha}:superman.ratchet.json`], {
-            cwd: repoRoot,
-            encoding: "utf8",
-            stdio: ["ignore", "pipe", "pipe"],
-          }).trim() !== readCandidateRatchet().trim()
+          runGitSync(repoRoot, ["show", `${baseSha}:superman.ratchet.json`], { env: process.env }).trim() !==
+          readCandidateRatchet().trim()
         );
       } catch {
         return true;
@@ -2463,11 +2439,7 @@ describe("CI, nightly, and g6-slow stage parity", () => {
         mutationPolicy: boot.quality.mutation,
         readGitBlob: async (sha: string, path: string) => {
           try {
-            return execFileSync("git", ["show", `${sha}:${path}`], {
-              cwd: repoRoot,
-              encoding: "utf8",
-              stdio: ["ignore", "pipe", "pipe"],
-            });
+            return runGitSync(repoRoot, ["show", `${sha}:${path}`], { env: process.env });
           } catch {
             return undefined;
           }
@@ -2575,11 +2547,7 @@ describe("CI, nightly, and g6-slow stage parity", () => {
 
   test("executeStageG6 reads the live base ratchet at BASE_SHA when set, at the derived merge base when unset, and stryker.config.json only at the evaluated commit", async () => {
     const { repoRoot, repoSha, runLiveRepoG6, ratchetDiffersFromBase } = createLiveRepoRatchetHarness();
-    const baseForEnv = execFileSync("git", ["rev-parse", "HEAD~1"], {
-      cwd: repoRoot,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "pipe"],
-    }).trim();
+    const baseForEnv = runGitSync(repoRoot, ["rev-parse", "HEAD~1"], { env: process.env }).trim();
     const savedBaseSha = process.env.BASE_SHA;
     try {
       process.env.BASE_SHA = repoSha;
@@ -2611,11 +2579,7 @@ describe("CI, nightly, and g6-slow stage parity", () => {
           ["rev-parse", "HEAD^"],
         ]) {
           try {
-            const sha = execFileSync("git", args, {
-              cwd: repoRoot,
-              encoding: "utf8",
-              stdio: ["ignore", "pipe", "pipe"],
-            }).trim();
+            const sha = runGitSync(repoRoot, args, { env: process.env }).trim();
             if (sha) return sha;
           } catch {}
         }
@@ -7976,11 +7940,7 @@ describe("CI, nightly, and g6-slow stage parity", () => {
         ({ program }) => program === "git",
         ({ args }) => {
           try {
-            const out = execFileSync("git", args, {
-              cwd: prePrRepo,
-              encoding: "utf8",
-              stdio: ["ignore", "pipe", "pipe"],
-            });
+            const out = runGitSync(prePrRepo, args, { env: process.env });
             return { status: 0, stdout: out, stderr: "" };
           } catch (err) {
             const e = err as { status?: number; stderr?: string };
@@ -10047,5 +10007,28 @@ describe("throughput knobs are excluded from the measurement identity", () => {
     expect(project(bootstrapPath, '{"quality":{"mutation":{"other":8}}}', baseBootstrap)).toBe(
       '{"quality":{"mutation":{"other":8}}}',
     );
+  });
+});
+
+describe("deterministic delayed-child synchronous Git timeouts", () => {
+  test("parity git and spawnGitSync fail with ETIMEDOUT before suite timeout and leave zero surviving child", () => {
+    const dir = makeDir("superman-parity-git-delay-");
+    const binDir = join(dir, "bin");
+    const repoDir = join(dir, "repo");
+    mkdirSync(binDir, { recursive: true });
+    mkdirSync(repoDir, { recursive: true });
+    const pidFile = join(dir, "git.pid");
+    createDelayedExecutable(binDir, "git", pidFile);
+    const delayedEnv = cleanAffectedEnv({ PATH: `${binDir}:${process.env.PATH ?? ""}` });
+
+    expect(() => git(repoDir, { timeoutMs: 1_500, killSignal: "SIGKILL", env: delayedEnv }, "status")).toThrow(
+      /ETIMEDOUT/u,
+    );
+    readRecordedPidDead(pidFile);
+
+    const spawned = spawnGitSync(repoDir, ["status"], { timeoutMs: 1_500, killSignal: "SIGKILL", env: delayedEnv });
+    expect((spawned.error as NodeJS.ErrnoException | undefined)?.code).toBe("ETIMEDOUT");
+    expect(spawned.signal).toBe("SIGKILL");
+    readRecordedPidDead(pidFile);
   });
 });

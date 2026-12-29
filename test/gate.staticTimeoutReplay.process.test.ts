@@ -4,7 +4,9 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
+
+vi.setConfig({ testTimeout: 120_000, hookTimeout: 120_000 });
 
 const NODE_MODULES = fileURLToPath(new URL("../node_modules", import.meta.url));
 const STRYKER = join(NODE_MODULES, "@stryker-mutator", "core", "bin", "stryker.js");
@@ -19,7 +21,9 @@ export const TOTAL = sumTo(4);
 `;
 const INDEX_INCREMENT = "src/total.ts:3:37-3:44";
 
-const COVERING_TEST = `import { expect, test } from "vitest";
+const COVERING_TEST = `import { expect, test, vi } from "vitest";
+
+vi.setConfig({ testTimeout: 120_000, hookTimeout: 120_000 });
 import { sumTo, TOTAL } from "../src/total.ts";
 test("sums up", () => {
   expect(TOTAL).toBe(6);

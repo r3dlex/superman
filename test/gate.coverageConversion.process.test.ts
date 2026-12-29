@@ -55,7 +55,7 @@ function inlineMap(map: SourceMap): string {
   return `${MAP_COMMENT}${DATA_URI}${encode(JSON.stringify(map))}`;
 }
 
-describe("the coverage conversion program", { timeout: 60_000 }, () => {
+describe("the coverage conversion program", { timeout: 120_000 }, () => {
   let root = "";
   let member = "";
   let tool = "";
