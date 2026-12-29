@@ -1,17 +1,15 @@
 import { createHash } from "node:crypto";
 import {
-  closeSync,
+  appendFileSync,
   existsSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
-  openSync,
   readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
   statSync,
-  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -570,14 +568,17 @@ function snapshotLimits(options: StageQualityOptions): SnapshotLimits {
   };
 }
 
-function sortedCensusEntries(entries: SnapshotCensusEntry[]): SnapshotCensusEntry[] {
-  return entries.sort((left, right) => (left.path < right.path ? -1 : left.path > right.path ? 1 : 0));
+function snapshotCensus(entries: SnapshotCensusEntry[]): SnapshotCensus {
+  let maximum: SnapshotCensusMaximum | undefined;
+  for (const entry of entries) {
+    if (entry.size === undefined) continue;
+    if (!maximum || entry.size > maximum.size) maximum = { path: entry.path, size: entry.size };
+  }
+  return { entries, ...(maximum ? { maximum } : {}) };
 }
 
 function legacySnapshotCensus(files: readonly string[]): SnapshotCensus {
-  return {
-    entries: sortedCensusEntries(files.map((path) => ({ path, oid: undefined, size: undefined }))),
-  };
+  return snapshotCensus(files.map((path) => ({ path, oid: undefined, size: undefined })));
 }
 
 async function censusSnapshotBlobs(
@@ -617,13 +618,7 @@ async function censusSnapshotBlobs(
     }
     entries.push({ path, oid: match[1], size: match[2] === "blob" ? size : undefined });
   }
-  const sorted = sortedCensusEntries(entries);
-  let maximum: SnapshotCensusMaximum | undefined;
-  for (const entry of sorted) {
-    if (entry.size === undefined) continue;
-    if (!maximum || entry.size > maximum.size) maximum = { path: entry.path, size: entry.size };
-  }
-  return { ok: true, census: { entries: sorted, ...(maximum ? { maximum } : {}) } };
+  return { ok: true, census: snapshotCensus(entries) };
 }
 
 async function materializeSnapshot(
@@ -657,28 +652,23 @@ async function materializeSnapshot(
     for (const file of files) {
       const dest = join(snap, file);
       mkdirSync(dirname(dest), { recursive: true });
-      const descriptor = openSync(dest, "w");
-      let cause: string | undefined;
-      try {
-        const blob = await execBytes(
-          ["git", "show", `${sha}:${file}`],
-          {
-            cwd: root,
-            env: { ...target.env },
-            maxBytes: limits.maxBytes,
-            stderrMaxBytes: SNAPSHOT_STDERR_MAX_BYTES,
-            timeoutMs: limits.timeoutMs,
-            onStdoutChunk: (chunk) => {
-              writeFileSync(descriptor, chunk);
-            },
+      const blob = await execBytes(
+        ["git", "show", `${sha}:${file}`],
+        {
+          cwd: root,
+          env: { ...target.env },
+          maxBytes: limits.maxBytes,
+          stderrMaxBytes: SNAPSHOT_STDERR_MAX_BYTES,
+          timeoutMs: limits.timeoutMs,
+          onStdoutChunk: (chunk) => {
+            appendFileSync(dest, chunk);
           },
-          target.host,
-        );
-        if (blob.error) cause = blob.error.message;
-        else if (blob.status !== 0) cause = blob.stderr.trim() || `git exit ${String(blob.status)}`;
-      } finally {
-        closeSync(descriptor);
-      }
+        },
+        target.host,
+      );
+      let cause: string | undefined;
+      if (blob.error) cause = blob.error.message;
+      else if (blob.status !== 0) cause = blob.stderr.trim() || `git exit ${String(blob.status)}`;
       if (cause) {
         rmSync(snap, { recursive: true });
         return { cause: `${file}: ${cause}` };
@@ -2366,29 +2356,29 @@ export async function evaluateFullStageQuality(options: StageQualityOptions): Pr
     );
   }
   const tempDirs: string[] = [];
-  const materialized =
-    options.stage === "pre-pr"
-      ? await materializeSnapshot(
-          options.root,
-          options.evaluatedSha,
-          trees.candidateFiles,
-          gitTarget,
-          snapshotLimits(options),
-        )
-      : undefined;
-  const ownedSnap = materialized?.snapshot;
-  if (options.stage === "pre-pr" && !ownedSnap) {
-    const reason =
-      "pre-pr: failed to materialize evaluated commit snapshot" +
-      (materialized?.cause ? `: ${materialized.cause}` : "");
-    return failStageOutcome(
-      { gate: stageGate, status: "fail", kind: "incomplete-report", reason },
-      [stageGate],
-      { status: "fail", scope: integrityScope, reason },
-      meta,
+  let ownedSnap: string | undefined;
+  if (options.stage === "pre-pr") {
+    const materialized = await materializeSnapshot(
+      options.root,
+      options.evaluatedSha,
+      trees.candidateFiles,
+      gitTarget,
+      snapshotLimits(options),
     );
+    if (!materialized.snapshot) {
+      const reason =
+        "pre-pr: failed to materialize evaluated commit snapshot" +
+        (materialized.cause ? `: ${materialized.cause}` : "");
+      return failStageOutcome(
+        { gate: stageGate, status: "fail", kind: "incomplete-report", reason },
+        [stageGate],
+        { status: "fail", scope: integrityScope, reason },
+        meta,
+      );
+    }
+    ownedSnap = materialized.snapshot;
+    tempDirs.push(ownedSnap);
   }
-  if (ownedSnap) tempDirs.push(ownedSnap);
   try {
     return await executePreparedStage({
       options,

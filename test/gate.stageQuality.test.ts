@@ -5154,6 +5154,97 @@ describe("ticket 151 binary snapshot materialization", () => {
     ).toBe(true);
   });
 
+  test("snapshot census skips non-blob records, tracks the largest blob, and prefers the first equal-size path", async () => {
+    const runCensus = async (
+      mode: "tree-first" | "increasing" | "equal",
+      cap: number,
+    ): Promise<{ code: number; stderr: string; first: string; last: string }> => {
+      const repo = makeFixtureRepo({
+        censusCatFileResponse: (call: Call) => {
+          const realOut = execFileSync("git", ["ls-tree", "-r", "--name-only", "-z", "HEAD"], {
+            cwd: call.cwd ?? process.cwd(),
+            encoding: "utf8",
+          });
+          const files = realOut.split("\0").filter(Boolean);
+          const records = files.map((_path, index) => {
+            const oid = "a".repeat(40);
+            if (mode === "tree-first" && index === 0) return `${oid} tree 999999999`;
+            if (mode === "tree-first" && index === files.length - 1) return `${oid} blob 1000`;
+            if (mode === "increasing" && index === files.length - 1) return `${oid} blob 1000`;
+            if (mode === "equal") return `${oid} blob 1000`;
+            return `${oid} blob 1`;
+          });
+          return { status: 0, stdout: records.join("\0") + "\0", stderr: "" };
+        },
+      });
+      git(repo.cwd, "checkout", "-b", "ticket/demo-151");
+      writeFile(
+        repo.cwd,
+        "src/feature.ts",
+        "export function add(a: number, b: number): number {\n  return a + b + 1;\n}\n",
+      );
+      git(repo.cwd, "add", ".");
+      git(repo.cwd, "commit", "-m", "census edit");
+      const realOut = execFileSync("git", ["ls-tree", "-r", "--name-only", "-z", "HEAD"], {
+        cwd: repo.cwd,
+        encoding: "utf8",
+      });
+      const files = realOut.split("\0").filter(Boolean);
+      const result = await evaluateFullStageQuality({
+        root: repo.cwd,
+        stage: "pre-pr",
+        baseSha: repo.baseSha,
+        evaluatedSha: git(repo.cwd, "rev-parse", "HEAD"),
+        branch: "ticket/demo-151",
+        leg: "linux-x64",
+        gate: "G10",
+        host: repo.host,
+        env: { PATH: process.env.PATH, SUPERMAN_LEG: "linux-x64" },
+        now: FIXED_NOW,
+        snapshotBlobMaxBytes: cap,
+      });
+      return { code: result.code, stderr: result.stderr, first: files[0] ?? "", last: files.at(-1) ?? "" };
+    };
+
+    const treeFirst = await runCensus("tree-first", 500);
+    expect(treeFirst.code).toBe(1);
+    expect(treeFirst.stderr).toContain(`snapshot blob ${treeFirst.last} is 1000 bytes, exceeding per-blob cap 500`);
+
+    const increasing = await runCensus("increasing", 500);
+    expect(increasing.code).toBe(1);
+    expect(increasing.stderr).toContain(`snapshot blob ${increasing.last} is 1000 bytes, exceeding per-blob cap 500`);
+
+    const equal = await runCensus("equal", 500);
+    expect(equal.code).toBe(1);
+    expect(equal.stderr).toContain(`snapshot blob ${equal.first} is 1000 bytes, exceeding per-blob cap 500`);
+  });
+
+  test("snapshot materialization reports nonzero git show with empty or whitespace stderr using the exit fallback", async () => {
+    for (const stderr of ["", "  \n\t "]) {
+      const repo = setupVirtualStage({
+        extraRows: [[({ program, args }) => program === "git" && args[0] === "show", { status: 3, stderr }]],
+      });
+      const isolatedTmp = realpathSync(mkdtempSync(join(tmpdir(), "superman-151-show-status-")));
+      directories.push(isolatedTmp);
+      const result = await evaluateFullStageQuality({
+        root: repo.root,
+        stage: "pre-pr",
+        baseSha: SHA_BASE,
+        evaluatedSha: SHA_BASE,
+        branch: "ticket/demo-151",
+        leg: "linux-x64",
+        gate: "G10",
+        host: repo.host,
+        env: { TMPDIR: isolatedTmp },
+        now: FIXED_NOW,
+      });
+      expect(result.code).toBe(1);
+      expect(result.stderr).toContain("failed to materialize evaluated commit snapshot");
+      expect(result.stderr).toContain("git exit 3");
+      expect(readdirSync(isolatedTmp)).toEqual([]);
+    }
+  });
+
   test("snapshot stderr overflow is ENOBUFS with pre-pr cause and cleanup", async () => {
     const repo = setupVirtualStage({
       extraRows: [
