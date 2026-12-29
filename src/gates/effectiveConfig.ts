@@ -1,4 +1,3 @@
-import { builtinModules } from "node:module";
 import { posix } from "node:path";
 import type { SupermanConfig } from "../config.ts";
 import { asObject } from "../core/json.ts";
@@ -34,7 +33,95 @@ const REGULAR_FILE_MODE = /^100(?:644|755)$/u;
 const EXACT_PIN = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/u;
 const BOOTSTRAP_PATH = ".superman/ci/bootstrap.json";
 const WORKSPACE_FILE = "pnpm-workspace.yaml";
-const NODE_BUILTINS = new Set(builtinModules.map((name) => (name.startsWith("node:") ? name.slice(5) : name)));
+const NODE_BUILTIN_NAMES = new Set([
+  "assert",
+  "assert/strict",
+  "async_hooks",
+  "buffer",
+  "child_process",
+  "cluster",
+  "console",
+  "constants",
+  "crypto",
+  "dgram",
+  "diagnostics_channel",
+  "dns",
+  "dns/promises",
+  "domain",
+  "events",
+  "fs",
+  "fs/promises",
+  "http",
+  "http2",
+  "https",
+  "inspector",
+  "inspector/promises",
+  "module",
+  "net",
+  "os",
+  "path",
+  "path/posix",
+  "path/win32",
+  "perf_hooks",
+  "process",
+  "punycode",
+  "querystring",
+  "readline",
+  "readline/promises",
+  "repl",
+  "sea",
+  "sqlite",
+  "stream",
+  "stream/consumers",
+  "stream/promises",
+  "stream/web",
+  "string_decoder",
+  "sys",
+  "test",
+  "test/reporters",
+  "timers",
+  "timers/promises",
+  "tls",
+  "trace_events",
+  "tty",
+  "url",
+  "util",
+  "util/types",
+  "v8",
+  "vm",
+  "wasi",
+  "worker_threads",
+  "zlib",
+]);
+const REVIEWED_NODE_BUILTINS = new Set([
+  "assert",
+  "assert/strict",
+  "buffer",
+  "constants",
+  "crypto",
+  "events",
+  "os",
+  "path",
+  "path/posix",
+  "path/win32",
+  "perf_hooks",
+  "punycode",
+  "querystring",
+  "readline",
+  "readline/promises",
+  "stream",
+  "stream/consumers",
+  "stream/promises",
+  "stream/web",
+  "string_decoder",
+  "timers",
+  "timers/promises",
+  "tty",
+  "url",
+  "util",
+  "util/types",
+  "zlib",
+]);
 export const KNOWLEDGE_PATTERNS = ["wiki/**.md", ".superman/vault/candidates/**.md"] as const;
 
 export function isRegularFileMode(mode: string): boolean {
@@ -696,7 +783,8 @@ function workspaceScalar(raw: string): string | undefined {
       return undefined;
     }
   }
-  if (/[[\]{}&*!|>'"]/u.test(trimmed)) return undefined;
+  if (/[[\]{}]/u.test(trimmed)) return undefined;
+  if (/^[*&|>%@"'`]/u.test(trimmed)) return undefined;
   return trimmed;
 }
 
@@ -918,10 +1006,10 @@ async function isReviewedNestedVitestImport(
   }
   const review = await pending;
   if (!review) return false;
-  if (ref.startsWith("node:")) return NODE_BUILTINS.has(ref.slice(5));
+  if (ref.startsWith("node:")) return REVIEWED_NODE_BUILTINS.has(ref.slice(5));
   if (!ref || ref.startsWith(".") || ref.startsWith("#") || ref.includes("\\")) return false;
   const packageName = packageNameFromImport(ref);
-  if (!packageName || NODE_BUILTINS.has(packageName)) return false;
+  if (!packageName || NODE_BUILTIN_NAMES.has(packageName)) return false;
   const pin = manifestDependencyPin(review.manifest, packageName);
   if (!pin) return false;
   const anchor = Object.hasOwn(review.tools, packageName) ? review.tools[packageName] : undefined;

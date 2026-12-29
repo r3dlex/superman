@@ -801,6 +801,16 @@ describe("collectProtectedRevisions", () => {
       [
         "glob and negation",
         nestedVariant({
+          workspaceText: "packages:\n  - packages/*\n  - !packages/skip\n",
+          configPath: "packages/app/vitest.config.ts",
+          manifestPath: "packages/app/package.json",
+          importerPath: "packages/app",
+          manifest: defaultManifest,
+        }),
+      ],
+      [
+        "flow quoted glob and negation",
+        nestedVariant({
           workspaceText: 'packages: ["packages/*", "!packages/skip"]\n',
           configPath: "packages/app/vitest.config.ts",
           manifestPath: "packages/app/package.json",
@@ -877,6 +887,9 @@ describe("collectProtectedRevisions", () => {
       ["trailing slash pattern", "packages:\n  - frontend/\n"],
       ["negated matching pattern", "packages:\n  - frontend\n  - '!frontend'\n"],
       ["missing packages key", "only: true\n"],
+      ["leading YAML alias scalar", "packages:\n  - *frontend\n"],
+      ["flow indicator inside scalar", "packages:\n  - frontend[0]\n"],
+      ["reserved YAML mapping scalar", "packages:\n  - {frontend}\n"],
     ];
     for (const [label, workspaceText] of workspaceCases) {
       const fixture = nestedVariant({ workspaceText, manifest });
@@ -909,6 +922,24 @@ describe("collectProtectedRevisions", () => {
           manifest: { devDependencies: { vitest: "5.1.2", "@vitejs/plugin-vue": "5.2.4" } },
           configText:
             'import { defineConfig } from "vitest/config";\nimport vue from "@vitejs/plugin-vue";\nimport broken from "@scope";\nexport default defineConfig({ plugins: [vue(), broken] });\n',
+        }),
+        [],
+      ],
+      [
+        "unreviewed node child_process builtin",
+        nestedVariant({
+          manifest,
+          configText:
+            'import { defineConfig } from "vitest/config";\nimport vue from "@vitejs/plugin-vue";\nimport { spawn } from "node:child_process";\nexport default defineConfig({ plugins: [vue(), spawn] });\n',
+        }),
+        [],
+      ],
+      [
+        "unknown node builtin",
+        nestedVariant({
+          manifest,
+          configText:
+            'import { defineConfig } from "vitest/config";\nimport vue from "@vitejs/plugin-vue";\nimport missing from "node:not-a-builtin";\nexport default defineConfig({ plugins: [vue(), missing] });\n',
         }),
         [],
       ],
