@@ -2,6 +2,10 @@
 
 Record newest-first `YYYY-MM-DD` headings with one PR-number-keyed entry per PR before review.
 
+## 2026-12-29
+
+- PR #316: cap PR g6-slow-shard at max-parallel 2 so one refresh cannot occupy every observed live r3dlex-org Linux x64 runner; mutation budgets unchanged; GCP overflow remains inactive; no wiki content promoted
+
 ## 2026-12-28
 
 - PR #295: track the opencode-agy-rust-agent rename in identity.agent.app.repos (ticket 163) - identity config data correction and brought ticket 163 only; no wiki content promoted
