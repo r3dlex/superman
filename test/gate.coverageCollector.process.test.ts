@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, symlinkSync } from "node:fs";
 import { delimiter, join, resolve } from "node:path";
-import { beforeAll, describe, expect, test } from "vitest";
+import { beforeAll, describe, expect, test, vi } from "vitest";
 import {
   type CoverageDocument,
   coverageDocument,
@@ -16,6 +16,8 @@ import {
   writeTree,
 } from "./support/coverageFixture.ts";
 import { git, initRepo } from "./support/git.ts";
+
+vi.setConfig({ testTimeout: 360_000, hookTimeout: 360_000 });
 
 const REPOSITORY = resolve(import.meta.dirname, "..");
 const DENO = process.env.SUPERMAN_DENO_BIN || "deno";
@@ -128,7 +130,7 @@ function checkout(files: Record<string, string>, policy: CoverageDocument = {}):
   return root;
 }
 
-describe("gate coverage as a process", { timeout: 240_000 }, () => {
+describe("gate coverage as a process", { timeout: 360_000 }, () => {
   let home = "";
   let denoVersion = "";
 

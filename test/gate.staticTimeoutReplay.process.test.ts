@@ -21,9 +21,7 @@ export const TOTAL = sumTo(4);
 `;
 const INDEX_INCREMENT = "src/total.ts:3:37-3:44";
 
-const COVERING_TEST = `import { expect, test, vi } from "vitest";
-
-vi.setConfig({ testTimeout: 120_000, hookTimeout: 120_000 });
+const COVERING_TEST = `import { expect, test } from "vitest";
 import { sumTo, TOTAL } from "../src/total.ts";
 test("sums up", () => {
   expect(TOTAL).toBe(6);

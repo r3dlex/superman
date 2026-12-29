@@ -1,4 +1,4 @@
-import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cleanAffectedEnv, runGitSync, type SyncGitOptions } from "./affectedEnv.ts";
@@ -44,6 +44,7 @@ export function readRecordedPidDead(pidFile: string): number {
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
   }
+  rmSync(pidFile, { force: true });
   return pid;
 }
 
