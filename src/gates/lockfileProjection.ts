@@ -1,5 +1,3 @@
-import { posix } from "node:path";
-
 const EXCLUDED_IMPORTERS = new Set(["knip", "c8"]);
 const IMPORTER_DEP_GROUPS = new Set(["dependencies", "devDependencies", "optionalDependencies"]);
 const SNAPSHOT_DEP_SECTIONS = new Set(["dependencies", "optionalDependencies"]);
@@ -412,11 +410,10 @@ export type PnpmImporterEvidence = { path: string; dependencies: PnpmImporterDep
 
 function normalizeImporterPath(raw: string): string | undefined {
   if (raw === ".") return ".";
-  if (!raw || raw.includes("\\") || raw.startsWith("/") || raw.endsWith("/")) return undefined;
+  if (raw.includes("\\")) return undefined;
   const segments = raw.split("/");
   if (segments.some((segment) => !segment || segment === "." || segment === "..")) return undefined;
-  const normalized = posix.normalize(raw);
-  return normalized === raw ? normalized : undefined;
+  return raw;
 }
 
 function splitImporterChunks(body: readonly string[]): string[][] | undefined {
@@ -440,8 +437,8 @@ function importerDependencyFields(lines: readonly string[]): { specifier: string
   for (const line of lines) {
     const field = IMPORTER_FIELD_RE.exec(line);
     if (!field) continue;
-    const value = unquoteScalar(field[2]);
-    if (value === null || value === "") return undefined;
+    const value = unquoteScalar(field[2]) as string;
+    if (value === "") return undefined;
     if (field[1] === "specifier") {
       if (specifier !== undefined) return undefined;
       specifier = value;
@@ -450,7 +447,7 @@ function importerDependencyFields(lines: readonly string[]): { specifier: string
       version = value;
     }
   }
-  return specifier !== undefined && version !== undefined ? { specifier, version } : undefined;
+  return specifier !== undefined ? { specifier, version: version as string } : undefined;
 }
 
 export function readPnpmImporterEvidence(text: string): PnpmImporterEvidence[] | undefined {
