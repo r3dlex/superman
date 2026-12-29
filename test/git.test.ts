@@ -4,11 +4,10 @@ import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 
 import type { ExecHost } from "../src/exec.ts";
+import * as gitModule from "../src/git.ts";
 import {
   configValue,
   currentBranch,
-  DEFAULT_GIT_TIMEOUT_MS,
-  gitFact,
   gitPath,
   headSha,
   isLinkedWorktree,
@@ -37,6 +36,19 @@ function tmp(): string {
   const directory = mkdtempSync(join(tmpdir(), "superman-git-"));
   directories.push(directory);
   return directory;
+}
+
+type TimeoutGitFact = (
+  cwd: string,
+  args: readonly string[],
+  target?: { host?: ExecHost; env?: Record<string, string | undefined>; timeoutMs?: number },
+) => Promise<{ ok: true; stdout: string } | { ok: false; code: number | null; stderr: string }>;
+
+const timeoutExports = gitModule as unknown as { DEFAULT_GIT_TIMEOUT_MS?: number; gitFact?: TimeoutGitFact };
+
+function requireGitFact(): TimeoutGitFact {
+  expect(typeof timeoutExports.gitFact, "gitFact export").toBe("function");
+  return timeoutExports.gitFact as TimeoutGitFact;
 }
 
 function fakeHost(reply: Reply | ((args: string[]) => Reply)): { host: ExecHost; calls: Call[] } {
@@ -356,13 +368,25 @@ describe("git facts", () => {
   });
 
   test("the default Git timeout constant is exactly 300000 ms", () => {
-    expect(DEFAULT_GIT_TIMEOUT_MS).toBe(300_000);
+    expect(timeoutExports.DEFAULT_GIT_TIMEOUT_MS).toBe(300_000);
+  });
+
+  test("an existing helper ignores an unknown timeoutMs override on base and honors it on candidate", async () => {
+    const fake = fakeGitHost({ afterMs: 1000, stdout: "ok output\n" });
+    const options = {
+      host: fake.host,
+      env: { ...process.env },
+      timeoutMs: 300,
+    } as unknown as Parameters<typeof repoRoot>[1];
+    expect(await repoRoot("x", options)).toBeUndefined();
+    expect(fake.childKills).toEqual(["SIGTERM"]);
   });
 
   test("a short timeoutMs override expires a hanging Git child with operation context and cleanup", async () => {
     const fake = fakeGitHost({ afterMs: 1000, stderr: "fatal: hanging git\n", stdout: "partial stdout\n" });
     const env = { ...process.env, GIT_SHIM_SECRET: "do-not-print-this-secret" };
     const started = Date.now();
+    const gitFact = requireGitFact();
     const result = await gitFact("x", ["status", "--short"], { host: fake.host, env, timeoutMs: 300 });
     expect(Date.now() - started).toBeLessThan(1000);
     expect(result.ok).toBe(false);
@@ -380,6 +404,7 @@ describe("git facts", () => {
   test("an explicit timeout override keeps successful output, preserves failing Git stderr, and avoids secret leaks", async () => {
     const env = { ...process.env, GIT_SHIM_SECRET: "do-not-print-this-secret" };
     const okHost = fakeGitHost({ stdout: "ok output\n" });
+    const gitFact = requireGitFact();
     const ok = await gitFact("x", ["rev-parse", "--show-toplevel"], { host: okHost.host, env, timeoutMs: 500 });
     expect(ok).toEqual({ ok: true, stdout: "ok output\n" });
     expect(await repoRoot("x", { host: okHost.host, env, timeoutMs: 500 })).toBe("ok output");
@@ -393,6 +418,7 @@ describe("git facts", () => {
 
   test("a spawn failure names the Git operation without stderr or environment secrets", async () => {
     const fake = fakeGitHost({ throwNotFound: true });
+    const gitFact = requireGitFact();
     const result = await gitFact("x", ["cat-file", "-t", "HEAD"], {
       host: fake.host,
       env: { ...process.env, GIT_SHIM_SECRET: "do-not-print-this-secret" },
@@ -408,6 +434,7 @@ describe("git facts", () => {
 
   test("expiry on a Git path that would fail preserves the operation and captured stderr", async () => {
     const fake = fakeGitHost({ afterMs: 1000, stderr: "error: still running\n" });
+    const gitFact = requireGitFact();
     const result = await gitFact("x", ["fetch", "origin"], {
       host: fake.host,
       env: { ...process.env },
