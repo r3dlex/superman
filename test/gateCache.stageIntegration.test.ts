@@ -15,6 +15,7 @@ import { afterAll, describe, expect, it } from "vitest";
 import { CACHE_ENTRY_SCHEMA, formatActionsRestorePrefix, resolveLocalCacheDirectory } from "../src/cache/store.ts";
 import { loadConfig, type SupermanConfig } from "../src/config.ts";
 import { runStageGate } from "../src/gates/gateRunner.ts";
+import { computeQualityInputsHash } from "../src/gates/stageMutation.ts";
 import { writeValidSafetyLedger } from "./support/affectedEnv.ts";
 import type { Call } from "./support/execHost.ts";
 import { sha } from "./support/gateCacheFixtures.ts";
@@ -187,7 +188,46 @@ describe("Stage gate cache per-target execution and invalidation", () => {
     ["G10", "biome"],
   ] as const) {
     it(`caches eligible ${gate} passes locally and bypasses cache on nightly`, async () => {
-      const { cwd, baseSha } = createStageCacheRepo(dirs, {}, {});
+      const repo = createStageCacheRepo(dirs, {}, {});
+      const { cwd } = repo;
+      let { baseSha } = repo;
+      if (gate === "G5") {
+        const tracked = stageGitIn(cwd, "ls-tree", "-r", "--name-only", "-z", "HEAD").split("\0").filter(Boolean);
+        const boot = JSON.parse(readFileSync(join(cwd, ".superman/ci/bootstrap.json"), "utf8")) as {
+          tools: Record<string, string>;
+          quality: { duplication: { corpus: string }; mutation: { scope: string[]; critical: [] } };
+        };
+        const hashRes = await computeQualityInputsHash({
+          root: cwd,
+          scanRoot: cwd,
+          evaluatedSha: "HEAD",
+          baseFiles: tracked,
+          candidateFiles: tracked,
+          policyInputs: [
+            "superman.config.json",
+            "superman.ratchet.json",
+            ".jscpd.json",
+            "biome.json",
+            "knip.json",
+            "stryker.config.json",
+          ],
+          hasDeclaredPolicyInputs: false,
+          duplicationCorpus: boot.quality.duplication.corpus,
+          tools: boot.tools,
+          mutationPolicy: boot.quality.mutation,
+          readGitBlob: async (_sha, rel) =>
+            existsSync(join(cwd, rel)) ? readFileSync(join(cwd, rel), "utf8") : undefined,
+        });
+        if (!hashRes.ok) throw new Error(hashRes.reason);
+        writeRepoFile(
+          cwd,
+          "superman.ratchet.json",
+          JSON.stringify({ jscpdPct: 0, mutationScore: 0, qualityInputsHash: hashRes.hash }),
+        );
+        stageGitIn(cwd, "add", "superman.ratchet.json");
+        stageGitIn(cwd, "commit", "--amend", "--no-edit");
+        baseSha = readHeadSha(cwd);
+      }
       installCheckerBins(cwd, { knip: "#!/bin/sh\n", jscpd: "#!/bin/sh\n", biome: "#!/bin/sh\n" });
       const env = stageTestEnv(cwd);
 

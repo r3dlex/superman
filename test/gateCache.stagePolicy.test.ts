@@ -1,4 +1,14 @@
-import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
@@ -7,6 +17,7 @@ import { hashBytes } from "../src/cache/key.ts";
 import { buildDefaultExecutionIdentity } from "../src/cache/stageInputs.ts";
 import { canonicalProfileHash } from "../src/gates/executionProfiles.ts";
 import { runStageGate } from "../src/gates/gateRunner.ts";
+import { computeQualityInputsHash } from "../src/gates/stageMutation.ts";
 import { type Call, responderHost } from "./support/execHost.ts";
 import { sha } from "./support/gateCacheFixtures.ts";
 import {
@@ -31,6 +42,43 @@ function makeTempDir(prefix: string): string {
   const dir = mkdtempSync(join(tmpdir(), prefix));
   dirs.push(dir);
   return dir;
+}
+
+async function commitStageCacheDuplicationRatchet(cwd: string): Promise<string> {
+  const tracked = stageGitIn(cwd, "ls-tree", "-r", "--name-only", "-z", "HEAD").split("\0").filter(Boolean);
+  const boot = JSON.parse(readFileSync(join(cwd, ".superman/ci/bootstrap.json"), "utf8")) as {
+    tools: Record<string, string>;
+    quality: { duplication: { corpus: string }; mutation: { scope: string[]; critical: [] } };
+  };
+  const hashRes = await computeQualityInputsHash({
+    root: cwd,
+    scanRoot: cwd,
+    evaluatedSha: "HEAD",
+    baseFiles: tracked,
+    candidateFiles: tracked,
+    policyInputs: [
+      "superman.config.json",
+      "superman.ratchet.json",
+      ".jscpd.json",
+      "biome.json",
+      "knip.json",
+      "stryker.config.json",
+    ],
+    hasDeclaredPolicyInputs: false,
+    duplicationCorpus: boot.quality.duplication.corpus,
+    tools: boot.tools,
+    mutationPolicy: boot.quality.mutation,
+    readGitBlob: async (_sha, rel) => (existsSync(join(cwd, rel)) ? readFileSync(join(cwd, rel), "utf8") : undefined),
+  });
+  if (!hashRes.ok) throw new Error(hashRes.reason);
+  writeRepoFile(
+    cwd,
+    "superman.ratchet.json",
+    JSON.stringify({ jscpdPct: 0, mutationScore: 0, qualityInputsHash: hashRes.hash }),
+  );
+  stageGitIn(cwd, "add", "superman.ratchet.json");
+  stageGitIn(cwd, "commit", "--amend", "--no-edit");
+  return readHeadSha(cwd);
 }
 
 afterAll(() => {
@@ -1124,7 +1172,8 @@ describe("Stage safety ledger, working-tree integrity, critical-case freshness, 
   });
 
   it("propagates scope cache-never bypass reasons for G3, G5, and G10", async () => {
-    const { cwd, baseSha, cfg } = createStageCacheRepo(dirs, { enabled: false }, {});
+    const { cwd, cfg } = createStageCacheRepo(dirs, { enabled: false }, {});
+    const baseSha = await commitStageCacheDuplicationRatchet(cwd);
     installCheckerBins(cwd, { knip: "#!/bin/sh\n", jscpd: "#!/bin/sh\n", biome: "#!/bin/sh\n" });
     const offModel: AffectedReceiptBlock = {
       mode: "full",
@@ -1231,7 +1280,8 @@ describe("Stage safety ledger, working-tree integrity, critical-case freshness, 
   });
 
   it("executes active cached G5 and G10 passes when affected scopes are omitted", async () => {
-    const { cwd, baseSha, cfg } = createStageCacheRepo(dirs, { enabled: false }, {});
+    const { cwd, cfg } = createStageCacheRepo(dirs, { enabled: false }, {});
+    const baseSha = await commitStageCacheDuplicationRatchet(cwd);
     installCheckerBins(cwd, { jscpd: "#!/bin/sh\n", biome: "#!/bin/sh\n" });
     const noScopeCache = makeTempDir("superman-noscope-g5g10-");
     for (const gate of ["G5", "G10"] as const) {

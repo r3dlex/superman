@@ -14,6 +14,7 @@ export type GateStatusDeclaration = {
   reason: string;
   engine?: string;
   delegatedTo?: string;
+  decision?: string;
 };
 
 export type RuleUnarmedDeclaration = {
@@ -43,6 +44,8 @@ export type GateObservation = {
   status: "pass" | "n/a" | "unarmed" | "fail" | "deferred";
   reason?: string;
   evaluatedUnits?: number;
+  engine?: string;
+  requireEngineMatch?: boolean;
 };
 
 export type GateStatusVerdict = {
@@ -127,19 +130,29 @@ export function evaluateGateStatus(
     };
   }
   const normalizedLeg = normalizePlatformLeg(context.leg);
-  const match = declarations.find(
-    (entry) =>
-      entry.gate === observation.gate &&
-      entry.engine === undefined &&
-      entry.stage === context.stage &&
-      normalizePlatformLeg(entry.leg) === normalizedLeg &&
-      entry.status === observation.status,
-  );
+  let gateFallback: GateStatusDeclaration | undefined;
+  const directMatch = declarations.find((entry) => {
+    if (
+      entry.gate !== observation.gate ||
+      entry.stage !== context.stage ||
+      normalizePlatformLeg(entry.leg) !== normalizedLeg ||
+      entry.status !== observation.status
+    ) {
+      return false;
+    }
+    if (entry.engine === observation.engine) return true;
+    if (!observation.requireEngineMatch && entry.engine === undefined && gateFallback === undefined) {
+      gateFallback = entry;
+    }
+    return false;
+  });
+  const match = directMatch ?? gateFallback;
   if (!match) {
+    const scope = observation.engine ? `${observation.engine} (${observedReason}) on ` : "";
     return {
       ok: false,
       status: "fail",
-      reason: `${observation.gate}: undeclared ${observation.status} for ${context.stage}/${context.leg}`,
+      reason: `${observation.gate}: undeclared ${observation.status} for ${scope}${context.stage}/${context.leg}`,
     };
   }
   const declaredReason = nonEmptyText(match.reason);

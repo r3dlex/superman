@@ -585,7 +585,7 @@ test("executeStageG6 nightly returns the declared n/a when it falls back to last
   expect(declared.result).toEqual({
     gate: "G6",
     status: "n/a",
-    reason: "declared nightly daily-skip",
+    reason: "ordinary daily nightly run within 7-day cadence does not require a daily broad audit",
     engine: "stryker",
     version: "10.1.1",
     leg: "linux-x64",
@@ -641,15 +641,14 @@ test("executeStageG6 nightly fails closed as policy-refusal when clock.blocked i
   ).toHaveLength(1);
 });
 
-test("G6 nightly refuses undeclared n/a and preserves broadAudit on downstream policy error", async () => {
+test("G6 nightly emits raw n/a for wrapper accounting and preserves broadAudit on downstream policy error", async () => {
   const dir = setupRepo({ omitStrykerConfig: true });
   const { host } = makeHost(dir);
   writeFile(dir, ".superman/ci/broad-audit-state.json", JSON.stringify({ activatedAt: "2026-12-05T00:00:00.000Z" }));
 
-  const undeclared = await executeStageG6(makeCtx(dir, host, { stage: "nightly", gateDeclarations: [] }));
-  expect(undeclared.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
-  expect(undeclared.result.reason).toContain("undeclared n/a");
-  expect(undeclared.broadAudit).toBeDefined();
+  const rawNa = await executeStageG6(makeCtx(dir, host, { stage: "nightly", gateDeclarations: [] }));
+  expect(rawNa.result).toMatchObject({ gate: "G6", status: "n/a" });
+  expect(rawNa.broadAudit).toBeDefined();
 
   const missingCfg = await executeStageG6(makeCtx(dir, host, { stage: "nightly", broadAudit: true }));
   expect(missingCfg.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
@@ -848,10 +847,18 @@ test("G6 handles empty scope, whole enclosing files without a narrowing proof, d
   const { host, calls } = makeHost(dir);
 
   const naOk = await executeStageG6(makeCtx(dir, host, { changedFiles: ["README.md"] }));
-  expect(naOk.result).toMatchObject({ gate: "G6", status: "n/a", reason: "declared pre-pr n/a" });
+  expect(naOk.result).toMatchObject({
+    gate: "G6",
+    status: "n/a",
+    reason: "no risk-affected product mutation scope; critical cases executed fresh",
+  });
 
-  const naFail = await executeStageG6(makeCtx(dir, host, { changedFiles: ["README.md"], gateDeclarations: [] }));
-  expect(naFail.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+  const naRaw = await executeStageG6(makeCtx(dir, host, { changedFiles: ["README.md"], gateDeclarations: [] }));
+  expect(naRaw.result).toMatchObject({
+    gate: "G6",
+    status: "n/a",
+    reason: "no risk-affected product mutation scope; critical cases executed fresh",
+  });
 
   const narrowed = await executeStageG6(
     makeCtx(dir, host, {
@@ -991,7 +998,7 @@ test("executeStageG6 slow lane returns declared n/a when selection is within bud
   const { host } = makeFortyTwoMutantHost(dir);
 
   const inBudget = await executeStageG6(makeCtx(dir, host, { stage: "ci", mutationLane: "slow", env: {} }));
-  expect(inBudget.result).toMatchObject({ gate: "G6", status: "n/a", reason: "declared ci n/a" });
+  expect(inBudget.result).toMatchObject({ gate: "G6", status: "n/a", reason: "slow lane not required (42 <= 300)" });
 
   const exactInBudget = await executeStageG6(
     makeCtx(dir, host, {
@@ -1001,7 +1008,11 @@ test("executeStageG6 slow lane returns declared n/a when selection is within bud
       env: {},
     }),
   );
-  expect(exactInBudget.result).toMatchObject({ gate: "G6", status: "n/a", reason: "declared ci n/a" });
+  expect(exactInBudget.result).toMatchObject({
+    gate: "G6",
+    status: "n/a",
+    reason: "slow lane not required (42 <= 42)",
+  });
 });
 
 test("executeStageG6 slow lane enters slow lane on explicit SUPERMAN_SLOW_REASON and fails closed when unbounded without reason", async () => {
@@ -5847,7 +5858,7 @@ test("executeStageG6 fails closed on a failing whole-file exclusion count and se
       readUnifiedDiff: async () => "@@ -2,1 +1,0 @@\n-  return a + b;\n",
     }),
   );
-  expect(outcome.result).toMatchObject({ gate: "G6", status: "n/a", reason: "declared pre-pr n/a" });
+  expect(outcome.result).toMatchObject({ gate: "G6", status: "n/a", reason: "no changed product mutation scope" });
   expect(deletionOnly.calls).toHaveLength(0);
 });
 
@@ -10617,4 +10628,444 @@ test("ticket 109: re-key with changed src runs changed-line lane with receipt me
     qualityInputsHash: riskV4,
     ratchetRekey: { fromHash: riskV3, toHash: riskV4, decision: "spec#28" },
   });
+});
+
+test("ticket 153: unmeasured initialization and unmeasured-to-measured activation transition require a spec-kind branch with a decision citation", async () => {
+  const unmeasuredCfg = JSON.stringify({
+    gates: { mutation: { enabled: false, engines: [{ language: "python", status: "n/a", reason: "unmeasured" }] } },
+  });
+  const measuredCfg = JSON.stringify({
+    gates: {
+      mutation: { enabled: true, engines: [{ language: "ts", tool: "stryker", scope: ["src/**/*.ts"], options: [] }] },
+    },
+  });
+  const citedBootstrap = JSON.stringify({
+    declarations: [
+      { gate: "G5", stage: "ci", leg: "linux-x64", status: "n/a", reason: "declared unmeasured (gate1.md#1)" },
+      { gate: "G6", stage: "ci", leg: "linux-x64", status: "n/a", reason: "declared unmeasured (gate1.md#1)" },
+    ],
+  });
+  const uncitedBootstrap = JSON.stringify({
+    declarations: [
+      { gate: "G5", stage: "ci", leg: "linux-x64", status: "n/a", reason: "declared unmeasured" },
+      { gate: "G6", stage: "ci", leg: "linux-x64", status: "n/a", reason: "declared unmeasured" },
+    ],
+  });
+  const dir = setupRepo();
+
+  const makeTransitionParams = (
+    branch: string,
+    baseCfg: string | undefined,
+    candCfg: string,
+    candBootstrap: string,
+  ) => ({
+    root: dir,
+    scanRoot: dir,
+    baseSha: BASE_SHA,
+    evaluatedSha: MERGE_SHA,
+    branch,
+    baseFiles: baseCfg ? ["superman.config.json"] : [],
+    candidateFiles: ["superman.config.json", ".superman/ci/bootstrap.json"],
+    policyInputs: [],
+    hasDeclaredPolicyInputs: true,
+    tools: { jscpd: "5.4.3", stryker: "10.1.1" },
+    mutationPolicy: { scope: ["src/**/*.ts"], critical: [] },
+    readGitBlob: async (sha: string, path: string) => {
+      if (path === "superman.config.json") return sha === BASE_SHA ? baseCfg : candCfg;
+      if (path === ".superman/ci/bootstrap.json") return candBootstrap;
+      return undefined;
+    },
+  });
+
+  const ticketInit = await inspectQualityRatchet(
+    "G5",
+    makeTransitionParams("ticket/sample-01", undefined, unmeasuredCfg, citedBootstrap),
+  );
+  expect(ticketInit.ok).toBe(false);
+  if (!ticketInit.ok) expect(ticketInit.result.reason).toContain("spec-kind PR");
+
+  const uncitedSpecInit = await inspectQualityRatchet(
+    "G5",
+    makeTransitionParams("spec/adopt-unmeasured", undefined, unmeasuredCfg, uncitedBootstrap),
+  );
+  expect(uncitedSpecInit.ok).toBe(false);
+  if (!uncitedSpecInit.ok) expect(uncitedSpecInit.result.reason).toContain("decision citation");
+
+  const citedSpecInit = await inspectQualityRatchet(
+    "G5",
+    makeTransitionParams("spec/adopt-unmeasured", undefined, unmeasuredCfg, citedBootstrap),
+  );
+  expect(citedSpecInit.ok).toBe(true);
+
+  const ticketActivate = await inspectQualityRatchet(
+    "G6",
+    makeTransitionParams("ticket/sample-02", unmeasuredCfg, measuredCfg, citedBootstrap),
+  );
+  expect(ticketActivate.ok).toBe(false);
+  if (!ticketActivate.ok) expect(ticketActivate.result.reason).toContain("spec-kind PR");
+
+  const uncitedSpecActivate = await inspectQualityRatchet(
+    "G6",
+    makeTransitionParams("spec/activate-mutation", unmeasuredCfg, measuredCfg, uncitedBootstrap),
+  );
+  expect(uncitedSpecActivate.ok).toBe(false);
+  if (!uncitedSpecActivate.ok) expect(uncitedSpecActivate.result.reason).toContain("decision citation");
+
+  const citedSpecActivate = await inspectQualityRatchet(
+    "G6",
+    makeTransitionParams("spec/activate-mutation", unmeasuredCfg, measuredCfg, citedBootstrap),
+  );
+  expect(citedSpecActivate.ok).toBe(true);
+
+  const mapBootstrap = JSON.stringify({
+    declarations: {
+      G5: { ci: { status: "n/a", reason: "unmeasured", decision: "gate1.md#12" } },
+      G6: { ci: { status: "n/a", reason: "unmeasured" } },
+    },
+  });
+  expect(
+    (await inspectQualityRatchet("G5", makeTransitionParams("spec/adopt-map", undefined, unmeasuredCfg, mapBootstrap)))
+      .ok,
+  ).toBe(true);
+
+  const topDecisionBootstrap = JSON.stringify({ decision: "gate1.md#99", declarations: [] });
+  expect(
+    (
+      await inspectQualityRatchet(
+        "G5",
+        makeTransitionParams("spec/adopt-top", undefined, unmeasuredCfg, topDecisionBootstrap),
+      )
+    ).ok,
+  ).toBe(true);
+
+  const otherGateBootstrap = JSON.stringify({
+    declarations: [{ gate: "G4", stage: "ci", leg: "linux-x64", status: "n/a", reason: "cited (gate1.md#1)" }],
+  });
+  expect(
+    (
+      await inspectQualityRatchet(
+        "G5",
+        makeTransitionParams("spec/adopt-other-gate", undefined, unmeasuredCfg, otherGateBootstrap),
+      )
+    ).ok,
+  ).toBe(false);
+
+  const badCitationBootstrap = JSON.stringify({
+    decision: 123,
+    declarations: [
+      null,
+      { gate: "G4", stage: "ci", leg: "linux-x64", status: "n/a", reason: "cited (gate1.md#1)" },
+      { gate: "G5", stage: "ci", leg: "linux-x64", status: "n/a", reason: "bad !#1 and ref#abc" },
+      { gate: "G6", stage: "ci", leg: "linux-x64", status: "n/a", reason: "plain text" },
+    ],
+  });
+  expect(
+    (
+      await inspectQualityRatchet(
+        "G5",
+        makeTransitionParams("spec/adopt-bad-cite", undefined, unmeasuredCfg, badCitationBootstrap),
+      )
+    ).ok,
+  ).toBe(false);
+
+  const g6OnlyCitationBootstrap = JSON.stringify({
+    declarations: [
+      { gate: "G5", stage: "ci", leg: "linux-x64", status: "n/a", reason: "plain" },
+      { gate: "G6", stage: "ci", leg: "linux-x64", status: "n/a", reason: "ref#2" },
+    ],
+  });
+  expect(
+    (
+      await inspectQualityRatchet(
+        "G5",
+        makeTransitionParams("spec/adopt-g6-cite", undefined, unmeasuredCfg, g6OnlyCitationBootstrap),
+      )
+    ).ok,
+  ).toBe(true);
+
+  const g5OnlyCitationBootstrap = JSON.stringify({
+    declarations: [{ gate: "G5", stage: "ci", leg: "linux-x64", status: "n/a", reason: "ref#3" }],
+  });
+  expect(
+    (
+      await inspectQualityRatchet(
+        "G5",
+        makeTransitionParams("spec/adopt-g5-cite", undefined, unmeasuredCfg, g5OnlyCitationBootstrap),
+      )
+    ).ok,
+  ).toBe(true);
+
+  const nullDeclsBootstrap = JSON.stringify({ declarations: null });
+  expect(
+    (
+      await inspectQualityRatchet(
+        "G5",
+        makeTransitionParams("spec/adopt-null-decls", undefined, unmeasuredCfg, nullDeclsBootstrap),
+      )
+    ).ok,
+  ).toBe(false);
+
+  const sparseMapBootstrap = JSON.stringify({
+    declarations: { G5: null, G6: { ci: null, nightly: { status: "n/a", reason: "ok (adr#4)" } } },
+  });
+  expect(
+    (
+      await inspectQualityRatchet(
+        "G5",
+        makeTransitionParams("spec/adopt-sparse-map", undefined, unmeasuredCfg, sparseMapBootstrap),
+      )
+    ).ok,
+  ).toBe(true);
+
+  const absentBootstrap = await inspectQualityRatchet("G5", {
+    ...makeTransitionParams("spec/adopt-absent-boot", undefined, unmeasuredCfg, ""),
+    readGitBlob: async (sha: string, path: string) =>
+      path === "superman.config.json" && sha === MERGE_SHA ? unmeasuredCfg : undefined,
+  });
+  expect(absentBootstrap.ok).toBe(false);
+
+  const diskDir = setupRepo();
+  writeFile(diskDir, "superman.config.json", unmeasuredCfg);
+  writeFile(diskDir, ".superman/ci/bootstrap.json", citedBootstrap);
+  const diskFallback = await inspectQualityRatchet("G5", {
+    root: diskDir,
+    scanRoot: diskDir,
+    baseSha: BASE_SHA,
+    evaluatedSha: MERGE_SHA,
+    branch: "ticket/sample-disk",
+    baseFiles: [],
+    candidateFiles: ["superman.config.json", ".superman/ci/bootstrap.json"],
+    policyInputs: [],
+    hasDeclaredPolicyInputs: true,
+    tools: { jscpd: "5.4.3", stryker: "10.1.1" },
+    mutationPolicy: { scope: ["src/**/*.ts"], critical: [] },
+    readGitBlob: async () => undefined,
+  });
+  expect(diskFallback.ok).toBe(false);
+
+  const gitOnlyIgnoresDisk = await inspectQualityRatchet("G5", {
+    root: diskDir,
+    scanRoot: diskDir,
+    baseSha: BASE_SHA,
+    evaluatedSha: MERGE_SHA,
+    branch: "ticket/sample-disk",
+    baseFiles: [],
+    candidateFiles: ["superman.config.json"],
+    gitOnly: true,
+    policyInputs: [],
+    hasDeclaredPolicyInputs: true,
+    tools: { jscpd: "5.4.3", stryker: "10.1.1" },
+    mutationPolicy: { scope: ["src/**/*.ts"], critical: [] },
+    readGitBlob: async () => undefined,
+  });
+  expect(gitOnlyIgnoresDisk.ok).toBe(true);
+
+  const missingOnDisk = await inspectQualityRatchet("G5", {
+    root: diskDir,
+    scanRoot: diskDir,
+    baseSha: BASE_SHA,
+    evaluatedSha: MERGE_SHA,
+    branch: "ticket/sample-missing",
+    baseFiles: [],
+    candidateFiles: ["superman.config.json"],
+    policyInputs: [],
+    hasDeclaredPolicyInputs: true,
+    tools: { jscpd: "5.4.3", stryker: "10.1.1" },
+    mutationPolicy: { scope: ["src/**/*.ts"], critical: [] },
+    readGitBlob: async () => undefined,
+  });
+  expect(missingOnDisk.ok).toBe(false);
+  rmSync(join(diskDir, "superman.config.json"), { force: true });
+  const deletedFromDisk = await inspectQualityRatchet("G5", {
+    root: diskDir,
+    scanRoot: diskDir,
+    baseSha: BASE_SHA,
+    evaluatedSha: MERGE_SHA,
+    branch: "ticket/sample-missing",
+    baseFiles: [],
+    candidateFiles: ["superman.config.json"],
+    policyInputs: [],
+    hasDeclaredPolicyInputs: true,
+    tools: { jscpd: "5.4.3", stryker: "10.1.1" },
+    mutationPolicy: { scope: ["src/**/*.ts"], critical: [] },
+    readGitBlob: async () => undefined,
+  });
+  expect(deletedFromDisk.ok).toBe(true);
+
+  const makeRatchetProfile = (engine: string, decision?: string) => ({
+    profile: "product",
+    engine,
+    scope: "lib/**/*.ex",
+    lane: "corpus",
+    qualityInputsHash: "a".repeat(64),
+    sourceDigest: "b".repeat(64),
+    files: { "lib/a.ex": "c".repeat(64) },
+    mutationScore: 100,
+    counts: {
+      Killed: 1,
+      Survived: 0,
+      NoCoverage: 0,
+      Timeout: 0,
+      CompileError: 0,
+      RuntimeError: 0,
+      Ignored: 0,
+      Pending: 0,
+      totalMutants: 1,
+    },
+    receiptRef: {
+      receiptDigest: "d".repeat(64),
+      verdict: "pass",
+      inputIntegrityStatus: "pass",
+      gateStatus: "pass",
+      reportPresent: true,
+    },
+    dispositions: [],
+    ...(decision ? { decision } : {}),
+  });
+
+  const topDecisionRatchetActivate = await inspectQualityRatchet("G6", {
+    ...makeTransitionParams("spec/activate-top-ratchet", unmeasuredCfg, measuredCfg, "{bad"),
+    readGitBlob: async (sha: string, path: string) => {
+      if (path === "superman.config.json") return sha === BASE_SHA ? unmeasuredCfg : measuredCfg;
+      if (path === "superman.ratchet.json" && sha === MERGE_SHA) {
+        return JSON.stringify({
+          version: 1,
+          decision: "gate1.md#55",
+          profiles: { "product:eng-a": makeRatchetProfile("eng-a") },
+        });
+      }
+      return undefined;
+    },
+  });
+  expect(topDecisionRatchetActivate.ok).toBe(true);
+
+  const noProfilesRatchetActivate = await inspectQualityRatchet("G6", {
+    ...makeTransitionParams("spec/activate-no-profiles", unmeasuredCfg, measuredCfg, "{bad"),
+    readGitBlob: async (sha: string, path: string) => {
+      if (path === "superman.config.json") return sha === BASE_SHA ? unmeasuredCfg : measuredCfg;
+      if (path === "superman.ratchet.json" && sha === MERGE_SHA) {
+        return JSON.stringify({ version: 1, decision: ["gate1.md#55"] });
+      }
+      return undefined;
+    },
+  });
+  expect(noProfilesRatchetActivate.ok).toBe(false);
+  if (!noProfilesRatchetActivate.ok) {
+    expect(noProfilesRatchetActivate.result.reason).toContain("requires a decision citation");
+  }
+
+  const ratchetCitedActivate = await inspectQualityRatchet("G6", {
+    ...makeTransitionParams("spec/activate-ratchet", unmeasuredCfg, measuredCfg, "{bad"),
+    readGitBlob: async (sha: string, path: string) => {
+      if (path === "superman.config.json") return sha === BASE_SHA ? unmeasuredCfg : measuredCfg;
+      if (path === ".superman/ci/bootstrap.json") return "{bad";
+      if (path === "superman.ratchet.json" && sha === MERGE_SHA) {
+        return JSON.stringify({
+          version: 1,
+          profiles: {
+            "product:other": null,
+            "product:eng-b": makeRatchetProfile("eng-b"),
+            "product:eng-a": makeRatchetProfile("eng-a", "gate1.md#42"),
+          },
+        });
+      }
+      return undefined;
+    },
+  });
+  expect(ratchetCitedActivate.ok).toBe(false);
+  if (!ratchetCitedActivate.ok)
+    expect(ratchetCitedActivate.result.reason).toContain("malformed candidate superman.ratchet.json");
+
+  const validMultiProfileRatchet = await inspectQualityRatchet("G6", {
+    ...makeTransitionParams("spec/activate-ratchet-multi", unmeasuredCfg, measuredCfg, "{bad"),
+    readGitBlob: async (sha: string, path: string) => {
+      if (path === "superman.config.json") return sha === BASE_SHA ? unmeasuredCfg : measuredCfg;
+      if (path === ".superman/ci/bootstrap.json") return "{bad";
+      if (path === "superman.ratchet.json" && sha === MERGE_SHA) {
+        return JSON.stringify({
+          version: 1,
+          profiles: {
+            "product:eng-b": makeRatchetProfile("eng-b"),
+            "product:eng-a": makeRatchetProfile("eng-a", "gate1.md#42"),
+          },
+        });
+      }
+      return undefined;
+    },
+  });
+  expect(validMultiProfileRatchet.ok).toBe(true);
+
+  const changedUnmeasuredCfg = JSON.stringify({
+    gates: {
+      mutation: {
+        enabled: false,
+        engines: [
+          { language: "python", status: "n/a", reason: "unmeasured" },
+          { language: "ts", status: "n/a", reason: "unmeasured" },
+        ],
+      },
+    },
+  });
+  const ticketEditEngines = await inspectQualityRatchet(
+    "G6",
+    makeTransitionParams("ticket/sample-03", unmeasuredCfg, changedUnmeasuredCfg, citedBootstrap),
+  );
+  expect(ticketEditEngines.ok).toBe(false);
+  if (!ticketEditEngines.ok) expect(ticketEditEngines.result.reason).toContain("mutation engines");
+
+  const emptyEnginesCfg = JSON.stringify({ gates: { mutation: { enabled: false, engines: [] } } });
+  const emptyEnginesRes = await inspectQualityRatchet(
+    "G5",
+    makeTransitionParams("spec/empty", undefined, emptyEnginesCfg, citedBootstrap),
+  );
+  expect(emptyEnginesRes.ok).toBe(false);
+  if (!emptyEnginesRes.ok) expect(emptyEnginesRes.result.reason).toContain("at least one N/A engine entry");
+
+  const unmeasuredWithRatchet = await inspectQualityRatchet("G5", {
+    ...makeTransitionParams("ticket/sample-04", unmeasuredCfg, unmeasuredCfg, citedBootstrap),
+    readGitBlob: async (sha: string, path: string) => {
+      if (path === "superman.config.json") return unmeasuredCfg;
+      if (path === "superman.ratchet.json" && sha === MERGE_SHA) return "{}";
+      return undefined;
+    },
+  });
+  expect(unmeasuredWithRatchet.ok).toBe(false);
+  if (!unmeasuredWithRatchet.ok) expect(unmeasuredWithRatchet.result.reason).toContain("forbids superman.ratchet.json");
+
+  const { host: g6Host } = makeHost(dir);
+  const disabledNoEngines = await executeStageG6(
+    makeCtx(dir, g6Host, { mutationEnabled: false, mutationEngines: undefined } as Partial<StageMutationContext>),
+  );
+  expect(disabledNoEngines.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+  expect(disabledNoEngines.result.reason).toContain("at least one N/A engine entry");
+});
+
+test("ticket 153: checkDeclaredNa call sites perform zero inline aggregate evaluations inside executeStageG6", async () => {
+  const dir = setupRepo();
+  const { host } = makeHost(dir);
+  const decls = [
+    { gate: "G6", stage: "ci" as const, leg: "linux-x64", status: "n/a" as const, reason: "no changed scope" },
+  ];
+  let evalCount = 0;
+  const origFind = decls.find.bind(decls);
+  decls.find = ((...args: Parameters<typeof origFind>) => {
+    evalCount += 1;
+    return origFind(...args);
+  }) as typeof decls.find;
+
+  const res = await executeStageG6(
+    makeCtx(dir, host, { stage: "ci", leg: "linux-x64", changedFiles: ["README.md"], gateDeclarations: decls }),
+  );
+  expect(res.result).toMatchObject({ gate: "G6", status: "n/a" });
+  expect(evalCount).toBe(0);
+});
+
+test("ticket 153: pre-pr G6 accepts a missing .superman/ci/mutation-dispositions.json as empty", async () => {
+  const dir = setupRepo();
+  rmSync(join(dir, ".superman/ci/mutation-dispositions.json"), { force: true });
+  const { host } = makeHost(dir);
+  const res = await executeStageG6(
+    makeCtx(dir, host, { stage: "pre-pr", leg: "linux-x64", changedFiles: ["src/a.ts"] }),
+  );
+  expect(res.result.status, res.result.reason).toBe("pass");
 });

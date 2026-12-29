@@ -58,6 +58,7 @@ import {
   validateStrykerReport,
 } from "./mutation.ts";
 import {
+  inspectUnmeasuredTransition,
   isEngineDeclaration,
   type MutationEngineAdapter,
   type MutationEngineConfigEntry,
@@ -96,7 +97,7 @@ import {
   SLOW_SHARD_JOB_CAP_MS,
   SLOW_SHARD_STRYKER_MS,
 } from "./mutationShard.ts";
-import { evaluateGateStatus, type GateStatusDeclaration } from "./qualityPolicy.ts";
+import type { GateStatusDeclaration } from "./qualityPolicy.ts";
 import {
   computeSourceDigest,
   evaluateBroadFloor,
@@ -162,6 +163,7 @@ export type StageMutationContext = MutationShardControls & {
   ) => Promise<{ ok: true; sizes: ReadonlyMap<string, number> } | { ok: false; reason: string }>;
   materializeBaseSnapshot?: (files: readonly string[], baseShaOverride: string) => Promise<string | undefined>;
   affectedForceFull?: AffectedReceiptBlock["forceFull"];
+  mutationEnabled?: boolean;
   mutationEngines?: readonly MutationEngineConfigEntry[];
   mutationEngine?: string;
   mutationAdapters?: readonly MutationEngineAdapter[];
@@ -641,6 +643,29 @@ export async function inspectQualityRatchet(
       (params.candidateFiles.includes("superman.ratchet.json") && existsSync(diskRatchetPath)
         ? readFileSync(diskRatchetPath, "utf8")
         : undefined));
+  const transition = await inspectUnmeasuredTransition({
+    gate,
+    baseSha: params.baseSha,
+    evaluatedSha: params.evaluatedSha,
+    branch: params.branch,
+    scanRoot: params.scanRoot,
+    candidateFiles: params.candidateFiles,
+    gitOnly: params.gitOnly,
+    candRatchetBlob: candBlob,
+    readGitBlob: params.readGitBlob,
+  });
+  if (!transition.ok) {
+    return {
+      ok: false,
+      result: {
+        gate,
+        status: "fail",
+        kind: "policy-refusal",
+        reason: transition.reason,
+        ...(params.toolVersion ? { toolVersion: params.toolVersion } : {}),
+      },
+    };
+  }
   const baseState = parseRatchetBlob(baseBlob);
   if (baseState.status === "invalid") {
     return failRatchetPolicy(gate, `invalid base superman.ratchet.json: ${baseState.reason}`, params.toolVersion);
@@ -1204,13 +1229,8 @@ function readBroadAuditState(
   return { ok: true, state: { activatedAt, lastAccepted, attempts, findings } };
 }
 
-function checkDeclaredNa(ctx: StageMutationContext, reason: string): ReceiptResultInput {
-  const verdict = evaluateGateStatus({ gate: "G6", status: "n/a", reason }, ctx.gateDeclarations, {
-    stage: ctx.stage,
-    leg: normalizePlatformLeg(ctx.leg),
-  });
-  if (!verdict.ok) return { gate: "G6", status: "fail", kind: "policy-refusal", reason: verdict.reason };
-  return { gate: "G6", status: "n/a", reason: verdict.reason };
+function checkDeclaredNa(_ctx: StageMutationContext, reason: string): ReceiptResultInput {
+  return { gate: "G6", status: "n/a", reason };
 }
 
 type NightlyBroadOutcome =
@@ -4462,6 +4482,17 @@ export async function executeStageG6(ctx: StageMutationContext): Promise<StageMu
     const engineErr = validateSlowShardEngine(ctx);
     if (engineErr) return { result: engineErr };
   }
+  if (ctx.mutationEnabled === false && ctx.mutationEngines === undefined) {
+    return {
+      result: {
+        gate: "G6",
+        status: "fail",
+        kind: "policy-refusal",
+        reason:
+          "G6: gates.mutation.enabled is false without declared N/A engine entries; declared unmeasured requires at least one N/A engine entry",
+      },
+    };
+  }
   if (ctx.mutationEngines !== undefined && !slowShard) {
     const dispRaw = readJsonStrict(join(ctx.scanRoot, ".superman/ci/mutation-dispositions.json"));
     if (!dispRaw.ok) {
@@ -4489,6 +4520,7 @@ export async function executeStageG6(ctx: StageMutationContext): Promise<StageMu
       baseSha: ctx.baseSha,
       evaluatedSha: ctx.evaluatedSha,
       lane: resolveSeamLane(ctx),
+      mutationEnabled: ctx.mutationEnabled,
       mutationEngines: ctx.mutationEngines,
       mutationEngine: ctx.mutationEngine,
       adapters: ctx.mutationAdapters ?? [createCargoMutantsAdapter(), createMuexAdapter()],

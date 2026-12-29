@@ -82,6 +82,11 @@ function declaringRepo(): DeclaringRepo {
       "knip.json": JSON.stringify({ entry: ["src/feature.ts"], project: ["src/**/*.ts"], ignore: [] }),
       "pnpm-lock.yaml": "lockfileVersion: '9.0'\n",
       ".jscpd.json": JSON.stringify({ minTokens: 50, minLines: 5 }),
+      "superman.ratchet.json": JSON.stringify({
+        jscpdPct: 0,
+        mutationScore: 0,
+        qualityInputsHash: "80897ff298d07ccdcef290d1640b71ec937d86df97f6cfe79981d47be451ea89",
+      }),
       "stryker.config.json": JSON.stringify({ testRunner: "vitest", incremental: false }),
       ".superman/comment-baselines.json": JSON.stringify({ version: 1, exclude: [], directives: [], counts: {} }),
       ".superman/ci/bootstrap.json": JSON.stringify({

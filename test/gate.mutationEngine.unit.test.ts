@@ -822,6 +822,10 @@ test.each([
     decl: { gate: "G6", engine: "other", stage: "ci", leg: "linux-x64", status: "n/a", reason: "r" },
   },
   {
+    label: "gate-level declaration without engine",
+    decl: { gate: "G6", stage: "ci", leg: "linux-x64", status: "n/a", reason: "r" },
+  },
+  {
     label: "wrong stage",
     decl: { gate: "G6", engine: "muex", stage: "nightly", leg: "linux-x64", status: "n/a", reason: "r" },
   },

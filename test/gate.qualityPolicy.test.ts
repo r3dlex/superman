@@ -184,6 +184,70 @@ describe("GC01 gate and rule status declarations (no vacuous green)", () => {
     expect(deferredBlankReason.status).toBe("fail");
     expect(deferredBlankReason.reason).toContain("non-empty reason");
   });
+
+  test("evaluates per-engine observations with engine-specific precedence, gate fallback, and strict engine-match mode", () => {
+    const mixedDecls: GateStatusDeclaration[] = [
+      { gate: "G6", stage: "ci", leg: "linux-arm64", status: "n/a", reason: "gate-level arm64 na" },
+      { gate: "G6", engine: "muex", stage: "ci", leg: "linux-arm64", status: "n/a", reason: "muex-specific na" },
+    ];
+    const engineSpecific = evaluateGateStatus(
+      { gate: "G6", engine: "muex", status: "n/a", reason: "empty" } as Parameters<typeof evaluateGateStatus>[0],
+      mixedDecls,
+      { stage: "ci", leg: "linux-arm64" },
+    );
+    expect(engineSpecific).toEqual({
+      ok: true,
+      status: "n/a",
+      reason: "muex-specific na",
+      declaration: mixedDecls[1],
+    });
+
+    const fallback = evaluateGateStatus(
+      { gate: "G6", engine: "cargo-mutants", status: "n/a", reason: "empty" } as Parameters<
+        typeof evaluateGateStatus
+      >[0],
+      mixedDecls,
+      { stage: "ci", leg: "linux-arm64" },
+    );
+    expect(fallback).toEqual({
+      ok: true,
+      status: "n/a",
+      reason: "gate-level arm64 na",
+      declaration: mixedDecls[0],
+    });
+
+    const strictMissing = evaluateGateStatus(
+      {
+        gate: "G6",
+        engine: "cargo-mutants",
+        status: "n/a",
+        reason: "delegated",
+        requireEngineMatch: true,
+      } as Parameters<typeof evaluateGateStatus>[0],
+      mixedDecls,
+      { stage: "ci", leg: "linux-arm64" },
+    );
+    expect(strictMissing.ok).toBe(false);
+    expect(strictMissing.status).toBe("fail");
+    expect(strictMissing.reason).toContain("undeclared n/a");
+
+    const otherEngineOnly = evaluateGateStatus(
+      { gate: "G6", engine: "muex", status: "n/a", reason: "empty" } as Parameters<typeof evaluateGateStatus>[0],
+      [{ gate: "G6", engine: "cargo-mutants", stage: "ci", leg: "linux-arm64", status: "n/a", reason: "rs only" }],
+      { stage: "ci", leg: "linux-arm64" },
+    );
+    expect(otherEngineOnly.ok).toBe(false);
+
+    const firstFallback = evaluateGateStatus(
+      { gate: "G6", engine: "muex", status: "n/a", reason: "empty" } as Parameters<typeof evaluateGateStatus>[0],
+      [
+        { gate: "G6", stage: "ci", leg: "linux-arm64", status: "n/a", reason: "first gate na" },
+        { gate: "G6", stage: "ci", leg: "linux-arm64", status: "n/a", reason: "second gate na" },
+      ],
+      { stage: "ci", leg: "linux-arm64" },
+    );
+    expect(firstFallback).toMatchObject({ ok: true, status: "n/a", reason: "first gate na" });
+  });
 });
 
 describe("GC02 G11 per-leg delegation for ci and nightly alike", () => {

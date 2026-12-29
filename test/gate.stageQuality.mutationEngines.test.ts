@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 import { loadConfig } from "../src/config.ts";
@@ -397,6 +397,23 @@ describe("mutation engine delegations", () => {
         ],
       }),
       expected: "GC01: invalid delegatedTo",
+    },
+    {
+      label: "empty string decision field",
+      content: JSON.stringify({
+        version: 1,
+        declarations: [
+          {
+            gate: "G6",
+            stage: "ci",
+            leg: "linux-arm64",
+            status: "n/a",
+            reason: "r",
+            decision: "  ",
+          },
+        ],
+      }),
+      expected: "GC01: invalid decision",
     },
   ])("stageQuality refuses $label", async ({ content, expected }) => {
     const { root, baseSha, headSha } = makeStageQualityFixture({ delegationsContent: content });
@@ -988,5 +1005,368 @@ describe("base ratchet read-back", () => {
     });
     expect(res.code).toBe(1);
     expect(res.results[0]?.reason).toContain("broad floor regression: 1/2 below accepted 2/2");
+  });
+
+  test("ticket 153: declared unmeasured conjunction passes G5 and G6 as declared n/a with no ratchet record and fails closed when any condition is missing", async () => {
+    const makeUnmeasuredRepo = (opts: {
+      includeG5Decl?: boolean;
+      includeG6Decl?: boolean;
+      engines?: MutationEngineConfigEntry[];
+      writeRatchet?: boolean;
+      omitMutation?: boolean;
+    }) => {
+      const root = initRepo("superman-unmeasured-");
+      tempDirs.push(root);
+      const cfg = JSON.parse(
+        configTemplate({
+          repo: "acme/pyrepo",
+          approver: "alice",
+          appId: 123456,
+          appSlug: "acme-bot",
+          repoKind: "polyglot",
+          requiredChecks: [{ workflow: ".github/workflows/ci.yml", job: "gates", app: "github-actions" }],
+        }),
+      ) as { gates: Record<string, unknown> };
+      cfg.gates.typecheck = ["pytest"];
+      cfg.gates.lint = ["ruff", "check"];
+      cfg.gates.test = ["pytest"];
+      if (opts.omitMutation) {
+        delete cfg.gates.mutation;
+      } else {
+        cfg.gates.mutation = {
+          enabled: false,
+          engines: opts.engines ?? [{ language: "python", status: "n/a", reason: "no python mutation engine yet" }],
+        };
+      }
+      writeText(root, "superman.config.json", JSON.stringify(cfg, null, 2));
+      writeText(root, "pyproject.toml", '[project]\nname = "demo"\n');
+      writeText(root, "src/app.py", "def add(a, b):\n    return a + b\n");
+      const declarations: Record<string, unknown>[] = [];
+      if (opts.includeG5Decl !== false) {
+        declarations.push({
+          gate: "G5",
+          stage: "ci",
+          leg: "linux-x64",
+          status: "n/a",
+          reason: "declared unmeasured (gate1.md#1)",
+        });
+      }
+      if (opts.includeG6Decl !== false) {
+        declarations.push({
+          gate: "G6",
+          stage: "ci",
+          leg: "linux-x64",
+          status: "n/a",
+          reason: "declared unmeasured (gate1.md#1)",
+        });
+      }
+      writeText(
+        root,
+        ".superman/ci/bootstrap.json",
+        JSON.stringify({
+          version: 1,
+          tools: { jscpd: "5.4.3", stryker: "10.1.1" },
+          quality: { duplication: { corpus: "src/**/*.py", minTokens: 50, minLines: 5 } },
+          declarations,
+        }),
+      );
+      writeText(
+        root,
+        ".superman/ci/tool-assets.json",
+        JSON.stringify({
+          deno: {
+            version: "2.9.8",
+            "linux-x64": {
+              url: "https://github.com/denoland/deno/releases/download/v2.9.8/deno-x86_64-unknown-linux-gnu.zip",
+              sha256: SHA_HASH,
+              status: "accepted",
+              approval: "gate1.md#1",
+            },
+          },
+        }),
+      );
+      if (opts.writeRatchet) {
+        writeText(
+          root,
+          "superman.ratchet.json",
+          JSON.stringify({ jscpdPct: 0, mutationScore: 0, qualityInputsHash: "a".repeat(64) }),
+        );
+      }
+      git(root, "add", "-A");
+      git(root, "commit", "-qm", "base");
+      const baseSha = git(root, "rev-parse", "HEAD");
+      writeText(root, "src/app.py", "def add(a, b):\n    return a + b + 0\n");
+      git(root, "add", "-A");
+      git(root, "commit", "-qm", "head");
+      const headSha = git(root, "rev-parse", "HEAD");
+      return { root, baseSha, headSha, config: loadConfig(root).config };
+    };
+
+    const complete = makeUnmeasuredRepo({});
+    const g5Complete = await evaluateFullStageQuality({
+      root: complete.root,
+      stage: "ci",
+      gate: "G5",
+      baseSha: complete.baseSha,
+      evaluatedSha: complete.headSha,
+      branch: "ticket/sample-01",
+      leg: "linux-x64",
+      config: complete.config,
+      host: nodeHost(),
+      env: {},
+      now: () => new Date("2026-12-16T00:00:00Z"),
+    });
+    expect(g5Complete.code, g5Complete.stderr).toBe(0);
+    expect(g5Complete.results[0]).toMatchObject({
+      gate: "G5",
+      status: "n/a",
+      reason: "declared unmeasured (gate1.md#1)",
+    });
+
+    const g6Complete = await evaluateFullStageQuality({
+      root: complete.root,
+      stage: "ci",
+      gate: "G6",
+      baseSha: complete.baseSha,
+      evaluatedSha: complete.headSha,
+      branch: "ticket/sample-01",
+      leg: "linux-x64",
+      config: complete.config,
+      host: nodeHost(),
+      env: {},
+      now: () => new Date("2026-12-16T00:00:00Z"),
+    });
+    expect(g6Complete.code, g6Complete.stderr).toBe(0);
+    expect(g6Complete.results[0]).toMatchObject({
+      gate: "G6",
+      status: "n/a",
+      reason: "declared unmeasured (gate1.md#1)",
+    });
+    expect(g6Complete.quality).toBeUndefined();
+    expect(g6Complete.results[0]?.score).toBeUndefined();
+    expect(existsSync(join(complete.root, "superman.ratchet.json"))).toBe(false);
+
+    const noG5Decl = makeUnmeasuredRepo({ includeG5Decl: false });
+    const g5Missing = await evaluateFullStageQuality({
+      root: noG5Decl.root,
+      stage: "ci",
+      gate: "G5",
+      baseSha: noG5Decl.baseSha,
+      evaluatedSha: noG5Decl.headSha,
+      branch: "ticket/sample-01",
+      leg: "linux-x64",
+      config: noG5Decl.config,
+      host: nodeHost(),
+      env: {},
+      now: () => new Date("2026-12-16T00:00:00Z"),
+    });
+    expect(g5Missing.code).toBe(1);
+    expect(g5Missing.results[0]).toMatchObject({ gate: "G5", status: "fail", kind: "policy-refusal" });
+
+    const noG6Decl = makeUnmeasuredRepo({ includeG6Decl: false });
+    const g6Missing = await evaluateFullStageQuality({
+      root: noG6Decl.root,
+      stage: "ci",
+      gate: "G6",
+      baseSha: noG6Decl.baseSha,
+      evaluatedSha: noG6Decl.headSha,
+      branch: "ticket/sample-01",
+      leg: "linux-x64",
+      config: noG6Decl.config,
+      host: nodeHost(),
+      env: {},
+      now: () => new Date("2026-12-16T00:00:00Z"),
+    });
+    expect(g6Missing.code).toBe(1);
+    expect(g6Missing.results[0]).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+    expect(g6Missing.results[0]?.reason).toContain("undeclared n/a");
+
+    const emptyEngines = makeUnmeasuredRepo({ engines: [] });
+    const g6Empty = await evaluateFullStageQuality({
+      root: emptyEngines.root,
+      stage: "ci",
+      gate: "G6",
+      baseSha: emptyEngines.baseSha,
+      evaluatedSha: emptyEngines.headSha,
+      branch: "ticket/sample-01",
+      leg: "linux-x64",
+      config: emptyEngines.config,
+      host: nodeHost(),
+      env: {},
+      now: () => new Date("2026-12-16T00:00:00Z"),
+    });
+    expect(g6Empty.code).toBe(1);
+    expect(g6Empty.results[0]).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+
+    const withRatchet = makeUnmeasuredRepo({ writeRatchet: true });
+    const g6Ratchet = await evaluateFullStageQuality({
+      root: withRatchet.root,
+      stage: "ci",
+      gate: "G6",
+      baseSha: withRatchet.baseSha,
+      evaluatedSha: withRatchet.headSha,
+      branch: "ticket/sample-01",
+      leg: "linux-x64",
+      config: withRatchet.config,
+      host: nodeHost(),
+      env: {},
+      now: () => new Date("2026-12-16T00:00:00Z"),
+    });
+    expect(g6Ratchet.code).toBe(1);
+    expect(g6Ratchet.results[0]).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+
+    const absentBlock = makeUnmeasuredRepo({ omitMutation: true });
+    const g6Absent = await evaluateFullStageQuality({
+      root: absentBlock.root,
+      stage: "ci",
+      gate: "G6",
+      baseSha: absentBlock.baseSha,
+      evaluatedSha: absentBlock.headSha,
+      branch: "ticket/sample-01",
+      leg: "linux-x64",
+      config: absentBlock.config,
+      host: nodeHost(),
+      env: {},
+      now: () => new Date("2026-12-16T00:00:00Z"),
+    });
+    expect(g6Absent.code).toBe(1);
+    expect(g6Absent.results[0]?.reason).toContain("detected language(s)");
+
+    const undeclaredLang = makeUnmeasuredRepo({
+      engines: [{ language: "ts", status: "n/a", reason: "only ts declared" }],
+    });
+    const g6UndeclaredLang = await evaluateFullStageQuality({
+      root: undeclaredLang.root,
+      stage: "ci",
+      gate: "G6",
+      baseSha: undeclaredLang.baseSha,
+      evaluatedSha: undeclaredLang.headSha,
+      branch: "ticket/sample-01",
+      leg: "linux-x64",
+      config: undeclaredLang.config,
+      host: nodeHost(),
+      env: {},
+      now: () => new Date("2026-12-16T00:00:00Z"),
+    });
+    expect(g6UndeclaredLang.code).toBe(1);
+    expect(g6UndeclaredLang.results[0]?.reason).toContain("python");
+  });
+
+  test("ticket 153: runStageG6Wrapper accounts all-delegated aggregate and checkDeclaredNa once at the wrapper", async () => {
+    const makeDelegatedRepo = (includeGateDecl: boolean) => {
+      const root = initRepo("superman-g6wrap-");
+      tempDirs.push(root);
+      const cfg = JSON.parse(
+        configTemplate({
+          repo: "acme/poly",
+          approver: "alice",
+          appId: 123456,
+          appSlug: "acme-bot",
+          repoKind: "polyglot",
+          requiredChecks: [{ workflow: ".github/workflows/ci.yml", job: "gates", app: "github-actions" }],
+          mutationEngines: [
+            {
+              language: "elixir",
+              tool: "eng-arm",
+              scope: ["lib/**/*.ex"],
+              options: [],
+              leg: "linux-arm64",
+              normalLane: { budget: 10, p95TargetSeconds: 10, hardSeconds: 30 },
+            },
+          ],
+        }),
+      ) as { gates: Record<string, unknown> };
+      cfg.gates.typecheck = ["true"];
+      cfg.gates.lint = ["true"];
+      cfg.gates.test = ["true"];
+      writeText(root, "superman.config.json", JSON.stringify(cfg, null, 2));
+      writeText(root, "mix.exs", "defmodule Demo.MixProject do end\n");
+      writeText(root, "lib/a.ex", "defmodule A do end\n");
+      const declarations: Record<string, unknown>[] = [
+        {
+          gate: "G6",
+          engine: "eng-arm",
+          stage: "ci",
+          leg: "macos-arm64",
+          status: "n/a",
+          delegatedTo: "linux-arm64",
+          reason: "eng-arm runs on linux-arm64",
+        },
+      ];
+      if (includeGateDecl) {
+        declarations.push({
+          gate: "G6",
+          stage: "ci",
+          leg: "macos-arm64",
+          status: "n/a",
+          reason: "all engines delegated from macos-arm64",
+        });
+      }
+      writeText(root, ".superman/ci/bootstrap.json", JSON.stringify({ version: 1, tools: {}, declarations }));
+      writeText(
+        root,
+        ".superman/ci/tool-assets.json",
+        JSON.stringify({
+          deno: {
+            version: "2.9.8",
+            "darwin-arm64": {
+              url: "https://github.com/denoland/deno/releases/download/v2.9.8/deno-aarch64-apple-darwin.zip",
+              sha256: SHA_HASH,
+              status: "accepted",
+              approval: "gate1.md#1",
+            },
+          },
+        }),
+      );
+      git(root, "add", "-A");
+      git(root, "commit", "-qm", "base");
+      const baseSha = git(root, "rev-parse", "HEAD");
+      writeText(root, "lib/a.ex", "defmodule A do def f, do: 1 end\n");
+      git(root, "add", "-A");
+      git(root, "commit", "-qm", "head");
+      const headSha = git(root, "rev-parse", "HEAD");
+      return { root, baseSha, headSha, config: loadConfig(root).config };
+    };
+
+    const undeclared = makeDelegatedRepo(false);
+    const undeclRes = await evaluateFullStageQuality({
+      root: undeclared.root,
+      stage: "ci",
+      gate: "G6",
+      baseSha: undeclared.baseSha,
+      evaluatedSha: undeclared.headSha,
+      branch: "ticket/sample-01",
+      leg: "macos-arm64",
+      config: undeclared.config,
+      mutationAdapters: [makeAdapter({ name: "eng-arm", language: "elixir", canonicalLeg: "linux-arm64" })],
+      host: nodeHost(),
+      env: {},
+      now: () => new Date("2026-12-16T00:00:00Z"),
+    });
+    expect(undeclRes.code).toBe(1);
+    expect(undeclRes.results[0]).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+    expect(undeclRes.results[0]?.reason).toContain("undeclared n/a");
+
+    const declared = makeDelegatedRepo(true);
+    const declRes = await evaluateFullStageQuality({
+      root: declared.root,
+      stage: "ci",
+      gate: "G6",
+      baseSha: declared.baseSha,
+      evaluatedSha: declared.headSha,
+      branch: "ticket/sample-01",
+      leg: "macos-arm64",
+      config: declared.config,
+      mutationAdapters: [makeAdapter({ name: "eng-arm", language: "elixir", canonicalLeg: "linux-arm64" })],
+      host: nodeHost(),
+      env: {},
+      now: () => new Date("2026-12-16T00:00:00Z"),
+    });
+    expect(declRes.code, declRes.stderr).toBe(0);
+    expect(declRes.results[0]).toMatchObject({
+      gate: "G6",
+      status: "n/a",
+      reason: "all engines delegated from macos-arm64",
+    });
   });
 });

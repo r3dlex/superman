@@ -28,6 +28,78 @@
     "branches": {
       "$ref": "#/$defs/branches"
     },
+    "mutationActiveEngine": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["language", "tool", "scope", "options"],
+      "properties": {
+        "language": {
+          "type": "string",
+          "enum": ["ts", "elixir", "rust", "python", "csharp", "haskell"]
+        },
+        "tool": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^[a-z0-9][a-z0-9._-]*$"
+        },
+        "scope": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "options": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "leg": {
+          "type": "string",
+          "enum": ["macos-arm64", "linux-x64", "linux-arm64", "all"]
+        },
+        "normalLane": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["budget", "p95TargetSeconds", "hardSeconds"],
+          "properties": {
+            "budget": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "p95TargetSeconds": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "hardSeconds": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        }
+      }
+    },
+    "mutationNaEngine": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["language", "status", "reason"],
+      "properties": {
+        "language": {
+          "type": "string",
+          "enum": ["ts", "elixir", "rust", "python", "csharp", "haskell"]
+        },
+        "status": {
+          "const": "n/a"
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
     "gates": {
       "$ref": "#/$defs/gates"
     },
@@ -267,6 +339,78 @@
         }
       }
     },
+    "mutationActiveEngine": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["language", "tool", "scope", "options"],
+      "properties": {
+        "language": {
+          "type": "string",
+          "enum": ["ts", "elixir", "rust", "python", "csharp", "haskell"]
+        },
+        "tool": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^[a-z0-9][a-z0-9._-]*$"
+        },
+        "scope": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "options": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "leg": {
+          "type": "string",
+          "enum": ["macos-arm64", "linux-x64", "linux-arm64", "all"]
+        },
+        "normalLane": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["budget", "p95TargetSeconds", "hardSeconds"],
+          "properties": {
+            "budget": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "p95TargetSeconds": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "hardSeconds": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        }
+      }
+    },
+    "mutationNaEngine": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["language", "status", "reason"],
+      "properties": {
+        "language": {
+          "type": "string",
+          "enum": ["ts", "elixir", "rust", "python", "csharp", "haskell"]
+        },
+        "status": {
+          "const": "n/a"
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
     "gates": {
       "type": "object",
       "additionalProperties": false,
@@ -334,97 +478,52 @@
           }
         },
         "mutation": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["enabled"],
-          "properties": {
-            "enabled": {
-              "type": "boolean"
-            },
-            "tool": {
-              "type": "string",
-              "minLength": 1
-            },
-            "engines": {
-              "type": "array",
-              "items": {
-                "oneOf": [
-                  {
-                    "type": "object",
-                    "additionalProperties": false,
-                    "required": ["language", "tool", "scope", "options"],
-                    "properties": {
-                      "language": {
-                        "type": "string",
-                        "enum": ["ts", "elixir", "rust", "python", "csharp", "haskell"]
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["enabled"],
+              "properties": {
+                "enabled": {
+                  "const": true
+                },
+                "tool": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "engines": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {
+                    "oneOf": [
+                      {
+                        "$ref": "#/$defs/mutationActiveEngine"
                       },
-                      "tool": {
-                        "type": "string",
-                        "minLength": 1,
-                        "pattern": "^[a-z0-9][a-z0-9._-]*$"
-                      },
-                      "scope": {
-                        "type": "array",
-                        "minItems": 1,
-                        "items": {
-                          "type": "string",
-                          "minLength": 1
-                        }
-                      },
-                      "options": {
-                        "type": "array",
-                        "items": {
-                          "type": "string",
-                          "minLength": 1
-                        }
-                      },
-                      "leg": {
-                        "type": "string",
-                        "enum": ["macos-arm64", "linux-x64", "linux-arm64", "all"]
-                      },
-                      "normalLane": {
-                        "type": "object",
-                        "additionalProperties": false,
-                        "required": ["budget", "p95TargetSeconds", "hardSeconds"],
-                        "properties": {
-                          "budget": {
-                            "type": "integer",
-                            "minimum": 1
-                          },
-                          "p95TargetSeconds": {
-                            "type": "integer",
-                            "minimum": 1
-                          },
-                          "hardSeconds": {
-                            "type": "integer",
-                            "minimum": 1
-                          }
-                        }
+                      {
+                        "$ref": "#/$defs/mutationNaEngine"
                       }
-                    }
-                  },
-                  {
-                    "type": "object",
-                    "additionalProperties": false,
-                    "required": ["language", "status", "reason"],
-                    "properties": {
-                      "language": {
-                        "type": "string",
-                        "enum": ["ts", "elixir", "rust", "python", "csharp", "haskell"]
-                      },
-                      "status": {
-                        "const": "n/a"
-                      },
-                      "reason": {
-                        "type": "string",
-                        "minLength": 1
-                      }
-                    }
+                    ]
                   }
-                ]
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["enabled"],
+              "properties": {
+                "enabled": {
+                  "const": false
+                },
+                "engines": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/mutationNaEngine"
+                  }
+                }
               }
             }
-          }
+          ]
         },
         "archgate": {
           "type": "object",

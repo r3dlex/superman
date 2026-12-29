@@ -9122,7 +9122,11 @@ describe("G6 worker TMPDIR isolation, slow-refresh headroom, nightly single-corp
         changedFiles: [],
       }),
     );
-    expect(emptyNoRatchet.result).toMatchObject({ gate: "G6", status: "n/a", reason: "empty scope" });
+    expect(emptyNoRatchet.result).toMatchObject({
+      gate: "G6",
+      status: "n/a",
+      reason: "no product mutation scope; critical cases executed fresh",
+    });
   });
 
   test("executeStageG6 nightly first-audit runs a single HEAD corpus without base snapshot materialization", async () => {
@@ -10047,5 +10051,169 @@ describe("throughput knobs are excluded from the measurement identity", () => {
     expect(project(bootstrapPath, '{"quality":{"mutation":{"other":8}}}', baseBootstrap)).toBe(
       '{"quality":{"mutation":{"other":8}}}',
     );
+  });
+});
+
+describe("ticket 153: G5/G6 fail-deferred-pass ordering and delegated CI parity", () => {
+  test("all-delegated per-engine and wrapper aggregate accounting preserves declared vs undeclared CI verdicts and fail/deferred/pass ordering", async () => {
+    const root = makeDir("superman-ci-parity-153-");
+    git(root, "init", "-q");
+    git(root, "config", "user.email", "test@example.com");
+    git(root, "config", "user.name", "Test");
+    writeFile(root, "mix.exs", "defmodule Demo.MixProject do end\n");
+    writeFile(root, "lib/a.ex", "defmodule A do def f, do: 1 end\n");
+    writeFile(
+      root,
+      "superman.config.json",
+      JSON.stringify({
+        $schema: "file:///release/schema/config.v1.json",
+        version: 1,
+        forge: {
+          kind: "github",
+          repo: "acme/poly",
+          baseBranch: "main",
+          requiredChecks: [{ workflow: ".github/workflows/ci.yml", job: "gates", app: "github-actions" }],
+        },
+        identity: {
+          approvers: ["alice"],
+          agent: { mode: "machine-user", login: "acme-bot" },
+        },
+        paths: {
+          whyAdrs: "docs/adr",
+          glossary: "GLOSSARY.md",
+          rules: ".archgate/adrs",
+          tests: ["test/**/*.test.ts"],
+          testSupport: ["test/**"],
+          protected: [".superman/**"],
+          protectedFields: [],
+        },
+        gates: {
+          typecheck: ["true"],
+          lint: ["true"],
+          test: ["true"],
+          mutation: {
+            enabled: true,
+            engines: [
+              {
+                language: "elixir",
+                tool: "eng-arm",
+                scope: ["lib/**/*.ex"],
+                options: [],
+                leg: "linux-arm64",
+                normalLane: { budget: 10, p95TargetSeconds: 10, hardSeconds: 30 },
+              },
+            ],
+          },
+        },
+      }),
+    );
+    writeFile(
+      root,
+      ".superman/ci/tool-assets.json",
+      JSON.stringify({
+        deno: {
+          version: "2.9.8",
+          "darwin-arm64": {
+            url: "https://github.com/denoland/deno/releases/download/v2.9.8/deno-aarch64-apple-darwin.zip",
+            sha256: "a".repeat(64),
+            status: "accepted",
+            approval: "gate1.md#1",
+          },
+        },
+      }),
+    );
+    writeFile(
+      root,
+      ".superman/ci/bootstrap.json",
+      JSON.stringify({
+        version: 1,
+        tools: {},
+        declarations: [
+          {
+            gate: "G6",
+            engine: "eng-arm",
+            stage: "ci",
+            leg: "macos-arm64",
+            status: "n/a",
+            delegatedTo: "linux-arm64",
+            reason: "eng-arm runs on linux-arm64",
+          },
+        ],
+      }),
+    );
+    git(root, "add", "-A");
+    git(root, "commit", "-qm", "base");
+    const baseSha = git(root, "rev-parse", "HEAD");
+    writeFile(root, "lib/a.ex", "defmodule A do def f, do: 2 end\n");
+    git(root, "add", "-A");
+    git(root, "commit", "-qm", "head");
+    const headSha = git(root, "rev-parse", "HEAD");
+
+    const cfg = JSON.parse(readFileSync(join(root, "superman.config.json"), "utf8"));
+    const undecl = await evaluateFullStageQuality({
+      root,
+      stage: "ci",
+      gate: "G6",
+      baseSha,
+      evaluatedSha: headSha,
+      branch: "ticket/sample-01",
+      leg: "macos-arm64",
+      config: cfg,
+      host: nodeHost(),
+      env: {},
+      now: () => new Date("2026-12-16T00:00:00Z"),
+    });
+    expect(undecl.code).toBe(1);
+    expect(undecl.verdict).toBe("fail");
+    expect(undecl.results[0]).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+
+    writeFile(
+      root,
+      ".superman/ci/bootstrap.json",
+      JSON.stringify({
+        version: 1,
+        tools: {},
+        declarations: [
+          {
+            gate: "G6",
+            engine: "eng-arm",
+            stage: "ci",
+            leg: "macos-arm64",
+            status: "n/a",
+            delegatedTo: "linux-arm64",
+            reason: "eng-arm runs on linux-arm64",
+          },
+          {
+            gate: "G6",
+            stage: "ci",
+            leg: "macos-arm64",
+            status: "n/a",
+            reason: "all engines delegated from macos-arm64",
+          },
+        ],
+      }),
+    );
+    git(root, "add", "-A");
+    git(root, "commit", "-qm", "declare-gate");
+    const head2 = git(root, "rev-parse", "HEAD");
+    const decl = await evaluateFullStageQuality({
+      root,
+      stage: "ci",
+      gate: "G6",
+      baseSha,
+      evaluatedSha: head2,
+      branch: "ticket/sample-01",
+      leg: "macos-arm64",
+      config: cfg,
+      host: nodeHost(),
+      env: {},
+      now: () => new Date("2026-12-16T00:00:00Z"),
+    });
+    expect(decl.code, decl.stderr).toBe(0);
+    expect(decl.results[0]).toMatchObject({
+      gate: "G6",
+      status: "n/a",
+      reason: "all engines delegated from macos-arm64",
+    });
   });
 });
