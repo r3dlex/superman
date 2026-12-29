@@ -162,17 +162,26 @@ export type MutationCostRecordInput = {
   humanWaitMs: number;
   humanReviewMinutes: number;
   signals: MutationCostSignals;
+  normalizedLoad?: number;
+  timedOut?: boolean;
 };
 
 export type MutationCostRecord = MutationCostRecordInput & {
   phaseSumMs: number;
   startupDryRunFraction: number;
+  timedOut: boolean;
 };
 
 type LatencySummary = {
   p95Ms: number | undefined;
+  p99Ms: number | undefined;
   sampleSize: number;
   calibrated: boolean;
+  highLoadP99Ms: number | undefined;
+  highLoadSampleSize: number;
+  highLoadCalibrated: boolean;
+  missingLoadCount: number;
+  timedOutCount: number;
 };
 
 type BroadAuditMarginalValue =
@@ -679,6 +688,15 @@ export function createMutationCostRecord(input: MutationCostRecordInput): Mutati
   if (phaseSumMs > input.wallMs) {
     throw new RangeError(`phase sum (${phaseSumMs} ms) exceeds wallMs (${input.wallMs} ms)`);
   }
+  let normalizedLoad = input.normalizedLoad;
+  if (normalizedLoad !== undefined) {
+    assertNonNegativeFinite(normalizedLoad, "normalizedLoad");
+    normalizedLoad = normalizedLoad === 0 ? 0 : normalizedLoad;
+  }
+  const timedOut = input.timedOut ?? false;
+  if (typeof timedOut !== "boolean") {
+    throw new RangeError("timedOut must be a boolean");
+  }
   const startupDryRunFraction = input.wallMs > 0 ? (input.phases.startupMs + input.phases.dryRunMs) / input.wallMs : 0;
   return {
     ...input,
@@ -687,16 +705,39 @@ export function createMutationCostRecord(input: MutationCostRecordInput): Mutati
     signals: { ...input.signals },
     phaseSumMs,
     startupDryRunFraction,
+    ...(normalizedLoad !== undefined ? { normalizedLoad } : {}),
+    timedOut,
   };
 }
 
-function computeLatencySummary(values: readonly number[], minSampleSize: number): LatencySummary {
-  const sorted = [...values].sort((a, b) => a - b);
-  const index = Math.ceil(0.95 * sorted.length) - 1;
+function nearestRankPercentile(sorted: readonly number[], quantile: number): number | undefined {
+  return sorted[Math.ceil(quantile * sorted.length) - 1];
+}
+
+function computeLatencySummary(records: readonly MutationCostRecord[], minSampleSize: number): LatencySummary {
+  const sorted = records.map((record) => record.wallMs).sort((a, b) => a - b);
+  const highLoadWallTimes: number[] = [];
+  let missingLoadCount = 0;
+  let timedOutCount = 0;
+  for (const record of records) {
+    if (record.timedOut) timedOutCount += 1;
+    if (record.normalizedLoad === undefined) {
+      missingLoadCount += 1;
+    } else if (record.normalizedLoad >= 1) {
+      highLoadWallTimes.push(record.wallMs);
+    }
+  }
+  const highLoadSorted = highLoadWallTimes.sort((a, b) => a - b);
   return {
-    p95Ms: sorted[index],
+    p95Ms: nearestRankPercentile(sorted, 0.95),
+    p99Ms: nearestRankPercentile(sorted, 0.99),
     sampleSize: sorted.length,
     calibrated: sorted.length >= minSampleSize,
+    highLoadP99Ms: nearestRankPercentile(highLoadSorted, 0.99),
+    highLoadSampleSize: highLoadSorted.length,
+    highLoadCalibrated: highLoadSorted.length >= minSampleSize,
+    missingLoadCount,
+    timedOutCount,
   };
 }
 
@@ -857,12 +898,9 @@ export function summarizeMutationRoi(
   const broadRecords = pilotRecords.filter((record) => record.lane === "broad");
   const minSampleSize = options.minSampleSize ?? DEFAULT_ROI_MIN_SAMPLE_SIZE;
   const pr = summarizePrIncidences(prRecords);
-  const normalWallTimes = pr.mutationBearingAttempts
-    .filter((record) => record.lane === "normal")
-    .map((record) => record.wallMs);
-  const allPrWallTimes = pr.mutationBearingAttempts.map((record) => record.wallMs);
-  const normalLaneLatency = computeLatencySummary(normalWallTimes, minSampleSize);
-  const allPrLatency = computeLatencySummary(allPrWallTimes, minSampleSize);
+  const normalAttempts = pr.mutationBearingAttempts.filter((record) => record.lane === "normal");
+  const normalLaneLatency = computeLatencySummary(normalAttempts, minSampleSize);
+  const allPrLatency = computeLatencySummary(pr.mutationBearingAttempts, minSampleSize);
   const aggregated = aggregateAttemptCosts(pr.mutationBearingAttempts);
   const reviewTriggers = evaluateReviewTriggers(
     {
