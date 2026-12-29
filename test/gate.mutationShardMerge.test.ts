@@ -2570,8 +2570,8 @@ describe("superman gate slow-merge mutation coverage", () => {
       },
       { pattern: /excluded disagrees with quality\.shard counts/, mutate: (shard) => setNested(shard, "excluded", 1) },
       {
-        pattern: /deadlineMs must be strictly below 5400000/,
-        mutate: (shard) => setNested(shard, "deadlineMs", 90 * 60_000),
+        pattern: /deadlineMs must be strictly below 8100000/,
+        mutate: (shard) => setNested(shard, "deadlineMs", 135 * 60_000),
       },
       {
         pattern: /quality\.shard\.notMeasured must be sorted and unique/,
