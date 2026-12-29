@@ -189,17 +189,13 @@ async function listRepositories(http: Http, token: string): Promise<string[]> {
   return repositories;
 }
 
-function coverageProblem(actual: string[], expected: string[]): string | undefined {
+function coverageProblem(actual: string[], target: string): string | undefined {
   const observed = new Set(actual.map((repo) => repo.toLowerCase()));
-  const wanted = new Set(expected.map((repo) => repo.toLowerCase()));
-  const excess = [...observed].filter((repo) => !wanted.has(repo)).sort();
-  if (excess.length) return `installation covers repos beyond identity.agent.app.repos: ${excess.join(", ")}`;
-  const missing = [...wanted].filter((repo) => !observed.has(repo)).sort();
-  if (missing.length) return `installation does not cover: ${missing.join(", ")}`;
-  return undefined;
+  if (observed.has(target.toLowerCase())) return undefined;
+  return `installation does not cover: ${target}`;
 }
 
-async function appToken(app: AppIdentity, approvers: string[], ctx: IdentityContext): Promise<string> {
+async function appToken(app: AppIdentity, target: string, approvers: string[], ctx: IdentityContext): Promise<string> {
   if (approvers.includes(app.botLogin)) {
     throw new IdentityError(`agent identity is an approver: ${app.botLogin}`);
   }
@@ -261,7 +257,7 @@ async function appToken(app: AppIdentity, approvers: string[], ctx: IdentityCont
     throw new IdentityError(`token permissions differ from the expected set (${tokenPermission})`);
   }
 
-  const coverage = coverageProblem(await listRepositories(http, token), app.repos);
+  const coverage = coverageProblem(await listRepositories(http, token), target);
   if (coverage) throw new IdentityError(coverage);
   return token;
 }
@@ -293,7 +289,7 @@ export function createIdentity(config: IdentityConfig, context: IdentityContext)
   return {
     mode: agent.mode,
     token() {
-      return appToken(agent.app, config.identity.approvers, context);
+      return appToken(agent.app, config.forge.repo, config.identity.approvers, context);
     },
     pushRemote() {
       return { name: "origin", repo: config.forge.repo };

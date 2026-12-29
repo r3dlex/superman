@@ -134,14 +134,36 @@ function fastGitHost(root: string) {
 
 async function runInit(cwd: string, args: string[] = []) {
   return run(
-    ["init", ...args, "--ci-profile", sharedProfile, "--approver", "octo-approver", "--app-slug", "acme-agent"],
+    [
+      "init",
+      ...args,
+      "--skills-repo",
+      "acme/skills",
+      "--ci-profile",
+      sharedProfile,
+      "--approver",
+      "octo-approver",
+      "--app-slug",
+      "acme-agent",
+    ],
     { cwd, host: nodeHost(), env: { ...process.env, SUPERMAN_APP_ID: "123456" } },
   );
 }
 
 async function runFastInit(cwd: string, args: string[] = []) {
   return run(
-    ["init", ...args, "--ci-profile", sharedProfile, "--approver", "octo-approver", "--app-slug", "acme-agent"],
+    [
+      "init",
+      ...args,
+      "--skills-repo",
+      "acme/skills",
+      "--ci-profile",
+      sharedProfile,
+      "--approver",
+      "octo-approver",
+      "--app-slug",
+      "acme-agent",
+    ],
     { cwd, host: fastGitHost(cwd), env: { ...process.env, SUPERMAN_APP_ID: "123456" } },
   );
 }
@@ -411,6 +433,29 @@ test("reruns and --force preserve schema-valid adopted settings and Lefthook/.np
   expect(readFileSync(join(cwd, "lefthook.yml"), "utf8")).toBe(lefthookBefore);
   expect(readFileSync(join(cwd, ".superman/hooks/pre-commit"), "utf8")).toBe(hookBefore);
   expect(readFileSync(join(cwd, ".npmrc"), "utf8")).toBe(npmrcBefore);
+});
+
+test("an existing skills block whose catalog.repo disagrees with --skills-repo is refused", async () => {
+  const cwd = makeFastRepo({ "package.json": '{"name":"skills-conflict"}\n' });
+  expect((await runFastInit(cwd)).code).toBe(0);
+  const configPath = join(cwd, "superman.config.json");
+  const original = JSON.parse(readFileSync(configPath, "utf8")) as Record<string, unknown>;
+  const conflicting = { ...original, skills: validAdoptedSkills() };
+  (conflicting.skills as Record<string, unknown>).catalog = {
+    repo: "other/skills",
+    pocockSha: "a".repeat(40),
+  };
+  writeFileSync(configPath, `${JSON.stringify(conflicting, null, 2)}\n`);
+  const before = readFileSync(configPath, "utf8");
+  const refused = await runFastInit(cwd);
+  expect(refused.code).toBe(1);
+  expect(refused.stderr).toContain(
+    "existing skills.catalog.repo other/skills does not match skills source acme/skills",
+  );
+  expect(readFileSync(configPath, "utf8")).toBe(before);
+  const forced = await runFastInit(cwd, ["--force"]);
+  expect(forced.code).toBe(1);
+  expect(forced.stderr).toContain("existing skills.catalog.repo other/skills does not match skills source acme/skills");
 });
 
 const INVALID_ADOPTED_CASES: [string, (c: Record<string, unknown>) => void][] = [

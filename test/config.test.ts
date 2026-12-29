@@ -33,6 +33,14 @@ test("a valid config returns 0 with no error lines", async () => {
   expect(await doctor(fixture())).toEqual({ code: 0, stdout: "doctor: ok\n", stderr: "" });
 });
 
+test("the legacy optional identity.agent.app.repos field still validates", async () => {
+  const cwd = fixture((config) => {
+    const identity = config.identity as { agent: { app: Record<string, unknown> } };
+    identity.agent.app.repos = ["r3dlex/superman"];
+  });
+  expect(await doctor(cwd)).toEqual({ code: 0, stdout: "doctor: ok\n", stderr: "" });
+});
+
 test("an unknown key is one line naming its JSON pointer", async () => {
   const cwd = fixture((config) => {
     (config.forge as Record<string, unknown>).kindX = "github";

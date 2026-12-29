@@ -15,7 +15,7 @@ import { findSymlinkSegment } from "../core/fsSafe.ts";
 import { hasDangerousKeys } from "../core/json.ts";
 import { unifiedDiff } from "../diff.ts";
 import { detectInitProviders } from "../doctorAffected.ts";
-import { type ExecHost, requestedStop } from "../exec.ts";
+import { type ExecHost, hostRuntimeIdentity, requestedStop } from "../exec.ts";
 import { CARGO_MUTANTS_DEFAULT_VERSION, CARGO_MUTANTS_ENGINE_NAME } from "../gates/cargoMutantsEngine.ts";
 import { DEFAULT_COMMENT_BASELINE_PATH } from "../gates/commentBaselines.ts";
 import {
@@ -25,7 +25,7 @@ import {
   validateMutationEnginesConfig,
 } from "../gates/mutationEngine.ts";
 import { configValue, type GitOptions, gitPath, isLinkedWorktree, repoRoot, setLocalConfig } from "../git.ts";
-import { parseHarness } from "../harness.ts";
+import { parseHarness, resolveReleaseRoot } from "../harness.ts";
 import { HOOK_MANAGER_PATHS } from "../lefthookPaths.ts";
 import { normalizeAdrsDir } from "../policy/defaults.ts";
 import { npmrcTemplate, provisionArgv, provisioningErrors } from "../provision.ts";
@@ -46,16 +46,20 @@ import { gen001AdrTemplate, gen001RulesTemplate } from "../templates/gen001.ts";
 import { gen002AdrTemplate, gen002RulesTemplate, gen002WhyAdrPath, gen002WhyAdrTemplate } from "../templates/gen002.ts";
 import { isLogin, parseAppId } from "../templates/identity.ts";
 import { lefthookTemplate } from "../templates/lefthook.ts";
-import { lockTemplate } from "../templates/lock.ts";
+import { isSkillsRepo, lockTemplate, readPluginSkillsRepo } from "../templates/lock.ts";
 import { DENO_VERSION, denoConfigTemplate, hookTemplate, runtimeTemplate } from "../templates/runtime.ts";
 import { vaultPolicyTemplate, wikiIndexTemplate, wikiLogTemplate } from "../templates/vault.ts";
 import { VAULT_CANDIDATES_DIR, VAULT_POLICY_PATH, VAULT_RAW_DIR, WIKI_INDEX_PATH, WIKI_LOG_PATH } from "../vault.ts";
 
 export type InitResult = { code: 0 | 1 | 2; stdout: string; stderr: string };
-export type InitOptions = { host?: ExecHost; env?: Record<string, string | undefined> };
+export type InitOptions = {
+  host?: ExecHost;
+  env?: Record<string, string | undefined>;
+  releaseRoot?: string;
+};
 
 const USAGE =
-  "usage: superman init --ci-profile <path> --approver <login> --app-slug <slug> [--force] [--repo-kind ts|polyglot] [--why-adrs <path>] [--glossary <path>] [--codegraph-harness claude|codex|opencode] [--codegraph-bin <path>]\n";
+  "usage: superman init --ci-profile <path> --approver <login> --app-slug <slug> [--force] [--repo-kind ts|polyglot] [--skills-repo <owner/name>] [--why-adrs <path>] [--glossary <path>] [--codegraph-harness claude|codex|opencode] [--codegraph-bin <path>]\n";
 
 type Flags = {
   force: boolean;
@@ -67,6 +71,7 @@ type Flags = {
   appSlug?: string;
   codegraphHarness?: CodegraphHarness;
   codegraphBin?: string;
+  skillsRepo?: string;
 };
 
 type Generated = {
@@ -79,12 +84,13 @@ type Generated = {
 
 const HOOKS_PATH = ".superman/hooks";
 
-const VALUE_FLAGS = new Map<string, "whyAdrs" | "glossary" | "ciProfile" | "approver" | "appSlug">([
+const VALUE_FLAGS = new Map<string, "whyAdrs" | "glossary" | "ciProfile" | "approver" | "appSlug" | "skillsRepo">([
   ["--why-adrs", "whyAdrs"],
   ["--glossary", "glossary"],
   ["--ci-profile", "ciProfile"],
   ["--approver", "approver"],
   ["--app-slug", "appSlug"],
+  ["--skills-repo", "skillsRepo"],
 ]);
 
 function parse(args: readonly string[]): Flags | undefined {
@@ -116,8 +122,41 @@ function parse(args: readonly string[]): Flags | undefined {
 }
 
 function lockTools(): Record<string, string> {
-  const tools = (JSON.parse(lockTemplate()) as { tools: Record<string, string> }).tools;
+  const tools = (JSON.parse(lockTemplate({ overlayRepo: "owner/placeholder" })) as { tools: Record<string, string> })
+    .tools;
   return { ...tools, deno: DENO_VERSION };
+}
+
+function resolveSkillsSource(
+  flags: Flags,
+  options: InitOptions,
+): { ok: true; repo: string } | { ok: false; error: string; code: 1 | 2 } {
+  if (flags.skillsRepo !== undefined) return { ok: true, repo: flags.skillsRepo };
+  let root: string;
+  try {
+    root = resolveReleaseRoot({ releaseRoot: options.releaseRoot, runtime: hostRuntimeIdentity(options.host) });
+  } catch (error) {
+    return { ok: false, error: `init: cannot locate release root: ${(error as Error).message}`, code: 2 };
+  }
+  const loaded = readPluginSkillsRepo(join(root, "plugin.json"));
+  if (!loaded.ok) return { ok: false, error: `init: ${loaded.error}`, code: 2 };
+  return { ok: true, repo: loaded.repo };
+}
+
+function existingSkillsRepoConflict(root: string, source: string): string | undefined {
+  const existing = read(join(root, "superman.config.json"));
+  if (existing === undefined) return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(existing);
+  } catch {
+    return undefined;
+  }
+  if (!isRecord(parsed) || !isRecord(parsed.skills)) return undefined;
+  const catalog = parsed.skills.catalog;
+  if (!isRecord(catalog) || typeof catalog.repo !== "string") return undefined;
+  if (catalog.repo.toLowerCase() === source.toLowerCase()) return undefined;
+  return `init: existing skills.catalog.repo ${catalog.repo} does not match skills source ${source}\n`;
 }
 
 function read(path: string): string | undefined {
@@ -295,10 +334,11 @@ type GeneratedFilesInput = {
   affectedProviders: "auto" | AffectedProviderName[];
   mutationEngines?: readonly MutationEngineConfigEntry[];
   cargoMutantsPin?: string;
+  skillsSource: string;
 };
 
 function generatedFiles(input: GeneratedFilesInput): Generated[] {
-  const { flags, agents, profile, identity, affectedProviders, mutationEngines, cargoMutantsPin } = input;
+  const { flags, agents, profile, identity, affectedProviders, mutationEngines, cargoMutantsPin, skillsSource } = input;
   const configOptions: ConfigOptions = {
     ...identity,
     repo: profile.repository,
@@ -321,6 +361,7 @@ function generatedFiles(input: GeneratedFilesInput): Generated[] {
       text: lockTemplate({
         codegraph: flags.codegraphHarness !== undefined,
         cargoMutantsVersion: cargoMutantsPin,
+        overlayRepo: skillsSource,
       }),
     },
     { file: gen002WhyAdrPath(whyAdrs), text: gen002WhyAdrTemplate(whyAdrs, flags.glossary) },
@@ -370,12 +411,16 @@ function requiredInputs({
   glossary,
   codegraphHarness,
   codegraphBin,
+  skillsRepo,
 }: Flags): Inputs | string {
   if (ciProfile === undefined) return "init: --ci-profile <path> is required";
   if (approver === undefined) return "init: --approver <login> is required";
   if (appSlug === undefined) return "init: --app-slug <slug> is required";
   if (!isLogin(approver)) return `init: --approver is not a GitHub login: ${approver}`;
   if (!isLogin(appSlug)) return `init: --app-slug is not a GitHub App slug: ${appSlug}`;
+  if (skillsRepo !== undefined && !isSkillsRepo(skillsRepo)) {
+    return `init: --skills-repo must be owner/name: ${skillsRepo}`;
+  }
   if (whyAdrs !== undefined && !isSafeRepoPath(whyAdrs)) {
     return `init: --why-adrs must be a safe repo-relative path: ${whyAdrs}`;
   }
@@ -565,6 +610,10 @@ export async function init(cwd: string, args: readonly string[], options: InitOp
   const loaded = profileErrors(resolve(cwd, inputs.ciProfile), existingCargoMutantsPin);
   if (!loaded.profile) return { code: 2, stdout: "", stderr: `${loaded.errors.join("\n")}\n` };
 
+  const skillsSource = resolveSkillsSource(flags, options);
+  if (!skillsSource.ok) return { code: skillsSource.code, stdout: "", stderr: `${skillsSource.error}\n` };
+  const skillsConflict = existingSkillsRepoConflict(root, skillsSource.repo);
+  if (skillsConflict) return { code: 1, stdout: "", stderr: skillsConflict };
   const agents = mergeAgents(read(join(root, "AGENTS.md")));
   if (agents === undefined) {
     return {
@@ -600,6 +649,7 @@ export async function init(cwd: string, args: readonly string[], options: InitOp
     affectedProviders: detectInitProviders(root),
     mutationEngines: polyglotEngines,
     cargoMutantsPin,
+    skillsSource: skillsSource.repo,
   });
   if (flags.codegraphHarness !== undefined) {
     const codegraph = codegraphGeneratedFiles(root, flags.codegraphHarness, flags.codegraphBin);

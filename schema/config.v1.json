@@ -99,7 +99,7 @@
     "app": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["appId", "slug", "botLogin", "installationOwner", "repos"],
+      "required": ["appId", "slug", "botLogin", "installationOwner"],
       "properties": {
         "appId": {
           "type": "integer",

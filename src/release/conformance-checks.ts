@@ -68,7 +68,6 @@ export function makeFixtureConfig(
             slug: "acme-agent-bot",
             botLogin: "acme-agent-bot[bot]",
             installationOwner: "acme",
-            repos: [repo],
           },
         },
       },

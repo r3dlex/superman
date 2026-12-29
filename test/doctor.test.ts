@@ -391,7 +391,7 @@ test("token permissions outside the expected set fail alone", async () => {
   expect(result.stderr.trim().split("\n")).toHaveLength(1);
 });
 
-test("repository coverage beyond identity.agent.app.repos fails alone", async () => {
+test("extra installation repository coverage passes silently", async () => {
   const data = fixture();
   const result = await doctor(
     data,
@@ -408,8 +408,9 @@ test("repository coverage beyond identity.agent.app.repos fails alone", async ()
       }),
     ),
   );
-  expect(result.code).toBe(1);
-  expect(result.stderr).toBe("doctor: installation covers repos beyond identity.agent.app.repos: r3dlex/extra\n");
+  expect(result.code).toBe(0);
+  expect(result.stdout).toBe("doctor: ok\n");
+  expect(result.stderr).toBe("");
 });
 
 test("an approver in gh auth status fails alone", async () => {
@@ -697,7 +698,6 @@ test("a wrong App id fails alone", async () => {
       slug: "r3dlex-superman-bot",
       botLogin: "r3dlex-superman-bot[bot]",
       installationOwner: "r3dlex",
-      repos: ["r3dlex/superman"],
     },
   });
   const result = await doctor(data);
@@ -713,7 +713,6 @@ test("a bot login that does not match the App slug fails alone", async () => {
       slug: "r3dlex-superman-bot",
       botLogin: "r3dlex-other[bot]",
       installationOwner: "r3dlex",
-      repos: ["r3dlex/superman"],
     },
   });
   const result = await doctor(data);
@@ -753,7 +752,6 @@ test("a wrong App slug fails alone", async () => {
       slug: "other-bot",
       botLogin: "other-bot[bot]",
       installationOwner: "r3dlex",
-      repos: ["r3dlex/superman"],
     },
   });
   const result = await doctor(data);
@@ -762,16 +760,7 @@ test("a wrong App slug fails alone", async () => {
 });
 
 test("missing repository coverage fails alone", async () => {
-  const data = fixture({
-    mode: "app",
-    app: {
-      appId: 123456,
-      slug: "r3dlex-superman-bot",
-      botLogin: "r3dlex-superman-bot[bot]",
-      installationOwner: "r3dlex",
-      repos: ["r3dlex/superman", "r3dlex/other"],
-    },
-  });
+  const data = fixture();
   const result = await doctor(
     data,
     baseRoutes(),
@@ -779,13 +768,13 @@ test("missing repository coverage fails alone", async () => {
     fakeHttp(
       appRoutes({
         "https://api.github.com/installation/repositories?per_page=100&page=1": {
-          body: { total_count: 1, repositories: [{ full_name: "r3dlex/superman" }] },
+          body: { total_count: 1, repositories: [{ full_name: "r3dlex/other" }] },
         },
       }),
     ),
   );
   expect(result.code).toBe(1);
-  expect(result.stderr).toBe("doctor: installation does not cover: r3dlex/other\n");
+  expect(result.stderr).toBe("doctor: installation does not cover: r3dlex/superman\n");
 });
 
 test("an unexpected host failure is a one-line tool error", async () => {

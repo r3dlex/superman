@@ -235,6 +235,8 @@ test("lockTemplate includes deno and aligns with the repository lock pins", () =
   expect(raw.endsWith("\n")).toBe(true);
   const parsed = JSON.parse(raw) as Record<string, unknown>;
   expect(validateSchema(parsed, readSchema("lock"))).toEqual([]);
+  const custom = JSON.parse(lockTemplate({ overlayRepo: "acme/skills" })) as { overlay: { repo: string } };
+  expect(custom.overlay.repo).toBe("acme/skills");
   expect(parsed).toEqual({
     version: 1,
     pocock: {

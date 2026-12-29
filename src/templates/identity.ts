@@ -11,7 +11,6 @@ export type AppAgent = {
     slug: string;
     botLogin: string;
     installationOwner: string;
-    repos: string[];
   };
 };
 
@@ -23,7 +22,6 @@ export function appAgent(appId: number, slug: string, repo: string): AppAgent {
       slug,
       botLogin: `${slug}[bot]`,
       installationOwner: repo.slice(0, repo.indexOf("/")),
-      repos: [repo],
     },
   };
 }

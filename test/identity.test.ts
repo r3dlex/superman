@@ -32,7 +32,6 @@ const app = {
   slug: "r3dlex-superman-bot",
   botLogin: "r3dlex-superman-bot[bot]",
   installationOwner: "r3dlex",
-  repos: ["r3dlex/superman", "r3dlex/other"],
 };
 
 type Call = { url: string; init: HttpRequest };
@@ -174,6 +173,30 @@ test("app mode signs an RS256 JWT and mints a one-hour installation token", asyn
   ]);
 });
 
+test("app mode accepts extra installation repositories silently", async () => {
+  const fake = fakeHttp(
+    appRoutes({
+      "https://api.github.com/installation/repositories?per_page=100&page=1": {
+        body: {
+          total_count: 3,
+          repositories: [
+            { full_name: "r3dlex/superman" },
+            { full_name: "r3dlex/other" },
+            { full_name: "r3dlex/extra" },
+          ],
+        },
+      },
+    }),
+  );
+  const identity = createIdentity(config({ mode: "app", app }), {
+    cwd: "/repo",
+    env: { SUPERMAN_APP_KEY_PATH: keyFile() },
+    http: fake.http,
+    now: () => now,
+  });
+  await expect(identity.token()).resolves.toBe("ghs_installation_token");
+});
+
 test.each<[string, Record<string, { status?: number; body: unknown }>, string]>([
   ["a wrong App id", { "https://api.github.com/app": { body: { id: 1, slug: "r3dlex-superman-bot" } } }, "App id"],
   ["a wrong App slug", { "https://api.github.com/app": { body: { id: 123456, slug: "other-bot" } } }, "App slug"],
@@ -236,15 +259,6 @@ test.each<[string, Record<string, { status?: number; body: unknown }>, string]>(
     "token lifetime",
   ],
   [
-    "repository coverage beyond identity.agent.app.repos",
-    {
-      "https://api.github.com/installation/repositories?per_page=100&page=2": {
-        body: { total_count: 2, repositories: [{ full_name: "r3dlex/extra" }] },
-      },
-    },
-    "beyond identity.agent.app.repos",
-  ],
-  [
     "an incomplete repository page set",
     {
       "https://api.github.com/installation/repositories?per_page=100&page=2": {
@@ -256,11 +270,14 @@ test.each<[string, Record<string, { status?: number; body: unknown }>, string]>(
   [
     "missing repository coverage",
     {
+      "https://api.github.com/installation/repositories?per_page=100&page=1": {
+        body: { total_count: 1, repositories: [{ full_name: "r3dlex/other" }] },
+      },
       "https://api.github.com/installation/repositories?per_page=100&page=2": {
         body: { total_count: 1, repositories: [] },
       },
     },
-    "does not cover",
+    "installation does not cover: r3dlex/superman",
   ],
 ])("app mode refuses %s", async (_name, overrides, message) => {
   const fake = fakeHttp(appRoutes(overrides));
@@ -481,10 +498,10 @@ test.each<[string, Record<string, { status?: number; body: unknown }>, string]>(
     "a repository entry without a name",
     {
       "https://api.github.com/installation/repositories?per_page=100&page=1": {
-        body: { total_count: 1, repositories: [{}, { full_name: "r3dlex/superman" }] },
+        body: { total_count: 1, repositories: [{}, { full_name: "r3dlex/other" }] },
       },
     },
-    "installation does not cover: r3dlex/other",
+    "installation does not cover: r3dlex/superman",
   ],
 ])("app mode refuses %s", async (_name, overrides, message) => {
   const identity = createIdentity(

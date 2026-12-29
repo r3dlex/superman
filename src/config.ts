@@ -39,7 +39,6 @@ export type AppIdentity = {
   slug: string;
   botLogin: string;
   installationOwner: string;
-  repos: string[];
 };
 
 export type AgentIdentity = { mode: "app"; app: AppIdentity } | { mode: "machine-user"; login: string };

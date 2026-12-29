@@ -26,8 +26,7 @@
         "appId": 123456,
         "slug": "r3dlex-superman-bot",
         "botLogin": "r3dlex-superman-bot[bot]",
-        "installationOwner": "r3dlex",
-        "repos": ["r3dlex/superman"]
+        "installationOwner": "r3dlex"
       }
     }
   },

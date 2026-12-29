@@ -9,7 +9,7 @@
 
 **Blocked by:** spec/superman-v0-any-repo-portability, spec/superman-v0-deno-bootstrap-retire-activate
 
-**Status:** blocked
+**Status:** resolved
 
 **Kind:** behavior
 
