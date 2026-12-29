@@ -1122,6 +1122,32 @@ describe("pre-pr snapshot census materialization", () => {
     });
     expect(res.code).toBe(1);
     expect(res.stderr).toContain("failed to materialize evaluated commit snapshot");
+    expect(res.stderr).toContain("fatal: not a git repository");
+  });
+
+  test("pre-pr snapshot census does not fall back for another silent failure status", async () => {
+    const repo = makeFixtureRepo({
+      censusCatFileResponse: { status: 2, stdout: "", stderr: "" },
+    });
+    git(repo.cwd, "checkout", "-b", "ticket/demo-01");
+    writeFile(
+      repo.cwd,
+      "src/feature.ts",
+      "export function add(a: number, b: number): number {\n  return a + b + 1;\n}\n",
+    );
+    git(repo.cwd, "add", ".");
+    git(repo.cwd, "commit", "-m", "edit");
+    const res = await runStageGate({
+      cwd: repo.cwd,
+      stage: "pre-pr",
+      gate: "G10",
+      host: repo.host,
+      now: FIXED_NOW,
+      env: { PATH: process.env.PATH, SUPERMAN_LEG: "linux-x64" },
+    });
+    expect(res.code).toBe(1);
+    expect(res.stderr).toContain("failed to materialize evaluated commit snapshot");
+    expect(res.stderr).toContain("git exit 2");
   });
 
   test("pre-pr snapshot census succeeds when cat-file returns valid records for every file", async () => {
@@ -1217,6 +1243,42 @@ describe("pre-pr snapshot census materialization", () => {
     });
     expect(res.code).toBe(1);
     expect(res.stderr).toContain("invalid git cat-file census entry");
+  });
+
+  test("pre-pr snapshot census rejects records with leading or trailing garbage", async () => {
+    for (const malformed of [`x${"a".repeat(40)} blob 100`, `${"a".repeat(40)} blob 100 trailing`]) {
+      const repo = makeFixtureRepo({
+        censusCatFileResponse: (call: Call) => {
+          const realOut = execFileSync("git", ["ls-tree", "-r", "--name-only", "-z", "HEAD"], {
+            cwd: call.cwd ?? process.cwd(),
+            encoding: "utf8",
+          });
+          const fileCount = realOut.split("\0").filter(Boolean).length;
+          const records = Array.from({ length: fileCount }, (_, i) =>
+            i === 0 ? malformed : ["a".repeat(40), "blob", String(100 + i)].join(" "),
+          );
+          return { status: 0, stdout: records.join("\0") + "\0", stderr: "" };
+        },
+      });
+      git(repo.cwd, "checkout", "-b", "ticket/demo-01");
+      writeFile(
+        repo.cwd,
+        "src/feature.ts",
+        "export function add(a: number, b: number): number {\n  return a + b + 1;\n}\n",
+      );
+      git(repo.cwd, "add", ".");
+      git(repo.cwd, "commit", "-m", "edit");
+      const res = await runStageGate({
+        cwd: repo.cwd,
+        stage: "pre-pr",
+        gate: "G10",
+        host: repo.host,
+        now: FIXED_NOW,
+        env: { PATH: process.env.PATH, SUPERMAN_LEG: "linux-x64" },
+      });
+      expect(res.code).toBe(1);
+      expect(res.stderr).toContain("invalid git cat-file census entry");
+    }
   });
 
   test("pre-pr snapshot census fails when a cat-file record has an unsafe integer size", async () => {

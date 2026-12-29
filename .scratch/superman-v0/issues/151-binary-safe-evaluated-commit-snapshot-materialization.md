@@ -12,7 +12,7 @@ External HR evidence and census: [runtime-repairs-amendment-decisions.md](../run
 
 **Blocked by:** none
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 **Kind:** behavior
 

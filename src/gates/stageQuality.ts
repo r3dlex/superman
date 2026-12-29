@@ -599,8 +599,7 @@ async function censusSnapshotBlobs(
     },
   );
   const unimplemented =
-    (result.status === 1 && !result.stdout && !result.stderr.trim()) ||
-    (result.status === 0 && !result.stdout && files.length > 0);
+    (result.status === 1 && !result.stdout && !result.stderr.trim()) || (result.status === 0 && !result.stdout);
   if (unimplemented) return { ok: true, census: legacySnapshotCensus(files) };
   if (!result.ok) return { ok: false, reason: result.reason };
   const records = result.stdout.split("\0").filter(Boolean);
