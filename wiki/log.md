@@ -2,6 +2,10 @@
 
 Record newest-first `YYYY-MM-DD` headings with one PR-number-keyed entry per PR before review.
 
+## 2026-12-29
+
+- PR #308: ticket 156 - bound product Git commands with a 300-second default timeout and per-call timeoutMs override; no wiki content promoted
+
 ## 2026-12-28
 
 - PR #295: track the opencode-agy-rust-agent rename in identity.agent.app.repos (ticket 163) - identity config data correction and brought ticket 163 only; no wiki content promoted
