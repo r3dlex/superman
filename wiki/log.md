@@ -4,6 +4,7 @@ Record newest-first `YYYY-MM-DD` headings with one PR-number-keyed entry per PR 
 
 ## 2026-12-29
 
+- PR #311: spec(superman-v0) - reclassify ticket 155 from behavior to refactor to resolve G9 testSupport conflict; no wiki content promoted
 - PR #307: ticket 152 - review nested Vitest workspace policy evidence behind exact policyInputs profile; dormant by default, no wiki content promoted
 
 ## 2026-12-28
