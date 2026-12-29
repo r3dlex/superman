@@ -1438,6 +1438,33 @@ describe("pre-pr snapshot census materialization", () => {
     expect(res.stderr).toContain("invalid git cat-file census entry");
   });
 
+  test("pre-pr snapshot census with no tracked files names the evaluated sha on framing and empty-record refusals", async () => {
+    for (const stdout of ["garbage", "\0"]) {
+      const repo = setupVirtualStage({
+        lsTreeBaseReply: { stdout: "" },
+        lsTreeCandReply: { stdout: "" },
+        censusCatFileFromRows: true,
+        extraRows: [
+          [({ program, args }) => program === "git" && args[0] === "cat-file", { status: 0, stdout, stderr: "" }],
+        ],
+      });
+      const result = await evaluateFullStageQuality({
+        root: repo.root,
+        stage: "pre-pr",
+        baseSha: SHA_BASE,
+        evaluatedSha: SHA_BASE,
+        branch: "ticket/demo-01",
+        leg: "linux-x64",
+        gate: "G10",
+        host: repo.host,
+        env: {},
+        now: FIXED_NOW,
+      });
+      expect(result.code).toBe(1);
+      expect(result.stderr).toContain(`invalid git cat-file census entry for ${SHA_BASE}`);
+    }
+  });
+
   test("pre-pr snapshot census fails when a cat-file record has an unsafe integer size", async () => {
     const repo = makeFixtureRepo({
       censusCatFileResponse: (call: Call) => {
