@@ -849,7 +849,7 @@ function packageNameFromImport(ref: string): string | undefined {
 
 function lockVersionMatchesPin(version: string, pin: string): boolean {
   if (version === pin) return true;
-  return version.startsWith(`${pin}(`) && /(?:\([^()]+\))+$/u.test(version);
+  return version.startsWith(`${pin}(`) && /^(?:\([^()]+\))+$/u.test(version.slice(pin.length));
 }
 
 function isNestedVitestConfigPath(file: string): boolean {
