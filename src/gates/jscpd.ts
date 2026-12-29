@@ -523,7 +523,15 @@ function checkDuplicationRatchet(
       toolVersion,
     };
   }
-  const maxPct = options.baselinePct ?? Number.POSITIVE_INFINITY;
+  if (options.baselinePct === undefined && options.proposedPct === undefined) {
+    return {
+      ok: false,
+      kind: "policy-refusal",
+      reason: "G5: missing approved duplication baseline (neither baselinePct nor proposedPct is defined)",
+      toolVersion,
+    };
+  }
+  const maxPct = (options.baselinePct ?? options.proposedPct) as number;
   if (pct > maxPct) {
     return {
       ok: false,

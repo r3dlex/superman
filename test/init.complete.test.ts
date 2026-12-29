@@ -638,3 +638,22 @@ test("the generated Deno hook runs under real Deno and delegates to the resolved
     expect(readFileSync(marker, "utf8")).toBe("ran");
   });
 });
+
+test("re-init preserves enabled: false with only N/A engine entries byte-stably", async () => {
+  const cwd = fixture();
+  expect((await init(cwd)).code).toBe(0);
+  const configPath = join(cwd, "superman.config.json");
+  const config = JSON.parse(readFileSync(configPath, "utf8")) as { gates: Record<string, unknown> };
+  config.gates.mutation = {
+    enabled: false,
+    engines: [{ language: "ts", status: "n/a", reason: "declared unmeasured" }],
+  };
+  const before = `${JSON.stringify(config, null, 2)}\n`;
+  writeFileSync(configPath, before);
+  git(cwd, "add", "-A");
+  git(cwd, "commit", "-qm", "unmeasured");
+  const rerun = await init(cwd);
+  expect(rerun).toEqual({ code: 0, stdout: "init: ok\n", stderr: "" });
+  expect(readFileSync(configPath, "utf8")).toBe(before);
+  expect(git(cwd, "status", "--porcelain")).toBe("");
+});
