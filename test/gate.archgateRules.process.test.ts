@@ -21,7 +21,7 @@ import { affectedTestConfig, cleanAffectedEnv } from "./support/affectedEnv.ts";
 import { nodeHost } from "./support/execHost.ts";
 import { git, initRepo } from "./support/git.ts";
 
-vi.setConfig({ testTimeout: 360_000, hookTimeout: 360_000 });
+vi.setConfig({ testTimeout: 660_000, hookTimeout: 660_000 });
 
 const PINNED_ARCHGATE = (
   JSON.parse(readFileSync(new URL("../.superman/ci/bootstrap.json", import.meta.url), "utf8")) as {

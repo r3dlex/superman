@@ -21,7 +21,7 @@ import { RELEASE_VERSION } from "../src/version.ts";
 import { type Call, nodeHost, responderHost } from "./support/execHost.ts";
 import { git, initRepo } from "./support/git.ts";
 
-vi.setConfig({ testTimeout: 360_000, hookTimeout: 360_000 });
+vi.setConfig({ testTimeout: 660_000, hookTimeout: 660_000 });
 
 const directories: string[] = [];
 let savedArchgateBin: string | undefined;

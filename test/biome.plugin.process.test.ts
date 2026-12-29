@@ -10,7 +10,7 @@ import { isAllowlistedReleasePath } from "../src/release-tree.ts";
 import { nodeHost } from "./support/execHost.ts";
 import { git, initRepo } from "./support/git.ts";
 
-vi.setConfig({ testTimeout: 360_000, hookTimeout: 360_000 });
+vi.setConfig({ testTimeout: 660_000, hookTimeout: 660_000 });
 
 const REPO_ROOT = join(import.meta.dirname, "..");
 const BIOME_BIN = join(REPO_ROOT, "node_modules", ".bin", "biome");

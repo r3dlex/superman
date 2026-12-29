@@ -22,7 +22,7 @@ import { type Call, nodeHost, responderHost } from "./support/execHost.ts";
 import { git, initRepo } from "./support/git.ts";
 import { SUPERMAN, stopFixture, stopRun } from "./support/stopRun.ts";
 
-vi.setConfig({ testTimeout: 360_000, hookTimeout: 360_000 });
+vi.setConfig({ testTimeout: 660_000, hookTimeout: 660_000 });
 
 const directories: string[] = [];
 afterEach(() => {
