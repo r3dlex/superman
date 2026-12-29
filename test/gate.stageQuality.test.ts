@@ -6044,6 +6044,29 @@ describe("ticket 151 binary snapshot materialization", () => {
     }
   });
 
+  test("G6 base snapshot throws and cleans up when the destination cannot be opened", async () => {
+    const isolatedTmp = realpathSync(mkdtempSync(join(tmpdir(), "superman-151-g6-open-")));
+    directories.push(isolatedTmp);
+    const repo = g6SnapshotFixture({
+      extraRows: [
+        [
+          ({ program, args }) => program === "git" && args[0] === "show" && args[1] === `${SHA_BASE}:src/feature.ts`,
+          () => {
+            const snap = readdirSync(isolatedTmp).find((entry) => entry.startsWith("superman-snap-"));
+            if (snap) {
+              const dest = join(isolatedTmp, snap, "src/feature.ts");
+              rmSync(dest, { force: true });
+              mkdirSync(dest, { recursive: true });
+            }
+            return { stdout: "export const poisoned = true;\n" };
+          },
+        ],
+      ],
+    });
+    await expect(runG6Snapshot(repo.root, repo.host, { TMPDIR: isolatedTmp })).rejects.toThrow();
+    expect(readdirSync(isolatedTmp)).toEqual([]);
+  });
+
   test("G6 base snapshot throws and cleans up when a destination write fails", async () => {
     const isolatedTmp = realpathSync(mkdtempSync(join(tmpdir(), "superman-151-g6-write-")));
     directories.push(isolatedTmp);
