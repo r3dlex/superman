@@ -7575,8 +7575,8 @@ test("executeStageG6 sharded g6-slow whole-scope refresh runs only ownedFiles, s
     leg: RUNTIME_SHARD_LEG,
     shardWeights,
     qualityInputsHash: ratchet.hash,
-    deadlineMs: 4_500_000,
-    jobCapMs: 5_400_000,
+    deadlineMs: 7_200_000,
+    jobCapMs: 8_100_000,
     dryRunSkipped: true,
     notMeasured,
   });
@@ -7678,13 +7678,13 @@ test("executeStageG6 sharded g6-slow derives discovery and healthy controls from
   expect((timeout.quality?.shard as { counts?: { Timeout?: number } } | undefined)?.counts?.Timeout).toBeGreaterThan(0);
 });
 
-test("executeStageG6 sharded g6-slow enforces the 75m deadline and replays inside the shard budget, flushing quality.shard and failing closed", async () => {
+test("executeStageG6 sharded g6-slow enforces the 120m deadline and replays inside the shard budget, flushing quality.shard and failing closed", async () => {
   const { dir, files, sizes } = setupMultiFileShardRepo();
   const ratchet = proposedSlowRatchet();
   let clock = Date.parse(FIXED_TIME);
   const overDeadlineHost = makeHost(dir, {
     onRun: () => {
-      clock += 80 * 60_000;
+      clock += 130 * 60_000;
       return {};
     },
   });
@@ -7712,8 +7712,8 @@ test("executeStageG6 sharded g6-slow enforces the 75m deadline and replays insid
     leg: RUNTIME_SHARD_LEG,
     shardWeights: [1, 1],
     qualityInputsHash: ratchet.hash,
-    deadlineMs: 4_500_000,
-    jobCapMs: 5_400_000,
+    deadlineMs: 7_200_000,
+    jobCapMs: 8_100_000,
     dryRunSkipped: true,
   });
   expect(exceeded.result.notMeasured).toBeDefined();
@@ -7721,7 +7721,7 @@ test("executeStageG6 sharded g6-slow enforces the 75m deadline and replays insid
   clock = Date.parse(FIXED_TIME);
   const replayHost = makeHost(dir, {
     onRun: (call, parsed): RunHookResult => {
-      if (isTimeoutReplay(call)) clock += 80 * 60_000;
+      if (isTimeoutReplay(call)) clock += 130 * 60_000;
       return {
         mutantsByFile: Object.fromEntries(
           parsed.files.map((file, index) => [
@@ -7759,8 +7759,8 @@ test("executeStageG6 sharded g6-slow enforces the 75m deadline and replays insid
   expect(replayExceeded.quality?.shard).toMatchObject({
     shardIndex: 0,
     shardCount: 2,
-    deadlineMs: 4_500_000,
-    jobCapMs: 5_400_000,
+    deadlineMs: 7_200_000,
+    jobCapMs: 8_100_000,
   });
   expect(
     (replayExceeded.quality?.shard as { counts?: { Timeout?: number } } | undefined)?.counts?.Timeout,
@@ -8182,8 +8182,8 @@ test("evaluateFullStageQuality binds sharded g6-slow meta and executionIdentity 
     leg: RUNTIME_SHARD_LEG,
     shardWeights: [1, 1],
     qualityInputsHash: hash,
-    deadlineMs: 4_500_000,
-    jobCapMs: 5_400_000,
+    deadlineMs: 7_200_000,
+    jobCapMs: 8_100_000,
   });
 
   const { host: mismatchHost } = responderHost(rows, dir);

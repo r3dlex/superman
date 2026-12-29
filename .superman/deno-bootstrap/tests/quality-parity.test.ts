@@ -616,7 +616,7 @@ test("Deno strykerTimeoutPolicy decouples fast --dryRunOnly, deducts slow --dryR
     `import { strykerTimeoutPolicy } from ${JSON.stringify(qualityUrl)};
 import { GateFailure } from ${JSON.stringify(directUrl)};
 const TOOL_CALL_MS = 120_000;
-const DRY_RUN_COUNT_MS = 660_000;
+const DRY_RUN_COUNT_MS = 1_260_000;
 const strykerRun = ["stryker", "run", "stryker.config.json"];
 const strykerCount = [...strykerRun, "--dryRunOnly"];
 const checks = [];
@@ -688,12 +688,12 @@ console.log(JSON.stringify({ checks }));
     const expectedCap = row.expectedCap as number;
     const slowLane = row.slowLane as boolean;
     assert.equal(row.defaultTimeout, expectedCap);
-    assert.equal(row.dryRunTimeout, 660_000);
+    assert.equal(row.dryRunTimeout, 1_260_000);
     assert.equal(row.laneCap, expectedCap);
     assert.equal(row.spentBefore, false);
     assert.equal(row.versionTimeout, expectedCap);
     assert.equal(row.vitestTimeout, expectedCap);
-    assert.equal(row.countTimeout, 660_000);
+    assert.equal(row.countTimeout, 1_260_000);
     assert.equal(row.runTimeout, slowLane ? expectedCap - 100_000 : expectedCap);
     assert.equal(row.replayCapped, 120_000);
     assert.equal(row.replayRemaining, 45_000);
@@ -715,7 +715,7 @@ test("Deno strykerTimeoutPolicy decouples fast changed-line dry-run, deducts slo
     t,
     `import { strykerTimeoutPolicy } from ${JSON.stringify(qualityUrl)};
 const TOOL_CALL_MS = 120_000;
-const DRY_RUN_COUNT_MS = 660_000;
+const DRY_RUN_COUNT_MS = 1_260_000;
 const WHOLE_SCOPE_MS = 6_000_000;
 const strykerRun = ["stryker", "run", "stryker.config.json"];
 const strykerCount = [...strykerRun, "--dryRunOnly"];
@@ -732,7 +732,7 @@ const fastChanged = strykerTimeoutPolicy({
   hasBaseline: true,
   hasProposed: false,
 });
-// A 75 s --dryRunOnly preflight on macos-15 stays within DRY_RUN_COUNT_MS (11 min) and leaves the full 60 s fast measurement cap intact.
+// A 75 s --dryRunOnly preflight on macos-15 stays within DRY_RUN_COUNT_MS (21 min) and leaves the full 60 s fast measurement cap intact.
 const fastRes = {
   defaultTimeout: fastChanged.defaultTimeout,
   dryRunTimeout: fastChanged.dryRunTimeout,
@@ -803,7 +803,7 @@ console.log(JSON.stringify({ fastRes, slowRes, matrix, defaultInitialCount, defa
   );
   const fastRes = result.fastRes as Record<string, unknown>;
   assert.equal(fastRes.defaultTimeout, 120_000);
-  assert.equal(fastRes.dryRunTimeout, 660_000);
+  assert.equal(fastRes.dryRunTimeout, 1_260_000);
   const strykerConfig = JSON.parse(readFileSync(join(repository, "stryker.config.json"), "utf8")) as {
     dryRunTimeoutMinutes?: number;
   };
@@ -813,7 +813,7 @@ console.log(JSON.stringify({ fastRes, slowRes, matrix, defaultInitialCount, defa
     `stryker.config.json dryRunTimeoutMinutes (${strykerConfig.dryRunTimeoutMinutes} min) must stay strictly below quality.ts dryRunTimeout (${fastRes.dryRunTimeout} ms)`,
   );
   assert.equal(fastRes.laneCap, 60_000);
-  assert.equal(fastRes.count, 660_000);
+  assert.equal(fastRes.count, 1_260_000);
   assert.equal(fastRes.spentAfterCount, false);
   assert.equal(fastRes.measure, 60_000);
   assert.equal(fastRes.replay, 35_000);
@@ -822,7 +822,7 @@ console.log(JSON.stringify({ fastRes, slowRes, matrix, defaultInitialCount, defa
 
   const slowRes = result.slowRes as Record<string, unknown>;
   assert.equal(slowRes.laneCap, 3_000_000);
-  assert.equal(slowRes.count, 660_000);
+  assert.equal(slowRes.count, 1_260_000);
   assert.equal(slowRes.measure, 2_910_000);
   assert.equal(slowRes.replayCapped, 120_000);
   assert.equal(slowRes.countRemaining, 200_000);
@@ -833,12 +833,12 @@ console.log(JSON.stringify({ fastRes, slowRes, matrix, defaultInitialCount, defa
   for (const row of result.matrix as Array<Record<string, unknown>>) {
     assert.equal(row.defaultTimeout, row.expectedDefault);
     assert.equal(row.laneCap, null);
-    assert.equal(row.dryRunTimeout, 660_000);
+    assert.equal(row.dryRunTimeout, 1_260_000);
     assert.equal(row.runTimeout, row.expectedDefault);
     assert.equal(row.replayTimeout, 120_000);
     assert.equal(row.deadlineSpent, false);
   }
-  assert.equal(result.defaultInitialCount, 660_000);
+  assert.equal(result.defaultInitialCount, 1_260_000);
   const defaultInitialRun = result.defaultInitialRun as number;
   assert.ok(defaultInitialRun > 0 && defaultInitialRun <= 60_000);
 });

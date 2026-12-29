@@ -4,7 +4,7 @@ import { join, resolve } from "node:path";
 import { test } from "node:test";
 
 const root = resolve(import.meta.dirname, "../..");
-const DRY_RUN_COUNT_MS = 660_000;
+const DRY_RUN_COUNT_MS = 1_260_000;
 const PER_CRITICAL_CASE_STARTUP_MS = 1_000;
 
 const declaredMutationPolicy = (
@@ -25,10 +25,10 @@ test("stryker.config.json declares timeoutFactor, timeoutMS and dryRunTimeoutMin
   assert.equal(typeof strykerConfig.dryRunTimeoutMinutes, "number", "the dry-run timeout is not declared");
 });
 
-test("stryker.config.json dryRunTimeoutMinutes is at least 10 and strictly below DRY_RUN_COUNT_MS", () => {
+test("stryker.config.json dryRunTimeoutMinutes is at least 20 and strictly below DRY_RUN_COUNT_MS", () => {
   assert.ok(
-    Number.isFinite(strykerConfig.dryRunTimeoutMinutes) && (strykerConfig.dryRunTimeoutMinutes ?? 0) >= 10,
-    `the declared dryRunTimeoutMinutes ${strykerConfig.dryRunTimeoutMinutes} must be a finite number of at least 10`,
+    Number.isFinite(strykerConfig.dryRunTimeoutMinutes) && (strykerConfig.dryRunTimeoutMinutes ?? 0) >= 20,
+    `the declared dryRunTimeoutMinutes ${strykerConfig.dryRunTimeoutMinutes} must be a finite number of at least 20`,
   );
   assert.ok(
     (strykerConfig.dryRunTimeoutMinutes ?? Number.POSITIVE_INFINITY) * 60_000 < DRY_RUN_COUNT_MS,
