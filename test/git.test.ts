@@ -444,6 +444,33 @@ describe("git facts", () => {
     }
   });
 
+  test.each([0, -1, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY])(
+    "timeoutMs %s falls back to the 300000 ms default",
+    async (override) => {
+      const gitFact = requireGitFact();
+      vi.useFakeTimers();
+      try {
+        const fake = fakeGitHost({ afterMs: 350_000, stderr: "fatal: invalid override\n" });
+        const pending = gitFact("x", ["status"], {
+          host: fake.host,
+          env: { ...process.env },
+          timeoutMs: override,
+        });
+        await vi.advanceTimersByTimeAsync(299_999);
+        expect(fake.childKills).toEqual([]);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(await pending).toEqual({
+          ok: false,
+          code: null,
+          stderr: "git status timed out after 300000ms\nfatal: invalid override",
+        });
+        expect(fake.childKills).toEqual(["SIGTERM"]);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
   test("an explicit timeout override keeps successful output, preserves failing Git stderr, and avoids secret leaks", async () => {
     const env = { ...process.env, GIT_SHIM_SECRET: "do-not-print-this-secret" };
     const okHost = fakeGitHost({ stdout: "ok output\n" });
