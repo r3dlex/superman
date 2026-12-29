@@ -7,6 +7,7 @@ Record newest-first `YYYY-MM-DD` headings with one PR-number-keyed entry per PR 
 - PR #316: cap PR g6-slow-shard at max-parallel 2 so one refresh cannot occupy every observed live r3dlex-org Linux x64 runner; mutation budgets unchanged; GCP overflow remains inactive; no wiki content promoted
 - PR #311: spec(superman-v0) - reclassify ticket 155 from behavior to refactor to resolve G9 testSupport conflict; no wiki content promoted
 - PR #312: ticket 142 - status flip to resolved after implementing PR #275 merged; no wiki content promoted
+- PR #313: ticket 143 - status flip to resolved after implementing PR #281 merged; no wiki content promoted
 
 ## 2026-12-28
 
