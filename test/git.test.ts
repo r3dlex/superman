@@ -459,6 +459,7 @@ describe("git facts", () => {
         await vi.advanceTimersByTimeAsync(299_999);
         expect(fake.childKills).toEqual([]);
         await vi.advanceTimersByTimeAsync(1);
+        await vi.advanceTimersByTimeAsync(50_000);
         expect(await pending).toEqual({
           ok: false,
           code: null,

@@ -24,8 +24,8 @@ function environment(env?: Record<string, string | undefined>): Record<string, s
 
 export async function gitFact(cwd: string, args: readonly string[], target?: GitTarget): Promise<GitFact> {
   const { host, env, timeoutMs } = unpack(target);
-  const timeout =
-    timeoutMs !== undefined && Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : DEFAULT_GIT_TIMEOUT_MS;
+  const candidate = timeoutMs as number;
+  const timeout = Number.isFinite(candidate) && candidate > 0 ? candidate : DEFAULT_GIT_TIMEOUT_MS;
   const result = await exec(
     ["git", ...args],
     { cwd, env: environment(env), maxBytes: MAX_GIT_BYTES, timeoutMs: timeout },
