@@ -16,7 +16,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
-import { afterAll, describe, expect, test } from "vitest";
+import { afterAll, describe, expect, test, vi } from "vitest";
 import { run as cliRun } from "../src/cli.ts";
 import type { ExecHost } from "../src/exec.ts";
 import { canonicalProfileHash, type ExecutionProfile } from "../src/gates/executionProfiles.ts";
@@ -25,6 +25,31 @@ import { computeSourceDigest } from "../src/gates/qualityRecord.ts";
 import { evaluateFullStageQuality } from "../src/gates/stageQuality.ts";
 import { configTemplate } from "../src/templates/config.ts";
 import { type Call, nodeHost, type Reply, type Row, responderHost } from "./support/execHost.ts";
+
+const fsFault = vi.hoisted(() => ({ mode: "" as "" | "write" | "close", suffix: "" }));
+
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  return {
+    ...actual,
+    appendFileSync: (
+      path: Parameters<typeof actual.appendFileSync>[0],
+      data: Parameters<typeof actual.appendFileSync>[1],
+      options?: Parameters<typeof actual.appendFileSync>[2],
+    ) => {
+      const target = String(path);
+      const size = typeof data === "string" ? Buffer.byteLength(data) : data.byteLength;
+      if (target.endsWith(fsFault.suffix) && size > 0) {
+        if (fsFault.mode === "write") throw new Error("EIO: simulated destination write failure");
+        if (fsFault.mode === "close") {
+          actual.appendFileSync(path, data, options);
+          throw new Error("EIO: simulated destination close failure");
+        }
+      }
+      return actual.appendFileSync(path, data, options);
+    },
+  };
+});
 
 const directories: string[] = [];
 const FIXED_NOW = () => new Date("2026-12-07T12:00:00.000Z");
@@ -1095,7 +1120,7 @@ describe("evaluateFullStageQuality pre-pr, ci, and nightly stages", () => {
 });
 
 describe("pre-pr snapshot census materialization", () => {
-  test("pre-pr snapshot census falls back to legacy entries when cat-file batch-check is unimplemented (exit 1, silent)", async () => {
+  test("pre-pr snapshot census falls back to legacy entries when cat-file batch-check exits 1 silently", async () => {
     const repo = makeFixtureRepo({
       censusCatFileResponse: { status: 1, stdout: "", stderr: "" },
     });
@@ -1164,7 +1189,7 @@ describe("pre-pr snapshot census materialization", () => {
     expect(res.code, res.stderr).toBe(0);
   });
 
-  test("pre-pr snapshot census does not fall back when cat-file exits 1 with a stderr message", async () => {
+  test("pre-pr snapshot census fails closed when cat-file exits 1 with a stderr message", async () => {
     const repo = makeFixtureRepo({
       censusCatFileResponse: { status: 1, stdout: "", stderr: "fatal: not a git repository" },
     });
@@ -1603,6 +1628,7 @@ type VirtualStageOpts = {
   jscpdExitStatus?: number;
   vitestReply?: Reply;
   extraRows?: Row[];
+  censusCatFileFromRows?: boolean;
 };
 
 function setupVirtualStage(opts: VirtualStageOpts = {}) {
@@ -1770,7 +1796,72 @@ function setupVirtualStage(opts: VirtualStageOpts = {}) {
       },
     ],
   ];
-  const { host, calls } = responderHost(rows, root);
+  const responder = responderHost(rows, root);
+  const host = {
+    Command: class {
+      private readonly inner: InstanceType<ExecHost["Command"]>;
+      constructor(
+        private readonly program: string,
+        private readonly options: ConstructorParameters<ExecHost["Command"]>[1],
+      ) {
+        this.inner = new responder.host.Command(program, options);
+      }
+      spawn() {
+        if (
+          opts.censusCatFileFromRows ||
+          this.program !== "git" ||
+          this.options.args[0] !== "cat-file" ||
+          !this.options.args.some((arg) => arg.startsWith("--batch-check"))
+        ) {
+          return this.inner.spawn();
+        }
+        const decoder = new TextDecoder();
+        let stdinText = "";
+        let stdoutController: ReadableStreamDefaultController<Uint8Array> | undefined;
+        let resolveStatus: (value: { code: number; signal: null }) => void = () => {};
+        const status = new Promise<{ code: number; signal: null }>((resolve) => {
+          resolveStatus = resolve;
+        });
+        const stdout = new ReadableStream<Uint8Array>({
+          start(controller) {
+            stdoutController = controller;
+          },
+        });
+        const stderr = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.close();
+          },
+        });
+        const stdin = new WritableStream<Uint8Array>({
+          write(chunk) {
+            stdinText += decoder.decode(chunk, { stream: true });
+          },
+          close() {
+            stdinText += decoder.decode();
+            const entries = stdinText.split("\0").filter(Boolean);
+            const records = entries.map((entry) => {
+              const colon = entry.indexOf(":");
+              const sha = entry.slice(0, colon);
+              const file = entry.slice(colon + 1);
+              const map =
+                sha === SHA_BASE ? { ...defaultFiles, ...opts.baseBlobs } : { ...defaultFiles, ...opts.candBlobs };
+              if (!Object.hasOwn(map, file)) return `${entry} missing`;
+              const bytes = Buffer.from(map[file] ?? "", "utf8");
+              const oid = createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
+              return `${oid} blob ${bytes.length}`;
+            });
+            if (records.length) stdoutController?.enqueue(new TextEncoder().encode(`${records.join("\0")}\0`));
+            stdoutController?.close();
+            resolveStatus({ code: 0, signal: null });
+          },
+        });
+        return { pid: 1, stdin, stdout, stderr, status, kill() {} };
+      }
+    } as unknown as ExecHost["Command"],
+    kill: responder.host.kill,
+    cwd: responder.host.cwd,
+  };
+  const calls = responder.calls;
   return { root, host, calls };
 }
 
@@ -4945,6 +5036,8 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
       expect(missing.code).toBe(1);
       expect(missing.results[0]).toMatchObject({ gate: "G10", status: "fail", kind: "incomplete-report" });
       expect(missing.stderr).toContain("failed to materialize evaluated commit snapshot");
+      expect(missing.stderr).toContain("ENOENT");
+      expect(missing.stderr).toContain(join(isolatedTmp, "missing"));
     } finally {
       rmSync(isolatedTmp, { recursive: true, force: true });
     }
@@ -5246,7 +5339,8 @@ describe("ticket 151 binary snapshot materialization", () => {
     const snapshotCwd = observed.match(/^cwd=(.*)$/mu)?.[1] ?? "";
     expect(snapshotCwd).not.toBe("");
     expect(snapshotCwd).not.toBe(repo.cwd);
-    expect(observed).toContain("superman-snap-");
+    const tmpListing = observed.match(/tmp_begin\n([\s\S]*?)tmp_end/u)?.[1] ?? "";
+    expect(tmpListing).toMatch(/superman-snap-/u);
     expect(observed).toContain("destination_bytes=" + HR_SIZE);
     expect(observed).toContain("bytes_equal=yes");
     expect(observed).toContain("empty_snapshot=yes");
@@ -5621,6 +5715,7 @@ describe("ticket 151 binary snapshot materialization", () => {
     const repo = setupVirtualStage({
       lsTreeBaseReply: { stdout: "src/feature.ts\0" },
       lsTreeCandReply: { stdout: "src/feature.ts\0" },
+      censusCatFileFromRows: true,
       extraRows: [
         [
           ({ program, args }) => program === "git" && args[0] === "cat-file",
@@ -5729,7 +5824,7 @@ describe("ticket 151 binary snapshot materialization", () => {
     root: string,
     host: ExecHost,
     env: Record<string, string | undefined>,
-    extra: { snapshotBlobTimeoutMs?: number } = {},
+    extra: { snapshotBlobMaxBytes?: number; snapshotBlobTimeoutMs?: number } = {},
   ) {
     return evaluateFullStageQuality({
       root,
@@ -5771,6 +5866,7 @@ describe("ticket 151 binary snapshot materialization", () => {
     const isolatedTmp = realpathSync(mkdtempSync(join(tmpdir(), "superman-151-g6-census-")));
     directories.push(isolatedTmp);
     const repo = g6SnapshotFixture({
+      censusCatFileFromRows: true,
       extraRows: [
         [
           ({ program, args }) => program === "git" && args[0] === "cat-file",
@@ -5889,6 +5985,163 @@ describe("ticket 151 binary snapshot materialization", () => {
       baseBlobs: { collide: "file-content", "collide/child.ts": "nested" },
     });
     await expect(runG6Snapshot(repo.root, repo.host, { TMPDIR: isolatedTmp })).rejects.toThrow();
+    expect(readdirSync(isolatedTmp)).toEqual([]);
+  });
+
+  test("pre-pr snapshot throws and cleans up when a destination write fails", async () => {
+    const isolatedTmp = realpathSync(mkdtempSync(join(tmpdir(), "superman-151-pre-pr-write-")));
+    directories.push(isolatedTmp);
+    const repo = setupVirtualStage();
+    fsFault.suffix = "src/feature.ts";
+    fsFault.mode = "write";
+    try {
+      await expect(
+        evaluateFullStageQuality({
+          root: repo.root,
+          stage: "pre-pr",
+          baseSha: SHA_BASE,
+          evaluatedSha: SHA_BASE,
+          branch: "ticket/demo-01",
+          leg: "linux-x64",
+          gate: "G10",
+          host: repo.host,
+          env: { TMPDIR: isolatedTmp },
+          now: FIXED_NOW,
+        }),
+      ).rejects.toThrow("simulated destination write failure");
+      expect(readdirSync(isolatedTmp)).toEqual([]);
+    } finally {
+      fsFault.mode = "";
+      fsFault.suffix = "";
+    }
+  });
+
+  test("pre-pr snapshot throws and cleans up when a destination close fails", async () => {
+    const isolatedTmp = realpathSync(mkdtempSync(join(tmpdir(), "superman-151-pre-pr-close-")));
+    directories.push(isolatedTmp);
+    const repo = setupVirtualStage();
+    fsFault.suffix = "src/feature.ts";
+    fsFault.mode = "close";
+    try {
+      await expect(
+        evaluateFullStageQuality({
+          root: repo.root,
+          stage: "pre-pr",
+          baseSha: SHA_BASE,
+          evaluatedSha: SHA_BASE,
+          branch: "ticket/demo-01",
+          leg: "linux-x64",
+          gate: "G10",
+          host: repo.host,
+          env: { TMPDIR: isolatedTmp },
+          now: FIXED_NOW,
+        }),
+      ).rejects.toThrow("simulated destination close failure");
+      expect(readdirSync(isolatedTmp)).toEqual([]);
+    } finally {
+      fsFault.mode = "";
+      fsFault.suffix = "";
+    }
+  });
+
+  test("G6 base snapshot throws and cleans up when a destination write fails", async () => {
+    const isolatedTmp = realpathSync(mkdtempSync(join(tmpdir(), "superman-151-g6-write-")));
+    directories.push(isolatedTmp);
+    const repo = g6SnapshotFixture();
+    fsFault.suffix = "src/feature.ts";
+    fsFault.mode = "write";
+    try {
+      await expect(runG6Snapshot(repo.root, repo.host, { TMPDIR: isolatedTmp })).rejects.toThrow(
+        "simulated destination write failure",
+      );
+      expect(readdirSync(isolatedTmp)).toEqual([]);
+    } finally {
+      fsFault.mode = "";
+      fsFault.suffix = "";
+    }
+  });
+
+  test("G6 base snapshot throws and cleans up when a destination close fails", async () => {
+    const isolatedTmp = realpathSync(mkdtempSync(join(tmpdir(), "superman-151-g6-close-")));
+    directories.push(isolatedTmp);
+    const repo = g6SnapshotFixture();
+    fsFault.suffix = "src/feature.ts";
+    fsFault.mode = "close";
+    try {
+      await expect(runG6Snapshot(repo.root, repo.host, { TMPDIR: isolatedTmp })).rejects.toThrow(
+        "simulated destination close failure",
+      );
+      expect(readdirSync(isolatedTmp)).toEqual([]);
+    } finally {
+      fsFault.mode = "";
+      fsFault.suffix = "";
+    }
+  });
+
+  test("G6 base snapshot fails closed and cleans up when stdout exceeds the per-blob cap after census", async () => {
+    const isolatedTmp = realpathSync(mkdtempSync(join(tmpdir(), "superman-151-g6-cap-")));
+    directories.push(isolatedTmp);
+    const repo = g6SnapshotFixture({
+      extraRows: [
+        [
+          ({ program, args }) => program === "git" && args[0] === "show" && args[1] === `${SHA_BASE}:src/feature.ts`,
+          { stdout: "x".repeat(2048), stderr: "" },
+        ],
+      ],
+    });
+    const result = await runG6Snapshot(repo.root, repo.host, { TMPDIR: isolatedTmp }, { snapshotBlobMaxBytes: 1024 });
+    expect(result.code).toBe(1);
+    expect(result.satisfiesFullBar).toBe(false);
+    expect(result.results[0]).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
+    expect(result.results[0].reason).toContain("failed to materialize base snapshot");
+    expect(readdirSync(isolatedTmp)).toEqual([]);
+  });
+
+  test("snapshot materialization keeps at most one git show child in flight", async () => {
+    const isolatedTmp = realpathSync(mkdtempSync(join(tmpdir(), "superman-151-sequential-")));
+    directories.push(isolatedTmp);
+    const repo = setupVirtualStage({
+      files: {
+        "src/extra-one.ts": "export const one = 1;\n",
+        "src/extra-two.ts": "export const two = 2;\n",
+      },
+    });
+    const baseHost = repo.host;
+    let active = 0;
+    let maxActive = 0;
+    let showSpawns = 0;
+    const host = commandWrapperHost(
+      repo.root,
+      (program, options) => new baseHost.Command(program, options),
+      (program, options, delegate) => {
+        if (program !== "git" || options.args[0] !== "show") return delegate.spawn();
+        showSpawns += 1;
+        active += 1;
+        maxActive = Math.max(maxActive, active);
+        const child = delegate.spawn();
+        return {
+          ...child,
+          status: child.status.finally(() => {
+            active -= 1;
+          }),
+        };
+      },
+    );
+    const result = await evaluateFullStageQuality({
+      root: repo.root,
+      stage: "pre-pr",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "ticket/demo-01",
+      leg: "linux-x64",
+      gate: "G10",
+      host,
+      env: { TMPDIR: isolatedTmp },
+      now: FIXED_NOW,
+    });
+    expect(result.code, result.stderr).toBe(0);
+    expect(showSpawns).toBeGreaterThan(1);
+    expect(maxActive).toBe(1);
     expect(readdirSync(isolatedTmp)).toEqual([]);
   });
 });
