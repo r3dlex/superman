@@ -585,7 +585,7 @@ test("executeStageG6 nightly returns the declared n/a when it falls back to last
   expect(declared.result).toEqual({
     gate: "G6",
     status: "n/a",
-    reason: "declared nightly daily-skip",
+    reason: "ordinary daily nightly run within 7-day cadence does not require a daily broad audit",
     engine: "stryker",
     version: "10.1.1",
     leg: "linux-x64",
@@ -641,15 +641,14 @@ test("executeStageG6 nightly fails closed as policy-refusal when clock.blocked i
   ).toHaveLength(1);
 });
 
-test("G6 nightly refuses undeclared n/a and preserves broadAudit on downstream policy error", async () => {
+test("G6 nightly emits raw n/a for wrapper accounting and preserves broadAudit on downstream policy error", async () => {
   const dir = setupRepo({ omitStrykerConfig: true });
   const { host } = makeHost(dir);
   writeFile(dir, ".superman/ci/broad-audit-state.json", JSON.stringify({ activatedAt: "2026-12-05T00:00:00.000Z" }));
 
-  const undeclared = await executeStageG6(makeCtx(dir, host, { stage: "nightly", gateDeclarations: [] }));
-  expect(undeclared.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
-  expect(undeclared.result.reason).toContain("undeclared n/a");
-  expect(undeclared.broadAudit).toBeDefined();
+  const rawNa = await executeStageG6(makeCtx(dir, host, { stage: "nightly", gateDeclarations: [] }));
+  expect(rawNa.result).toMatchObject({ gate: "G6", status: "n/a" });
+  expect(rawNa.broadAudit).toBeDefined();
 
   const missingCfg = await executeStageG6(makeCtx(dir, host, { stage: "nightly", broadAudit: true }));
   expect(missingCfg.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
@@ -848,10 +847,18 @@ test("G6 handles empty scope, whole enclosing files without a narrowing proof, d
   const { host, calls } = makeHost(dir);
 
   const naOk = await executeStageG6(makeCtx(dir, host, { changedFiles: ["README.md"] }));
-  expect(naOk.result).toMatchObject({ gate: "G6", status: "n/a", reason: "declared pre-pr n/a" });
+  expect(naOk.result).toMatchObject({
+    gate: "G6",
+    status: "n/a",
+    reason: "no risk-affected product mutation scope; critical cases executed fresh",
+  });
 
-  const naFail = await executeStageG6(makeCtx(dir, host, { changedFiles: ["README.md"], gateDeclarations: [] }));
-  expect(naFail.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+  const naRaw = await executeStageG6(makeCtx(dir, host, { changedFiles: ["README.md"], gateDeclarations: [] }));
+  expect(naRaw.result).toMatchObject({
+    gate: "G6",
+    status: "n/a",
+    reason: "no risk-affected product mutation scope; critical cases executed fresh",
+  });
 
   const narrowed = await executeStageG6(
     makeCtx(dir, host, {
@@ -991,7 +998,7 @@ test("executeStageG6 slow lane returns declared n/a when selection is within bud
   const { host } = makeFortyTwoMutantHost(dir);
 
   const inBudget = await executeStageG6(makeCtx(dir, host, { stage: "ci", mutationLane: "slow", env: {} }));
-  expect(inBudget.result).toMatchObject({ gate: "G6", status: "n/a", reason: "declared ci n/a" });
+  expect(inBudget.result).toMatchObject({ gate: "G6", status: "n/a", reason: "slow lane not required (42 <= 300)" });
 
   const exactInBudget = await executeStageG6(
     makeCtx(dir, host, {
@@ -1001,7 +1008,11 @@ test("executeStageG6 slow lane returns declared n/a when selection is within bud
       env: {},
     }),
   );
-  expect(exactInBudget.result).toMatchObject({ gate: "G6", status: "n/a", reason: "declared ci n/a" });
+  expect(exactInBudget.result).toMatchObject({
+    gate: "G6",
+    status: "n/a",
+    reason: "slow lane not required (42 <= 42)",
+  });
 });
 
 test("executeStageG6 slow lane enters slow lane on explicit SUPERMAN_SLOW_REASON and fails closed when unbounded without reason", async () => {
@@ -3376,6 +3387,7 @@ test("executeStageG6 preserves dryRun phases, fallback reason, and zero counts o
         critical: [{ id: "c1", module: "src/a.ts", case: "test/crit.test.ts", runner: "vitest" }],
       },
       now: () => new Date(clockMs),
+      osProbe: { loadavg: () => [], cpus: () => [], readProcFile: () => undefined },
       readUnifiedDiff: async () => {
         clockMs += 250;
         return "@@ -2,1 +2,1 @@\n-  return a;\n+  return a + b;\n";
@@ -3403,6 +3415,7 @@ test("executeStageG6 preserves dryRun phases, fallback reason, and zero counts o
     dryRunMs: 400,
     phases: { controls: 150, startup: 250, dryRun: 400 },
     failureTail: expectedTenLines,
+    timedOut: false,
   });
   expect(Object.hasOwn(hunksDryFail.quality ?? {}, "dryRunMutants")).toBe(false);
 });
@@ -3426,14 +3439,17 @@ test("executeStageG6 records exit-code fallback and zero counts on empty-output 
       baseFiles: ["src/missing-before-dry.ts"],
       candidateFiles: ["src/missing-before-dry.ts"],
       changedFiles: ["src/missing-before-dry.ts"],
+      osProbe: { loadavg: () => [], cpus: () => [], readProcFile: () => undefined },
     }),
   );
   expect(preSpawnDryFail.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
+  expect(Object.hasOwn(preSpawnDryFail.quality ?? {}, "normalizedLoad")).toBe(false);
   expect(preSpawnDryFail.quality).toEqual({
     lane: "normal",
     wallMs: 0,
     dryRunMs: 0,
     phases: { controls: 0, startup: 0, dryRun: 0 },
+    timedOut: false,
   });
 });
 
@@ -5847,7 +5863,7 @@ test("executeStageG6 fails closed on a failing whole-file exclusion count and se
       readUnifiedDiff: async () => "@@ -2,1 +1,0 @@\n-  return a + b;\n",
     }),
   );
-  expect(outcome.result).toMatchObject({ gate: "G6", status: "n/a", reason: "declared pre-pr n/a" });
+  expect(outcome.result).toMatchObject({ gate: "G6", status: "n/a", reason: "no changed product mutation scope" });
   expect(deletionOnly.calls).toHaveLength(0);
 });
 
@@ -6481,33 +6497,35 @@ test("executeStageG6 names the killing signal in the reason of a signal-killed S
   expect(killed.result.reason).toBe("G6: Stryker run failed: exit signal SIGKILL");
 });
 
-test("executeStageG6 names the error code in the reason of an errored Stryker run", async () => {
-  const dir = setupRepo();
-  const baseHost = makeHost(dir).host as NonNullable<StageMutationContext["host"]>;
-  const timedOutHost = interceptCommand(baseHost, (opts, delegate) => {
-    if (!opts.args.includes("stryker") || opts.args.includes("--dryRunOnly")) return delegate();
+function makeHangingStrykerHost(
+  baseHost: NonNullable<StageMutationContext["host"]>,
+  match: (args: readonly string[]) => boolean,
+): NonNullable<StageMutationContext["host"]> {
+  return interceptCommand(baseHost, (opts, delegate) => {
+    if (!match(opts.args)) return delegate();
     let resolveStatus!: (val: { code: number; signal: string | null }) => void;
     const status = new Promise<{ code: number; signal: string | null }>((resolve) => {
       resolveStatus = resolve;
     });
     return {
-      pid: 4245,
-      stdout: new ReadableStream({
-        start(controller) {
-          controller.close();
-        },
-      }),
-      stderr: new ReadableStream({
-        start(controller) {
-          controller.close();
-        },
-      }),
+      pid: 4250,
+      stdout: new ReadableStream({ start: (c) => c.close() }),
+      stderr: new ReadableStream({ start: (c) => c.close() }),
       status,
       kill(signal: string) {
         resolveStatus({ code: 143, signal });
       },
     };
   });
+}
+
+test("executeStageG6 names the error code in the reason of an errored Stryker run", async () => {
+  const dir = setupRepo();
+  const baseHost = makeHost(dir).host as NonNullable<StageMutationContext["host"]>;
+  const timedOutHost = makeHangingStrykerHost(
+    baseHost,
+    (args) => args.includes("stryker") && !args.includes("--dryRunOnly"),
+  );
 
   const timedOut = await executeStageG6(makeCtx(dir, timedOutHost, { timeoutMs: 30 }));
   expect(timedOut.result).toMatchObject({ gate: "G6", status: "fail", kind: "failed-command" });
@@ -10617,4 +10635,874 @@ test("ticket 109: re-key with changed src runs changed-line lane with receipt me
     qualityInputsHash: riskV4,
     ratchetRekey: { fromHash: riskV3, toHash: riskV4, decision: "spec#28" },
   });
+});
+
+test("ticket 153: unmeasured initialization and unmeasured-to-measured activation transition require a spec-kind branch with a decision citation", async () => {
+  const unmeasuredCfg = JSON.stringify({
+    gates: { mutation: { enabled: false, engines: [{ language: "python", status: "n/a", reason: "unmeasured" }] } },
+  });
+  const measuredCfg = JSON.stringify({
+    gates: {
+      mutation: { enabled: true, engines: [{ language: "ts", tool: "stryker", scope: ["src/**/*.ts"], options: [] }] },
+    },
+  });
+  const citedBootstrap = JSON.stringify({
+    declarations: [
+      { gate: "G5", stage: "ci", leg: "linux-x64", status: "n/a", reason: "declared unmeasured (gate1.md#1)" },
+      { gate: "G6", stage: "ci", leg: "linux-x64", status: "n/a", reason: "declared unmeasured (gate1.md#1)" },
+    ],
+  });
+  const uncitedBootstrap = JSON.stringify({
+    declarations: [
+      { gate: "G5", stage: "ci", leg: "linux-x64", status: "n/a", reason: "declared unmeasured" },
+      { gate: "G6", stage: "ci", leg: "linux-x64", status: "n/a", reason: "declared unmeasured" },
+    ],
+  });
+  const dir = setupRepo();
+
+  const makeTransitionParams = (
+    branch: string,
+    baseCfg: string | undefined,
+    candCfg: string,
+    candBootstrap: string,
+    baseBootstrap?: string,
+  ) => ({
+    root: dir,
+    scanRoot: dir,
+    baseSha: BASE_SHA,
+    evaluatedSha: MERGE_SHA,
+    branch,
+    baseFiles: baseCfg ? ["superman.config.json"] : [],
+    candidateFiles: ["superman.config.json", ".superman/ci/bootstrap.json"],
+    policyInputs: [],
+    hasDeclaredPolicyInputs: true,
+    tools: { jscpd: "5.4.3", stryker: "10.1.1" },
+    mutationPolicy: { scope: ["src/**/*.ts"], critical: [] },
+    readGitBlob: async (sha: string, path: string) => {
+      if (path === "superman.config.json") return sha === BASE_SHA ? baseCfg : candCfg;
+      if (path === ".superman/ci/bootstrap.json") {
+        return sha === BASE_SHA ? (baseBootstrap ?? candBootstrap) : candBootstrap;
+      }
+      return undefined;
+    },
+  });
+
+  const ticketInit = await inspectQualityRatchet(
+    "G5",
+    makeTransitionParams("ticket/sample-01", undefined, unmeasuredCfg, citedBootstrap),
+  );
+  expect(ticketInit.ok).toBe(false);
+  if (!ticketInit.ok) expect(ticketInit.result.reason).toContain("spec-kind PR");
+
+  const uncitedSpecInit = await inspectQualityRatchet(
+    "G5",
+    makeTransitionParams("spec/adopt-unmeasured", undefined, unmeasuredCfg, uncitedBootstrap),
+  );
+  expect(uncitedSpecInit.ok).toBe(false);
+  if (!uncitedSpecInit.ok) expect(uncitedSpecInit.result.reason).toContain("cited G5 and G6");
+
+  const citedWithUncitedG4 = JSON.stringify({
+    declarations: [
+      { gate: "G4", stage: "ci", leg: "linux-x64", status: "n/a", reason: "unrelated uncited" },
+      { gate: "G5", stage: "ci", leg: "linux-x64", status: "n/a", reason: "declared unmeasured (gate1.md#1)" },
+      { gate: "G6", stage: "ci", leg: "linux-x64", status: "n/a", reason: "declared unmeasured (gate1.md#1)" },
+    ],
+  });
+  const citedSpecInit = await inspectQualityRatchet(
+    "G5",
+    makeTransitionParams("spec/adopt-unmeasured", undefined, unmeasuredCfg, citedWithUncitedG4),
+  );
+  expect(citedSpecInit.ok).toBe(true);
+
+  const ticketActivate = await inspectQualityRatchet(
+    "G6",
+    makeTransitionParams("ticket/sample-02", unmeasuredCfg, measuredCfg, citedBootstrap),
+  );
+  expect(ticketActivate.ok).toBe(false);
+  if (!ticketActivate.ok) expect(ticketActivate.result.reason).toContain("spec-kind PR");
+
+  const uncitedSpecActivate = await inspectQualityRatchet(
+    "G6",
+    makeTransitionParams("spec/activate-mutation", unmeasuredCfg, measuredCfg, uncitedBootstrap),
+  );
+  expect(uncitedSpecActivate.ok).toBe(false);
+  if (!uncitedSpecActivate.ok) expect(uncitedSpecActivate.result.reason).toContain("decision citation");
+
+  const leftoverInitCitedActivate = await inspectQualityRatchet(
+    "G6",
+    makeTransitionParams("spec/activate-leftover", unmeasuredCfg, measuredCfg, citedBootstrap, citedBootstrap),
+  );
+  expect(leftoverInitCitedActivate.ok).toBe(false);
+  if (!leftoverInitCitedActivate.ok) expect(leftoverInitCitedActivate.result.reason).toContain("decision citation");
+
+  const unchangedTopDecisionBoot = JSON.stringify({ decision: "gate1.md#1", declarations: [] });
+  const unchangedTopActivate = await inspectQualityRatchet(
+    "G6",
+    makeTransitionParams(
+      "spec/activate-unchanged-top",
+      unmeasuredCfg,
+      measuredCfg,
+      unchangedTopDecisionBoot,
+      unchangedTopDecisionBoot,
+    ),
+  );
+  expect(unchangedTopActivate.ok).toBe(false);
+
+  const changedTopDecisionBoot = JSON.stringify({ decision: "gate1.md#2", declarations: [] });
+  const changedTopActivate = await inspectQualityRatchet(
+    "G6",
+    makeTransitionParams(
+      "spec/activate-changed-top",
+      unmeasuredCfg,
+      measuredCfg,
+      changedTopDecisionBoot,
+      unchangedTopDecisionBoot,
+    ),
+  );
+  expect(changedTopActivate.ok).toBe(true);
+
+  const absentBaseTopActivate = await inspectQualityRatchet("G6", {
+    ...makeTransitionParams("spec/activate-absent-base-top", unmeasuredCfg, measuredCfg, changedTopDecisionBoot),
+    readGitBlob: async (sha: string, path: string) => {
+      if (path === "superman.config.json") return sha === BASE_SHA ? unmeasuredCfg : measuredCfg;
+      if (path === ".superman/ci/bootstrap.json") return sha === BASE_SHA ? undefined : changedTopDecisionBoot;
+      return undefined;
+    },
+  });
+  expect(absentBaseTopActivate.ok).toBe(true);
+
+  const looseTopDecisionBoot = JSON.stringify({ decision: "see gate1.md#2", declarations: [] });
+  const looseTopActivate = await inspectQualityRatchet(
+    "G6",
+    makeTransitionParams(
+      "spec/activate-loose-top",
+      unmeasuredCfg,
+      measuredCfg,
+      looseTopDecisionBoot,
+      unchangedTopDecisionBoot,
+    ),
+  );
+  expect(looseTopActivate.ok).toBe(false);
+
+  const trailingTopDecisionBoot = JSON.stringify({ decision: "gate1.md#2 extra", declarations: [] });
+  const trailingTopActivate = await inspectQualityRatchet(
+    "G6",
+    makeTransitionParams(
+      "spec/activate-trailing-top",
+      unmeasuredCfg,
+      measuredCfg,
+      trailingTopDecisionBoot,
+      unchangedTopDecisionBoot,
+    ),
+  );
+  expect(trailingTopActivate.ok).toBe(false);
+
+  const mapBootstrap = JSON.stringify({
+    declarations: {
+      G5: { ci: { status: "n/a", reason: "unmeasured", decision: "gate1.md#12" } },
+      G6: { ci: null, nightly: { status: "n/a", reason: "unmeasured (gate1.md#12)" } },
+    },
+  });
+  expect(
+    (await inspectQualityRatchet("G5", makeTransitionParams("spec/adopt-map", undefined, unmeasuredCfg, mapBootstrap)))
+      .ok,
+  ).toBe(true);
+
+  const mapPartialUncited = JSON.stringify({
+    declarations: {
+      G5: { ci: { status: "n/a", reason: "unmeasured", decision: "gate1.md#12" } },
+      G6: { ci: { status: "n/a", reason: "unmeasured" } },
+    },
+  });
+  expect(
+    (
+      await inspectQualityRatchet(
+        "G5",
+        makeTransitionParams("spec/adopt-map-partial", undefined, unmeasuredCfg, mapPartialUncited),
+      )
+    ).ok,
+  ).toBe(false);
+
+  const topDecisionEmptyDecls = JSON.stringify({ decision: "gate1.md#99", declarations: [] });
+  expect(
+    (
+      await inspectQualityRatchet(
+        "G5",
+        makeTransitionParams("spec/adopt-top-empty", undefined, unmeasuredCfg, topDecisionEmptyDecls),
+      )
+    ).ok,
+  ).toBe(false);
+
+  const otherGateBootstrap = JSON.stringify({
+    declarations: [{ gate: "G4", stage: "ci", leg: "linux-x64", status: "n/a", reason: "cited (gate1.md#1)" }],
+  });
+  expect(
+    (
+      await inspectQualityRatchet(
+        "G5",
+        makeTransitionParams("spec/adopt-other-gate", undefined, unmeasuredCfg, otherGateBootstrap),
+      )
+    ).ok,
+  ).toBe(false);
+
+  const nonNaStatusBootstrap = JSON.stringify({
+    declarations: [
+      { gate: "G5", stage: "ci", leg: "linux-x64", status: "unarmed", reason: "cited (gate1.md#1)" },
+      { gate: "G6", stage: "ci", leg: "linux-x64", status: "n/a", reason: "cited (gate1.md#1)" },
+    ],
+  });
+  expect(
+    (
+      await inspectQualityRatchet(
+        "G5",
+        makeTransitionParams("spec/adopt-non-na", undefined, unmeasuredCfg, nonNaStatusBootstrap),
+      )
+    ).ok,
+  ).toBe(false);
+
+  const nonStringReasonBootstrap = JSON.stringify({
+    declarations: [
+      { gate: "G5", stage: "ci", leg: "linux-x64", status: "n/a", reason: "cited (gate1.md#1)" },
+      { gate: "G6", stage: "ci", leg: "linux-x64", status: "n/a", reason: ["gate1.md#1"] },
+    ],
+  });
+  expect(
+    (
+      await inspectQualityRatchet(
+        "G5",
+        makeTransitionParams("spec/adopt-non-string-reason", undefined, unmeasuredCfg, nonStringReasonBootstrap),
+      )
+    ).ok,
+  ).toBe(false);
+
+  const badCitationBootstrap = JSON.stringify({
+    declarations: [
+      null,
+      { gate: "G4", stage: "ci", leg: "linux-x64", status: "n/a", reason: "cited (gate1.md#1)" },
+      { gate: "G5", stage: "ci", leg: "linux-x64", status: "n/a", reason: "bad !#1 and ref#abc" },
+      { gate: "G6", stage: "ci", leg: "linux-x64", status: "n/a", reason: ["gate1.md#1"] },
+    ],
+  });
+  expect(
+    (
+      await inspectQualityRatchet(
+        "G5",
+        makeTransitionParams("spec/adopt-bad-cite", undefined, unmeasuredCfg, badCitationBootstrap),
+      )
+    ).ok,
+  ).toBe(false);
+
+  const badDecisionFieldBootstrap = JSON.stringify({
+    declarations: [
+      {
+        gate: "G5",
+        stage: "ci",
+        leg: "linux-x64",
+        status: "n/a",
+        decision: "see gate1.md#1",
+        reason: "inline (gate1.md#1)",
+      },
+      { gate: "G6", stage: "ci", leg: "linux-x64", status: "n/a", reason: "ref#2" },
+    ],
+  });
+  expect(
+    (
+      await inspectQualityRatchet(
+        "G5",
+        makeTransitionParams("spec/adopt-bad-dec", undefined, unmeasuredCfg, badDecisionFieldBootstrap),
+      )
+    ).ok,
+  ).toBe(false);
+
+  const partialG6CitedBootstrap = JSON.stringify({
+    declarations: [
+      { gate: "G5", stage: "ci", leg: "linux-x64", status: "n/a", reason: "plain" },
+      { gate: "G6", stage: "ci", leg: "linux-x64", status: "n/a", reason: "ref#2" },
+    ],
+  });
+  expect(
+    (
+      await inspectQualityRatchet(
+        "G5",
+        makeTransitionParams("spec/adopt-g6-cite", undefined, unmeasuredCfg, partialG6CitedBootstrap),
+      )
+    ).ok,
+  ).toBe(false);
+
+  const g5OnlyCitationBootstrap = JSON.stringify({
+    declarations: [{ gate: "G5", stage: "ci", leg: "linux-x64", status: "n/a", reason: "ref#3" }],
+  });
+  expect(
+    (
+      await inspectQualityRatchet(
+        "G5",
+        makeTransitionParams("spec/adopt-g5-cite", undefined, unmeasuredCfg, g5OnlyCitationBootstrap),
+      )
+    ).ok,
+  ).toBe(false);
+
+  const nullDeclsBootstrap = JSON.stringify({ declarations: null });
+  expect(
+    (
+      await inspectQualityRatchet(
+        "G5",
+        makeTransitionParams("spec/adopt-null-decls", undefined, unmeasuredCfg, nullDeclsBootstrap),
+      )
+    ).ok,
+  ).toBe(false);
+
+  const sparseMapBootstrap = JSON.stringify({
+    declarations: { G5: null, G6: { ci: null, nightly: { status: "n/a", reason: "ok (adr#4)" } } },
+  });
+  expect(
+    (
+      await inspectQualityRatchet(
+        "G5",
+        makeTransitionParams("spec/adopt-sparse-map", undefined, unmeasuredCfg, sparseMapBootstrap),
+      )
+    ).ok,
+  ).toBe(false);
+
+  const nonNaMapBootstrap = JSON.stringify({
+    declarations: {
+      G5: { ci: { status: "n/a", reason: "ok (adr#4)" } },
+      G6: { ci: { status: "unarmed", reason: "ok (adr#4)" } },
+    },
+  });
+  expect(
+    (
+      await inspectQualityRatchet(
+        "G5",
+        makeTransitionParams("spec/adopt-non-na-map", undefined, unmeasuredCfg, nonNaMapBootstrap),
+      )
+    ).ok,
+  ).toBe(false);
+
+  const absentBootstrap = await inspectQualityRatchet("G5", {
+    ...makeTransitionParams("spec/adopt-absent-boot", undefined, unmeasuredCfg, ""),
+    readGitBlob: async (sha: string, path: string) =>
+      path === "superman.config.json" && sha === MERGE_SHA ? unmeasuredCfg : undefined,
+  });
+  expect(absentBootstrap.ok).toBe(false);
+
+  const diskDir = setupRepo();
+  writeFile(diskDir, "superman.config.json", unmeasuredCfg);
+  writeFile(diskDir, ".superman/ci/bootstrap.json", citedBootstrap);
+  const diskFallback = await inspectQualityRatchet("G5", {
+    root: diskDir,
+    scanRoot: diskDir,
+    baseSha: BASE_SHA,
+    evaluatedSha: MERGE_SHA,
+    branch: "ticket/sample-disk",
+    baseFiles: [],
+    candidateFiles: ["superman.config.json", ".superman/ci/bootstrap.json"],
+    policyInputs: [],
+    hasDeclaredPolicyInputs: true,
+    tools: { jscpd: "5.4.3", stryker: "10.1.1" },
+    mutationPolicy: { scope: ["src/**/*.ts"], critical: [] },
+    readGitBlob: async () => undefined,
+  });
+  expect(diskFallback.ok).toBe(false);
+
+  const gitOnlyIgnoresDisk = await inspectQualityRatchet("G5", {
+    root: diskDir,
+    scanRoot: diskDir,
+    baseSha: BASE_SHA,
+    evaluatedSha: MERGE_SHA,
+    branch: "ticket/sample-disk",
+    baseFiles: [],
+    candidateFiles: ["superman.config.json"],
+    gitOnly: true,
+    policyInputs: [],
+    hasDeclaredPolicyInputs: true,
+    tools: { jscpd: "5.4.3", stryker: "10.1.1" },
+    mutationPolicy: { scope: ["src/**/*.ts"], critical: [] },
+    readGitBlob: async () => undefined,
+  });
+  expect(gitOnlyIgnoresDisk.ok).toBe(true);
+
+  const missingOnDisk = await inspectQualityRatchet("G5", {
+    root: diskDir,
+    scanRoot: diskDir,
+    baseSha: BASE_SHA,
+    evaluatedSha: MERGE_SHA,
+    branch: "ticket/sample-missing",
+    baseFiles: [],
+    candidateFiles: ["superman.config.json"],
+    policyInputs: [],
+    hasDeclaredPolicyInputs: true,
+    tools: { jscpd: "5.4.3", stryker: "10.1.1" },
+    mutationPolicy: { scope: ["src/**/*.ts"], critical: [] },
+    readGitBlob: async () => undefined,
+  });
+  expect(missingOnDisk.ok).toBe(false);
+  rmSync(join(diskDir, "superman.config.json"), { force: true });
+  const deletedFromDisk = await inspectQualityRatchet("G5", {
+    root: diskDir,
+    scanRoot: diskDir,
+    baseSha: BASE_SHA,
+    evaluatedSha: MERGE_SHA,
+    branch: "ticket/sample-missing",
+    baseFiles: [],
+    candidateFiles: ["superman.config.json"],
+    policyInputs: [],
+    hasDeclaredPolicyInputs: true,
+    tools: { jscpd: "5.4.3", stryker: "10.1.1" },
+    mutationPolicy: { scope: ["src/**/*.ts"], critical: [] },
+    readGitBlob: async () => undefined,
+  });
+  expect(deletedFromDisk.ok).toBe(true);
+
+  const makeRatchetProfile = (engine: string, decision?: string) => ({
+    profile: "product",
+    engine,
+    scope: "lib/**/*.ex",
+    lane: "corpus",
+    qualityInputsHash: "a".repeat(64),
+    sourceDigest: "b".repeat(64),
+    files: { "lib/a.ex": "c".repeat(64) },
+    mutationScore: 100,
+    counts: {
+      Killed: 1,
+      Survived: 0,
+      NoCoverage: 0,
+      Timeout: 0,
+      CompileError: 0,
+      RuntimeError: 0,
+      Ignored: 0,
+      Pending: 0,
+      totalMutants: 1,
+    },
+    receiptRef: {
+      receiptDigest: "d".repeat(64),
+      verdict: "pass",
+      inputIntegrityStatus: "pass",
+      gateStatus: "pass",
+      reportPresent: true,
+    },
+    dispositions: [],
+    ...(decision ? { decision } : {}),
+  });
+
+  const topDecisionRatchetActivate = await inspectQualityRatchet("G6", {
+    ...makeTransitionParams("spec/activate-top-ratchet", unmeasuredCfg, measuredCfg, "{bad"),
+    readGitBlob: async (sha: string, path: string) => {
+      if (path === "superman.config.json") return sha === BASE_SHA ? unmeasuredCfg : measuredCfg;
+      if (path === "superman.ratchet.json" && sha === MERGE_SHA) {
+        return JSON.stringify({
+          version: 1,
+          decision: "gate1.md#55",
+          profiles: { "product:eng-a": makeRatchetProfile("eng-a") },
+        });
+      }
+      return undefined;
+    },
+  });
+  expect(topDecisionRatchetActivate.ok).toBe(true);
+
+  const noProfilesRatchetActivate = await inspectQualityRatchet("G6", {
+    ...makeTransitionParams("spec/activate-no-profiles", unmeasuredCfg, measuredCfg, "{bad"),
+    readGitBlob: async (sha: string, path: string) => {
+      if (path === "superman.config.json") return sha === BASE_SHA ? unmeasuredCfg : measuredCfg;
+      if (path === "superman.ratchet.json" && sha === MERGE_SHA) {
+        return JSON.stringify({ version: 1, decision: ["gate1.md#55"] });
+      }
+      return undefined;
+    },
+  });
+  expect(noProfilesRatchetActivate.ok).toBe(false);
+  if (!noProfilesRatchetActivate.ok) {
+    expect(noProfilesRatchetActivate.result.reason).toContain("requires a decision citation");
+  }
+
+  const ratchetCitedActivate = await inspectQualityRatchet("G6", {
+    ...makeTransitionParams("spec/activate-ratchet", unmeasuredCfg, measuredCfg, "{bad"),
+    readGitBlob: async (sha: string, path: string) => {
+      if (path === "superman.config.json") return sha === BASE_SHA ? unmeasuredCfg : measuredCfg;
+      if (path === ".superman/ci/bootstrap.json") return "{bad";
+      if (path === "superman.ratchet.json" && sha === MERGE_SHA) {
+        return JSON.stringify({
+          version: 1,
+          profiles: {
+            "product:other": null,
+            "product:eng-b": makeRatchetProfile("eng-b"),
+            "product:eng-a": makeRatchetProfile("eng-a", "gate1.md#42"),
+          },
+        });
+      }
+      return undefined;
+    },
+  });
+  expect(ratchetCitedActivate.ok).toBe(false);
+  if (!ratchetCitedActivate.ok)
+    expect(ratchetCitedActivate.result.reason).toContain("malformed candidate superman.ratchet.json");
+
+  const validMultiProfileRatchet = await inspectQualityRatchet("G6", {
+    ...makeTransitionParams("spec/activate-ratchet-multi", unmeasuredCfg, measuredCfg, "{bad"),
+    readGitBlob: async (sha: string, path: string) => {
+      if (path === "superman.config.json") return sha === BASE_SHA ? unmeasuredCfg : measuredCfg;
+      if (path === ".superman/ci/bootstrap.json") return "{bad";
+      if (path === "superman.ratchet.json" && sha === MERGE_SHA) {
+        return JSON.stringify({
+          version: 1,
+          profiles: {
+            "product:eng-b": makeRatchetProfile("eng-b"),
+            "product:eng-a": makeRatchetProfile("eng-a", "gate1.md#42"),
+          },
+        });
+      }
+      return undefined;
+    },
+  });
+  expect(validMultiProfileRatchet.ok).toBe(true);
+
+  const changedUnmeasuredCfg = JSON.stringify({
+    gates: {
+      mutation: {
+        enabled: false,
+        engines: [
+          { language: "python", status: "n/a", reason: "unmeasured" },
+          { language: "ts", status: "n/a", reason: "unmeasured" },
+        ],
+      },
+    },
+  });
+  const ticketEditEngines = await inspectQualityRatchet(
+    "G6",
+    makeTransitionParams("ticket/sample-03", unmeasuredCfg, changedUnmeasuredCfg, citedBootstrap),
+  );
+  expect(ticketEditEngines.ok).toBe(false);
+  if (!ticketEditEngines.ok) expect(ticketEditEngines.result.reason).toContain("mutation engines");
+
+  const emptyEnginesCfg = JSON.stringify({ gates: { mutation: { enabled: false, engines: [] } } });
+  const emptyEnginesRes = await inspectQualityRatchet(
+    "G5",
+    makeTransitionParams("spec/empty", undefined, emptyEnginesCfg, citedBootstrap),
+  );
+  expect(emptyEnginesRes.ok).toBe(false);
+  if (!emptyEnginesRes.ok) expect(emptyEnginesRes.result.reason).toContain("at least one N/A engine entry");
+
+  const unmeasuredWithRatchet = await inspectQualityRatchet("G5", {
+    ...makeTransitionParams("ticket/sample-04", unmeasuredCfg, unmeasuredCfg, citedBootstrap),
+    readGitBlob: async (sha: string, path: string) => {
+      if (path === "superman.config.json") return unmeasuredCfg;
+      if (path === "superman.ratchet.json" && sha === MERGE_SHA) return "{}";
+      return undefined;
+    },
+  });
+  expect(unmeasuredWithRatchet.ok).toBe(false);
+  if (!unmeasuredWithRatchet.ok) expect(unmeasuredWithRatchet.result.reason).toContain("forbids superman.ratchet.json");
+
+  const { host: g6Host } = makeHost(dir);
+  const disabledNoEngines = await executeStageG6(
+    makeCtx(dir, g6Host, { mutationEnabled: false, mutationEngines: undefined }),
+  );
+  expect(disabledNoEngines.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+  expect(disabledNoEngines.result.reason).toContain("at least one N/A engine entry");
+});
+
+test("ticket 153: unverifiedG6Na call sites perform zero inline aggregate evaluations inside executeStageG6", async () => {
+  const dir = setupRepo();
+  const { host } = makeHost(dir);
+  const decls = [
+    { gate: "G6", stage: "ci" as const, leg: "linux-x64", status: "n/a" as const, reason: "no changed scope" },
+  ];
+  let evalCount = 0;
+  const origFind = decls.find.bind(decls);
+  decls.find = ((...args: Parameters<typeof origFind>) => {
+    evalCount += 1;
+    return origFind(...args);
+  }) as typeof decls.find;
+
+  const res = await executeStageG6(
+    makeCtx(dir, host, { stage: "ci", leg: "linux-x64", changedFiles: ["README.md"], gateDeclarations: decls }),
+  );
+  expect(res.result).toMatchObject({ gate: "G6", status: "n/a" });
+  expect(evalCount).toBe(0);
+});
+
+test("ticket 153: pre-pr G6 accepts a missing .superman/ci/mutation-dispositions.json as empty", async () => {
+  const dir = setupRepo();
+  rmSync(join(dir, ".superman/ci/mutation-dispositions.json"), { force: true });
+  const { host } = makeHost(dir);
+  const res = await executeStageG6(
+    makeCtx(dir, host, { stage: "pre-pr", leg: "linux-x64", changedFiles: ["src/a.ts"] }),
+  );
+  expect(res.result.status, res.result.reason).toBe("pass");
+});
+
+test("executeStageG6 samples normalizedLoad at attempt start, tolerates unavailable OS load data without altering wallMs, and sets timedOut only on timeout outcomes", async () => {
+  const dir = setupRepo();
+  const events: string[] = [];
+  let currentLoad = 3;
+  let clockMs = Date.parse(FIXED_TIME);
+
+  const runWithLoadProbe = async (
+    osProbe: StageMutationContext["osProbe"],
+    options?: { runFail?: boolean; dryTimeout?: boolean; overDeadline?: boolean; overBudget?: boolean },
+  ) => {
+    clockMs = Date.parse(FIXED_TIME);
+    let tickAfterRun = false;
+    const host = makeHost(dir, {
+      onDryRun: () => {
+        events.push("dryRun");
+        currentLoad = 12;
+        clockMs += 1_000;
+        return {
+          stdout: `Instrumented 1 source file(s) with ${options?.overBudget ? 400 : 1} mutant(s)\n`,
+        };
+      },
+      onRun: () => {
+        events.push("run");
+        currentLoad = 16;
+        clockMs += options?.overDeadline ? 350_000 : 5_000;
+        tickAfterRun = Boolean(options?.overDeadline);
+        return options?.runFail ? { status: 1, stderr: "exit fail" } : {};
+      },
+    });
+    const baseHost = host.host as NonNullable<StageMutationContext["host"]>;
+    const wrappedHost = options?.dryTimeout
+      ? makeHangingStrykerHost(baseHost, (args) => args.includes("--dryRunOnly"))
+      : baseHost;
+    return executeStageG6(
+      makeCtx(dir, wrappedHost, {
+        osProbe,
+        timeoutMs: options?.dryTimeout ? 30 : undefined,
+        now: () => {
+          const cur = clockMs;
+          if (tickAfterRun) clockMs += 1_000;
+          return new Date(cur);
+        },
+      }),
+    );
+  };
+
+  const sampled = await runWithLoadProbe({
+    loadavg: () => {
+      events.push("loadavg");
+      return [currentLoad, 1, 0.5];
+    },
+    cpus: () => {
+      events.push("cpus");
+      return [{}, {}];
+    },
+  });
+  expect(sampled.result.status).toBe("pass");
+  expect(sampled.quality?.normalizedLoad).toBe(1.5);
+  expect(sampled.quality?.timedOut).toBe(false);
+  expect(sampled.quality?.wallMs).toBe(5_000);
+  expect(events.slice(0, 2)).toEqual(["loadavg", "cpus"]);
+  expect(events.indexOf("loadavg")).toBeLessThan(events.indexOf("dryRun"));
+
+  const liveOsProbeRes = await runWithLoadProbe(undefined);
+  expect(liveOsProbeRes.result.status).toBe("pass");
+  expect(liveOsProbeRes.quality?.normalizedLoad).toBeGreaterThanOrEqual(0);
+
+  const zeroLoad = await runWithLoadProbe({ loadavg: () => [-0, 0, 0], cpus: () => [{}] });
+  expect(zeroLoad.result.status).toBe("pass");
+  expect(Object.is(zeroLoad.quality?.normalizedLoad, 0)).toBe(true);
+  expect(zeroLoad.quality?.timedOut).toBe(false);
+
+  const unavailableProbes: StageMutationContext["osProbe"][] = [
+    {
+      loadavg: () => {
+        throw new Error("loadavg unavailable");
+      },
+      cpus: () => [{}, {}],
+      readProcFile: () => undefined,
+    },
+    { loadavg: () => [2, 1, 1], cpus: () => [], readProcFile: () => undefined },
+    { loadavg: () => [], cpus: () => [{}], readProcFile: () => undefined },
+    { loadavg: () => [-0.5, 0, 0], cpus: () => [{}], readProcFile: () => undefined },
+    { loadavg: () => [Number.NaN, 0, 0], cpus: () => [{}], readProcFile: () => undefined },
+    {
+      loadavg: () => [2, 1, 1],
+      cpus: () => {
+        throw new Error("cpus unavailable");
+      },
+      readProcFile: () => undefined,
+    },
+    {
+      loadavg: () => {
+        throw new Error("NotCapable");
+      },
+      cpus: () => {
+        throw new Error("NotCapable");
+      },
+      readProcFile: (path) => (path === "/proc/loadavg" ? "  \n" : "processor : 0\n"),
+    },
+    {
+      loadavg: () => {
+        throw new Error("NotCapable");
+      },
+      cpus: () => {
+        throw new Error("NotCapable");
+      },
+      readProcFile: (path) => (path === "/proc/loadavg" ? "-0.5 0.1 0.1\n" : "processor : 0\n"),
+    },
+    {
+      loadavg: () => {
+        throw new Error("NotCapable");
+      },
+      cpus: () => {
+        throw new Error("NotCapable");
+      },
+      readProcFile: (path) => (path === "/proc/loadavg" ? "NaN 0.1 0.1\n" : "processor : 0\n"),
+    },
+    {
+      loadavg: () => {
+        throw new Error("NotCapable");
+      },
+      cpus: () => {
+        throw new Error("NotCapable");
+      },
+      readProcFile: (path) => (path === "/proc/loadavg" ? "2.00 1.00 0.50\n" : "model name : cpu0\n"),
+    },
+    {
+      loadavg: () => {
+        throw new Error("NotCapable");
+      },
+      cpus: () => {
+        throw new Error("NotCapable");
+      },
+      readProcFile: (path) => (path === "/proc/loadavg" ? "2.00 1.00 0.50\n" : ""),
+    },
+    {
+      loadavg: () => {
+        throw new Error("NotCapable");
+      },
+      cpus: () => {
+        throw new Error("NotCapable");
+      },
+      loadavgPath: join(dir, "missing-proc-loadavg"),
+      cpuinfoPath: join(dir, "missing-proc-cpuinfo"),
+    },
+  ];
+  for (const probe of unavailableProbes) {
+    const res = await runWithLoadProbe(probe);
+    expect(res.result.status).toBe("pass");
+    expect(Object.hasOwn(res.quality ?? {}, "normalizedLoad")).toBe(false);
+    expect(res.quality?.timedOut).toBe(false);
+    expect(res.quality?.wallMs).toBe(sampled.quality?.wallMs);
+  }
+
+  writeFile(dir, "proc-loadavg", "  3.50 1.50 1.00 2/100 123\n");
+  writeFile(dir, "proc-cpuinfo", "processor: 0\nmodel name\t: processor: fake\nprocessor\t: 1\n");
+  const procfsFallback = await runWithLoadProbe({
+    loadavg: () => {
+      throw new Error("NotCapable: Requires sys access");
+    },
+    cpus: () => {
+      throw new Error("NotCapable: Requires sys access");
+    },
+    loadavgPath: join(dir, "proc-loadavg"),
+    cpuinfoPath: join(dir, "proc-cpuinfo"),
+  });
+  expect(procfsFallback.result.status).toBe("pass");
+  expect(procfsFallback.quality?.normalizedLoad).toBe(1.75);
+  expect(procfsFallback.quality?.timedOut).toBe(false);
+  expect(procfsFallback.quality?.wallMs).toBe(sampled.quality?.wallMs);
+
+  const procfsZeroLoad = await runWithLoadProbe({
+    loadavg: () => [],
+    cpus: () => [],
+    readProcFile: (path) => (path === "/proc/loadavg" ? "0.00 0.00 0.00 1/100 1\n" : "processor : 0\nprocessor : 1\n"),
+  });
+  expect(procfsZeroLoad.result.status).toBe("pass");
+  expect(Object.is(procfsZeroLoad.quality?.normalizedLoad, 0)).toBe(true);
+
+  const nonTimeoutFail = await runWithLoadProbe({ loadavg: () => [2, 1, 1], cpus: () => [{}, {}] }, { runFail: true });
+  expect(nonTimeoutFail.result.status).toBe("fail");
+  expect(nonTimeoutFail.quality?.normalizedLoad).toBe(1);
+  expect(nonTimeoutFail.quality?.timedOut).toBe(false);
+
+  const routedSlow = await runWithLoadProbe({ loadavg: () => [2, 1, 1], cpus: () => [{}, {}] }, { overBudget: true });
+  expect(routedSlow.result).toMatchObject({ gate: "G6", status: "fail", kind: "slow-lane-required" });
+  expect(routedSlow.quality?.normalizedLoad).toBe(1);
+  expect(routedSlow.quality?.timedOut).toBe(false);
+
+  const routedSlowNoLoad = await runWithLoadProbe(
+    { loadavg: () => [], cpus: () => [], readProcFile: () => undefined },
+    { overBudget: true },
+  );
+  expect(routedSlowNoLoad.result).toMatchObject({ gate: "G6", status: "fail", kind: "slow-lane-required" });
+  expect(Object.hasOwn(routedSlowNoLoad.quality ?? {}, "normalizedLoad")).toBe(false);
+  expect(routedSlowNoLoad.quality?.timedOut).toBe(false);
+
+  const deadlineExceeded = await runWithLoadProbe(
+    { loadavg: () => [4, 2, 1], cpus: () => [{}, {}] },
+    { overDeadline: true },
+  );
+  expect(deadlineExceeded.result.status).toBe("fail");
+  expect(deadlineExceeded.quality?.timedOut).toBe(true);
+  expect(deadlineExceeded.quality?.normalizedLoad).toBe(2);
+  expect(deadlineExceeded.quality?.wallMs).toBeGreaterThan(300_000);
+
+  const dryTimedOut = await runWithLoadProbe({ loadavg: () => [2, 1, 1], cpus: () => [{}] }, { dryTimeout: true });
+  expect(dryTimedOut.result.status).toBe("fail");
+  expect(dryTimedOut.quality?.timedOut).toBe(true);
+  expect(dryTimedOut.quality?.normalizedLoad).toBe(2);
+});
+
+test("executeStageG6 sets timedOut on Stryker run ETIMEDOUT, shard ETIMEDOUT, and pre-spawn deadline exhaustion", async () => {
+  const dir = setupRepo();
+  const baseHost = makeHost(dir).host as NonNullable<StageMutationContext["host"]>;
+  const timedOutHost = makeHangingStrykerHost(
+    baseHost,
+    (args) => args.includes("stryker") && !args.includes("--dryRunOnly"),
+  );
+  const etimedoutOutcome = await executeStageG6(
+    makeCtx(dir, timedOutHost, {
+      timeoutMs: 30,
+      osProbe: { loadavg: () => [3, 1, 1], cpus: () => [{}, {}] },
+    }),
+  );
+  expect(etimedoutOutcome.result).toMatchObject({ gate: "G6", status: "fail", kind: "failed-command" });
+  expect(etimedoutOutcome.quality?.timedOut).toBe(true);
+  expect(etimedoutOutcome.quality?.normalizedLoad).toBe(1.5);
+
+  const shardTimedOut = await executeStageG6(
+    makeCtx(dir, timedOutHost, {
+      stage: "nightly",
+      branch: "main",
+      timeoutMs: 30,
+      mutationShard: { shardIndex: 0, shardCount: 1 },
+      readTreeBlobSizes: async () => ({ ok: true, sizes: new Map([["src/a.ts", 100]]) }),
+      osProbe: { loadavg: () => [2, 1, 1], cpus: () => [{}] },
+    }),
+  );
+  expect(shardTimedOut.result).toMatchObject({ gate: "G6", status: "fail", kind: "failed-command" });
+  expect(shardTimedOut.quality?.timedOut).toBe(true);
+  expect(shardTimedOut.quality?.normalizedLoad).toBe(2);
+
+  const shardNonTimeoutFail = await executeStageG6(
+    makeCtx(dir, makeHost(dir, { onRun: () => ({ status: 1, stderr: "shard err" }) }).host, {
+      stage: "nightly",
+      branch: "main",
+      mutationShard: { shardIndex: 0, shardCount: 1 },
+      readTreeBlobSizes: async () => ({ ok: true, sizes: new Map([["src/a.ts", 100]]) }),
+      osProbe: { loadavg: () => [], cpus: () => [], readProcFile: () => undefined },
+    }),
+  );
+  expect(shardNonTimeoutFail.result.status).toBe("fail");
+  expect(shardNonTimeoutFail.quality?.timedOut).toBe(false);
+  expect(Object.hasOwn(shardNonTimeoutFail.quality ?? {}, "normalizedLoad")).toBe(false);
+
+  let preDryStep = 0;
+  const preDryTimes = [0, 0, 0, 3_600_000, 3_600_000, 3_600_000];
+  const preDryHost = makeHost(dir, {
+    dryRun: { stdout: "Instrumented 1 source file(s) with 400 mutant(s)\n" },
+  });
+  const preDryTimeout = await executeStageG6(
+    makeCtx(dir, preDryHost.host, {
+      stage: "ci",
+      mutationLane: "slow",
+      osProbe: { loadavg: () => [1, 1, 1], cpus: () => [{}] },
+      now: () => new Date(preDryTimes[Math.min(preDryStep++, preDryTimes.length - 1)]),
+    }),
+  );
+  expect(preDryTimeout.result.status).toBe("fail");
+  expect(preDryTimeout.result.reason).toContain("exceeded aggregate mutation deadline before spawn");
+  expect(preDryTimeout.quality?.timedOut).toBe(true);
+  expect(preDryTimeout.quality?.normalizedLoad).toBe(1);
 });
