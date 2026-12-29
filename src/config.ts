@@ -1,5 +1,5 @@
 import { posix } from "node:path";
-import { type MutationEngineConfigEntry, validateMutationEnginesConfig } from "./gates/mutationEngine.ts";
+import { type MutationEngineConfigEntry, validateMutationConfig } from "./gates/mutationEngine.ts";
 import { loadJsonFile } from "./load.ts";
 import type { WazaGateConfig } from "./policy/waza.ts";
 import type { SchemaError } from "./schema.ts";
@@ -193,7 +193,7 @@ export function loadConfig(cwd: string): { config?: SupermanConfig; errors: Sche
   const { value, errors } = loadJsonFile<SupermanConfig>(cwd, "superman.config.json", "config");
   const semanticErrors = [
     ...validateAffectedIgnore(value?.affected?.ignore),
-    ...validateMutationEnginesConfig(value?.gates.mutation?.engines),
+    ...validateMutationConfig(value?.gates.mutation),
     ...validateDeclaredEnv(value?.gates.env),
     ...(value ? validateReviewer(value.identity) : []),
   ];

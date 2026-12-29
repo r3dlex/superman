@@ -8,7 +8,7 @@
 
 **Blocked by:** 98, 99
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 **Kind:** behavior
 
