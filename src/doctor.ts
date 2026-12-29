@@ -1,4 +1,4 @@
-import { existsSync, statSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseElixirVersion, supportsXrefJson } from "./affected/elixir.ts";
 import { inspectRemoteCacheDoctor } from "./cache/remoteDoctor.ts";
@@ -16,6 +16,14 @@ import {
   isEngineDeclaration,
   type MutationEngineConfigEntry,
 } from "./gates/mutationEngine.ts";
+import {
+  declarationHasDecisionCitation,
+  evaluateGateStatus,
+  type GateStatusDeclaration,
+  normalizePlatformLeg,
+  type PolicyStage,
+} from "./gates/qualityPolicy.ts";
+import { loadBootstrapPolicy } from "./gates/stageQuality.ts";
 import {
   readStrykerInstalledVersion,
   readStrykerPackagePin,
@@ -361,17 +369,136 @@ async function checkSingleMutationEnginePin(params: {
   return { ok: true, version: actual };
 }
 
+type UnmeasuredDoctorDeclaration = {
+  languages: string[];
+  declarations: GateStatusDeclaration[];
+};
+
+const REQUIRED_UNMEASURED_STAGES: readonly PolicyStage[] = ["pre-pr", "ci", "nightly"];
+const REQUIRED_UNMEASURED_GATES = ["G5", "G6"] as const;
+
+function findUnmeasuredContradictions(declarations: readonly GateStatusDeclaration[]): PinFailure[] {
+  const failures: PinFailure[] = [];
+  const seen = new Set<string>();
+  for (const decl of declarations) {
+    if (decl.gate !== "G5" && decl.gate !== "G6") continue;
+    if (decl.status !== "n/a") {
+      failures.push({
+        line: `contradictory ${decl.gate} declaration (${decl.status}) for ${decl.stage}/${decl.leg}`,
+        tool: false,
+      });
+    }
+    if (decl.engine !== undefined || decl.delegatedTo !== undefined) {
+      failures.push({
+        line: `contradictory ${decl.gate} declaration for ${decl.stage}/${decl.leg}: engine/delegatedTo not allowed when gates.mutation.enabled is false`,
+        tool: false,
+      });
+    }
+    const key = `${decl.gate}|${decl.stage}|${normalizePlatformLeg(decl.leg)}`;
+    if (seen.has(key)) {
+      failures.push({
+        line: `contradictory duplicate ${decl.gate} declaration for ${decl.stage}/${decl.leg}`,
+        tool: false,
+      });
+    }
+    seen.add(key);
+  }
+  return failures;
+}
+
+function collectRequiredUnmeasuredDeclarations(
+  declarations: readonly GateStatusDeclaration[],
+  currentLeg: string,
+): { failures: PinFailure[]; matched: GateStatusDeclaration[] } {
+  const failures: PinFailure[] = [];
+  const matched: GateStatusDeclaration[] = [];
+  for (const stage of REQUIRED_UNMEASURED_STAGES) {
+    for (const gate of REQUIRED_UNMEASURED_GATES) {
+      const verdict = evaluateGateStatus({ gate, status: "n/a", reason: "declared unmeasured" }, declarations, {
+        stage,
+        leg: currentLeg,
+      });
+      if (!verdict.ok) {
+        failures.push({
+          line: verdict.reason as string,
+          tool: false,
+        });
+      } else {
+        const decl = verdict.declaration as GateStatusDeclaration;
+        if (!declarationHasDecisionCitation(decl)) {
+          failures.push({
+            line: `${gate}: declared unmeasured n/a for ${stage}/${currentLeg} requires a decision citation (<record>#<number>)`,
+            tool: false,
+          });
+        } else {
+          matched.push(decl);
+        }
+      }
+    }
+  }
+  return { failures, matched };
+}
+
+function checkUnmeasuredMutationDeclarations(params: {
+  mutation: { enabled: boolean; tool?: string; engines?: MutationEngineConfigEntry[] };
+  cwd: string;
+  env: Record<string, string | undefined>;
+}): { failures: PinFailure[]; unmeasured?: UnmeasuredDoctorDeclaration } {
+  const { mutation, cwd, env } = params;
+  const fail = (line: string): { failures: PinFailure[] } => ({ failures: [{ line, tool: false }] });
+  if (!mutation.engines || mutation.engines.length === 0) {
+    return fail(
+      "gates.mutation.enabled is false without declared N/A engine entries; declared unmeasured requires at least one N/A engine entry",
+    );
+  }
+  if (existsSync(join(cwd, "superman.ratchet.json"))) {
+    return fail("declared unmeasured state forbids superman.ratchet.json");
+  }
+  const bootstrapPath = join(cwd, ".superman", "ci", "bootstrap.json");
+  if (!existsSync(bootstrapPath)) {
+    return fail("declared unmeasured requires .superman/ci/bootstrap.json");
+  }
+  try {
+    readFileSync(bootstrapPath, "utf8");
+  } catch {
+    return fail("declared unmeasured cannot read .superman/ci/bootstrap.json");
+  }
+  const currentLeg = env.SUPERMAN_LEG?.trim() || `${process.platform}-${process.arch}`;
+  const loaded = loadBootstrapPolicy(cwd, currentLeg);
+  if (!loaded.ok) return fail(loaded.reason);
+  const contradictions = findUnmeasuredContradictions(loaded.policy.gateDeclarations);
+  const required = collectRequiredUnmeasuredDeclarations(loaded.policy.gateDeclarations, currentLeg);
+  const failures = [...contradictions, ...required.failures];
+  if (failures.length > 0) return { failures };
+  return {
+    failures: [],
+    unmeasured: {
+      languages: mutation.engines.map((entry) => entry.language),
+      declarations: required.matched,
+    },
+  };
+}
+
 async function checkMutationEnginePins(params: {
   mutation: { enabled: boolean; tool?: string; engines?: MutationEngineConfigEntry[] } | undefined;
   lock: Lock | undefined;
   cwd: string;
   env: Record<string, string | undefined>;
   host: ExecHost;
-}): Promise<{ checked: number; failures: PinFailure[]; versions: Record<string, string> }> {
+}): Promise<{
+  checked: number;
+  failures: PinFailure[];
+  versions: Record<string, string>;
+  unmeasured?: UnmeasuredDoctorDeclaration;
+}> {
   const failures: PinFailure[] = [];
   const versions: Record<string, string> = {};
   const { mutation, lock, cwd, env, host } = params;
-  if (!mutation?.enabled) return { checked: 0, failures, versions };
+  if (mutation === undefined) return { checked: 0, failures, versions };
+  if (!mutation.enabled) {
+    const reviewed = checkUnmeasuredMutationDeclarations({ mutation, cwd, env });
+    return { checked: 0, failures: reviewed.failures, versions, unmeasured: reviewed.unmeasured };
+  }
   const toolsToCheck: string[] = [];
   if (mutation.engines !== undefined) {
     for (const entry of mutation.engines) {
@@ -551,7 +678,23 @@ export async function runDoctor(options: DoctorOptions): Promise<DoctorResult> {
 
   const enginePins = await checkMutationEnginePins({ mutation: typed.gates.mutation, lock, cwd, env, host });
   for (const failure of enginePins.failures) fail("mutation-engines", failure.line, failure.tool);
-  if (enginePins.checked > 0 && !enginePins.failures.length) pass("mutation-engines");
+  if (enginePins.unmeasured) {
+    const summary = `declared unmeasured (G5/G6 n/a for ${enginePins.unmeasured.languages.join(", ")})`;
+    diagnostics.push(`doctor: mutation-engines: ${summary}`);
+    results.push({
+      gate: "mutation-engines",
+      status: "pass",
+      reason: summary,
+      evidence: {
+        mode: "declared-unmeasured",
+        languages: enginePins.unmeasured.languages,
+        declarations: enginePins.unmeasured.declarations,
+      },
+    });
+    tools.mutation = { mode: "declared-unmeasured", languages: enginePins.unmeasured.languages };
+  } else if (enginePins.checked > 0 && !enginePins.failures.length) {
+    pass("mutation-engines");
+  }
   for (const [name, version] of Object.entries(enginePins.versions)) tools[name] = version;
 
   const trivyBin = env.TRIVY_BIN || "trivy";

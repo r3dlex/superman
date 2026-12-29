@@ -341,29 +341,26 @@ test("doctor exits 1 when non-Stryker engine version probe omits semver output",
   expect(res.stderr).toContain("fake-mutator version is missing");
 });
 
-test("doctor skips mutation engine checks when gates.mutation is disabled", async () => {
+test("doctor refuses gates.mutation.enabled false when an active engine declaration is present", async () => {
   const { root, denoBin, env, http } = makeDoctorRepo({
     mutationDisabled: true,
     engines: [{ language: "elixir", tool: "fake-mutator", scope: ["lib/**/*.ex"], options: [] }],
   });
   const res = await runDoctor({ cwd: root, host: makeDoctorHost(denoBin), env, http, now: () => 1_700_000_000_000 });
-  expect(res.code).toBe(0);
-  expect(typeof res.receipt).toBe("string");
-  const receipt = JSON.parse(readFileSync(res.receipt as string, "utf8")) as {
-    results: { gate: string; status: string }[];
-  };
-  expect(receipt.results.some((r) => r.gate === "mutation-engines" && r.status === "pass")).toBe(false);
+  expect(res.code).toBe(2);
+  expect(res.stderr).toContain("superman.config.json:");
 });
 
 test("doctor skips mutation engine checks when gates.mutation is omitted", async () => {
   const { root, denoBin, env, http } = makeDoctorRepo({ omitMutation: true });
   const res = await runDoctor({ cwd: root, host: makeDoctorHost(denoBin), env, http, now: () => 1_700_000_000_000 });
   expect(res.code).toBe(0);
+  expect(res.stdout).not.toContain("declared unmeasured");
   expect(typeof res.receipt).toBe("string");
   const receipt = JSON.parse(readFileSync(res.receipt as string, "utf8")) as {
     results: { gate: string; status: string }[];
   };
-  expect(receipt.results.some((r) => r.gate === "mutation-engines" && r.status === "pass")).toBe(false);
+  expect(receipt.results.some((r) => r.gate === "mutation-engines")).toBe(false);
 });
 
 test("doctor ignores language n/a entries while checking declared active engines", async () => {
@@ -514,4 +511,260 @@ test("doctor fails with exit 1 when mix.lock declares a non-hex muex dependency"
   const res = await runDoctor({ cwd: root, host: makeDoctorHost(denoBin), env, http, now: () => 1_700_000_000_000 });
   expect(res.code).toBe(1);
   expect(res.stderr).toContain("pinned hex dependency");
+});
+
+function writeUnmeasuredBootstrap(root: string, declarations: Record<string, unknown>[]): void {
+  writeFileSync(join(root, ".superman", "ci", "bootstrap.json"), JSON.stringify({ version: 1, declarations }));
+}
+
+function unmeasuredDeclarations(leg: string): Record<string, unknown>[] {
+  const stages = ["pre-pr", "ci", "nightly"] as const;
+  return stages.flatMap((stage) => [
+    { gate: "G5", stage, leg, status: "n/a", reason: "declared unmeasured (gate1.md#1)" },
+    { gate: "G6", stage, leg, status: "n/a", reason: "declared unmeasured (gate1.md#1)" },
+  ]);
+}
+
+test("doctor reports the reviewed unmeasured declaration when gates.mutation.enabled is false with N/A engines and bootstrap declarations", async () => {
+  const { root, denoBin, env, http } = makeDoctorRepo({
+    mutationDisabled: true,
+    engines: [{ language: "python", status: "n/a", reason: "no python mutation engine yet" }],
+  });
+  writeUnmeasuredBootstrap(root, unmeasuredDeclarations(PLATFORM));
+  const res = await runDoctor({ cwd: root, host: makeDoctorHost(denoBin), env, http, now: () => 1_700_000_000_000 });
+  expect(res.stderr).toBe("");
+  expect(res.code).toBe(0);
+  expect(res.stdout).toContain("declared unmeasured");
+  const receipt = JSON.parse(readFileSync(res.receipt as string, "utf8")) as {
+    tools: Record<string, unknown>;
+    results: { gate: string; status: string; reason?: string; evidence?: Record<string, unknown> }[];
+  };
+  const entry = receipt.results.find((r) => r.gate === "mutation-engines");
+  expect(entry).toMatchObject({
+    gate: "mutation-engines",
+    status: "pass",
+    evidence: { mode: "declared-unmeasured", languages: ["python"] },
+  });
+  expect(entry?.reason).toContain("declared unmeasured");
+  expect((entry?.evidence as { declarations: unknown[] } | undefined)?.declarations).toHaveLength(6);
+
+  const trimmedLeg = makeDoctorRepo({
+    mutationDisabled: true,
+    engines: [{ language: "python", status: "n/a", reason: "no python mutation engine yet" }],
+  });
+  writeUnmeasuredBootstrap(trimmedLeg.root, [
+    ...unmeasuredDeclarations("linux-x64"),
+    { gate: "G4", stage: "nightly", leg: "linux-x64", status: "unarmed", reason: "unrelated gate ignored" },
+  ]);
+  const trimmedRes = await runDoctor({
+    cwd: trimmedLeg.root,
+    host: makeDoctorHost(trimmedLeg.denoBin),
+    env: { ...trimmedLeg.env, SUPERMAN_LEG: " linux-x64 " },
+    http: trimmedLeg.http,
+    now: () => 1_700_000_000_000,
+  });
+  expect(trimmedRes.code, trimmedRes.stderr).toBe(0);
+});
+
+test("doctor fails closed on enabled: false when bootstrap.json is missing, unreadable, or lacks or contradicts required G5/G6 declarations", async () => {
+  const missingBootstrap = makeDoctorRepo({
+    mutationDisabled: true,
+    engines: [{ language: "python", status: "n/a", reason: "no python mutation engine yet" }],
+  });
+  const missingRes = await runDoctor({
+    cwd: missingBootstrap.root,
+    host: makeDoctorHost(missingBootstrap.denoBin),
+    env: missingBootstrap.env,
+    http: missingBootstrap.http,
+    now: () => 1_700_000_000_000,
+  });
+  expect(missingRes.code).toBe(1);
+  expect(missingRes.stderr).toContain("declared unmeasured requires .superman/ci/bootstrap.json");
+
+  const unreadableBootstrap = makeDoctorRepo({
+    mutationDisabled: true,
+    engines: [{ language: "python", status: "n/a", reason: "no python mutation engine yet" }],
+  });
+  mkdirSync(join(unreadableBootstrap.root, ".superman", "ci", "bootstrap.json"), { recursive: true });
+  const unreadableRes = await runDoctor({
+    cwd: unreadableBootstrap.root,
+    host: makeDoctorHost(unreadableBootstrap.denoBin),
+    env: unreadableBootstrap.env,
+    http: unreadableBootstrap.http,
+    now: () => 1_700_000_000_000,
+  });
+  expect(unreadableRes.code).toBe(1);
+  expect(unreadableRes.stderr).toContain("declared unmeasured cannot read .superman/ci/bootstrap.json");
+
+  const malformedBootstrap = makeDoctorRepo({
+    mutationDisabled: true,
+    engines: [{ language: "python", status: "n/a", reason: "no python mutation engine yet" }],
+  });
+  writeFileSync(join(malformedBootstrap.root, ".superman", "ci", "bootstrap.json"), "{bad");
+  const malformedRes = await runDoctor({
+    cwd: malformedBootstrap.root,
+    host: makeDoctorHost(malformedBootstrap.denoBin),
+    env: malformedBootstrap.env,
+    http: malformedBootstrap.http,
+    now: () => 1_700_000_000_000,
+  });
+  expect(malformedRes.code).toBe(1);
+  expect(malformedRes.stderr).toContain("malformed JSON");
+
+  const missingG5 = makeDoctorRepo({
+    mutationDisabled: true,
+    engines: [{ language: "python", status: "n/a", reason: "no python mutation engine yet" }],
+  });
+  writeUnmeasuredBootstrap(
+    missingG5.root,
+    unmeasuredDeclarations(PLATFORM).filter((d) => !(d.gate === "G5" && d.stage === "ci")),
+  );
+  const missingG5Res = await runDoctor({
+    cwd: missingG5.root,
+    host: makeDoctorHost(missingG5.denoBin),
+    env: missingG5.env,
+    http: missingG5.http,
+    now: () => 1_700_000_000_000,
+  });
+  expect(missingG5Res.code).toBe(1);
+  expect(missingG5Res.stderr).toContain("G5");
+
+  const contradictionCases: Array<{ label: string; extra: Record<string, unknown>[]; expected: string }> = [
+    {
+      label: "unarmed G5",
+      extra: [{ gate: "G5", stage: "ci", leg: "linux-arm64", status: "unarmed", reason: "bad" }],
+      expected: "contradictory G5 declaration (unarmed)",
+    },
+    {
+      label: "G6 with engine only",
+      extra: [{ gate: "G6", engine: "stryker", stage: "ci", leg: "linux-arm64", status: "n/a", reason: "bad" }],
+      expected: "engine/delegatedTo not allowed",
+    },
+    {
+      label: "G6 with delegatedTo only",
+      extra: [{ gate: "G6", delegatedTo: "linux-x64", stage: "ci", leg: "linux-arm64", status: "n/a", reason: "bad" }],
+      expected: "engine/delegatedTo not allowed",
+    },
+    {
+      label: "duplicate G5 declaration",
+      extra: [{ gate: "G5", stage: "ci", leg: PLATFORM, status: "n/a", reason: "dup" }],
+      expected: "contradictory duplicate G5 declaration",
+    },
+  ];
+  for (const item of contradictionCases) {
+    const repo = makeDoctorRepo({
+      mutationDisabled: true,
+      engines: [{ language: "python", status: "n/a", reason: "no python mutation engine yet" }],
+    });
+    writeUnmeasuredBootstrap(repo.root, [...unmeasuredDeclarations(PLATFORM), ...item.extra]);
+    const res = await runDoctor({
+      cwd: repo.root,
+      host: makeDoctorHost(repo.denoBin),
+      env: repo.env,
+      http: repo.http,
+      now: () => 1_700_000_000_000,
+    });
+    expect(res.code, item.label).toBe(1);
+    expect(res.stderr, item.label).toContain(item.expected);
+  }
+
+  const emptyEngines = makeDoctorRepo({
+    mutationDisabled: true,
+    engines: [],
+  });
+  writeUnmeasuredBootstrap(emptyEngines.root, unmeasuredDeclarations(PLATFORM));
+  const emptyRes = await runDoctor({
+    cwd: emptyEngines.root,
+    host: makeDoctorHost(emptyEngines.denoBin),
+    env: emptyEngines.env,
+    http: emptyEngines.http,
+    now: () => 1_700_000_000_000,
+  });
+  expect(emptyRes.code).toBe(1);
+  expect(emptyRes.stderr).toContain("at least one N/A engine entry");
+
+  const withRatchet = makeDoctorRepo({
+    mutationDisabled: true,
+    engines: [{ language: "python", status: "n/a", reason: "no python mutation engine yet" }],
+  });
+  writeUnmeasuredBootstrap(withRatchet.root, unmeasuredDeclarations(PLATFORM));
+  writeFileSync(join(withRatchet.root, "superman.ratchet.json"), "{}");
+  const ratchetRes = await runDoctor({
+    cwd: withRatchet.root,
+    host: makeDoctorHost(withRatchet.denoBin),
+    env: withRatchet.env,
+    http: withRatchet.http,
+    now: () => 1_700_000_000_000,
+  });
+  expect(ratchetRes.code).toBe(1);
+  expect(ratchetRes.stderr).toContain("superman.ratchet.json");
+
+  const uncitedBootstrap = makeDoctorRepo({
+    mutationDisabled: true,
+    engines: [{ language: "python", status: "n/a", reason: "no python mutation engine yet" }],
+  });
+  writeUnmeasuredBootstrap(
+    uncitedBootstrap.root,
+    (["pre-pr", "ci", "nightly"] as const).flatMap((stage) => [
+      { gate: "G5", stage, leg: PLATFORM, status: "n/a", reason: "declared unmeasured without ref" },
+      { gate: "G6", stage, leg: PLATFORM, status: "n/a", reason: "declared unmeasured (gate1.md#1)" },
+    ]),
+  );
+  const uncitedRes = await runDoctor({
+    cwd: uncitedBootstrap.root,
+    host: makeDoctorHost(uncitedBootstrap.denoBin),
+    env: uncitedBootstrap.env,
+    http: uncitedBootstrap.http,
+    now: () => 1_700_000_000_000,
+  });
+  expect(uncitedRes.code).toBe(1);
+  expect(uncitedRes.stderr).toContain("decision citation");
+
+  const badDecisionField = makeDoctorRepo({
+    mutationDisabled: true,
+    engines: [{ language: "python", status: "n/a", reason: "no python mutation engine yet" }],
+  });
+  writeUnmeasuredBootstrap(
+    badDecisionField.root,
+    (["pre-pr", "ci", "nightly"] as const).flatMap((stage) => [
+      {
+        gate: "G5",
+        stage,
+        leg: PLATFORM,
+        status: "n/a",
+        reason: "declared unmeasured (gate1.md#1)",
+        decision: "not a valid ref",
+      },
+      { gate: "G6", stage, leg: PLATFORM, status: "n/a", reason: "declared unmeasured", decision: "gate1.md#1" },
+    ]),
+  );
+  const badDecRes = await runDoctor({
+    cwd: badDecisionField.root,
+    host: makeDoctorHost(badDecisionField.denoBin),
+    env: badDecisionField.env,
+    http: badDecisionField.http,
+    now: () => 1_700_000_000_000,
+  });
+  expect(badDecRes.code).toBe(1);
+  expect(badDecRes.stderr).toContain("decision citation");
+
+  const decisionFieldOk = makeDoctorRepo({
+    mutationDisabled: true,
+    engines: [{ language: "python", status: "n/a", reason: "no python mutation engine yet" }],
+  });
+  writeUnmeasuredBootstrap(
+    decisionFieldOk.root,
+    (["pre-pr", "ci", "nightly"] as const).flatMap((stage) => [
+      { gate: "G5", stage, leg: PLATFORM, status: "n/a", reason: "declared unmeasured", decision: "decision-record#1" },
+      { gate: "G6", stage, leg: PLATFORM, status: "n/a", reason: "declared unmeasured", decision: "decision-record#1" },
+    ]),
+  );
+  const decOkRes = await runDoctor({
+    cwd: decisionFieldOk.root,
+    host: makeDoctorHost(decisionFieldOk.denoBin),
+    env: decisionFieldOk.env,
+    http: decisionFieldOk.http,
+    now: () => 1_700_000_000_000,
+  });
+  expect(decOkRes.code, decOkRes.stderr).toBe(0);
 });
