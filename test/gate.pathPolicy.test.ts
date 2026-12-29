@@ -966,6 +966,53 @@ describe("evaluatePathPolicy (ticket/* branches)", () => {
     expect(res.status, JSON.stringify(res.findings)).toBe("pass");
   });
 
+  test("dynamic policyInputs protect declared nested workspace manifests whole-file", async () => {
+    const lock = [
+      "lockfileVersion: '9.0'",
+      "",
+      "importers:",
+      "",
+      "  frontend:",
+      "    devDependencies:",
+      "      vitest:",
+      "        specifier: 5.1.2",
+      "        version: 5.1.2",
+      "",
+    ].join("\n");
+    const repo = createVirtualPolicyRepo({
+      ".superman/ci/bootstrap.json": JSON.stringify({
+        version: 1,
+        tools: { vitest: "5.1.2" },
+        policyInputs: ["frontend/vitest.config.ts", "pnpm-workspace.yaml", "frontend/package.json", "pnpm-lock.yaml"],
+      }),
+      "pnpm-workspace.yaml": "packages:\n  - frontend\n",
+      "frontend/package.json": JSON.stringify({
+        name: "frontend",
+        devDependencies: { vitest: "5.1.2" },
+      }),
+      "pnpm-lock.yaml": lock,
+      "frontend/vitest.config.ts": 'import "vitest/config";\nexport default {};\n',
+    });
+    const changed = await repo.evaluate(
+      "ticket/demo-01",
+      {
+        "frontend/package.json": JSON.stringify({
+          name: "frontend",
+          description: "tampered",
+          devDependencies: { vitest: "5.1.2" },
+        }),
+      },
+      { ticketKind: "behavior" },
+    );
+    expect(changed.status).toBe("fail");
+    expect(
+      changed.findings.some(
+        (finding: PathPolicyFinding) =>
+          finding.file === "frontend/package.json" && /protected paths/u.test(finding.message),
+      ),
+    ).toBe(true);
+  });
+
   test("live repository self-check on main reports n/a with zero findings", async () => {
     const liveRoot = process.env.SUPERMAN_REPO_ROOT?.trim() || process.cwd();
     const head = git(liveRoot, "rev-parse", "HEAD");

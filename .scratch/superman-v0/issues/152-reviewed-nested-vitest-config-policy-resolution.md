@@ -14,7 +14,7 @@ External HR evidence and census: [runtime-repairs-amendment-decisions.md](../run
 
 The product change is explicitly dormant until the separate reviewed parity follow-up; `none` is valid only because absent activation preserves the current refusal and no live nested behavior changes on merge.
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 **Kind:** behavior
 

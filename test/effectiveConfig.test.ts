@@ -672,7 +672,7 @@ describe("matchesAnchored, builtInProtectedPaths, and isRegularFileMode", () => 
 describe("collectProtectedRevisions", () => {
   type FileSpec = { text: string; mode?: string };
 
-  function revHost(revisions: Record<string, Record<string, FileSpec> | undefined>) {
+  function revHost(revisions: Record<string, Record<string, FileSpec> | undefined>, failShows: readonly string[] = []) {
     const oids = new Map<string, string>();
     let seq = 1;
     const oidOf = (text: string) => {
@@ -698,6 +698,7 @@ describe("collectProtectedRevisions", () => {
       [
         ({ args }) => args[0] === "show" && args[1] !== undefined,
         ({ args }) => {
+          if (args[1] !== undefined && failShows.includes(args[1])) return { status: 128 };
           const colon = args[1].indexOf(":");
           const rev = args[1].slice(0, colon);
           const file = args[1].slice(colon + 1);
@@ -707,6 +708,276 @@ describe("collectProtectedRevisions", () => {
       ],
     ]);
   }
+
+  function nestedVariant(input: {
+    workspacePath?: string;
+    workspaceText?: string;
+    configPath?: string;
+    manifestPath?: string;
+    lockPath?: string;
+    importerPath?: string;
+    manifest: Record<string, unknown>;
+    configText?: string;
+    tools?: Record<string, unknown>;
+    policyInputs?: string[];
+    lockOverride?: string;
+  }): Record<string, FileSpec> {
+    const workspacePath = input.workspacePath ?? "pnpm-workspace.yaml";
+    const configPath = input.configPath ?? "frontend/vitest.config.ts";
+    const manifestPath = input.manifestPath ?? "frontend/package.json";
+    const lockPath = input.lockPath ?? "pnpm-lock.yaml";
+    const importerPath = input.importerPath ?? "frontend";
+    const pins: Record<string, string> = {};
+    for (const section of ["dependencies", "devDependencies", "optionalDependencies"]) {
+      Object.assign(pins, input.manifest[section] ?? {});
+    }
+    const versionFor = (name: string, pin: string) => {
+      if (name === "vitest") return `${pin}(vite@8.3.7)`;
+      if (name === "@vitejs/plugin-vue") return `${pin}(vite@8.3.7)(vue@3.5.0)`;
+      return pin;
+    };
+    const lock =
+      input.lockOverride ??
+      [
+        "lockfileVersion: '9.0'",
+        "",
+        "importers:",
+        "",
+        `  ${importerPath}:`,
+        "    devDependencies:",
+        ...Object.entries(pins).flatMap(([name, pin]) => [
+          `      ${name.includes("@") && !name.startsWith("@") ? name : name.startsWith("@") ? `'${name}'` : name}:`,
+          `        specifier: ${pin}`,
+          `        version: ${versionFor(name, pin)}`,
+        ]),
+        "",
+      ].join("\n");
+    const policyInputs = input.policyInputs ?? [configPath, workspacePath, manifestPath, lockPath];
+    return {
+      ".superman/ci/bootstrap.json": {
+        text: JSON.stringify({
+          version: 1,
+          tools: { vitest: "5.1.2", ...(input.tools ?? {}) },
+          policyInputs,
+        }),
+      },
+      [workspacePath]: { text: input.workspaceText ?? "packages:\n  - frontend\n" },
+      [manifestPath]: { text: JSON.stringify({ name: importerPath, ...input.manifest }) },
+      [lockPath]: { text: lock },
+      [configPath]: {
+        text:
+          input.configText ??
+          'import { defineConfig } from "vitest/config";\nimport vue from "@vitejs/plugin-vue";\nimport { resolve } from "node:path";\nexport default defineConfig({ plugins: [vue()], resolve: { alias: { "@": resolve("src") } } });\n',
+      },
+    };
+  }
+
+  test("accepts nested workspace syntax, workspace roots, subpaths, scoped imports, and all pin sections", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "superman-eff-nested-syntax-"));
+    directories.push(cwd);
+    const defaultManifest = {
+      devDependencies: { vitest: "5.1.2", "@vitejs/plugin-vue": "5.2.4", c8: "12.0.0" },
+    };
+    const variants: Array<[string, Record<string, FileSpec>]> = [
+      ["flow double quotes", nestedVariant({ workspaceText: 'packages: ["frontend"]\n', manifest: defaultManifest })],
+      [
+        "flow single quotes and spaces",
+        nestedVariant({ workspaceText: "packages: [ 'frontend' ]\n", manifest: defaultManifest }),
+      ],
+      [
+        "block single quotes, comments and blank lines",
+        nestedVariant({
+          workspaceText: "# head\npackages:\n\n  - 'frontend' # app\n",
+          manifest: defaultManifest,
+        }),
+      ],
+      [
+        "negation not matching the package",
+        nestedVariant({
+          workspaceText: 'packages:\n  - "frontend"\n  - "!other"\n',
+          manifest: defaultManifest,
+        }),
+      ],
+      [
+        "glob and negation",
+        nestedVariant({
+          workspaceText: 'packages: ["packages/*", "!packages/skip"]\n',
+          configPath: "packages/app/vitest.config.ts",
+          manifestPath: "packages/app/package.json",
+          importerPath: "packages/app",
+          manifest: defaultManifest,
+        }),
+      ],
+      [
+        "nested workspace root",
+        nestedVariant({
+          workspacePath: "ws/pnpm-workspace.yaml",
+          configPath: "ws/frontend/vitest.config.ts",
+          manifestPath: "ws/frontend/package.json",
+          lockPath: "ws/pnpm-lock.yaml",
+          importerPath: "frontend",
+          manifest: defaultManifest,
+        }),
+      ],
+      [
+        "config below its package directory",
+        nestedVariant({
+          configPath: "frontend/sub/vitest.config.ts",
+          manifest: defaultManifest,
+        }),
+      ],
+      [
+        "dependency, devDependency and optionalDependency pins",
+        nestedVariant({
+          manifest: {
+            dependencies: { "@vitejs/plugin-vue": "5.2.4" },
+            devDependencies: { vitest: "5.1.2" },
+            optionalDependencies: { c8: "12.0.0" },
+          },
+          tools: { c8: "12.0.0" },
+          configText:
+            'import { defineConfig } from "vitest/config";\nimport vue from "@vitejs/plugin-vue";\nimport { checkCoverage } from "c8";\nexport default defineConfig({ plugins: [vue()], coverage: checkCoverage });\n',
+        }),
+      ],
+      [
+        "scoped package subpath import",
+        nestedVariant({
+          manifest: {
+            devDependencies: { vitest: "5.1.2", "@vitejs/plugin-vue": "5.2.4", "@scope/pkg": "1.0.0" },
+          },
+          configText:
+            'import { defineConfig } from "vitest/config";\nimport vue from "@vitejs/plugin-vue";\nimport helper from "@scope/pkg/sub";\nexport default defineConfig({ plugins: [vue(), helper] });\n',
+        }),
+      ],
+    ];
+    for (const [label, fixture] of variants) {
+      const out = await collectProtectedRevisions(cwd, ["base"], undefined, revHost({ base: fixture }).host);
+      expect(out.errors, label).toEqual([]);
+    }
+  });
+
+  test("fails closed on malformed workspace declarations and nested manifest or import defects", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "superman-eff-nested-syntax-neg-"));
+    directories.push(cwd);
+    const manifest = { devDependencies: { vitest: "5.1.2", "@vitejs/plugin-vue": "5.2.4" } };
+    const workspaceCases: Array<[string, string]> = [
+      ["tab indentation", "packages:\n\t- frontend\n"],
+      ["unknown top-level key", "catalog: {}\npackages:\n  - frontend\n"],
+      ["malformed flow", "packages: [frontend\n"],
+      ["duplicate packages", "packages:\n  - frontend\npackages:\n  - frontend\n"],
+      ["block mapping instead of list", "packages:\n  foo: frontend\n"],
+      ["empty flow list", "packages: []\n"],
+      ["unterminated double quote", 'packages: ["frontend]\n'],
+      ["unterminated single quote", "packages:\n  - 'frontend\n"],
+      ["empty block item", "packages:\n  - \n"],
+      ["parent pattern", "packages:\n  - packages/../frontend\n"],
+      ["dot pattern", "packages:\n  - ./frontend\n"],
+      ["backslash pattern", "packages:\n  - front\\\\end\n"],
+      ["absolute pattern", "packages:\n  - /frontend\n"],
+      ["trailing slash pattern", "packages:\n  - frontend/\n"],
+      ["negated matching pattern", "packages:\n  - frontend\n  - '!frontend'\n"],
+      ["missing packages key", "only: true\n"],
+    ];
+    for (const [label, workspaceText] of workspaceCases) {
+      const fixture = nestedVariant({ workspaceText, manifest });
+      const out = await collectProtectedRevisions(cwd, ["base"], undefined, revHost({ base: fixture }).host);
+      expect(out.errors.length, label).toBeGreaterThan(0);
+      expect(out.errors.map((error: { message: string }) => error.message).join("\n"), label).toMatch(
+        /Package policy resolution/u,
+      );
+    }
+    const defectCases: Array<[string, Record<string, FileSpec>, readonly string[]]> = [
+      [
+        "duplicate manifest pin sections",
+        nestedVariant({
+          manifest: {
+            dependencies: { vitest: "5.1.2" },
+            devDependencies: { vitest: "5.1.2", "@vitejs/plugin-vue": "5.2.4" },
+          },
+        }),
+        [],
+      ],
+      [
+        "non-string manifest pin",
+        nestedVariant({ manifest: { devDependencies: { vitest: 5.12, "@vitejs/plugin-vue": "5.2.4" } } }),
+        [],
+      ],
+      ["invalid manifest JSON", nestedVariant({ manifest: {} }), []],
+      [
+        "malformed scoped import",
+        nestedVariant({
+          manifest: { devDependencies: { vitest: "5.1.2", "@vitejs/plugin-vue": "5.2.4" } },
+          configText:
+            'import { defineConfig } from "vitest/config";\nimport vue from "@vitejs/plugin-vue";\nimport broken from "@scope";\nexport default defineConfig({ plugins: [vue(), broken] });\n',
+        }),
+        [],
+      ],
+      [
+        "lock version longer prefix",
+        nestedVariant({
+          manifest,
+          lockOverride:
+            "lockfileVersion: '9.0'\nimporters:\n  frontend:\n    devDependencies:\n      '@vitejs/plugin-vue':\n        specifier: 5.2.4\n        version: 5.2.4\n      vitest:\n        specifier: 5.1.2\n        version: 5.1.20\n",
+        }),
+        [],
+      ],
+      [
+        "nested non-vitest config with bare import",
+        (() => {
+          const fixture = nestedVariant({ manifest });
+          fixture["frontend/.pnpmfile.cjs"] = { text: 'require("evil");\n' };
+          return fixture;
+        })(),
+        [],
+      ],
+      [
+        "symlinked nested config",
+        (() => {
+          const fixture = nestedVariant({ manifest });
+          fixture["frontend/vitest.config.ts"] = {
+            ...(fixture["frontend/vitest.config.ts"] as FileSpec),
+            mode: "120000",
+          };
+          return fixture;
+        })(),
+        [],
+      ],
+    ];
+    defectCases[2] = [
+      "invalid manifest JSON",
+      (() => {
+        const fixture = nestedVariant({ manifest });
+        fixture["frontend/package.json"] = { text: "{ broken" };
+        return fixture;
+      })(),
+      [],
+    ];
+    for (const [label, fixture] of defectCases) {
+      const out = await collectProtectedRevisions(cwd, ["base"], undefined, revHost({ base: fixture }).host);
+      expect(out.errors.length, label).toBeGreaterThan(0);
+      expect(out.errors.map((error: { message: string }) => error.message).join("\n"), label).toMatch(
+        /Package policy resolution|Cannot establish effective policy|regular files/u,
+      );
+    }
+    for (const file of [
+      "pnpm-workspace.yaml",
+      "frontend/package.json",
+      "pnpm-lock.yaml",
+      ".superman/ci/bootstrap.json",
+    ]) {
+      const fixture = nestedVariant({ manifest });
+      const out = await collectProtectedRevisions(
+        cwd,
+        ["base"],
+        undefined,
+        revHost({ base: fixture }, [`base:${file}`]).host,
+      );
+      expect(out.errors.length, file).toBeGreaterThan(0);
+      expect(out.errors.map((error: { message: string }) => error.message).join("\n"), file).toMatch(
+        /Package policy resolution/u,
+      );
+    }
+  });
 
   test("discovers transitive configs, Deno runtime/config/lock/import-map inputs, bootstrap policyInputs, and reviewed vitest helpers", async () => {
     const cwd = mkdtempSync(join(tmpdir(), "superman-eff-rev-"));
@@ -1560,5 +1831,371 @@ describe("collectProtectedRevisions", () => {
     expect(res.paths).toContain("vitest.config.ts");
     expect(res.paths).toContain("vitest.config.stryker.ts");
     expect(res.paths).toContain(runtimeDeclaration);
+  });
+
+  test("reviews a complete declared nested Vitest workspace profile and keeps unrelated policy inputs inert when incomplete", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "superman-eff-nested-"));
+    directories.push(cwd);
+    const required = ["frontend/vitest.config.ts", "pnpm-workspace.yaml", "frontend/package.json", "pnpm-lock.yaml"];
+    const lock = [
+      "lockfileVersion: '9.0'",
+      "",
+      "importers:",
+      "",
+      "  .:",
+      "    devDependencies:",
+      "      vitest:",
+      "        specifier: 5.1.2",
+      "        version: 5.1.2(vite@8.3.7)",
+      "",
+      "  frontend:",
+      "    devDependencies:",
+      "      '@vitejs/plugin-vue':",
+      "        specifier: 5.2.4",
+      "        version: 5.2.4(vite@8.3.7)(vue@3.5.0)",
+      "      c8:",
+      "        specifier: 12.0.0",
+      "        version: 12.0.0",
+      "      vitest:",
+      "        specifier: 5.1.2",
+      "        version: 5.1.2(vite@8.3.7)",
+      "",
+    ].join("\n");
+    const files = (): Record<string, FileSpec> => ({
+      ".superman/ci/bootstrap.json": {
+        text: JSON.stringify({
+          version: 1,
+          tools: { vitest: "5.1.2", c8: "12.0.0" },
+          policyInputs: [...required, "unrelated.json"],
+        }),
+      },
+      "unrelated.json": { text: "{}" },
+      "pnpm-workspace.yaml": { text: "packages:\n  - frontend\n" },
+      "frontend/package.json": {
+        text: JSON.stringify({
+          name: "frontend",
+          devDependencies: { vitest: "5.1.2", "@vitejs/plugin-vue": "5.2.4", c8: "12.0.0" },
+        }),
+      },
+      "pnpm-lock.yaml": { text: lock },
+      "frontend/vitest.config.ts": {
+        text: [
+          'import { defineConfig } from "vitest/config";',
+          'import vue from "@vitejs/plugin-vue";',
+          'import { resolve } from "node:path";',
+          'export default defineConfig({ plugins: [vue()], resolve: { alias: { "@": resolve("src") } } });',
+        ].join("\n"),
+      },
+    });
+
+    const complete = await collectProtectedRevisions(cwd, ["base"], undefined, revHost({ base: files() }).host);
+    expect(complete.errors).toEqual([]);
+    expect(complete.paths).toEqual(expect.arrayContaining([...required, "unrelated.json"]));
+
+    const withFilteredImporter = files();
+    withFilteredImporter["frontend/vitest.config.ts"] = {
+      text: [
+        'import { defineConfig } from "vitest/config";',
+        'import { checkCoverage } from "c8";',
+        "export default defineConfig({ plugins: [checkCoverage] });",
+      ].join("\n"),
+    };
+    const filtered = await collectProtectedRevisions(
+      cwd,
+      ["base"],
+      undefined,
+      revHost({ base: withFilteredImporter }).host,
+    );
+    expect(filtered.errors).toEqual([]);
+
+    const refusals: Array<[string, Record<string, FileSpec>]> = [];
+    for (const omitted of required) {
+      const incomplete = files();
+      const bootstrap = JSON.parse(incomplete[".superman/ci/bootstrap.json"]?.text ?? "{}");
+      bootstrap.policyInputs = bootstrap.policyInputs.filter((path: string) => path !== omitted);
+      incomplete[".superman/ci/bootstrap.json"] = { text: JSON.stringify(bootstrap) };
+      refusals.push([`missing declaration ${omitted}`, incomplete]);
+    }
+    refusals.push([
+      "no declaration",
+      (() => {
+        const f = files();
+        const bootstrap = JSON.parse(f[".superman/ci/bootstrap.json"]?.text ?? "{}");
+        bootstrap.policyInputs = ["unrelated.json"];
+        f[".superman/ci/bootstrap.json"] = { text: JSON.stringify(bootstrap) };
+        return f;
+      })(),
+    ]);
+    refusals.push([
+      "workspace file only declaration",
+      (() => {
+        const f = files();
+        const bootstrap = JSON.parse(f[".superman/ci/bootstrap.json"]?.text ?? "{}");
+        bootstrap.policyInputs = ["pnpm-workspace.yaml"];
+        f[".superman/ci/bootstrap.json"] = { text: JSON.stringify(bootstrap) };
+        return f;
+      })(),
+    ]);
+    refusals.push([
+      "missing bootstrap",
+      (() => {
+        const f = files();
+        delete f[".superman/ci/bootstrap.json"];
+        return f;
+      })(),
+    ]);
+    refusals.push([
+      "non-normalized declaration",
+      (() => {
+        const f = files();
+        const bootstrap = JSON.parse(f[".superman/ci/bootstrap.json"]?.text ?? "{}");
+        bootstrap.policyInputs = [
+          "./frontend/vitest.config.ts",
+          "pnpm-workspace.yaml",
+          "frontend/package.json",
+          "pnpm-lock.yaml",
+        ];
+        f[".superman/ci/bootstrap.json"] = { text: JSON.stringify(bootstrap) };
+        return f;
+      })(),
+    ]);
+    for (const [label, fixture] of refusals) {
+      const out = await collectProtectedRevisions(cwd, ["base"], undefined, revHost({ base: fixture }).host);
+      expect(out.errors.length, label).toBeGreaterThan(0);
+      expect(out.errors.map((e: { message: string }) => e.message).join("\n"), label).toMatch(
+        /Package policy resolution requires reviewed input modeling/u,
+      );
+    }
+  });
+
+  test("fails closed on malformed or incomplete nested Vitest workspace evidence and the HR-shaped root-only layout", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "superman-eff-nested-neg-"));
+    directories.push(cwd);
+    const required = ["frontend/vitest.config.ts", "pnpm-workspace.yaml", "frontend/package.json", "pnpm-lock.yaml"];
+    const baseFiles = (): Record<string, FileSpec> => ({
+      ".superman/ci/bootstrap.json": {
+        text: JSON.stringify({ version: 1, tools: { vitest: "5.1.2" }, policyInputs: required }),
+      },
+      "pnpm-workspace.yaml": { text: "packages:\n  - frontend\n" },
+      "frontend/package.json": {
+        text: JSON.stringify({
+          name: "frontend",
+          devDependencies: { vitest: "5.1.2", "@vitejs/plugin-vue": "5.2.4" },
+        }),
+      },
+      "pnpm-lock.yaml": {
+        text: [
+          "lockfileVersion: '9.0'",
+          "",
+          "importers:",
+          "",
+          "  frontend:",
+          "    devDependencies:",
+          "      '@vitejs/plugin-vue':",
+          "        specifier: 5.2.4",
+          "        version: 5.2.4(vite@8.3.7)(vue@3.5.0)",
+          "      vitest:",
+          "        specifier: 5.1.2",
+          "        version: 5.1.2(vite@8.3.7)",
+          "",
+        ].join("\n"),
+      },
+      "frontend/vitest.config.ts": {
+        text: 'import { defineConfig } from "vitest/config";\nimport vue from "@vitejs/plugin-vue";\nexport default defineConfig({ plugins: [vue()] });\n',
+      },
+    });
+    const mutate = (change: (f: Record<string, FileSpec>) => void): Record<string, FileSpec> => {
+      const f = baseFiles();
+      change(f);
+      return f;
+    };
+    const cases: Array<[string, Record<string, FileSpec>, RegExp]> = [
+      [
+        "malformed policyInputs retains inventory error",
+        mutate((f) => {
+          f[".superman/ci/bootstrap.json"] = {
+            text: JSON.stringify({ tools: { vitest: "5.1.2" }, policyInputs: "../bad" }),
+          };
+        }),
+        /Cannot establish reviewed policy input inventory/u,
+      ],
+      [
+        "non-array policyInputs retains inventory error",
+        mutate((f) => {
+          f[".superman/ci/bootstrap.json"] = {
+            text: JSON.stringify({ tools: { vitest: "5.1.2" }, policyInputs: "frontend" }),
+          };
+        }),
+        /Cannot establish reviewed policy input inventory/u,
+      ],
+      [
+        "missing bootstrap tool anchor",
+        mutate((f) => {
+          f[".superman/ci/bootstrap.json"] = { text: JSON.stringify({ tools: {}, policyInputs: required }) };
+        }),
+        /Package policy resolution/u,
+      ],
+      [
+        "mismatched bootstrap tool anchor",
+        mutate((f) => {
+          f[".superman/ci/bootstrap.json"] = {
+            text: JSON.stringify({ tools: { vitest: "5.1.3" }, policyInputs: required }),
+          };
+        }),
+        /Package policy resolution/u,
+      ],
+      [
+        "missing workspace cover",
+        mutate((f) => {
+          f["pnpm-workspace.yaml"] = { text: "packages:\n  - docs\n" };
+        }),
+        /Package policy resolution/u,
+      ],
+      [
+        "malformed workspace declaration",
+        mutate((f) => {
+          f["pnpm-workspace.yaml"] = { text: "packages:\n  - ../escape\n" };
+        }),
+        /Package policy resolution/u,
+      ],
+      [
+        "range manifest pin",
+        mutate((f) => {
+          f["frontend/package.json"] = {
+            text: JSON.stringify({ devDependencies: { vitest: "^5.1.2", "@vitejs/plugin-vue": "5.2.4" } }),
+          };
+        }),
+        /Package policy resolution/u,
+      ],
+      [
+        "missing manifest package",
+        mutate((f) => {
+          f["frontend/package.json"] = {
+            text: JSON.stringify({ devDependencies: { vitest: "5.1.2" } }),
+          };
+        }),
+        /Package policy resolution/u,
+      ],
+      [
+        "lock specifier mismatch",
+        mutate((f) => {
+          f["pnpm-lock.yaml"] = {
+            text: (f["pnpm-lock.yaml"]?.text ?? "").replace(
+              "specifier: 5.1.2\n        version: 5.1.2",
+              "specifier: 5.1.3\n        version: 5.1.2",
+            ),
+          };
+        }),
+        /Package policy resolution/u,
+      ],
+      [
+        "lock resolved version mismatch",
+        mutate((f) => {
+          f["pnpm-lock.yaml"] = {
+            text: (f["pnpm-lock.yaml"]?.text ?? "").replace("version: 5.1.2(vite@8.3.7)", "version: 5.1.3(vite@8.3.7)"),
+          };
+        }),
+        /Package policy resolution/u,
+      ],
+      [
+        "missing lock importer",
+        mutate((f) => {
+          f["pnpm-lock.yaml"] = {
+            text: "lockfileVersion: '9.0'\n\nimporters:\n\n  .:\n    devDependencies:\n      vitest:\n        specifier: 5.1.2\n        version: 5.1.2\n",
+          };
+        }),
+        /Package policy resolution/u,
+      ],
+      [
+        "malformed lockfile",
+        mutate((f) => {
+          f["pnpm-lock.yaml"] = { text: "lockfileVersion: '6.0'\nimporters:\n" };
+        }),
+        /Package policy resolution/u,
+      ],
+      [
+        "unlisted package",
+        mutate((f) => {
+          f["frontend/vitest.config.ts"] = {
+            text: 'import { defineConfig } from "vitest/config";\nimport vue from "@vitejs/plugin-vue";\nimport missing from "unlisted-pkg";\nexport default defineConfig({ plugins: [vue(), missing] });\n',
+          };
+        }),
+        /Package policy resolution/u,
+      ],
+      [
+        "bare path import even with declared pin",
+        mutate((f) => {
+          f["frontend/package.json"] = {
+            text: JSON.stringify({
+              devDependencies: { vitest: "5.1.2", "@vitejs/plugin-vue": "5.2.4", path: "0.0.0" },
+            }),
+          };
+          f["pnpm-lock.yaml"] = {
+            text: `${f["pnpm-lock.yaml"]?.text ?? ""}      path:\n        specifier: 0.0.0\n        version: 0.0.0\n`,
+          };
+          f["frontend/vitest.config.ts"] = {
+            text: 'import { defineConfig } from "vitest/config";\nimport vue from "@vitejs/plugin-vue";\nimport path from "path";\nexport default defineConfig({ plugins: [vue()], resolve: { alias: { "@": path.resolve("src") } } });\n',
+          };
+        }),
+        /Package policy resolution/u,
+      ],
+      [
+        "symlinked manifest evidence",
+        mutate((f) => {
+          f["frontend/package.json"] = { ...(f["frontend/package.json"] as FileSpec), mode: "120000" };
+        }),
+        /regular files, not aliases or symlinks/u,
+      ],
+      [
+        "missing manifest file",
+        mutate((f) => {
+          delete f["frontend/package.json"];
+        }),
+        /regular files, not aliases or symlinks/u,
+      ],
+      [
+        "missing workspace file",
+        mutate((f) => {
+          delete f["pnpm-workspace.yaml"];
+        }),
+        /regular files, not aliases or symlinks/u,
+      ],
+      [
+        "missing lockfile",
+        mutate((f) => {
+          delete f["pnpm-lock.yaml"];
+        }),
+        /regular files, not aliases or symlinks/u,
+      ],
+    ];
+    for (const [label, fixture, pattern] of cases) {
+      const out = await collectProtectedRevisions(cwd, ["base"], undefined, revHost({ base: fixture }).host);
+      expect(out.errors.length, label).toBeGreaterThan(0);
+      expect(out.errors.map((e: { message: string }) => e.message).join("\n"), label).toMatch(pattern);
+    }
+
+    const hr = {
+      ".superman/ci/bootstrap.json": {
+        text: JSON.stringify({
+          tools: { vitest: "5.1.2" },
+          policyInputs: ["frontend/vitest.config.ts", "frontend/package.json", "frontend/package-lock.json"],
+        }),
+      },
+      "frontend/package.json": {
+        text: JSON.stringify({
+          name: "frontend",
+          devDependencies: { vitest: "^5.1.2", "@vitejs/plugin-vue": "^5.2.4" },
+        }),
+      },
+      "frontend/package-lock.json": { text: "{}" },
+      "frontend/vitest.config.ts": {
+        text: 'import { defineConfig } from "vitest/config";\nimport vue from "@vitejs/plugin-vue";\nimport path from "path";\nexport default defineConfig({ plugins: [vue()], resolve: { alias: { "@": path.resolve("src") } } });\n',
+      },
+    };
+    const hrOut = await collectProtectedRevisions(cwd, ["base"], undefined, revHost({ base: hr }).host);
+    expect(hrOut.errors.length).toBeGreaterThan(0);
+    expect(hrOut.errors.map((e: { message: string }) => e.message).join("\n")).toMatch(
+      /Package policy resolution requires reviewed input modeling/u,
+    );
   });
 });

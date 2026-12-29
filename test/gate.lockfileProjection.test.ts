@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { projectPnpmLockfile } from "../src/gates/lockfileProjection.ts";
+import { projectPnpmLockfile, readPnpmImporterEvidence } from "../src/gates/lockfileProjection.ts";
 
 type FixtureOptions = {
   includeFirstDoc?: boolean;
@@ -975,5 +975,227 @@ describe("projectPnpmLockfile", () => {
     ],
   ])("fails closed verbatim on malformed layout: %s", (_label, raw) => {
     expect(projectPnpmLockfile(raw)).toBe(raw);
+  });
+});
+
+function multiImporterLockfile(): string {
+  return [
+    "lockfileVersion: '9.0'",
+    "",
+    "importers:",
+    "",
+    "  .:",
+    "    devDependencies:",
+    "      knip:",
+    "        specifier: 6.56.0",
+    "        version: 6.56.0",
+    "      vitest:",
+    "        specifier: 5.1.2",
+    "        version: 5.1.2(vite@8.3.7)",
+    "",
+    "  frontend:",
+    "    dependencies:",
+    "      '@vitejs/plugin-vue':",
+    "        specifier: 5.2.4",
+    "        version: 5.2.4(vite@8.3.7)(vue@3.5.0)",
+    "    devDependencies:",
+    "      vitest:",
+    "        specifier: 5.1.2",
+    "        version: 5.1.2(vite@8.3.7)",
+    "",
+  ].join("\n");
+}
+
+describe("readPnpmImporterEvidence", () => {
+  test("returns normalized importer evidence from groups while projection stays verbatim for multiple importers", () => {
+    const raw = multiImporterLockfile();
+    expect(projectPnpmLockfile(raw)).toBe(raw);
+    expect(readPnpmImporterEvidence(raw)).toEqual([
+      {
+        path: ".",
+        dependencies: [
+          { name: "knip", specifier: "6.56.0", version: "6.56.0" },
+          { name: "vitest", specifier: "5.1.2", version: "5.1.2(vite@8.3.7)" },
+        ],
+      },
+      {
+        path: "frontend",
+        dependencies: [
+          {
+            name: "@vitejs/plugin-vue",
+            specifier: "5.2.4",
+            version: "5.2.4(vite@8.3.7)(vue@3.5.0)",
+          },
+          { name: "vitest", specifier: "5.1.2", version: "5.1.2(vite@8.3.7)" },
+        ],
+      },
+    ]);
+  });
+
+  test("accepts single-document lockfiles and quoted importer headers", () => {
+    const raw = [
+      "lockfileVersion: '9.0'",
+      "",
+      "importers:",
+      "",
+      "  'packages/app':",
+      "    devDependencies:",
+      "      vitest:",
+      '        specifier: "5.1.2"',
+      "        version: '5.1.2(vite@8.3.7)'",
+      "",
+    ].join("\n");
+    expect(readPnpmImporterEvidence(raw)).toEqual([
+      {
+        path: "packages/app",
+        dependencies: [{ name: "vitest", specifier: "5.1.2", version: "5.1.2(vite@8.3.7)" }],
+      },
+    ]);
+  });
+
+  test.each<[string, string]>([
+    ["empty importers section", "lockfileVersion: '9.0'\nimporters:\n"],
+    ["missing importers section", "lockfileVersion: '9.0'\n"],
+    [
+      "missing lockfileVersion",
+      "importers:\n  .:\n    devDependencies:\n      vitest:\n        specifier: 5.1.2\n        version: 5.1.2\n",
+    ],
+    [
+      "duplicate lockfileVersion",
+      "lockfileVersion: '9.0'\nlockfileVersion: '9.0'\nimporters:\n  .:\n    devDependencies:\n      vitest:\n        specifier: 5.1.2\n        version: 5.1.2\n",
+    ],
+    [
+      "wrong lockfile version",
+      "lockfileVersion: '6.0'\nimporters:\n  .:\n    devDependencies:\n      vitest:\n        specifier: 5.1.2\n        version: 5.1.2\n",
+    ],
+    ["block importers value", "lockfileVersion: '9.0'\nimporters: {}\n"],
+    ["empty importer entry", "lockfileVersion: '9.0'\nimporters:\n  .:\n    devDependencies: {}\n"],
+    ["importer header with no entries", "lockfileVersion: '9.0'\nimporters:\n  .:\n"],
+    [
+      "duplicate importer path",
+      "lockfileVersion: '9.0'\nimporters:\n  .:\n    devDependencies:\n      vitest:\n        specifier: 5.1.2\n        version: 5.1.2\n  .:\n    devDependencies:\n      vite:\n        specifier: 8.3.7\n        version: 8.3.7\n",
+    ],
+    [
+      "duplicate dependency name",
+      "lockfileVersion: '9.0'\nimporters:\n  frontend:\n    dependencies:\n      vitest:\n        specifier: 5.1.2\n        version: 5.1.2\n      vitest:\n        specifier: 5.1.2\n        version: 5.1.2\n",
+    ],
+    [
+      "missing specifier",
+      "lockfileVersion: '9.0'\nimporters:\n  frontend:\n    dependencies:\n      vitest:\n        version: 5.1.2\n",
+    ],
+    [
+      "missing version",
+      "lockfileVersion: '9.0'\nimporters:\n  frontend:\n    dependencies:\n      vitest:\n        specifier: 5.1.2\n",
+    ],
+    [
+      "duplicate specifier field",
+      "lockfileVersion: '9.0'\nimporters:\n  frontend:\n    dependencies:\n      vitest:\n        specifier: 5.1.2\n        specifier: 5.1.2\n        version: 5.1.2\n",
+    ],
+    [
+      "unquoted comment in scalar",
+      "lockfileVersion: '9.0'\nimporters:\n  frontend:\n    dependencies:\n      vitest:\n        specifier: 5.1.2 # pin\n        version: 5.1.2\n",
+    ],
+    [
+      "non-normalized importer path",
+      "lockfileVersion: '9.0'\nimporters:\n  ./frontend:\n    dependencies:\n      vitest:\n        specifier: 5.1.2\n        version: 5.1.2\n",
+    ],
+    [
+      "parent importer path",
+      "lockfileVersion: '9.0'\nimporters:\n  ../frontend:\n    dependencies:\n      vitest:\n        specifier: 5.1.2\n        version: 5.1.2\n",
+    ],
+    [
+      "absolute importer path",
+      "lockfileVersion: '9.0'\nimporters:\n  /frontend:\n    dependencies:\n      vitest:\n        specifier: 5.1.2\n        version: 5.1.2\n",
+    ],
+    [
+      "trailing slash importer path",
+      "lockfileVersion: '9.0'\nimporters:\n  frontend/:\n    dependencies:\n      vitest:\n        specifier: 5.1.2\n        version: 5.1.2\n",
+    ],
+    [
+      "malformed indentation",
+      "lockfileVersion: '9.0'\nimporters:\n  frontend:\n      vitest:\n        specifier: 5.1.2\n        version: 5.1.2\n",
+    ],
+    [
+      "CRLF line endings",
+      "lockfileVersion: '9.0'\r\nimporters:\r\n  frontend:\r\n    dependencies:\r\n      vitest:\r\n        specifier: 5.1.2\r\n        version: 5.1.2\r\n",
+    ],
+    [
+      "three yaml documents",
+      "lockfileVersion: '9.0'\nimporters:\n  frontend:\n    dependencies:\n      vitest:\n        specifier: 5.1.2\n        version: 5.1.2\n---\nlockfileVersion: '9.0'\n---\nlockfileVersion: '9.0'\n",
+    ],
+    [
+      "document end marker",
+      "lockfileVersion: '9.0'\nimporters:\n  frontend:\n    dependencies:\n      vitest:\n        specifier: 5.1.2\n        version: 5.1.2\n...\n",
+    ],
+    [
+      "duplicate importers section",
+      "lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n      vitest:\n        specifier: 5.1.2\n        version: 5.1.2\nimporters:\n  frontend:\n    dependencies:\n      vitest:\n        specifier: 5.1.2\n        version: 5.1.2\n",
+    ],
+    [
+      "lockfileVersion with body",
+      "lockfileVersion: '9.0'\n  bad: true\nimporters:\n  .:\n    dependencies:\n      vitest:\n        specifier: 5.1.2\n        version: 5.1.2\n",
+    ],
+    [
+      "unknown top-level line",
+      "# comment\nlockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n      vitest:\n        specifier: 5.1.2\n        version: 5.1.2\n",
+    ],
+    [
+      "importer body starts without a header",
+      "lockfileVersion: '9.0'\nimporters:\n    dependencies:\n      vitest:\n        specifier: 5.1.2\n        version: 5.1.2\n",
+    ],
+    [
+      "duplicate version field",
+      "lockfileVersion: '9.0'\nimporters:\n  frontend:\n    dependencies:\n      vitest:\n        specifier: 5.1.2\n        version: 5.1.2\n        version: 5.1.2\n",
+    ],
+    [
+      "empty quoted scalar",
+      "lockfileVersion: '9.0'\nimporters:\n  frontend:\n    dependencies:\n      vitest:\n        specifier: ''\n        version: 5.1.2\n",
+    ],
+    [
+      "backslash importer path",
+      "lockfileVersion: '9.0'\nimporters:\n  front\\end:\n    dependencies:\n      vitest:\n        specifier: 5.1.2\n        version: 5.1.2\n",
+    ],
+    [
+      "importer header with trailing content",
+      "lockfileVersion: '9.0'\nimporters:\n  frontend: {}\n    dependencies:\n      vitest:\n        specifier: 5.1.2\n        version: 5.1.2\n",
+    ],
+  ])("rejects %s", (_label, raw) => {
+    expect(readPnpmImporterEvidence(raw)).toBeUndefined();
+  });
+
+  test("accepts a first document before the target document and exact or peer-suffixed resolved versions", () => {
+    const raw = [
+      "---",
+      "lockfileVersion: '9.0'",
+      "importers:",
+      "  .:",
+      "    dependencies:",
+      "      attached:",
+      "        specifier: 1.0.0",
+      "        version: 1.0.0",
+      "---",
+      "lockfileVersion: '9.0'",
+      "",
+      "importers:",
+      "",
+      "  frontend:",
+      "    dependencies:",
+      "      exact:",
+      "        specifier: 1.0.0",
+      "        version: 1.0.0",
+      "      peer:",
+      "        specifier: 2.0.0",
+      "        version: 2.0.0(vite@8.3.7)",
+      "",
+    ].join("\n");
+    expect(readPnpmImporterEvidence(raw)).toEqual([
+      {
+        path: "frontend",
+        dependencies: [
+          { name: "exact", specifier: "1.0.0", version: "1.0.0" },
+          { name: "peer", specifier: "2.0.0", version: "2.0.0(vite@8.3.7)" },
+        ],
+      },
+    ]);
   });
 });

@@ -1,3 +1,5 @@
+import { posix } from "node:path";
+
 const EXCLUDED_IMPORTERS = new Set(["knip", "c8"]);
 const IMPORTER_DEP_GROUPS = new Set(["dependencies", "devDependencies", "optionalDependencies"]);
 const SNAPSHOT_DEP_SECTIONS = new Set(["dependencies", "optionalDependencies"]);
@@ -403,6 +405,104 @@ function renderFilteredEntries(
     if (keptNames.has(entry.name)) out.push(...entry.lines);
   }
   return out;
+}
+
+type PnpmImporterDependencyEvidence = { name: string; specifier: string; version: string };
+export type PnpmImporterEvidence = { path: string; dependencies: PnpmImporterDependencyEvidence[] };
+
+function normalizeImporterPath(raw: string): string | undefined {
+  if (raw === ".") return ".";
+  if (!raw || raw.includes("\\") || raw.startsWith("/") || raw.endsWith("/")) return undefined;
+  const segments = raw.split("/");
+  if (segments.some((segment) => !segment || segment === "." || segment === "..")) return undefined;
+  const normalized = posix.normalize(raw);
+  return normalized === raw ? normalized : undefined;
+}
+
+function splitImporterChunks(body: readonly string[]): string[][] | undefined {
+  const chunks: string[][] = [];
+  let current: string[] | undefined;
+  for (const line of body) {
+    if (leadingSpaces(line) === 2) {
+      current = [line];
+      chunks.push(current);
+      continue;
+    }
+    if (!current) return undefined;
+    current.push(line);
+  }
+  return chunks.length > 0 ? chunks : undefined;
+}
+
+function importerDependencyFields(lines: readonly string[]): { specifier: string; version: string } | undefined {
+  let specifier: string | undefined;
+  let version: string | undefined;
+  for (const line of lines) {
+    const field = IMPORTER_FIELD_RE.exec(line);
+    if (!field) continue;
+    const value = unquoteScalar(field[2]);
+    if (value === null || value === "") return undefined;
+    if (field[1] === "specifier") {
+      if (specifier !== undefined) return undefined;
+      specifier = value;
+    } else {
+      if (version !== undefined) return undefined;
+      version = value;
+    }
+  }
+  return specifier !== undefined && version !== undefined ? { specifier, version } : undefined;
+}
+
+export function readPnpmImporterEvidence(text: string): PnpmImporterEvidence[] | undefined {
+  const docs = splitDocuments(text);
+  if (!docs) return undefined;
+  const sections = parseSections(docs.targetLines);
+  if (!sections) return undefined;
+  let lockfileVersionSeen = false;
+  let importersBody: string[] | undefined;
+  for (const section of sections) {
+    if (section.name === "lockfileVersion") {
+      if (lockfileVersionSeen || section.body.length > 0 || unquoteScalar(section.value) !== "9.0") {
+        return undefined;
+      }
+      lockfileVersionSeen = true;
+      continue;
+    }
+    if (section.name === "importers") {
+      if (importersBody !== undefined || section.value !== "" || section.body.length === 0) return undefined;
+      importersBody = section.body;
+    }
+  }
+  if (!lockfileVersionSeen || importersBody === undefined) return undefined;
+  const chunks = splitImporterChunks(importersBody);
+  if (!chunks) return undefined;
+  const seenImporters = new Set<string>();
+  const importers: PnpmImporterEvidence[] = [];
+  for (const chunk of chunks) {
+    const parsed = parseImporters(chunk);
+    if (!parsed) return undefined;
+    const header = splitKeyValue(parsed.importerHeader.slice(2));
+    if (!header) return undefined;
+    if (header.rest !== "") return undefined;
+    const path = normalizeImporterPath(header.key);
+    if (!path || seenImporters.has(path)) return undefined;
+    seenImporters.add(path);
+    const seenDependencies = new Set<string>();
+    const dependencies: PnpmImporterDependencyEvidence[] = [];
+    for (const group of parsed.groups) {
+      if (group.kind !== "deps") continue;
+      for (const entry of group.entries) {
+        if (seenDependencies.has(entry.name)) return undefined;
+        seenDependencies.add(entry.name);
+        const fields = importerDependencyFields(entry.lines);
+        if (!fields) return undefined;
+        dependencies.push({ name: entry.name, specifier: fields.specifier, version: fields.version });
+      }
+    }
+    if (dependencies.length === 0) return undefined;
+    importers.push({ path, dependencies });
+  }
+  return importers;
 }
 
 export function projectPnpmLockfile(text: string): string {
