@@ -1163,6 +1163,38 @@ describe("readPnpmImporterEvidence", () => {
     expect(readPnpmImporterEvidence(raw)).toBeUndefined();
   });
 
+  test("ignores surrounding lockfile sections and rejects an importers section carrying a value", () => {
+    const raw = [
+      "lockfileVersion: '9.0'",
+      "",
+      "settings:",
+      "  autoInstallPeers: true",
+      "",
+      "importers:",
+      "",
+      "  frontend:",
+      "    dependencies:",
+      "      vitest:",
+      "        specifier: 5.1.2",
+      "        version: 5.1.2",
+      "",
+    ].join("\n");
+    expect(readPnpmImporterEvidence(raw)).toEqual([
+      { path: "frontend", dependencies: [{ name: "vitest", specifier: "5.1.2", version: "5.1.2" }] },
+    ]);
+    const withValue = [
+      "lockfileVersion: '9.0'",
+      "importers: {}",
+      "  frontend:",
+      "    dependencies:",
+      "      vitest:",
+      "        specifier: 5.1.2",
+      "        version: 5.1.2",
+      "",
+    ].join("\n");
+    expect(readPnpmImporterEvidence(withValue)).toBeUndefined();
+  });
+
   test("accepts a first document before the target document and exact or peer-suffixed resolved versions", () => {
     const raw = [
       "---",

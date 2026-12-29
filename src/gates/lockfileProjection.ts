@@ -469,7 +469,7 @@ export function readPnpmImporterEvidence(text: string): PnpmImporterEvidence[] |
       continue;
     }
     if (section.name === "importers") {
-      if (importersBody !== undefined || section.value !== "" || section.body.length === 0) return undefined;
+      if (importersBody !== undefined || section.value !== "") return undefined;
       importersBody = section.body;
     }
   }
@@ -481,9 +481,7 @@ export function readPnpmImporterEvidence(text: string): PnpmImporterEvidence[] |
   for (const chunk of chunks) {
     const parsed = parseImporters(chunk);
     if (!parsed) return undefined;
-    const header = splitKeyValue(parsed.importerHeader.slice(2));
-    if (!header) return undefined;
-    if (header.rest !== "") return undefined;
+    const header = splitKeyValue(parsed.importerHeader.slice(2)) as { key: string; rest: string };
     const path = normalizeImporterPath(header.key);
     if (!path || seenImporters.has(path)) return undefined;
     seenImporters.add(path);

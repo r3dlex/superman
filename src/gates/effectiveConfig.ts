@@ -1,6 +1,7 @@
 import { posix } from "node:path";
 import type { SupermanConfig } from "../config.ts";
 import { asObject } from "../core/json.ts";
+import { stripStackYamlComment } from "../core/syntax/yamlScanner.ts";
 import { exec } from "../exec.ts";
 import { type GitOptions, type GitTarget, lsStagedObjects, lsTreeObjects, mergeParents, showBlob } from "../git.ts";
 import { type MatchOptions, matchesAny } from "../glob.ts";
@@ -702,178 +703,154 @@ async function isReviewedVitestHelper(
   return true;
 }
 
+const NESTED_REFUSAL = "Package policy resolution requires reviewed input modeling";
+
+function nestedRefusal(detail: string): never {
+  throw new Error(detail ? `${NESTED_REFUSAL}: ${detail}` : NESTED_REFUSAL);
+}
+
+type WorkspacePattern = { negative: boolean; glob: string };
+
 type NestedVitestReview = {
   manifest: Record<string, unknown>;
   tools: Record<string, unknown>;
   importer: PnpmImporterEvidence;
 };
 
-function normalizeWorkspacePattern(raw: string): string | undefined {
+function normalizeWorkspacePattern(raw: string): WorkspacePattern {
   const negative = raw.startsWith("!");
-  const body = negative ? raw.slice(1) : raw;
-  if (!body || body.includes("\\") || body.startsWith("/") || body.endsWith("/")) return undefined;
-  if (body.split("/").some((segment) => segment === ".." || segment === ".")) return undefined;
-  return negative ? `!${body}` : body;
+  const glob = raw.slice(negative ? 1 : 0);
+  if (glob.includes("\\") || glob.split("/").some((segment) => segment === "" || segment === "." || segment === "..")) {
+    nestedRefusal("invalid workspace package pattern");
+  }
+  return { negative, glob };
 }
 
-function workspaceScalar(raw: string): string | undefined {
-  const hash = findOutsideQuotes(raw, "#");
-  const trimmed = (hash < 0 ? raw : raw.slice(0, hash)).trim();
-  if (!trimmed) return undefined;
-  if (trimmed.startsWith("'")) {
-    if (trimmed.length < 3 || !trimmed.endsWith("'")) return undefined;
-    return trimmed.slice(1, -1).replace(/''/gu, "'");
-  }
-  if (trimmed.startsWith('"')) {
-    try {
-      const value: unknown = JSON.parse(trimmed);
-      return typeof value === "string" && value.length > 0 ? value : undefined;
-    } catch {
-      return undefined;
+const RESERVED_WORKSPACE_CHARS = new Set(["[", "]", "{", "}"]);
+const RESERVED_WORKSPACE_PREFIXES = new Set(["*", "&", "|", ">", "%", "@", "`"]);
+
+function workspaceScalar(raw: string): string {
+  const trimmed = raw.trim();
+  const first = trimmed.charAt(0);
+  if (first === "'" || first === '"') {
+    if (trimmed.length < 3 || trimmed.charAt(trimmed.length - 1) !== first) {
+      nestedRefusal("unterminated workspace quote");
     }
+    if (first === '"') {
+      try {
+        return JSON.parse(trimmed) as string;
+      } catch {
+        nestedRefusal("malformed double-quoted workspace scalar");
+      }
+    }
+    return trimmed.slice(1, -1);
   }
-  if (/[[\]{}]/u.test(trimmed)) return undefined;
-  if (/^[*&|>%@"'`]/u.test(trimmed)) return undefined;
+  if ([...trimmed].some((character) => RESERVED_WORKSPACE_CHARS.has(character))) {
+    nestedRefusal("reserved workspace scalar character");
+  }
+  if (RESERVED_WORKSPACE_PREFIXES.has(first)) nestedRefusal("reserved workspace scalar prefix");
   return trimmed;
 }
 
-function flowWorkspaceItems(content: string): string[] | undefined {
-  const items: string[] = [];
-  let current = "";
-  let quote: string | undefined;
-  for (let index = 0; index < content.length; index += 1) {
-    const character = content[index];
-    if (quote) {
-      current += character;
-      if (character === quote) quote = undefined;
+function workspacePackagePatterns(text: string): WorkspacePattern[] {
+  const patterns: WorkspacePattern[] = [];
+  let seen = false;
+  for (const line of text.split(/\r?\n/u)) {
+    if (line.includes("\t")) nestedRefusal("tab in workspace declaration");
+    const clean = stripStackYamlComment(line).trimEnd();
+    if (!clean) continue;
+    if (!seen) {
+      if (clean !== "packages:") nestedRefusal("workspace declaration must start with packages");
+      seen = true;
       continue;
     }
-    if (character === '"' || character === "'") {
-      quote = character;
-      current += character;
-      continue;
-    }
-    if (character === ",") {
-      items.push(current);
-      current = "";
-      continue;
-    }
-    current += character;
+    if (!clean.startsWith("  - ")) nestedRefusal("invalid workspace package entry");
+    patterns.push(normalizeWorkspacePattern(workspaceScalar(clean.slice(4))));
   }
-  if (quote) return undefined;
-  items.push(current);
-  return items;
-}
-
-function workspacePackagePatterns(text: string): string[] | undefined {
-  const lines = text.split(/\r?\n/u);
-  let seenPackages = false;
-  let inBlock = false;
-  const rawPatterns: string[] = [];
-  for (const line of lines) {
-    if (line.includes("\t")) return undefined;
-    const hash = findOutsideQuotes(line, "#");
-    const clean = (hash < 0 ? line : line.slice(0, hash)).trimEnd();
-    if (!clean.trim()) continue;
-    if (!inBlock) {
-      const flow = /^packages:\s*\[(.*)\]\s*$/u.exec(clean);
-      if (flow) {
-        if (seenPackages) return undefined;
-        seenPackages = true;
-        const items = flowWorkspaceItems(flow[1] ?? "");
-        if (!items) return undefined;
-        for (const item of items) {
-          const value = workspaceScalar(item);
-          if (!value) return undefined;
-          rawPatterns.push(value);
-        }
-        continue;
-      }
-      if (/^packages:\s*$/u.test(clean)) {
-        if (seenPackages) return undefined;
-        seenPackages = true;
-        inBlock = true;
-        continue;
-      }
-      return undefined;
-    }
-    const item = /^\s+-\s+(.*)$/u.exec(clean);
-    if (!item) return undefined;
-    const value = workspaceScalar(item[1] ?? "");
-    if (!value) return undefined;
-    rawPatterns.push(value);
-  }
-  if (!seenPackages || rawPatterns.length === 0) return undefined;
-  const patterns: string[] = [];
-  for (const raw of rawPatterns) {
-    const pattern = normalizeWorkspacePattern(raw);
-    if (!pattern) return undefined;
-    patterns.push(pattern);
-  }
+  if (!seen) nestedRefusal("missing workspace packages declaration");
+  if (patterns.length === 0) nestedRefusal("empty workspace packages declaration");
   return patterns;
 }
 
-function workspaceCoversDirectory(patterns: readonly string[], directory: string): boolean {
+function workspaceCoversDirectory(patterns: readonly WorkspacePattern[], directory: string): boolean {
   let covered = false;
   for (const pattern of patterns) {
-    if (pattern.startsWith("!")) {
-      if (matchesAnchored([pattern.slice(1)], directory)) return false;
-    } else if (matchesAnchored([pattern], directory)) {
-      covered = true;
-    }
+    if (!matchesAnchored([pattern.glob], directory)) continue;
+    if (pattern.negative) return false;
+    covered = true;
   }
   return covered;
 }
 
-function coveringWorkspaceFile(file: string, tree: ReadonlyMap<string, TreeObjectEntry>): string | undefined {
-  let directory = posix.dirname(file);
-  for (;;) {
+function coveringWorkspaceFile(file: string, tree: ReadonlyMap<string, TreeObjectEntry>): string {
+  const ancestors = ["."];
+  let prefix = "";
+  for (const part of posix.dirname(file).split("/")) {
+    prefix = prefix === "" ? part : `${prefix}/${part}`;
+    ancestors.unshift(prefix);
+  }
+  for (const directory of ancestors) {
     const candidate = directory === "." ? WORKSPACE_FILE : `${directory}/${WORKSPACE_FILE}`;
     if (tree.has(candidate)) return candidate;
-    if (directory === ".") return undefined;
-    const parent = posix.dirname(directory);
-    directory = parent === "." ? "." : parent;
   }
+  nestedRefusal("missing covering workspace declaration");
 }
 
 function workspacePackageForConfig(
   file: string,
   workspaceFile: string,
   tree: ReadonlyMap<string, TreeObjectEntry>,
-  patterns: readonly string[],
-): { manifestPath: string; importerPath: string } | undefined {
-  const workspaceDir = posix.dirname(workspaceFile) === "." ? "." : posix.dirname(workspaceFile);
-  let directory = posix.dirname(file);
-  for (;;) {
-    if (workspaceDir !== "." && directory !== workspaceDir && !directory.startsWith(`${workspaceDir}/`)) {
-      return undefined;
-    }
-    const relative =
-      directory === workspaceDir ? "." : workspaceDir === "." ? directory : directory.slice(workspaceDir.length + 1);
-    const manifestPath = directory === "." ? "package.json" : `${directory}/package.json`;
-    if (workspaceCoversDirectory(patterns, relative) && tree.has(manifestPath)) {
-      return { manifestPath, importerPath: relative };
-    }
-    if (directory === workspaceDir || directory === ".") return undefined;
-    const parent = posix.dirname(directory);
-    directory = parent === "." ? "." : parent;
+  patterns: readonly WorkspacePattern[],
+): { manifestPath: string; importerPath: string } {
+  const workspaceDir = posix.dirname(workspaceFile);
+  const baseCount = workspaceDir === "." ? 0 : workspaceDir.split("/").length;
+  const relativeParts = posix.dirname(file).split("/").slice(baseCount);
+  const candidates = relativeParts.map((_, index) => relativeParts.slice(0, index + 1).join("/")).reverse();
+  for (const relative of candidates) {
+    const directory = workspaceDir === "." ? relative : `${workspaceDir}/${relative}`;
+    const manifestPath = `${directory}/package.json`;
+    if (!tree.has(manifestPath) || !workspaceCoversDirectory(patterns, relative)) continue;
+    return { manifestPath, importerPath: relative };
   }
+  nestedRefusal("nested config is not in a covered workspace package");
 }
 
-function declaredPolicyInputs(bootstrap: Record<string, unknown>): string[] | undefined {
+function regularTreeEntry(tree: ReadonlyMap<string, TreeObjectEntry>, path: string, detail: string): TreeObjectEntry {
+  const entry = tree.get(path);
+  if (!entry || !REGULAR_FILE_MODE.test(entry.mode)) nestedRefusal(detail);
+  return entry;
+}
+
+async function readRequiredText(
+  tree: ReadonlyMap<string, TreeObjectEntry>,
+  path: string,
+  read: (path: string) => Promise<string | undefined>,
+  detail: string,
+): Promise<string> {
+  regularTreeEntry(tree, path, detail);
+  const text = await read(path);
+  if (text === undefined) nestedRefusal(detail);
+  return text;
+}
+
+function declaredPolicyInputs(bootstrap: Record<string, unknown>): string[] {
   const declared = bootstrap.policyInputs;
-  if (!Array.isArray(declared) || !declared.every(isSafeRelativeInventoryPath)) return undefined;
+  if (!Array.isArray(declared)) nestedRefusal("policyInputs is not an array");
+  if (!declared.every(isSafeRelativeInventoryPath)) nestedRefusal("policyInputs has an invalid entry");
   return declared as string[];
 }
 
-function manifestDependencyPin(manifest: Record<string, unknown>, packageName: string): string | undefined {
+function manifestDependencyPin(manifest: Record<string, unknown>, packageName: string): string {
   const values: unknown[] = [];
   for (const section of ["dependencies", "devDependencies", "optionalDependencies"] as const) {
     const group = asObject(manifest[section]);
     if (group && Object.hasOwn(group, packageName)) values.push(group[packageName]);
   }
+  if (values.length !== 1) nestedRefusal(`workspace manifest must declare exactly one ${packageName} package`);
   const value = values[0];
-  if (values.length !== 1 || typeof value !== "string" || !EXACT_PIN.test(value)) return undefined;
+  if (typeof value !== "string" || !EXACT_PIN.test(value)) {
+    nestedRefusal(`workspace manifest ${packageName} pin is not exact`);
+  }
   return value;
 }
 
@@ -882,8 +859,7 @@ function packageNameFromImport(ref: string): string | undefined {
     const [scope, name] = ref.split("/");
     return scope && name ? `${scope}/${name}` : undefined;
   }
-  const name = ref.split("/")[0];
-  return name || undefined;
+  return ref.split("/")[0] || undefined;
 }
 
 function lockVersionMatchesPin(version: string, pin: string): boolean {
@@ -891,52 +867,55 @@ function lockVersionMatchesPin(version: string, pin: string): boolean {
 }
 
 function isNestedVitestConfigPath(file: string): boolean {
-  return posix.dirname(file) !== "." && /^vitest\.config\.[^/]+$/iu.test(posix.basename(file));
+  return posix.dirname(file) !== "." && posix.basename(file).startsWith("vitest.config.");
 }
 
 async function buildNestedVitestReview(
   file: string,
   tree: ReadonlyMap<string, TreeObjectEntry>,
   read: (path: string) => Promise<string | undefined>,
-): Promise<NestedVitestReview | undefined> {
-  const configEntry = tree.get(file);
-  if (!configEntry || !REGULAR_FILE_MODE.test(configEntry.mode)) return undefined;
+): Promise<NestedVitestReview> {
   const workspaceFile = coveringWorkspaceFile(file, tree);
-  if (!workspaceFile) return undefined;
-  const workspaceEntry = tree.get(workspaceFile);
-  if (!workspaceEntry || !REGULAR_FILE_MODE.test(workspaceEntry.mode)) return undefined;
-  const workspaceText = await read(workspaceFile);
-  if (workspaceText === undefined) return undefined;
+  const workspaceText = await readRequiredText(
+    tree,
+    workspaceFile,
+    read,
+    "workspace declaration is not a regular readable file",
+  );
   const patterns = workspacePackagePatterns(workspaceText);
-  if (!patterns) return undefined;
   const workspacePackage = workspacePackageForConfig(file, workspaceFile, tree, patterns);
-  if (!workspacePackage) return undefined;
-  const workspaceDir = posix.dirname(workspaceFile) === "." ? "." : posix.dirname(workspaceFile);
+  const workspaceDir = posix.dirname(workspaceFile);
   const lockPath = workspaceDir === "." ? "pnpm-lock.yaml" : `${workspaceDir}/pnpm-lock.yaml`;
-  const bootstrapEntry = tree.get(BOOTSTRAP_PATH);
-  if (!bootstrapEntry || !REGULAR_FILE_MODE.test(bootstrapEntry.mode)) return undefined;
-  const bootstrap = parseStrictJsonObject(await read(BOOTSTRAP_PATH));
-  if (!bootstrap) return undefined;
+  const bootstrapText = await readRequiredText(
+    tree,
+    BOOTSTRAP_PATH,
+    read,
+    "bootstrap declaration is not a regular readable file",
+  );
+  const bootstrap = parseStrictJsonObject(bootstrapText);
+  if (!bootstrap) nestedRefusal("bootstrap declaration is not a JSON object");
   const declared = declaredPolicyInputs(bootstrap);
-  if (!declared) return undefined;
-  const declaredSet = new Set(declared);
   const requiredPaths = [...new Set([file, workspaceFile, workspacePackage.manifestPath, lockPath])];
-  if (!requiredPaths.every((required) => declaredSet.has(required))) return undefined;
+  if (!requiredPaths.every((required) => declared.includes(required))) {
+    nestedRefusal("policyInputs does not declare the complete nested profile");
+  }
   const tools = asObject(bootstrap.tools);
-  if (!tools) return undefined;
-  if (typeof tools.vitest !== "string" || !EXACT_PIN.test(tools.vitest)) return undefined;
-  const manifestEntry = tree.get(workspacePackage.manifestPath);
-  if (!manifestEntry || !REGULAR_FILE_MODE.test(manifestEntry.mode)) return undefined;
-  const manifest = parseStrictJsonObject(await read(workspacePackage.manifestPath));
-  if (!manifest) return undefined;
-  const lockEntry = tree.get(lockPath);
-  if (!lockEntry || !REGULAR_FILE_MODE.test(lockEntry.mode)) return undefined;
-  const lockText = await read(lockPath);
-  if (!lockText?.trim()) return undefined;
+  if (!tools) nestedRefusal("bootstrap tools are missing");
+  if (typeof tools.vitest !== "string" || !EXACT_PIN.test(tools.vitest)) nestedRefusal("bootstrap anchor is invalid");
+  const manifestText = await readRequiredText(
+    tree,
+    workspacePackage.manifestPath,
+    read,
+    "workspace manifest is not a regular readable file",
+  );
+  const manifest = parseStrictJsonObject(manifestText);
+  if (!manifest) nestedRefusal("workspace manifest is not a JSON object");
+  const lockText = await readRequiredText(tree, lockPath, read, "workspace lockfile is not a regular readable file");
+  if (!lockText.trim()) nestedRefusal("workspace lockfile is empty");
   const importers = readPnpmImporterEvidence(lockText);
-  if (!importers) return undefined;
+  if (!importers) nestedRefusal("workspace lockfile importer evidence is invalid");
   const importer = importers.find((entry) => entry.path === workspacePackage.importerPath);
-  if (!importer) return undefined;
+  if (!importer) nestedRefusal("workspace lockfile has no importer for the nested config");
   return { manifest, tools, importer };
 }
 
@@ -945,28 +924,28 @@ async function isReviewedNestedVitestImport(
   ref: string,
   tree: ReadonlyMap<string, TreeObjectEntry>,
   read: (path: string) => Promise<string | undefined>,
-  cache: Map<string, Promise<NestedVitestReview | undefined>>,
 ): Promise<boolean> {
   if (!isNestedVitestConfigPath(file)) return false;
-  let pending = cache.get(file);
-  if (!pending) {
-    pending = buildNestedVitestReview(file, tree, read);
-    cache.set(file, pending);
+  const review = await buildNestedVitestReview(file, tree, read);
+  if (ref.startsWith("node:")) {
+    if (!REVIEWED_NODE_BUILTINS.has(ref.slice(5))) nestedRefusal("node builtin is not reviewed");
+    return true;
   }
-  const review = await pending;
-  if (!review) return false;
-  if (ref.startsWith("node:")) return REVIEWED_NODE_BUILTINS.has(ref.slice(5));
-  if (!ref || ref.startsWith(".") || ref.startsWith("#") || ref.includes("\\")) return false;
   const packageName = packageNameFromImport(ref);
-  if (!packageName || NODE_BUILTIN_NAMES.has(packageName)) return false;
+  if (!packageName) nestedRefusal("import specifier has no package name");
+  if (NODE_BUILTIN_NAMES.has(packageName)) nestedRefusal("bare Node builtin import is not reviewed");
   const pin = manifestDependencyPin(review.manifest, packageName);
-  if (!pin) return false;
+  if (packageName === "vitest" && review.tools.vitest !== pin) {
+    nestedRefusal("vitest pin does not match the bootstrap anchor");
+  }
   const anchor = Object.hasOwn(review.tools, packageName) ? review.tools[packageName] : undefined;
-  if (packageName === "vitest" && review.tools.vitest !== pin) return false;
-  if (packageName !== "vitest" && anchor !== undefined && anchor !== pin) return false;
+  if (anchor !== undefined && anchor !== pin) nestedRefusal("package pin does not match the bootstrap anchor");
   const dependency = review.importer.dependencies.find((entry) => entry.name === packageName);
-  if (!dependency || dependency.specifier !== pin) return false;
-  return lockVersionMatchesPin(dependency.version, pin);
+  if (!dependency) nestedRefusal("lock importer is missing the package");
+  if (dependency.specifier !== pin) nestedRefusal("lock importer specifier does not match the manifest pin");
+  if (!lockVersionMatchesPin(dependency.version, pin))
+    nestedRefusal("lock importer version does not match the manifest pin");
+  return true;
 }
 
 function resolveStrictLocalRef(
@@ -1026,7 +1005,6 @@ async function scanRevisionPolicy(
   recordError: (file: string, message: string) => void,
 ): Promise<void> {
   const queue = new Map<string, { kind: ConfigKind; fromExecutable: boolean }>();
-  const nestedReviews = new Map<string, Promise<NestedVitestReview | undefined>>();
   for (const file of tree.keys()) {
     const kind = configRootKind(file, true);
     if (kind) queue.set(file, { kind, fromExecutable: false });
@@ -1067,7 +1045,7 @@ async function scanRevisionPolicy(
           const reviewed =
             file === "vitest.config.ts" || file === "vitest.config.stryker.ts"
               ? await isReviewedVitestHelper(file, item.ref, tree, read)
-              : await isReviewedNestedVitestImport(file, item.ref, tree, read, nestedReviews);
+              : await isReviewedNestedVitestImport(file, item.ref, tree, read);
           if (reviewed) continue;
           throw new Error("Package policy resolution requires reviewed input modeling");
         }
