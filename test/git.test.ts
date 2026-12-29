@@ -384,9 +384,7 @@ describe("git facts", () => {
     expect(Date.now() - started).toBeLessThan(1000);
     expect(result.ok).toBe(false);
     if (!result.ok) {
-      expect(result.stderr).toContain("git status --short");
-      expect(result.stderr).toContain("timed out after 300ms");
-      expect(result.stderr).toContain("fatal: hanging git");
+      expect(result.stderr).toBe("git status --short timed out after 300ms\nfatal: hanging git");
       expect(result.stderr).not.toContain("do-not-print-this-secret");
       expect(result.stderr).not.toContain("GIT_SHIM_SECRET");
     }
@@ -426,19 +424,18 @@ describe("git facts", () => {
   });
 
   test("expiry on a Git path that would fail preserves the operation and captured stderr", async () => {
-    const fake = fakeGitHost({ afterMs: 1000, stderr: "error: still running\n" });
+    const fake = fakeGitHost({ status: 7, afterMs: 1000, stderr: "error: still running\n" });
     const gitFact = requireGitFact();
     const result = await gitFact("x", ["fetch", "origin"], {
       host: fake.host,
       env: { ...process.env },
       timeoutMs: 300,
     });
-    expect(result.ok).toBe(false);
-    if (!result.ok) {
-      expect(result.stderr).toContain("git fetch origin");
-      expect(result.stderr).toContain("timed out after 300ms");
-      expect(result.stderr).toContain("error: still running");
-    }
+    expect(result).toEqual({
+      ok: false,
+      code: null,
+      stderr: "git fetch origin timed out after 300ms\nerror: still running",
+    });
     expect(fake.childKills).toEqual(["SIGTERM"]);
   });
 
