@@ -5995,8 +5995,9 @@ describe("ticket 151 binary snapshot materialization", () => {
     fsFault.suffix = "src/feature.ts";
     fsFault.mode = "write";
     try {
-      await expect(
-        evaluateFullStageQuality({
+      let caught: unknown;
+      try {
+        await evaluateFullStageQuality({
           root: repo.root,
           stage: "pre-pr",
           baseSha: SHA_BASE,
@@ -6007,8 +6008,12 @@ describe("ticket 151 binary snapshot materialization", () => {
           host: repo.host,
           env: { TMPDIR: isolatedTmp },
           now: FIXED_NOW,
-        }),
-      ).rejects.toThrow("simulated destination write failure");
+        });
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught).toBeInstanceOf(Error);
+      expect((caught as Error).message).toContain("simulated destination write failure");
       expect(readdirSync(isolatedTmp)).toEqual([]);
     } finally {
       fsFault.mode = "";
@@ -6023,8 +6028,9 @@ describe("ticket 151 binary snapshot materialization", () => {
     fsFault.suffix = "src/feature.ts";
     fsFault.mode = "close";
     try {
-      await expect(
-        evaluateFullStageQuality({
+      let caught: unknown;
+      try {
+        await evaluateFullStageQuality({
           root: repo.root,
           stage: "pre-pr",
           baseSha: SHA_BASE,
@@ -6035,8 +6041,12 @@ describe("ticket 151 binary snapshot materialization", () => {
           host: repo.host,
           env: { TMPDIR: isolatedTmp },
           now: FIXED_NOW,
-        }),
-      ).rejects.toThrow("simulated destination close failure");
+        });
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught).toBeInstanceOf(Error);
+      expect((caught as Error).message).toContain("simulated destination close failure");
       expect(readdirSync(isolatedTmp)).toEqual([]);
     } finally {
       fsFault.mode = "";
@@ -6074,9 +6084,14 @@ describe("ticket 151 binary snapshot materialization", () => {
     fsFault.suffix = "src/feature.ts";
     fsFault.mode = "write";
     try {
-      await expect(runG6Snapshot(repo.root, repo.host, { TMPDIR: isolatedTmp })).rejects.toThrow(
-        "simulated destination write failure",
-      );
+      let caught: unknown;
+      try {
+        await runG6Snapshot(repo.root, repo.host, { TMPDIR: isolatedTmp });
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught).toBeInstanceOf(Error);
+      expect((caught as Error).message).toContain("simulated destination write failure");
       expect(readdirSync(isolatedTmp)).toEqual([]);
     } finally {
       fsFault.mode = "";
@@ -6091,9 +6106,14 @@ describe("ticket 151 binary snapshot materialization", () => {
     fsFault.suffix = "src/feature.ts";
     fsFault.mode = "close";
     try {
-      await expect(runG6Snapshot(repo.root, repo.host, { TMPDIR: isolatedTmp })).rejects.toThrow(
-        "simulated destination close failure",
-      );
+      let caught: unknown;
+      try {
+        await runG6Snapshot(repo.root, repo.host, { TMPDIR: isolatedTmp });
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught).toBeInstanceOf(Error);
+      expect((caught as Error).message).toContain("simulated destination close failure");
       expect(readdirSync(isolatedTmp)).toEqual([]);
     } finally {
       fsFault.mode = "";
