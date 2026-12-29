@@ -10196,24 +10196,47 @@ describe("ticket 153: G5/G6 fail-deferred-pass ordering and delegated CI parity"
     git(root, "add", "-A");
     git(root, "commit", "-qm", "declare-gate");
     const head2 = git(root, "rev-parse", "HEAD");
-    const decl = await evaluateFullStageQuality({
-      root,
-      stage: "ci",
-      gate: "G6",
-      baseSha,
-      evaluatedSha: head2,
-      branch: "ticket/sample-01",
-      leg: "macos-arm64",
-      config: cfg,
-      host: nodeHost(),
-      env: {},
-      now: () => new Date("2026-12-16T00:00:00Z"),
-    });
+    let g6Lookups = 0;
+    const origFind = Array.prototype.find;
+    Array.prototype.find = function (
+      this: unknown[],
+      predicate: (value: unknown, index: number, obj: unknown[]) => unknown,
+      thisArg?: unknown,
+    ) {
+      if (
+        this.length > 0 &&
+        typeof this[0] === "object" &&
+        this[0] !== null &&
+        (this[0] as { gate?: unknown }).gate === "G6"
+      ) {
+        g6Lookups += 1;
+      }
+      return origFind.call(this, predicate, thisArg);
+    };
+    let decl: Awaited<ReturnType<typeof evaluateFullStageQuality>>;
+    try {
+      decl = await evaluateFullStageQuality({
+        root,
+        stage: "ci",
+        gate: "G6",
+        baseSha,
+        evaluatedSha: head2,
+        branch: "ticket/sample-01",
+        leg: "macos-arm64",
+        config: cfg,
+        host: nodeHost(),
+        env: {},
+        now: () => new Date("2026-12-16T00:00:00Z"),
+      });
+    } finally {
+      Array.prototype.find = origFind;
+    }
     expect(decl.code, decl.stderr).toBe(0);
     expect(decl.results[0]).toMatchObject({
       gate: "G6",
       status: "n/a",
       reason: "all engines delegated from macos-arm64",
     });
+    expect(g6Lookups).toBe(2);
   });
 });

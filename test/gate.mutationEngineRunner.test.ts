@@ -5094,6 +5094,37 @@ describe("ratchet blob read-back, policy transitions, and PR whole-scope routing
     );
     expect(emptyRes.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
     expect(emptyRes.result.reason).toContain("at least one N/A engine entry");
+
+    const directDecls = [
+      { gate: "G6", stage: "ci" as const, leg: "linux-arm64", status: "n/a" as const, reason: "declared (gate1.md#1)" },
+    ];
+    let directEvalCount = 0;
+    const origDirectFind = directDecls.find.bind(directDecls);
+    directDecls.find = ((...args: Parameters<typeof origDirectFind>) => {
+      directEvalCount += 1;
+      return origDirectFind(...args);
+    }) as typeof directDecls.find;
+
+    const directNaRes = await executeMutationEngineSeam(
+      makeCtx(dir, {
+        stage: "ci",
+        baseFiles: ["pyproject.toml"],
+        candidateFiles: ["pyproject.toml"],
+        changedFiles: [],
+        mutationEnabled: false,
+        mutationEngines: [{ language: "python", status: "n/a", reason: "no python mutation engine" }],
+        detectedLanguages: ["python"],
+        adapters: [],
+        gateDeclarations: directDecls,
+      }),
+    );
+    expect(directNaRes.result).toMatchObject({
+      gate: "G6",
+      status: "n/a",
+      reason: "python: no python mutation engine",
+      engines: [],
+    });
+    expect(directEvalCount).toBe(0);
   });
 
   test("ticket 153: mixed measured plus n/a aggregate evaluates n/a engine once and fails when undeclared", async () => {

@@ -17,6 +17,16 @@ export type GateStatusDeclaration = {
   decision?: string;
 };
 
+export const CITED_DECISION = /^[\w./-]+#\d+$/u;
+export const CITED_DECISION_INLINE = /[\w./-]#\d/u;
+
+export function declarationHasDecisionCitation(
+  declaration: Pick<GateStatusDeclaration, "decision" | "reason">,
+): boolean {
+  if (declaration.decision !== undefined) return CITED_DECISION.test(declaration.decision);
+  return CITED_DECISION_INLINE.test(declaration.reason);
+}
+
 export type RuleUnarmedDeclaration = {
   rule: string;
   stage: PolicyStage;

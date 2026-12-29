@@ -1011,6 +1011,8 @@ describe("base ratchet read-back", () => {
     const makeUnmeasuredRepo = (opts: {
       includeG5Decl?: boolean;
       includeG6Decl?: boolean;
+      uncitedG5?: boolean;
+      uncitedG6?: boolean;
       engines?: MutationEngineConfigEntry[];
       writeRatchet?: boolean;
       omitMutation?: boolean;
@@ -1048,7 +1050,7 @@ describe("base ratchet read-back", () => {
           stage: "ci",
           leg: "linux-x64",
           status: "n/a",
-          reason: "declared unmeasured (gate1.md#1)",
+          reason: opts.uncitedG5 ? "declared unmeasured" : "declared unmeasured (gate1.md#1)",
         });
       }
       if (opts.includeG6Decl !== false) {
@@ -1057,7 +1059,7 @@ describe("base ratchet read-back", () => {
           stage: "ci",
           leg: "linux-x64",
           status: "n/a",
-          reason: "declared unmeasured (gate1.md#1)",
+          reason: opts.uncitedG6 ? "declared unmeasured" : "declared unmeasured (gate1.md#1)",
         });
       }
       writeText(
@@ -1250,9 +1252,70 @@ describe("base ratchet read-back", () => {
     });
     expect(g6UndeclaredLang.code).toBe(1);
     expect(g6UndeclaredLang.results[0]?.reason).toContain("python");
+
+    const uncitedG5Repo = makeUnmeasuredRepo({ uncitedG5: true });
+    const g5Uncited = await evaluateFullStageQuality({
+      root: uncitedG5Repo.root,
+      stage: "ci",
+      gate: "G5",
+      baseSha: uncitedG5Repo.baseSha,
+      evaluatedSha: uncitedG5Repo.headSha,
+      branch: "ticket/sample-01",
+      leg: "linux-x64",
+      config: uncitedG5Repo.config,
+      host: nodeHost(),
+      env: {},
+      now: () => new Date("2026-12-16T00:00:00Z"),
+    });
+    expect(g5Uncited.code).toBe(1);
+    expect(g5Uncited.results[0]).toMatchObject({ gate: "G5", status: "fail", kind: "policy-refusal" });
+    expect(g5Uncited.results[0]?.reason).toContain("decision citation");
+
+    const uncitedG6Repo = makeUnmeasuredRepo({ uncitedG6: true });
+    const g6Uncited = await evaluateFullStageQuality({
+      root: uncitedG6Repo.root,
+      stage: "ci",
+      gate: "G6",
+      baseSha: uncitedG6Repo.baseSha,
+      evaluatedSha: uncitedG6Repo.headSha,
+      branch: "ticket/sample-01",
+      leg: "linux-x64",
+      config: uncitedG6Repo.config,
+      host: nodeHost(),
+      env: {},
+      now: () => new Date("2026-12-16T00:00:00Z"),
+    });
+    expect(g6Uncited.code).toBe(1);
+    expect(g6Uncited.results[0]).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+    expect(g6Uncited.results[0]?.reason).toContain("decision citation");
   });
 
-  test("ticket 153: runStageG6Wrapper accounts all-delegated aggregate and checkDeclaredNa once at the wrapper", async () => {
+  test("ticket 153: runStageG6Wrapper accounts all-delegated aggregate and unverifiedG6Na once at the wrapper", async () => {
+    const countG6DeclarationLookups = async <T>(fn: () => Promise<T>): Promise<{ value: T; lookups: number }> => {
+      let lookups = 0;
+      const origFind = Array.prototype.find;
+      Array.prototype.find = function (
+        this: unknown[],
+        predicate: (value: unknown, index: number, obj: unknown[]) => unknown,
+        thisArg?: unknown,
+      ) {
+        if (
+          this.length > 0 &&
+          typeof this[0] === "object" &&
+          this[0] !== null &&
+          (this[0] as { gate?: unknown }).gate === "G6"
+        ) {
+          lookups += 1;
+        }
+        return origFind.call(this, predicate, thisArg);
+      };
+      try {
+        return { value: await fn(), lookups };
+      } finally {
+        Array.prototype.find = origFind;
+      }
+    };
+
     const makeDelegatedRepo = (includeGateDecl: boolean) => {
       const root = initRepo("superman-g6wrap-");
       tempDirs.push(root);
@@ -1329,44 +1392,148 @@ describe("base ratchet read-back", () => {
     };
 
     const undeclared = makeDelegatedRepo(false);
-    const undeclRes = await evaluateFullStageQuality({
-      root: undeclared.root,
-      stage: "ci",
-      gate: "G6",
-      baseSha: undeclared.baseSha,
-      evaluatedSha: undeclared.headSha,
-      branch: "ticket/sample-01",
-      leg: "macos-arm64",
-      config: undeclared.config,
-      mutationAdapters: [makeAdapter({ name: "eng-arm", language: "elixir", canonicalLeg: "linux-arm64" })],
-      host: nodeHost(),
-      env: {},
-      now: () => new Date("2026-12-16T00:00:00Z"),
-    });
+    const { value: undeclRes, lookups: undeclLookups } = await countG6DeclarationLookups(() =>
+      evaluateFullStageQuality({
+        root: undeclared.root,
+        stage: "ci",
+        gate: "G6",
+        baseSha: undeclared.baseSha,
+        evaluatedSha: undeclared.headSha,
+        branch: "ticket/sample-01",
+        leg: "macos-arm64",
+        config: undeclared.config,
+        mutationAdapters: [makeAdapter({ name: "eng-arm", language: "elixir", canonicalLeg: "linux-arm64" })],
+        host: nodeHost(),
+        env: {},
+        now: () => new Date("2026-12-16T00:00:00Z"),
+      }),
+    );
     expect(undeclRes.code).toBe(1);
     expect(undeclRes.results[0]).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
     expect(undeclRes.results[0]?.reason).toContain("undeclared n/a");
+    expect(undeclLookups).toBe(2);
 
     const declared = makeDelegatedRepo(true);
-    const declRes = await evaluateFullStageQuality({
-      root: declared.root,
-      stage: "ci",
-      gate: "G6",
-      baseSha: declared.baseSha,
-      evaluatedSha: declared.headSha,
-      branch: "ticket/sample-01",
-      leg: "macos-arm64",
-      config: declared.config,
-      mutationAdapters: [makeAdapter({ name: "eng-arm", language: "elixir", canonicalLeg: "linux-arm64" })],
-      host: nodeHost(),
-      env: {},
-      now: () => new Date("2026-12-16T00:00:00Z"),
-    });
+    const { value: declRes, lookups: declLookups } = await countG6DeclarationLookups(() =>
+      evaluateFullStageQuality({
+        root: declared.root,
+        stage: "ci",
+        gate: "G6",
+        baseSha: declared.baseSha,
+        evaluatedSha: declared.headSha,
+        branch: "ticket/sample-01",
+        leg: "macos-arm64",
+        config: declared.config,
+        mutationAdapters: [makeAdapter({ name: "eng-arm", language: "elixir", canonicalLeg: "linux-arm64" })],
+        host: nodeHost(),
+        env: {},
+        now: () => new Date("2026-12-16T00:00:00Z"),
+      }),
+    );
     expect(declRes.code, declRes.stderr).toBe(0);
     expect(declRes.results[0]).toMatchObject({
       gate: "G6",
       status: "n/a",
       reason: "all engines delegated from macos-arm64",
     });
+    expect(declLookups).toBe(2);
+
+    const makeNoChangedScopeRepo = (includeGateDecl: boolean) => {
+      const root = initRepo("superman-g6unver-");
+      tempDirs.push(root);
+      const cfg = JSON.parse(
+        configTemplate({
+          repo: "acme/ts-app",
+          approver: "alice",
+          appId: 123456,
+          appSlug: "acme-bot",
+          repoKind: "ts",
+          requiredChecks: [{ workflow: ".github/workflows/ci.yml", job: "gates", app: "github-actions" }],
+        }),
+      ) as { gates: Record<string, unknown> };
+      writeText(root, "superman.config.json", JSON.stringify(cfg, null, 2));
+      writeText(root, "package.json", JSON.stringify({ name: "demo", version: "1.0.0" }));
+      writeText(root, "stryker.config.json", JSON.stringify({ testRunner: "vitest", incremental: false }));
+      writeText(root, "src/app.ts", "export const x = 1;\n");
+      writeText(root, "README.md", "# v1\n");
+      const declarations = includeGateDecl
+        ? [{ gate: "G6", stage: "ci", leg: "linux-x64", status: "n/a", reason: "no changed product scope" }]
+        : [];
+      writeText(
+        root,
+        ".superman/ci/bootstrap.json",
+        JSON.stringify({
+          version: 1,
+          tools: { stryker: "10.1.1" },
+          quality: { mutation: { scope: ["src/**/*.ts"], budget: 40, critical: [] } },
+          declarations,
+        }),
+      );
+      writeText(
+        root,
+        ".superman/ci/tool-assets.json",
+        JSON.stringify({
+          deno: {
+            version: "2.9.8",
+            "linux-x64": {
+              url: "https://github.com/denoland/deno/releases/download/v2.9.8/deno-x86_64-unknown-linux-gnu.zip",
+              sha256: SHA_HASH,
+              status: "accepted",
+              approval: "gate1.md#1",
+            },
+          },
+        }),
+      );
+      git(root, "add", "-A");
+      git(root, "commit", "-qm", "base");
+      const baseSha = git(root, "rev-parse", "HEAD");
+      writeText(root, "README.md", "# v2\n");
+      git(root, "add", "-A");
+      git(root, "commit", "-qm", "head");
+      const headSha = git(root, "rev-parse", "HEAD");
+      return { root, baseSha, headSha, config: loadConfig(root).config };
+    };
+
+    const unverifiedUndecl = makeNoChangedScopeRepo(false);
+    const unverifiedUndeclRes = await evaluateFullStageQuality({
+      root: unverifiedUndecl.root,
+      stage: "ci",
+      gate: "G6",
+      baseSha: unverifiedUndecl.baseSha,
+      evaluatedSha: unverifiedUndecl.headSha,
+      branch: "ticket/sample-02",
+      leg: "linux-x64",
+      config: unverifiedUndecl.config,
+      host: nodeHost(),
+      env: {},
+      now: () => new Date("2026-12-16T00:00:00Z"),
+    });
+    expect(unverifiedUndeclRes.code).toBe(1);
+    expect(unverifiedUndeclRes.results[0]).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+    expect(unverifiedUndeclRes.results[0]?.reason).toContain("undeclared n/a");
+
+    const unverifiedDecl = makeNoChangedScopeRepo(true);
+    const { value: unverifiedDeclRes, lookups: unverifiedLookups } = await countG6DeclarationLookups(() =>
+      evaluateFullStageQuality({
+        root: unverifiedDecl.root,
+        stage: "ci",
+        gate: "G6",
+        baseSha: unverifiedDecl.baseSha,
+        evaluatedSha: unverifiedDecl.headSha,
+        branch: "ticket/sample-02",
+        leg: "linux-x64",
+        config: unverifiedDecl.config,
+        host: nodeHost(),
+        env: {},
+        now: () => new Date("2026-12-16T00:00:00Z"),
+      }),
+    );
+    expect(unverifiedDeclRes.code, unverifiedDeclRes.stderr).toBe(0);
+    expect(unverifiedDeclRes.results[0]).toMatchObject({
+      gate: "G6",
+      status: "n/a",
+      reason: "no changed product scope",
+    });
+    expect(unverifiedLookups).toBe(1);
   });
 });

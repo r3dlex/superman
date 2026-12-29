@@ -10658,6 +10658,7 @@ test("ticket 153: unmeasured initialization and unmeasured-to-measured activatio
     baseCfg: string | undefined,
     candCfg: string,
     candBootstrap: string,
+    baseBootstrap?: string,
   ) => ({
     root: dir,
     scanRoot: dir,
@@ -10672,7 +10673,9 @@ test("ticket 153: unmeasured initialization and unmeasured-to-measured activatio
     mutationPolicy: { scope: ["src/**/*.ts"], critical: [] },
     readGitBlob: async (sha: string, path: string) => {
       if (path === "superman.config.json") return sha === BASE_SHA ? baseCfg : candCfg;
-      if (path === ".superman/ci/bootstrap.json") return candBootstrap;
+      if (path === ".superman/ci/bootstrap.json") {
+        return sha === BASE_SHA ? (baseBootstrap ?? candBootstrap) : candBootstrap;
+      }
       return undefined;
     },
   });
@@ -10689,11 +10692,18 @@ test("ticket 153: unmeasured initialization and unmeasured-to-measured activatio
     makeTransitionParams("spec/adopt-unmeasured", undefined, unmeasuredCfg, uncitedBootstrap),
   );
   expect(uncitedSpecInit.ok).toBe(false);
-  if (!uncitedSpecInit.ok) expect(uncitedSpecInit.result.reason).toContain("decision citation");
+  if (!uncitedSpecInit.ok) expect(uncitedSpecInit.result.reason).toContain("cited G5 and G6");
 
+  const citedWithUncitedG4 = JSON.stringify({
+    declarations: [
+      { gate: "G4", stage: "ci", leg: "linux-x64", status: "n/a", reason: "unrelated uncited" },
+      { gate: "G5", stage: "ci", leg: "linux-x64", status: "n/a", reason: "declared unmeasured (gate1.md#1)" },
+      { gate: "G6", stage: "ci", leg: "linux-x64", status: "n/a", reason: "declared unmeasured (gate1.md#1)" },
+    ],
+  });
   const citedSpecInit = await inspectQualityRatchet(
     "G5",
-    makeTransitionParams("spec/adopt-unmeasured", undefined, unmeasuredCfg, citedBootstrap),
+    makeTransitionParams("spec/adopt-unmeasured", undefined, unmeasuredCfg, citedWithUncitedG4),
   );
   expect(citedSpecInit.ok).toBe(true);
 
@@ -10711,16 +10721,79 @@ test("ticket 153: unmeasured initialization and unmeasured-to-measured activatio
   expect(uncitedSpecActivate.ok).toBe(false);
   if (!uncitedSpecActivate.ok) expect(uncitedSpecActivate.result.reason).toContain("decision citation");
 
-  const citedSpecActivate = await inspectQualityRatchet(
+  const leftoverInitCitedActivate = await inspectQualityRatchet(
     "G6",
-    makeTransitionParams("spec/activate-mutation", unmeasuredCfg, measuredCfg, citedBootstrap),
+    makeTransitionParams("spec/activate-leftover", unmeasuredCfg, measuredCfg, citedBootstrap, citedBootstrap),
   );
-  expect(citedSpecActivate.ok).toBe(true);
+  expect(leftoverInitCitedActivate.ok).toBe(false);
+  if (!leftoverInitCitedActivate.ok) expect(leftoverInitCitedActivate.result.reason).toContain("decision citation");
+
+  const unchangedTopDecisionBoot = JSON.stringify({ decision: "gate1.md#1", declarations: [] });
+  const unchangedTopActivate = await inspectQualityRatchet(
+    "G6",
+    makeTransitionParams(
+      "spec/activate-unchanged-top",
+      unmeasuredCfg,
+      measuredCfg,
+      unchangedTopDecisionBoot,
+      unchangedTopDecisionBoot,
+    ),
+  );
+  expect(unchangedTopActivate.ok).toBe(false);
+
+  const changedTopDecisionBoot = JSON.stringify({ decision: "gate1.md#2", declarations: [] });
+  const changedTopActivate = await inspectQualityRatchet(
+    "G6",
+    makeTransitionParams(
+      "spec/activate-changed-top",
+      unmeasuredCfg,
+      measuredCfg,
+      changedTopDecisionBoot,
+      unchangedTopDecisionBoot,
+    ),
+  );
+  expect(changedTopActivate.ok).toBe(true);
+
+  const absentBaseTopActivate = await inspectQualityRatchet("G6", {
+    ...makeTransitionParams("spec/activate-absent-base-top", unmeasuredCfg, measuredCfg, changedTopDecisionBoot),
+    readGitBlob: async (sha: string, path: string) => {
+      if (path === "superman.config.json") return sha === BASE_SHA ? unmeasuredCfg : measuredCfg;
+      if (path === ".superman/ci/bootstrap.json") return sha === BASE_SHA ? undefined : changedTopDecisionBoot;
+      return undefined;
+    },
+  });
+  expect(absentBaseTopActivate.ok).toBe(true);
+
+  const looseTopDecisionBoot = JSON.stringify({ decision: "see gate1.md#2", declarations: [] });
+  const looseTopActivate = await inspectQualityRatchet(
+    "G6",
+    makeTransitionParams(
+      "spec/activate-loose-top",
+      unmeasuredCfg,
+      measuredCfg,
+      looseTopDecisionBoot,
+      unchangedTopDecisionBoot,
+    ),
+  );
+  expect(looseTopActivate.ok).toBe(false);
+
+  const trailingTopDecisionBoot = JSON.stringify({ decision: "gate1.md#2 extra", declarations: [] });
+  const trailingTopActivate = await inspectQualityRatchet(
+    "G6",
+    makeTransitionParams(
+      "spec/activate-trailing-top",
+      unmeasuredCfg,
+      measuredCfg,
+      trailingTopDecisionBoot,
+      unchangedTopDecisionBoot,
+    ),
+  );
+  expect(trailingTopActivate.ok).toBe(false);
 
   const mapBootstrap = JSON.stringify({
     declarations: {
       G5: { ci: { status: "n/a", reason: "unmeasured", decision: "gate1.md#12" } },
-      G6: { ci: { status: "n/a", reason: "unmeasured" } },
+      G6: { ci: null, nightly: { status: "n/a", reason: "unmeasured (gate1.md#12)" } },
     },
   });
   expect(
@@ -10728,15 +10801,30 @@ test("ticket 153: unmeasured initialization and unmeasured-to-measured activatio
       .ok,
   ).toBe(true);
 
-  const topDecisionBootstrap = JSON.stringify({ decision: "gate1.md#99", declarations: [] });
+  const mapPartialUncited = JSON.stringify({
+    declarations: {
+      G5: { ci: { status: "n/a", reason: "unmeasured", decision: "gate1.md#12" } },
+      G6: { ci: { status: "n/a", reason: "unmeasured" } },
+    },
+  });
   expect(
     (
       await inspectQualityRatchet(
         "G5",
-        makeTransitionParams("spec/adopt-top", undefined, unmeasuredCfg, topDecisionBootstrap),
+        makeTransitionParams("spec/adopt-map-partial", undefined, unmeasuredCfg, mapPartialUncited),
       )
     ).ok,
-  ).toBe(true);
+  ).toBe(false);
+
+  const topDecisionEmptyDecls = JSON.stringify({ decision: "gate1.md#99", declarations: [] });
+  expect(
+    (
+      await inspectQualityRatchet(
+        "G5",
+        makeTransitionParams("spec/adopt-top-empty", undefined, unmeasuredCfg, topDecisionEmptyDecls),
+      )
+    ).ok,
+  ).toBe(false);
 
   const otherGateBootstrap = JSON.stringify({
     declarations: [{ gate: "G4", stage: "ci", leg: "linux-x64", status: "n/a", reason: "cited (gate1.md#1)" }],
@@ -10750,13 +10838,42 @@ test("ticket 153: unmeasured initialization and unmeasured-to-measured activatio
     ).ok,
   ).toBe(false);
 
+  const nonNaStatusBootstrap = JSON.stringify({
+    declarations: [
+      { gate: "G5", stage: "ci", leg: "linux-x64", status: "unarmed", reason: "cited (gate1.md#1)" },
+      { gate: "G6", stage: "ci", leg: "linux-x64", status: "n/a", reason: "cited (gate1.md#1)" },
+    ],
+  });
+  expect(
+    (
+      await inspectQualityRatchet(
+        "G5",
+        makeTransitionParams("spec/adopt-non-na", undefined, unmeasuredCfg, nonNaStatusBootstrap),
+      )
+    ).ok,
+  ).toBe(false);
+
+  const nonStringReasonBootstrap = JSON.stringify({
+    declarations: [
+      { gate: "G5", stage: "ci", leg: "linux-x64", status: "n/a", reason: "cited (gate1.md#1)" },
+      { gate: "G6", stage: "ci", leg: "linux-x64", status: "n/a", reason: ["gate1.md#1"] },
+    ],
+  });
+  expect(
+    (
+      await inspectQualityRatchet(
+        "G5",
+        makeTransitionParams("spec/adopt-non-string-reason", undefined, unmeasuredCfg, nonStringReasonBootstrap),
+      )
+    ).ok,
+  ).toBe(false);
+
   const badCitationBootstrap = JSON.stringify({
-    decision: 123,
     declarations: [
       null,
       { gate: "G4", stage: "ci", leg: "linux-x64", status: "n/a", reason: "cited (gate1.md#1)" },
       { gate: "G5", stage: "ci", leg: "linux-x64", status: "n/a", reason: "bad !#1 and ref#abc" },
-      { gate: "G6", stage: "ci", leg: "linux-x64", status: "n/a", reason: "plain text" },
+      { gate: "G6", stage: "ci", leg: "linux-x64", status: "n/a", reason: ["gate1.md#1"] },
     ],
   });
   expect(
@@ -10768,7 +10885,29 @@ test("ticket 153: unmeasured initialization and unmeasured-to-measured activatio
     ).ok,
   ).toBe(false);
 
-  const g6OnlyCitationBootstrap = JSON.stringify({
+  const badDecisionFieldBootstrap = JSON.stringify({
+    declarations: [
+      {
+        gate: "G5",
+        stage: "ci",
+        leg: "linux-x64",
+        status: "n/a",
+        decision: "see gate1.md#1",
+        reason: "inline (gate1.md#1)",
+      },
+      { gate: "G6", stage: "ci", leg: "linux-x64", status: "n/a", reason: "ref#2" },
+    ],
+  });
+  expect(
+    (
+      await inspectQualityRatchet(
+        "G5",
+        makeTransitionParams("spec/adopt-bad-dec", undefined, unmeasuredCfg, badDecisionFieldBootstrap),
+      )
+    ).ok,
+  ).toBe(false);
+
+  const partialG6CitedBootstrap = JSON.stringify({
     declarations: [
       { gate: "G5", stage: "ci", leg: "linux-x64", status: "n/a", reason: "plain" },
       { gate: "G6", stage: "ci", leg: "linux-x64", status: "n/a", reason: "ref#2" },
@@ -10778,10 +10917,10 @@ test("ticket 153: unmeasured initialization and unmeasured-to-measured activatio
     (
       await inspectQualityRatchet(
         "G5",
-        makeTransitionParams("spec/adopt-g6-cite", undefined, unmeasuredCfg, g6OnlyCitationBootstrap),
+        makeTransitionParams("spec/adopt-g6-cite", undefined, unmeasuredCfg, partialG6CitedBootstrap),
       )
     ).ok,
-  ).toBe(true);
+  ).toBe(false);
 
   const g5OnlyCitationBootstrap = JSON.stringify({
     declarations: [{ gate: "G5", stage: "ci", leg: "linux-x64", status: "n/a", reason: "ref#3" }],
@@ -10793,7 +10932,7 @@ test("ticket 153: unmeasured initialization and unmeasured-to-measured activatio
         makeTransitionParams("spec/adopt-g5-cite", undefined, unmeasuredCfg, g5OnlyCitationBootstrap),
       )
     ).ok,
-  ).toBe(true);
+  ).toBe(false);
 
   const nullDeclsBootstrap = JSON.stringify({ declarations: null });
   expect(
@@ -10815,7 +10954,22 @@ test("ticket 153: unmeasured initialization and unmeasured-to-measured activatio
         makeTransitionParams("spec/adopt-sparse-map", undefined, unmeasuredCfg, sparseMapBootstrap),
       )
     ).ok,
-  ).toBe(true);
+  ).toBe(false);
+
+  const nonNaMapBootstrap = JSON.stringify({
+    declarations: {
+      G5: { ci: { status: "n/a", reason: "ok (adr#4)" } },
+      G6: { ci: { status: "unarmed", reason: "ok (adr#4)" } },
+    },
+  });
+  expect(
+    (
+      await inspectQualityRatchet(
+        "G5",
+        makeTransitionParams("spec/adopt-non-na-map", undefined, unmeasuredCfg, nonNaMapBootstrap),
+      )
+    ).ok,
+  ).toBe(false);
 
   const absentBootstrap = await inspectQualityRatchet("G5", {
     ...makeTransitionParams("spec/adopt-absent-boot", undefined, unmeasuredCfg, ""),
@@ -11034,13 +11188,13 @@ test("ticket 153: unmeasured initialization and unmeasured-to-measured activatio
 
   const { host: g6Host } = makeHost(dir);
   const disabledNoEngines = await executeStageG6(
-    makeCtx(dir, g6Host, { mutationEnabled: false, mutationEngines: undefined } as Partial<StageMutationContext>),
+    makeCtx(dir, g6Host, { mutationEnabled: false, mutationEngines: undefined }),
   );
   expect(disabledNoEngines.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
   expect(disabledNoEngines.result.reason).toContain("at least one N/A engine entry");
 });
 
-test("ticket 153: checkDeclaredNa call sites perform zero inline aggregate evaluations inside executeStageG6", async () => {
+test("ticket 153: unverifiedG6Na call sites perform zero inline aggregate evaluations inside executeStageG6", async () => {
   const dir = setupRepo();
   const { host } = makeHost(dir);
   const decls = [

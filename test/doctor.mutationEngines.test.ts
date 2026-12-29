@@ -698,4 +698,73 @@ test("doctor fails closed on enabled: false when bootstrap.json is missing, unre
   });
   expect(ratchetRes.code).toBe(1);
   expect(ratchetRes.stderr).toContain("superman.ratchet.json");
+
+  const uncitedBootstrap = makeDoctorRepo({
+    mutationDisabled: true,
+    engines: [{ language: "python", status: "n/a", reason: "no python mutation engine yet" }],
+  });
+  writeUnmeasuredBootstrap(
+    uncitedBootstrap.root,
+    (["pre-pr", "ci", "nightly"] as const).flatMap((stage) => [
+      { gate: "G5", stage, leg: PLATFORM, status: "n/a", reason: "declared unmeasured without ref" },
+      { gate: "G6", stage, leg: PLATFORM, status: "n/a", reason: "declared unmeasured (gate1.md#1)" },
+    ]),
+  );
+  const uncitedRes = await runDoctor({
+    cwd: uncitedBootstrap.root,
+    host: makeDoctorHost(uncitedBootstrap.denoBin),
+    env: uncitedBootstrap.env,
+    http: uncitedBootstrap.http,
+    now: () => 1_700_000_000_000,
+  });
+  expect(uncitedRes.code).toBe(1);
+  expect(uncitedRes.stderr).toContain("decision citation");
+
+  const badDecisionField = makeDoctorRepo({
+    mutationDisabled: true,
+    engines: [{ language: "python", status: "n/a", reason: "no python mutation engine yet" }],
+  });
+  writeUnmeasuredBootstrap(
+    badDecisionField.root,
+    (["pre-pr", "ci", "nightly"] as const).flatMap((stage) => [
+      {
+        gate: "G5",
+        stage,
+        leg: PLATFORM,
+        status: "n/a",
+        reason: "declared unmeasured (gate1.md#1)",
+        decision: "not a valid ref",
+      },
+      { gate: "G6", stage, leg: PLATFORM, status: "n/a", reason: "declared unmeasured", decision: "gate1.md#1" },
+    ]),
+  );
+  const badDecRes = await runDoctor({
+    cwd: badDecisionField.root,
+    host: makeDoctorHost(badDecisionField.denoBin),
+    env: badDecisionField.env,
+    http: badDecisionField.http,
+    now: () => 1_700_000_000_000,
+  });
+  expect(badDecRes.code).toBe(1);
+  expect(badDecRes.stderr).toContain("decision citation");
+
+  const decisionFieldOk = makeDoctorRepo({
+    mutationDisabled: true,
+    engines: [{ language: "python", status: "n/a", reason: "no python mutation engine yet" }],
+  });
+  writeUnmeasuredBootstrap(
+    decisionFieldOk.root,
+    (["pre-pr", "ci", "nightly"] as const).flatMap((stage) => [
+      { gate: "G5", stage, leg: PLATFORM, status: "n/a", reason: "declared unmeasured", decision: "decision-record#1" },
+      { gate: "G6", stage, leg: PLATFORM, status: "n/a", reason: "declared unmeasured", decision: "decision-record#1" },
+    ]),
+  );
+  const decOkRes = await runDoctor({
+    cwd: decisionFieldOk.root,
+    host: makeDoctorHost(decisionFieldOk.denoBin),
+    env: decisionFieldOk.env,
+    http: decisionFieldOk.http,
+    now: () => 1_700_000_000_000,
+  });
+  expect(decOkRes.code, decOkRes.stderr).toBe(0);
 });

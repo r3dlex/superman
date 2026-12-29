@@ -6,6 +6,8 @@ import type { ExecHost } from "../exec.ts";
 import { branchMatches, matchesAny } from "../glob.ts";
 import type { SchemaError } from "../schema.ts";
 import {
+  CITED_DECISION,
+  CITED_DECISION_INLINE,
   evaluateGateStatus,
   type GateStatusDeclaration,
   normalizePlatformLeg,
@@ -462,8 +464,6 @@ export function validateMutationConfig(
   return errors;
 }
 
-const CITED_DECISION_INLINE = /[\w./-]#\d/u;
-
 function parseJsonRecord(raw: string | undefined): Record<string, unknown> | undefined {
   let parsed: unknown;
   try {
@@ -476,45 +476,60 @@ function parseMutationBlock(raw: string | undefined): Record<string, unknown> | 
   return asObject(asObject(parseJsonRecord(raw)?.gates)?.mutation);
 }
 
-function collectBootstrapGateDeclarations(declarations: unknown): Record<string, unknown>[] {
+type BootstrapGateDecl = { gate: "G5" | "G6"; rec: Record<string, unknown> };
+
+function collectBootstrapNaDeclarations(declarations: unknown): BootstrapGateDecl[] {
   if (Array.isArray(declarations)) {
-    return declarations
-      .map(asObject)
-      .filter((rec): rec is Record<string, unknown> => rec !== undefined && (rec.gate === "G5" || rec.gate === "G6"));
+    const out: BootstrapGateDecl[] = [];
+    for (const item of declarations) {
+      const rec = asObject(item);
+      if (rec && (rec.gate === "G5" || rec.gate === "G6") && rec.status === "n/a") {
+        out.push({ gate: rec.gate, rec });
+      }
+    }
+    return out;
   }
   const map = asObject(declarations);
   if (!map) return [];
-  const entries: Record<string, unknown>[] = [];
-  for (const gate of ["G5", "G6"]) {
+  const out: BootstrapGateDecl[] = [];
+  for (const gate of ["G5", "G6"] as const) {
     const stageMap = asObject(map[gate]);
     if (!stageMap) continue;
     for (const item of Object.values(stageMap)) {
       const rec = asObject(item);
-      if (rec) entries.push(rec);
+      if (rec?.status === "n/a") out.push({ gate, rec });
     }
   }
-  return entries;
+  return out;
 }
 
-function hasDecisionText(value: unknown): boolean {
-  return typeof value === "string" && CITED_DECISION_INLINE.test(value);
+function hasStrictDecision(value: unknown): boolean {
+  return typeof value === "string" && CITED_DECISION.test(value);
 }
 
-function hasDecisionCitationInBootstrap(raw: string | undefined): boolean {
-  const obj = parseJsonRecord(raw);
-  if (!obj) return false;
-  if (hasDecisionText(obj.decision)) return true;
-  return collectBootstrapGateDeclarations(obj.declarations).some(
-    (rec) => hasDecisionText(rec.decision) || hasDecisionText(rec.reason),
-  );
+function recordHasDecisionCitation(rec: Record<string, unknown>): boolean {
+  if (rec.decision !== undefined) return hasStrictDecision(rec.decision);
+  return typeof rec.reason === "string" && CITED_DECISION_INLINE.test(rec.reason);
+}
+
+function hasValidUnmeasuredInitDeclarations(raw: string | undefined): boolean {
+  const entries = collectBootstrapNaDeclarations(parseJsonRecord(raw)?.declarations);
+  const hasG5 = entries.some((entry) => entry.gate === "G5");
+  const hasG6 = entries.some((entry) => entry.gate === "G6");
+  return hasG5 && hasG6 && entries.every((entry) => recordHasDecisionCitation(entry.rec));
+}
+
+function hasChangedBootstrapDecision(baseRaw: string | undefined, candRaw: string | undefined): boolean {
+  const candDecision = parseJsonRecord(candRaw)?.decision;
+  return hasStrictDecision(candDecision) && candDecision !== parseJsonRecord(baseRaw)?.decision;
 }
 
 function hasDecisionCitationInRatchet(raw: string | undefined): boolean {
   const obj = parseJsonRecord(raw);
   if (!obj) return false;
-  if (hasDecisionText(obj.decision)) return true;
+  if (hasStrictDecision(obj.decision)) return true;
   const profiles = asObject(obj.profiles);
-  return profiles !== undefined && Object.values(profiles).some((item) => hasDecisionText(asObject(item)?.decision));
+  return profiles !== undefined && Object.values(profiles).some((item) => hasStrictDecision(asObject(item)?.decision));
 }
 
 export async function inspectUnmeasuredTransition(params: {
@@ -560,10 +575,10 @@ export async function inspectUnmeasuredTransition(params: {
       return { ok: false, reason: `${params.gate}: only a spec-kind PR can initialize declared unmeasured state` };
     }
     const candBootstrap = await readCand(".superman/ci/bootstrap.json");
-    if (!hasDecisionCitationInBootstrap(candBootstrap)) {
+    if (!hasValidUnmeasuredInitDeclarations(candBootstrap)) {
       return {
         ok: false,
-        reason: `${params.gate}: declared unmeasured initialization requires a decision citation (<record>#<number>)`,
+        reason: `${params.gate}: declared unmeasured initialization requires cited G5 and G6 n/a declarations (<record>#<number>)`,
       };
     }
   } else if (baseUnmeasured && !candUnmeasured) {
@@ -573,8 +588,14 @@ export async function inspectUnmeasuredTransition(params: {
         reason: `${params.gate}: only a spec-kind PR can perform the unmeasured-to-measured activation transition`,
       };
     }
-    const candBootstrap = await readCand(".superman/ci/bootstrap.json");
-    if (!hasDecisionCitationInRatchet(params.candRatchetBlob) && !hasDecisionCitationInBootstrap(candBootstrap)) {
+    const [baseBootstrap, candBootstrap] = await Promise.all([
+      params.readGitBlob(params.baseSha, ".superman/ci/bootstrap.json"),
+      readCand(".superman/ci/bootstrap.json"),
+    ]);
+    if (
+      !hasDecisionCitationInRatchet(params.candRatchetBlob) &&
+      !hasChangedBootstrapDecision(baseBootstrap, candBootstrap)
+    ) {
       return {
         ok: false,
         reason: `${params.gate}: unmeasured-to-measured activation transition requires a decision citation (<record>#<number>)`,

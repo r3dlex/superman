@@ -75,6 +75,7 @@ import type { MutationEngineAdapter } from "./mutationEngine.ts";
 import type { MutationShardControls } from "./mutationShard.ts";
 import {
   assertCompleteAccounting,
+  declarationHasDecisionCitation,
   evaluateGateStatus,
   type G11DelegationDeclaration,
   type GateStatusDeclaration,
@@ -653,7 +654,11 @@ type GateDispatchContext = {
   tempDirs: string[];
 };
 
-function enforceDeclaredOutcome(result: ReceiptResultInput, d: GateDispatchContext): ReceiptResultInput {
+function enforceDeclaredOutcome(
+  result: ReceiptResultInput,
+  d: GateDispatchContext,
+  requireDecisionCitation = false,
+): ReceiptResultInput {
   if (result.gate === "G14" && result.status === "pass") {
     const targets = asObject(result.metrics)?.targetsEvaluated;
     const evaluatedUnits = Number.isSafeInteger(targets) ? (targets as number) : 0;
@@ -681,6 +686,14 @@ function enforceDeclaredOutcome(result: ReceiptResultInput, d: GateDispatchConte
   );
   if (!verdict.ok) {
     return { gate: result.gate, status: "fail", kind: "policy-refusal", reason: verdict.reason };
+  }
+  if (requireDecisionCitation && !declarationHasDecisionCitation(verdict.declaration as GateStatusDeclaration)) {
+    return {
+      gate: result.gate,
+      status: "fail",
+      kind: "policy-refusal",
+      reason: `${result.gate}: declared unmeasured n/a for ${d.options.stage}/${d.leg} requires a decision citation (<record>#<number>)`,
+    };
   }
   return { ...result, status: verdict.status, reason: verdict.reason };
 }
@@ -1201,6 +1214,7 @@ async function runStageG5(d: GateDispatchContext): Promise<ReceiptResultInput> {
         reason: "no approved duplication baseline (neither baselinePct nor proposedPct is defined)",
       },
       d,
+      d.options.config?.gates.mutation?.enabled === false,
     );
   }
   const g5Scope = d.scopes?.G5;
@@ -1345,7 +1359,7 @@ async function runStageG6Wrapper(d: GateDispatchContext): Promise<ReceiptResultI
   });
   d.quality = outcome.quality;
   d.broadAudit = outcome.broadAudit;
-  return enforceDeclaredOutcome(outcome.result, d);
+  return enforceDeclaredOutcome(outcome.result, d, d.options.config?.gates.mutation?.enabled === false);
 }
 
 async function dispatchPolicyGate(gate: "G4" | "G8" | "G9", d: GateDispatchContext): Promise<ReceiptResultInput> {

@@ -412,4 +412,14 @@ test("gates.mutation enablement truth table is enforced identically by schema an
   expect(dupRes.code).toBe(2);
   expect(dupRes.stderr).toContain("duplicate declaration for language");
   expect(dupRes.stderr).not.toContain("requires at least one active engine declaration");
+
+  for (const topKey of ["mutationActiveEngine", "mutationNaEngine"] as const) {
+    const unknownTop = fixture((config) => {
+      config[topKey] = topKey === "mutationActiveEngine" ? activeTs : naPython;
+    });
+    expect((await doctor(unknownTop)).code, topKey).toBe(2);
+    const schemaUnknownTop = parseValid();
+    schemaUnknownTop[topKey] = topKey === "mutationActiveEngine" ? activeTs : naPython;
+    expect(validateSchema(schemaUnknownTop, schema).length, topKey).toBeGreaterThan(0);
+  }
 });

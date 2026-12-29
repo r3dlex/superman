@@ -1229,7 +1229,7 @@ function readBroadAuditState(
   return { ok: true, state: { activatedAt, lastAccepted, attempts, findings } };
 }
 
-function checkDeclaredNa(_ctx: StageMutationContext, reason: string): ReceiptResultInput {
+function unverifiedG6Na(reason: string): ReceiptResultInput {
   return { gate: "G6", status: "n/a", reason };
 }
 
@@ -1275,7 +1275,7 @@ function evaluateNightlyAuditStatus(
       broadAudit,
     };
   }
-  if (!app.required) return { ok: true, skip: checkDeclaredNa(ctx, app.reason), broadAudit };
+  if (!app.required) return { ok: true, skip: unverifiedG6Na(app.reason), broadAudit };
   return { ok: true, compareBaseSha: app.compareBaseSha, broadAudit };
 }
 
@@ -2265,7 +2265,7 @@ function validateSlowLaneIfNeeded(
   const detail = nonEmptyText(ctx.env.SUPERMAN_SLOW_REASON);
   const fastBudget = ctx.mutationPolicy.budget;
   if (!detail && mutantCount <= (fastBudget ?? Number.NEGATIVE_INFINITY)) {
-    return checkDeclaredNa(ctx, `slow lane not required (${mutantCount} <= ${fastBudget})`);
+    return unverifiedG6Na(`slow lane not required (${mutantCount} <= ${fastBudget})`);
   }
   const justification =
     mutantCount > (fastBudget ?? Number.POSITIVE_INFINITY)
@@ -3349,7 +3349,7 @@ async function runNightlyCorpusLane(ctx: StageMutationContext, prep: MeasuredLan
     return prep.ratchet.candidateRatchet
       ? emptyWholeScopeOutcome(ctx, prep)
       : {
-          result: checkDeclaredNa(ctx, "no product mutation scope; critical cases executed fresh"),
+          result: unverifiedG6Na("no product mutation scope; critical cases executed fresh"),
           broadAudit: prep.broadAudit,
         };
   }
@@ -3412,7 +3412,7 @@ async function runChangedLineLane(ctx: StageMutationContext, prep: MeasuredLaneP
       });
     }
     if (prep.ratchet.rekey) return rekeyPassOutcome(ctx, prep, prep.ratchet.rekey);
-    return { result: checkDeclaredNa(ctx, "no changed product mutation scope"), broadAudit: prep.broadAudit };
+    return { result: unverifiedG6Na("no changed product mutation scope"), broadAudit: prep.broadAudit };
   }
   const full = prep.ratchet.tightening ? wholeScopeSelection(ctx) : undefined;
   if (full) recordSelection(ctx, prep, full, CHANGED_LINES_TIGHTENING);
@@ -4107,7 +4107,7 @@ async function runMeasuredLane(ctx: StageMutationContext, prep: MeasuredLanePrep
     if (prep.ratchet.tightening) return emptyWholeScopeOutcome(ctx, prep);
     if (prep.ratchet.rekey) return rekeyPassOutcome(ctx, prep, prep.ratchet.rekey);
     return {
-      result: checkDeclaredNa(ctx, "no risk-affected product mutation scope; critical cases executed fresh"),
+      result: unverifiedG6Na("no risk-affected product mutation scope; critical cases executed fresh"),
       broadAudit: prep.broadAudit,
     };
   }

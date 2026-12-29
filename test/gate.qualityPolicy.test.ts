@@ -191,7 +191,7 @@ describe("GC01 gate and rule status declarations (no vacuous green)", () => {
       { gate: "G6", engine: "muex", stage: "ci", leg: "linux-arm64", status: "n/a", reason: "muex-specific na" },
     ];
     const engineSpecific = evaluateGateStatus(
-      { gate: "G6", engine: "muex", status: "n/a", reason: "empty" } as Parameters<typeof evaluateGateStatus>[0],
+      { gate: "G6", engine: "muex", status: "n/a", reason: "empty" },
       mixedDecls,
       { stage: "ci", leg: "linux-arm64" },
     );
@@ -203,9 +203,7 @@ describe("GC01 gate and rule status declarations (no vacuous green)", () => {
     });
 
     const fallback = evaluateGateStatus(
-      { gate: "G6", engine: "cargo-mutants", status: "n/a", reason: "empty" } as Parameters<
-        typeof evaluateGateStatus
-      >[0],
+      { gate: "G6", engine: "cargo-mutants", status: "n/a", reason: "empty" },
       mixedDecls,
       { stage: "ci", leg: "linux-arm64" },
     );
@@ -223,7 +221,7 @@ describe("GC01 gate and rule status declarations (no vacuous green)", () => {
         status: "n/a",
         reason: "delegated",
         requireEngineMatch: true,
-      } as Parameters<typeof evaluateGateStatus>[0],
+      },
       mixedDecls,
       { stage: "ci", leg: "linux-arm64" },
     );
@@ -232,14 +230,14 @@ describe("GC01 gate and rule status declarations (no vacuous green)", () => {
     expect(strictMissing.reason).toContain("undeclared n/a");
 
     const otherEngineOnly = evaluateGateStatus(
-      { gate: "G6", engine: "muex", status: "n/a", reason: "empty" } as Parameters<typeof evaluateGateStatus>[0],
+      { gate: "G6", engine: "muex", status: "n/a", reason: "empty" },
       [{ gate: "G6", engine: "cargo-mutants", stage: "ci", leg: "linux-arm64", status: "n/a", reason: "rs only" }],
       { stage: "ci", leg: "linux-arm64" },
     );
     expect(otherEngineOnly.ok).toBe(false);
 
     const firstFallback = evaluateGateStatus(
-      { gate: "G6", engine: "muex", status: "n/a", reason: "empty" } as Parameters<typeof evaluateGateStatus>[0],
+      { gate: "G6", engine: "muex", status: "n/a", reason: "empty" },
       [
         { gate: "G6", stage: "ci", leg: "linux-arm64", status: "n/a", reason: "first gate na" },
         { gate: "G6", stage: "ci", leg: "linux-arm64", status: "n/a", reason: "second gate na" },

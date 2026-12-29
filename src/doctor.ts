@@ -17,6 +17,7 @@ import {
   type MutationEngineConfigEntry,
 } from "./gates/mutationEngine.ts";
 import {
+  declarationHasDecisionCitation,
   evaluateGateStatus,
   type GateStatusDeclaration,
   normalizePlatformLeg,
@@ -423,7 +424,15 @@ function collectRequiredUnmeasuredDeclarations(
           tool: false,
         });
       } else {
-        matched.push(verdict.declaration as GateStatusDeclaration);
+        const decl = verdict.declaration as GateStatusDeclaration;
+        if (!declarationHasDecisionCitation(decl)) {
+          failures.push({
+            line: `${gate}: declared unmeasured n/a for ${stage}/${currentLeg} requires a decision citation (<record>#<number>)`,
+            tool: false,
+          });
+        } else {
+          matched.push(decl);
+        }
       }
     }
   }
