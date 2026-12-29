@@ -5,10 +5,11 @@ import { type ExecHost, exec } from "./exec.ts";
 type StagedStatus = "A" | "M" | "D" | "T" | "C" | "U" | "X";
 export type StagedEntry = { status: StagedStatus; path: string };
 
-export type GitOptions = { host?: ExecHost; env?: Record<string, string | undefined> };
+export const DEFAULT_GIT_TIMEOUT_MS = 300_000;
+export type GitOptions = { host?: ExecHost; env?: Record<string, string | undefined>; timeoutMs?: number };
 export type GitTarget = ExecHost | GitOptions;
 
-type GitFact = { ok: true; stdout: string } | { ok: false; code: number | null; stderr: string };
+export type GitFact = { ok: true; stdout: string } | { ok: false; code: number | null; stderr: string };
 
 const MAX_GIT_BYTES = 16 * 1024 * 1024;
 
@@ -21,31 +22,44 @@ function environment(env?: Record<string, string | undefined>): Record<string, s
   return { ...(env ?? process.env) };
 }
 
-async function git(cwd: string, args: readonly string[], target?: GitTarget): Promise<GitFact> {
-  const { host, env } = unpack(target);
-  const result = await exec(["git", ...args], { cwd, env: environment(env), maxBytes: MAX_GIT_BYTES }, host);
-  if (result.error) return { ok: false, code: result.status, stderr: result.error.message };
+export async function gitFact(cwd: string, args: readonly string[], target?: GitTarget): Promise<GitFact> {
+  const { host, env, timeoutMs } = unpack(target);
+  const timeout = timeoutMs ?? DEFAULT_GIT_TIMEOUT_MS;
+  const result = await exec(
+    ["git", ...args],
+    { cwd, env: environment(env), maxBytes: MAX_GIT_BYTES, timeoutMs: timeout },
+    host,
+  );
+  const operation = `git ${args.join(" ")}`;
+  if (result.error) {
+    const reason =
+      result.error.code === "ETIMEDOUT"
+        ? `${operation} timed out after ${String(timeout)}ms`
+        : `${operation}: ${result.error.message}`;
+    const detail = result.stderr.trim();
+    return { ok: false, code: result.status, stderr: detail ? `${reason}\n${detail}` : reason };
+  }
   if (result.status !== 0) return { ok: false, code: result.status, stderr: result.stderr };
   return { ok: true, stdout: result.stdout };
 }
 
 export async function repoRoot(cwd: string, target?: GitTarget): Promise<string | undefined> {
-  const fact = await git(cwd, ["rev-parse", "--show-toplevel"], target);
+  const fact = await gitFact(cwd, ["rev-parse", "--show-toplevel"], target);
   return fact.ok ? fact.stdout.trim() : undefined;
 }
 
 export async function currentBranch(cwd: string, target?: GitTarget): Promise<string> {
-  const fact = await git(cwd, ["symbolic-ref", "--short", "-q", "HEAD"], target);
+  const fact = await gitFact(cwd, ["symbolic-ref", "--short", "-q", "HEAD"], target);
   return fact.ok ? fact.stdout.trim() : "";
 }
 
 export async function headSha(cwd: string, target?: GitTarget): Promise<string | undefined> {
-  const fact = await git(cwd, ["rev-parse", "HEAD"], target);
+  const fact = await gitFact(cwd, ["rev-parse", "HEAD"], target);
   return fact.ok ? fact.stdout.trim() : undefined;
 }
 
 export async function mergeParents(cwd: string, target?: GitTarget): Promise<string[]> {
-  const fact = await git(cwd, ["rev-parse", "--git-path", "MERGE_HEAD"], target);
+  const fact = await gitFact(cwd, ["rev-parse", "--git-path", "MERGE_HEAD"], target);
   if (!fact.ok) return [];
   try {
     return readFileSync(resolve(cwd, fact.stdout.trim()), "utf8").split(/\r?\n/u).filter(Boolean);
@@ -55,7 +69,7 @@ export async function mergeParents(cwd: string, target?: GitTarget): Promise<str
 }
 
 export async function stagedEntries(cwd: string, target?: GitTarget): Promise<StagedEntry[] | undefined> {
-  const fact = await git(cwd, ["diff", "--cached", "--name-status", "-z", "--no-renames"], target);
+  const fact = await gitFact(cwd, ["diff", "--cached", "--name-status", "-z", "--no-renames"], target);
   if (!fact.ok) return undefined;
   const records = fact.stdout.split("\0");
   const entries: StagedEntry[] = [];
@@ -69,7 +83,7 @@ export async function stagedEntries(cwd: string, target?: GitTarget): Promise<St
 }
 
 export async function lsFiles(cwd: string, target?: GitTarget): Promise<string[] | undefined> {
-  const fact = await git(cwd, ["ls-files", "-z"], target);
+  const fact = await gitFact(cwd, ["ls-files", "-z"], target);
   if (!fact.ok) return undefined;
   return fact.stdout.split("\0").filter(Boolean);
 }
@@ -88,7 +102,7 @@ function parseObjectMap(stdout: string, column: 1 | 2): Map<string, string> {
 }
 
 export async function lsStagedObjects(cwd: string, target?: GitTarget): Promise<Map<string, string> | undefined> {
-  const fact = await git(cwd, ["ls-files", "-s", "-z"], target);
+  const fact = await gitFact(cwd, ["ls-files", "-s", "-z"], target);
   return fact.ok ? parseObjectMap(fact.stdout, 1) : undefined;
 }
 
@@ -113,7 +127,7 @@ export async function lsTreeObjects(
   revision: string,
   target?: GitTarget,
 ): Promise<Map<string, string> | undefined> {
-  const fact = await git(cwd, ["ls-tree", "-r", "-z", revision], target);
+  const fact = await gitFact(cwd, ["ls-tree", "-r", "-z", revision], target);
   return fact.ok ? parseObjectMap(fact.stdout, 2) : undefined;
 }
 
@@ -130,7 +144,7 @@ function parseMode(stdout: string, path: string): string | undefined {
 }
 
 export async function stagedMode(cwd: string, path: string, target?: GitTarget): Promise<string | undefined> {
-  const fact = await git(cwd, ["ls-files", "-s", "-z", "--", path], target);
+  const fact = await gitFact(cwd, ["ls-files", "-s", "-z", "--", path], target);
   return fact.ok ? parseMode(fact.stdout, path) : undefined;
 }
 
@@ -140,7 +154,7 @@ export async function treeMode(
   path: string,
   target?: GitTarget,
 ): Promise<string | undefined> {
-  const fact = await git(cwd, ["ls-tree", "-z", revision, "--", path], target);
+  const fact = await gitFact(cwd, ["ls-tree", "-z", revision, "--", path], target);
   return fact.ok ? parseMode(fact.stdout, path) : undefined;
 }
 
@@ -150,12 +164,12 @@ export async function showBlob(
   path: string,
   target?: GitTarget,
 ): Promise<string | undefined> {
-  const fact = await git(cwd, ["show", `${revision}:${path}`], target);
+  const fact = await gitFact(cwd, ["show", `${revision}:${path}`], target);
   return fact.ok ? fact.stdout : undefined;
 }
 
 export async function gitPath(cwd: string, name: string, target?: GitTarget): Promise<string | undefined> {
-  const fact = await git(cwd, ["rev-parse", "--git-path", name], target);
+  const fact = await gitFact(cwd, ["rev-parse", "--git-path", name], target);
   return fact.ok ? fact.stdout.trim() : undefined;
 }
 
@@ -164,7 +178,7 @@ export async function receiptDirectory(cwd: string, target?: GitTarget): Promise
 }
 
 export async function gitCommonDirectory(cwd: string, target?: GitTarget): Promise<string | undefined> {
-  const fact = await git(cwd, ["rev-parse", "--path-format=absolute", "--git-common-dir"], target);
+  const fact = await gitFact(cwd, ["rev-parse", "--path-format=absolute", "--git-common-dir"], target);
   const raw = fact.ok ? fact.stdout.trim() : undefined;
   return raw ? resolve(cwd, raw) : undefined;
 }
@@ -175,17 +189,17 @@ export async function configValue(
   scope: "--local" | "--global" | "--worktree",
   target?: GitTarget,
 ): Promise<string | undefined> {
-  const fact = await git(cwd, ["config", scope, "--get", key], target);
+  const fact = await gitFact(cwd, ["config", scope, "--get", key], target);
   return fact.ok ? fact.stdout.trim() : undefined;
 }
 
 export async function setLocalConfig(cwd: string, key: string, value: string, target?: GitTarget): Promise<boolean> {
-  const fact = await git(cwd, ["config", "--local", key, value], target);
+  const fact = await gitFact(cwd, ["config", "--local", key, value], target);
   return fact.ok;
 }
 
 export async function isLinkedWorktree(cwd: string, target?: GitTarget): Promise<boolean> {
-  const dirs = await git(cwd, ["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"], target);
+  const dirs = await gitFact(cwd, ["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"], target);
   if (!dirs.ok) return false;
   const [gitDir, commonDir] = dirs.stdout.split(/\r?\n/u);
   return gitDir !== commonDir;

@@ -7,6 +7,8 @@ import type { ExecHost } from "../src/exec.ts";
 import {
   configValue,
   currentBranch,
+  DEFAULT_GIT_TIMEOUT_MS,
+  gitFact,
   gitPath,
   headSha,
   isLinkedWorktree,
@@ -39,6 +41,62 @@ function tmp(): string {
 
 function fakeHost(reply: Reply | ((args: string[]) => Reply)): { host: ExecHost; calls: Call[] } {
   return responderHost([[() => true, typeof reply === "function" ? (call: Call) => reply(call.args) : reply]]);
+}
+
+function fakeGitHost(spec: {
+  stdout?: string;
+  stderr?: string;
+  status?: number;
+  afterMs?: number;
+  throwNotFound?: boolean;
+}): {
+  host: ExecHost;
+  calls: { program: string; args: string[]; env?: Record<string, string> }[];
+  childKills: string[];
+} {
+  const calls: { program: string; args: string[]; env?: Record<string, string> }[] = [];
+  const childKills: string[] = [];
+  const textStream = (text: string) =>
+    new ReadableStream<Uint8Array>({
+      start(controller) {
+        if (text) controller.enqueue(new TextEncoder().encode(text));
+        controller.close();
+      },
+    });
+  class Command {
+    constructor(
+      private readonly program: string,
+      private readonly options: { args: string[]; env?: Record<string, string> },
+    ) {}
+    spawn() {
+      calls.push({ program: this.program, args: this.options.args, env: this.options.env });
+      if (spec.throwNotFound) throw Object.assign(new Error("spawn git ENOENT"), { name: "NotFound" });
+      let settle: (value: { code: number; signal: string | null }) => void = () => {};
+      const status = new Promise<{ code: number; signal: string | null }>((resolve) => {
+        settle = resolve;
+      });
+      if (spec.afterMs === undefined) {
+        settle({ code: spec.status ?? 0, signal: null });
+      } else {
+        setTimeout(() => settle({ code: spec.status ?? 0, signal: null }), spec.afterMs);
+      }
+      return {
+        pid: 456,
+        stdout: textStream(spec.stdout ?? ""),
+        stderr: textStream(spec.stderr ?? ""),
+        status,
+        kill(signal: string) {
+          childKills.push(signal);
+          settle({ code: spec.status ?? 0, signal });
+        },
+      };
+    }
+  }
+  return {
+    host: { Command: Command as unknown as ExecHost["Command"], kill() {}, cwd: () => "/fake" },
+    calls,
+    childKills,
+  };
 }
 
 describe("git facts", () => {
@@ -295,6 +353,73 @@ describe("git facts", () => {
     expect(await treeMode("x", "HEAD", "package.json", mode.host)).toBe("100755");
     expect(mode.calls[0]?.args).toEqual(["ls-tree", "-z", "HEAD", "--", "package.json"]);
     expect(await treeMode("x", "HEAD", "package.json", fakeHost({ status: 128 }).host)).toBeUndefined();
+  });
+
+  test("the default Git timeout constant is exactly 300000 ms", () => {
+    expect(DEFAULT_GIT_TIMEOUT_MS).toBe(300_000);
+  });
+
+  test("a short timeoutMs override expires a hanging Git child with operation context and cleanup", async () => {
+    const fake = fakeGitHost({ afterMs: 1000, stderr: "fatal: hanging git\n", stdout: "partial stdout\n" });
+    const env = { ...process.env, GIT_SHIM_SECRET: "do-not-print-this-secret" };
+    const started = Date.now();
+    const result = await gitFact("x", ["status", "--short"], { host: fake.host, env, timeoutMs: 300 });
+    expect(Date.now() - started).toBeLessThan(1000);
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.stderr).toContain("git status --short");
+      expect(result.stderr).toContain("timed out after 300ms");
+      expect(result.stderr).toContain("fatal: hanging git");
+      expect(result.stderr).not.toContain("do-not-print-this-secret");
+      expect(result.stderr).not.toContain("GIT_SHIM_SECRET");
+    }
+    expect(fake.calls[0]).toMatchObject({ program: "git", args: ["status", "--short"] });
+    expect(fake.childKills).toEqual(["SIGTERM"]);
+  });
+
+  test("an explicit timeout override keeps successful output, preserves failing Git stderr, and avoids secret leaks", async () => {
+    const env = { ...process.env, GIT_SHIM_SECRET: "do-not-print-this-secret" };
+    const okHost = fakeGitHost({ stdout: "ok output\n" });
+    const ok = await gitFact("x", ["rev-parse", "--show-toplevel"], { host: okHost.host, env, timeoutMs: 500 });
+    expect(ok).toEqual({ ok: true, stdout: "ok output\n" });
+    expect(await repoRoot("x", { host: okHost.host, env, timeoutMs: 500 })).toBe("ok output");
+    expect(okHost.childKills).toEqual([]);
+
+    const failedHost = fakeGitHost({ status: 7, stderr: "fatal: bad revision\n" });
+    const failed = await gitFact("x", ["rev-parse", "missing"], { host: failedHost.host, env, timeoutMs: 500 });
+    expect(failed).toEqual({ ok: false, code: 7, stderr: "fatal: bad revision\n" });
+    expect(JSON.stringify(failed)).not.toContain("do-not-print-this-secret");
+  });
+
+  test("a spawn failure names the Git operation without stderr or environment secrets", async () => {
+    const fake = fakeGitHost({ throwNotFound: true });
+    const result = await gitFact("x", ["cat-file", "-t", "HEAD"], {
+      host: fake.host,
+      env: { ...process.env, GIT_SHIM_SECRET: "do-not-print-this-secret" },
+      timeoutMs: 500,
+    });
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.stderr).toBe("git cat-file -t HEAD: spawn git ENOENT");
+      expect(result.stderr).not.toContain("do-not-print-this-secret");
+    }
+    expect(fake.childKills).toEqual([]);
+  });
+
+  test("expiry on a Git path that would fail preserves the operation and captured stderr", async () => {
+    const fake = fakeGitHost({ afterMs: 1000, stderr: "error: still running\n" });
+    const result = await gitFact("x", ["fetch", "origin"], {
+      host: fake.host,
+      env: { ...process.env },
+      timeoutMs: 300,
+    });
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.stderr).toContain("git fetch origin");
+      expect(result.stderr).toContain("timed out after 300ms");
+      expect(result.stderr).toContain("error: still running");
+    }
+    expect(fake.childKills).toEqual(["SIGTERM"]);
   });
 
   test("parseLsTreeZ parses NUL-delimited ls-tree entries and rejects malformed records", () => {
