@@ -800,7 +800,10 @@ function workspacePackageForConfig(
   for (const relative of candidates) {
     const directory = workspaceDir === "." ? relative : `${workspaceDir}/${relative}`;
     const manifestPath = `${directory}/package.json`;
-    if (!tree.has(manifestPath) || !workspaceCoversDirectory(patterns, relative)) continue;
+    if (!tree.has(manifestPath)) continue;
+    if (!workspaceCoversDirectory(patterns, relative)) {
+      nestedRefusal("nested config is not in a covered workspace package");
+    }
     return { manifestPath, importerPath: relative };
   }
   nestedRefusal("nested config is not in a covered workspace package");

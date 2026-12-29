@@ -1268,6 +1268,13 @@ describe("collectProtectedRevisions", () => {
       const out = await run(fixture);
       expect(errorText(out), label).toContain(refusal(detail));
     }
+    const uncoveredNested = nestedVariant({
+      configPath: "frontend/sub/vitest.config.ts",
+      manifest: { devDependencies: { vitest: "5.1.2", "@vitejs/plugin-vue": "5.2.4" } },
+    });
+    uncoveredNested["frontend/sub/package.json"] = { text: JSON.stringify({ name: "sub" }) };
+    const uncoveredOut = await run(uncoveredNested);
+    expect(errorText(uncoveredOut)).toContain(refusal("nested config is not in a covered workspace package"));
     const pnpmfile = nestedVariant({ manifest });
     pnpmfile["frontend/.pnpmfile.cjs"] = { text: 'require("evil");\n' };
     expect(errorText(await run(pnpmfile))).toBe(
