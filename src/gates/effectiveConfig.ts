@@ -45,31 +45,22 @@ const NODE_BUILTIN_NAMES = new Set(
 );
 const REVIEWED_NODE_BUILTINS = new Set([
   "assert",
-  "assert/strict",
   "buffer",
   "constants",
   "crypto",
   "events",
   "os",
   "path",
-  "path/posix",
-  "path/win32",
   "perf_hooks",
   "punycode",
   "querystring",
   "readline",
-  "readline/promises",
   "stream",
-  "stream/consumers",
-  "stream/promises",
-  "stream/web",
   "string_decoder",
   "timers",
-  "timers/promises",
   "tty",
   "url",
   "util",
-  "util/types",
   "zlib",
 ]);
 export const KNOWLEDGE_PATTERNS = ["wiki/**.md", ".superman/vault/candidates/**.md"] as const;
@@ -705,7 +696,7 @@ async function isReviewedVitestHelper(
 
 const NESTED_REFUSAL = "Package policy resolution requires reviewed input modeling";
 
-function nestedRefusal(detail: string): never {
+function nestedRefusal(detail = ""): never {
   throw new Error(detail ? `${NESTED_REFUSAL}: ${detail}` : NESTED_REFUSAL);
 }
 
@@ -886,18 +877,13 @@ async function buildNestedVitestReview(
   const workspacePackage = workspacePackageForConfig(file, workspaceFile, tree, patterns);
   const workspaceDir = posix.dirname(workspaceFile);
   const lockPath = workspaceDir === "." ? "pnpm-lock.yaml" : `${workspaceDir}/pnpm-lock.yaml`;
-  const bootstrapText = await readRequiredText(
-    tree,
-    BOOTSTRAP_PATH,
-    read,
-    "bootstrap declaration is not a regular readable file",
-  );
+  const bootstrapText = await readRequiredText(tree, BOOTSTRAP_PATH, read, "");
   const bootstrap = parseStrictJsonObject(bootstrapText);
   if (!bootstrap) nestedRefusal("bootstrap declaration is not a JSON object");
   const declared = declaredPolicyInputs(bootstrap);
   const requiredPaths = [...new Set([file, workspaceFile, workspacePackage.manifestPath, lockPath])];
   if (!requiredPaths.every((required) => declared.includes(required))) {
-    nestedRefusal("policyInputs does not declare the complete nested profile");
+    nestedRefusal();
   }
   const tools = asObject(bootstrap.tools);
   if (!tools) nestedRefusal("bootstrap tools are missing");
@@ -978,6 +964,9 @@ function assertSafePolicyRef(ref: string, packageName: unknown): void {
   }
   if (posix.isAbsolute(ref) || (ref.includes(":") && !ref.startsWith("node:"))) {
     throw new Error("Absolute/URL policy inputs require reviewed input modeling");
+  }
+  if (!ref.startsWith(".") && ref.split("/").includes("..")) {
+    throw new Error("Escaped policy identities require reviewed input modeling");
   }
   if (
     ref.startsWith("#") ||

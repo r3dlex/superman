@@ -923,7 +923,9 @@ describe("collectProtectedRevisions", () => {
     directories.push(cwd);
     const manifest = { devDependencies: { vitest: "5.1.2", "@vitejs/plugin-vue": "5.2.4" } };
     const refusal = (detail: string) =>
-      `G4: Cannot establish effective policy: Package policy resolution requires reviewed input modeling: ${detail}`;
+      detail
+        ? `G4: Cannot establish effective policy: Package policy resolution requires reviewed input modeling: ${detail}`
+        : "G4: Cannot establish effective policy: Package policy resolution requires reviewed input modeling";
     const run = async (fixture: Record<string, FileSpec>) =>
       collectProtectedRevisions(cwd, ["base"], undefined, revHost({ base: fixture }).host);
     const errorText = (out: { errors: { message: string }[] }) => out.errors.map((error) => error.message).join("\n");
@@ -1199,18 +1201,14 @@ describe("collectProtectedRevisions", () => {
         withBootstrap(nestedVariant({ manifest }), (bootstrap) => {
           bootstrap.policyInputs = ["frontend/vitest.config.ts", "pnpm-workspace.yaml", "frontend/package.json"];
         }),
-        "policyInputs does not declare the complete nested profile",
+        "",
       ],
       [
         "workspace not covering config",
         nestedVariant({ manifest, workspaceText: "packages:\n  - docs\n" }),
         "nested config is not in a covered workspace package",
       ],
-      [
-        "missing bootstrap file",
-        withFile(nestedVariant({ manifest }), ".superman/ci/bootstrap.json", undefined),
-        "bootstrap declaration is not a regular readable file",
-      ],
+      ["missing bootstrap file", withFile(nestedVariant({ manifest }), ".superman/ci/bootstrap.json", undefined), ""],
       [
         "missing workspace file",
         withFile(nestedVariant({ manifest }), "pnpm-workspace.yaml", undefined),
@@ -1263,7 +1261,7 @@ describe("collectProtectedRevisions", () => {
           };
           return fixture;
         })(),
-        "bootstrap declaration is not a regular readable file",
+        "",
       ],
     ];
     for (const [label, fixture, detail] of defectCases) {
@@ -1287,7 +1285,7 @@ describe("collectProtectedRevisions", () => {
       "pnpm-workspace.yaml": "workspace declaration is not a regular readable file",
       "frontend/package.json": "workspace manifest is not a regular readable file",
       "pnpm-lock.yaml": "workspace lockfile is not a regular readable file",
-      ".superman/ci/bootstrap.json": "bootstrap declaration is not a regular readable file",
+      ".superman/ci/bootstrap.json": "",
     };
     for (const [file, detail] of Object.entries(unreadableDetails)) {
       const fixture = nestedVariant({ manifest });
@@ -2450,6 +2448,24 @@ describe("collectProtectedRevisions", () => {
           };
         }),
         /Package policy resolution/u,
+      ],
+      [
+        "escaped nested import",
+        mutate((f) => {
+          f["frontend/vitest.config.ts"] = {
+            text: 'import { defineConfig } from "vitest/config";\nexport default defineConfig({ define: { escaped: "vitest/../unlisted/package.json" } });\nimport "vitest/../unlisted/package.json";\n',
+          };
+        }),
+        /Escaped policy identities require reviewed input modeling/u,
+      ],
+      [
+        "unreviewed node builtin subpath",
+        mutate((f) => {
+          f["frontend/vitest.config.ts"] = {
+            text: 'import { defineConfig } from "vitest/config";\nimport strict from "node:assert/strict";\nexport default defineConfig({ plugins: [strict] });\n',
+          };
+        }),
+        /node builtin is not reviewed/u,
       ],
       [
         "bare path import even with declared pin",
