@@ -6,10 +6,12 @@ Record newest-first `YYYY-MM-DD` headings with one PR-number-keyed entry per PR 
 
 - PR #311: spec(superman-v0) - reclassify ticket 155 from behavior to refactor to resolve G9 testSupport conflict; no wiki content promoted
 - PR #312: ticket 142 - status flip to resolved after implementing PR #275 merged; no wiki content promoted
+- PR #313: ticket 143 - status flip to resolved after implementing PR #281 merged; no wiki content promoted
 
 ## 2026-12-28
 
 - PR #295: track the opencode-agy-rust-agent rename in identity.agent.app.repos (ticket 163) - identity config data correction and brought ticket 163 only; no wiki content promoted
+- PR #298: merge G11 delegations from mutation-delegations.json - merges bootstrap.json and mutation-delegations.json delegations into g11Delegations in loadBootstrapPolicy so repositories can declare G11 Trivy scan delegations without adopting bootstrap.json; brings behavior ticket 166 and supersedes draft PR #297, red-green evidence in the PR body; no wiki content promoted
 - PR #291: wire the nightly G12 execution step (ticket 160) - adds the Nightly G12 scoped step mirroring G13 between the G11 and G13 steps, adds G12 to NIGHTLY_BOOTSTRAP_GATES and the :1473 allowlist regex, and removes the 2026-12-27 deferral amendment from spec.md
 - PR #296: portable deployments - replace the installation-coverage contract and specify repo-neutral `superman init` - supersedes the #288 installation-coverage declaration with target-membership coverage, adds ADR 0028and glossary terms, amends ADR 0005, documents any-repository init and adds behavior tickets 164 and 165
 - PR #299: ticket 167 - raise Stryker dry-run count budget and PR slow-shard internal deadline - DRY_RUN_COUNT_MS 660_000 -> 960_000, SLOW_SHARD_STRYKER_MS 2_700_000 -> 3_300_000, SLOW_SHARD_JOB_CAP_MS 3_600_000 unchanged; protected follow-up spec/superman-v0-mutation-budget-retune
@@ -18,7 +20,6 @@ Record newest-first `YYYY-MM-DD` headings with one PR-number-keyed entry per PR 
 - PR #302: ticket 169 - raise Stryker dry-run count budget and PR slow-shard budgets again - DRY_RUN_COUNT_MS 960_000 -> 1_260_000, SLOW_SHARD_STRYKER_MS 3_300_000 -> 4_500_000, SLOW_SHARD_JOB_CAP_MS 3_600_000 -> 5_400_000, slow-merge cap validation parameterized; protected follow-up spec/superman-v0-mutation-budget-retune
 - PR #303: raise the g6-slow-shard job cap to 135 minutes - ci.yml g6-slow-shard timeout-minutes 90 -> 135 and ci-workflow contract pin; paired with ticket PR raising internal/job-cap constants to 120/135 and PR #300 docs sync
 - PR #304: ticket 170 - raise PR slow-shard internal deadline and modeled job cap to 120/135 minutes - SLOW_SHARD_STRYKER_MS 4_500_000 -> 7_200_000, SLOW_SHARD_JOB_CAP_MS 5_400_000 -> 8_100_000 matching PR #303 ci.yml 135 with 15-minute flush margin; protected follow-up spec/superman-v0-mutation-budget-retune
-- PR #298: merge G11 delegations from mutation-delegations.json - merges bootstrap.json and mutation-delegations.json delegations into g11Delegations in loadBootstrapPolicy so repositories can declare G11 Trivy scan delegations without adopting bootstrap.json; brings behavior ticket 166 and supersedes draft PR #297, red-green evidence in the PR body; no wiki content promoted
 
 ## 2026-12-27
 
