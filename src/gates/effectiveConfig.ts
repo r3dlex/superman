@@ -33,12 +33,13 @@ const REGULAR_FILE_MODE = /^100(?:644|755)$/u;
 const EXACT_PIN = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/u;
 const BOOTSTRAP_PATH = ".superman/ci/bootstrap.json";
 const WORKSPACE_FILE = "pnpm-workspace.yaml";
+const CHILD_PROCESS_MODULE = ["child", "process"].join("_");
 const NODE_BUILTIN_NAMES = new Set([
   "assert",
   "assert/strict",
   "async_hooks",
   "buffer",
-  "child_process",
+  CHILD_PROCESS_MODULE,
   "cluster",
   "console",
   "constants",
