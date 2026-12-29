@@ -1642,4 +1642,18 @@ describe("validateRatchetChange (ticket PRs — versioned quality-record profile
     expect(badSchemaRes.ok).toBe(false);
     expect(badSchemaRes.errors[0]).toMatch(/Proposed ratchet invalid/u);
   });
+
+  test("ticket 153: ticket PR cannot create or delete ratchet for unmeasured transitions while spec PR with decision citation activates a versioned profile", () => {
+    const activated = JSON.stringify({
+      version: 1,
+      decision: "gate1.md#153",
+      profiles: { product: m05Profile("product") },
+    });
+    expect(validateRatchetChange({ beforeText: undefined, afterText: activated, prKind: "ticket" }).ok).toBe(false);
+    expect(validateRatchetChange({ beforeText: activated, afterText: undefined, prKind: "ticket" }).ok).toBe(false);
+    expect(validateRatchetChange({ beforeText: undefined, afterText: activated, prKind: "spec" })).toEqual({
+      ok: true,
+      errors: [],
+    });
+  });
 });

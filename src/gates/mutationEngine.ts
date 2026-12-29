@@ -1,10 +1,18 @@
 import { createHash } from "node:crypto";
+import { canonicalJson } from "../canonicalJson.ts";
 import { readRegularFileInRoot } from "../core/fsSafe.ts";
 import { asObject, nonEmptyText } from "../core/json.ts";
 import type { ExecHost } from "../exec.ts";
-import { matchesAny } from "../glob.ts";
+import { branchMatches, matchesAny } from "../glob.ts";
 import type { SchemaError } from "../schema.ts";
-import { type GateStatusDeclaration, normalizePlatformLeg, type PolicyStage } from "./qualityPolicy.ts";
+import {
+  CITED_DECISION,
+  CITED_DECISION_INLINE,
+  evaluateGateStatus,
+  type GateStatusDeclaration,
+  normalizePlatformLeg,
+  type PolicyStage,
+} from "./qualityPolicy.ts";
 
 export { normalizePlatformLeg };
 
@@ -433,6 +441,177 @@ export function validateMutationEnginesConfig(engines: unknown): SchemaError[] {
     }
   }
   return errors;
+}
+
+export function validateMutationConfig(
+  mutation: { enabled: boolean; engines?: readonly MutationEngineConfigEntry[] } | undefined,
+): SchemaError[] {
+  if (mutation === undefined) return [];
+  const errors = validateMutationEnginesConfig(mutation.engines);
+  if (mutation.engines === undefined || errors.length > 0) return errors;
+  const activeCount = mutation.engines.filter(isEngineDeclaration).length;
+  if (mutation.enabled && activeCount === 0) {
+    errors.push({
+      pointer: "/gates/mutation/engines",
+      message: "gates.mutation.enabled is true; requires at least one active engine declaration",
+    });
+  } else if (!mutation.enabled && activeCount > 0) {
+    errors.push({
+      pointer: "/gates/mutation/engines",
+      message: "gates.mutation.enabled is false; active engine declarations are not allowed",
+    });
+  }
+  return errors;
+}
+
+function parseJsonRecord(raw: string | undefined): Record<string, unknown> | undefined {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw as string);
+  } catch {}
+  return asObject(parsed);
+}
+
+function parseMutationBlock(raw: string | undefined): Record<string, unknown> | undefined {
+  return asObject(asObject(parseJsonRecord(raw)?.gates)?.mutation);
+}
+
+type BootstrapGateDecl = { gate: "G5" | "G6"; rec: Record<string, unknown> };
+
+function collectBootstrapNaDeclarations(declarations: unknown): BootstrapGateDecl[] {
+  if (Array.isArray(declarations)) {
+    const out: BootstrapGateDecl[] = [];
+    for (const item of declarations) {
+      const rec = asObject(item);
+      if (rec && (rec.gate === "G5" || rec.gate === "G6") && rec.status === "n/a") {
+        out.push({ gate: rec.gate, rec });
+      }
+    }
+    return out;
+  }
+  const map = asObject(declarations);
+  if (!map) return [];
+  const out: BootstrapGateDecl[] = [];
+  for (const gate of ["G5", "G6"] as const) {
+    const stageMap = asObject(map[gate]);
+    if (!stageMap) continue;
+    for (const item of Object.values(stageMap)) {
+      const rec = asObject(item);
+      if (rec?.status === "n/a") out.push({ gate, rec });
+    }
+  }
+  return out;
+}
+
+function hasStrictDecision(value: unknown): boolean {
+  return typeof value === "string" && CITED_DECISION.test(value);
+}
+
+function recordHasDecisionCitation(rec: Record<string, unknown>): boolean {
+  if (rec.decision !== undefined) return hasStrictDecision(rec.decision);
+  return typeof rec.reason === "string" && CITED_DECISION_INLINE.test(rec.reason);
+}
+
+function hasValidUnmeasuredInitDeclarations(raw: string | undefined): boolean {
+  const entries = collectBootstrapNaDeclarations(parseJsonRecord(raw)?.declarations);
+  const hasG5 = entries.some((entry) => entry.gate === "G5");
+  const hasG6 = entries.some((entry) => entry.gate === "G6");
+  return hasG5 && hasG6 && entries.every((entry) => recordHasDecisionCitation(entry.rec));
+}
+
+function hasChangedBootstrapDecision(baseRaw: string | undefined, candRaw: string | undefined): boolean {
+  const candDecision = parseJsonRecord(candRaw)?.decision;
+  return hasStrictDecision(candDecision) && candDecision !== parseJsonRecord(baseRaw)?.decision;
+}
+
+function hasDecisionCitationInRatchet(raw: string | undefined): boolean {
+  const obj = parseJsonRecord(raw);
+  if (!obj) return false;
+  if (hasStrictDecision(obj.decision)) return true;
+  const profiles = asObject(obj.profiles);
+  return profiles !== undefined && Object.values(profiles).some((item) => hasStrictDecision(asObject(item)?.decision));
+}
+
+export async function inspectUnmeasuredTransition(params: {
+  gate: "G5" | "G6";
+  baseSha: string;
+  evaluatedSha: string;
+  branch?: string;
+  scanRoot: string;
+  candidateFiles: readonly string[];
+  gitOnly?: boolean;
+  candRatchetBlob?: string;
+  readGitBlob: (sha: string, path: string) => Promise<string | undefined>;
+}): Promise<{ ok: true } | { ok: false; reason: string }> {
+  const readCand = async (relPath: string): Promise<string | undefined> => {
+    const fromGit = await params.readGitBlob(params.evaluatedSha, relPath);
+    if (fromGit !== undefined || params.gitOnly) return fromGit;
+    return params.candidateFiles.includes(relPath)
+      ? readDiskBytes(params.scanRoot, relPath)?.toString("utf8")
+      : undefined;
+  };
+  const [baseConfigRaw, candConfigRaw] = await Promise.all([
+    params.readGitBlob(params.baseSha, "superman.config.json"),
+    readCand("superman.config.json"),
+  ]);
+  const baseMutation = parseMutationBlock(baseConfigRaw);
+  const candMutation = parseMutationBlock(candConfigRaw);
+  const baseUnmeasured = baseMutation?.enabled === false;
+  const candUnmeasured = candMutation?.enabled === false;
+  if (candUnmeasured) {
+    if (!Array.isArray(candMutation.engines) || candMutation.engines.length === 0) {
+      return {
+        ok: false,
+        reason: `${params.gate}: gates.mutation.enabled is false without declared N/A engine entries; declared unmeasured requires at least one N/A engine entry`,
+      };
+    }
+    if (params.candRatchetBlob !== undefined) {
+      return { ok: false, reason: `${params.gate}: declared unmeasured state forbids superman.ratchet.json` };
+    }
+  }
+  const specKind = branchMatches("spec/{slug}", params.branch ?? "");
+  if (!baseUnmeasured && candUnmeasured) {
+    if (!specKind) {
+      return { ok: false, reason: `${params.gate}: only a spec-kind PR can initialize declared unmeasured state` };
+    }
+    const candBootstrap = await readCand(".superman/ci/bootstrap.json");
+    if (!hasValidUnmeasuredInitDeclarations(candBootstrap)) {
+      return {
+        ok: false,
+        reason: `${params.gate}: declared unmeasured initialization requires cited G5 and G6 n/a declarations (<record>#<number>)`,
+      };
+    }
+  } else if (baseUnmeasured && !candUnmeasured) {
+    if (!specKind) {
+      return {
+        ok: false,
+        reason: `${params.gate}: only a spec-kind PR can perform the unmeasured-to-measured activation transition`,
+      };
+    }
+    const [baseBootstrap, candBootstrap] = await Promise.all([
+      params.readGitBlob(params.baseSha, ".superman/ci/bootstrap.json"),
+      readCand(".superman/ci/bootstrap.json"),
+    ]);
+    if (
+      !hasDecisionCitationInRatchet(params.candRatchetBlob) &&
+      !hasChangedBootstrapDecision(baseBootstrap, candBootstrap)
+    ) {
+      return {
+        ok: false,
+        reason: `${params.gate}: unmeasured-to-measured activation transition requires a decision citation (<record>#<number>)`,
+      };
+    }
+  } else if (
+    baseUnmeasured &&
+    canonicalJson(baseMutation.engines) !== canonicalJson((candMutation as Record<string, unknown>).engines) &&
+    !specKind
+  ) {
+    return {
+      ok: false,
+      reason: `${params.gate}: only a spec-kind PR can change declared unmeasured mutation engines`,
+    };
+  }
+  return { ok: true };
 }
 
 function hasControlChar(value: string): boolean {
@@ -963,31 +1142,26 @@ export function resolveEngineLegDelegation(params: {
   if (params.targetLeg === "all" || normalizePlatformLeg(params.targetLeg) === currentLeg) {
     return { ok: true, mode: "run-local" };
   }
-  const match = params.declarations.find(
-    (entry) =>
-      entry.gate === "G6" &&
-      entry.engine === params.engine &&
-      entry.stage === params.stage &&
-      normalizePlatformLeg(entry.leg) === currentLeg &&
-      entry.status === "n/a",
+  const verdict = evaluateGateStatus(
+    {
+      gate: "G6",
+      engine: params.engine,
+      status: "n/a",
+      reason: `${params.engine} delegated to ${params.targetLeg}`,
+      requireEngineMatch: true,
+    },
+    params.declarations,
+    { stage: params.stage, leg: currentLeg },
   );
-  if (!match) {
+  if (!verdict.ok) {
     return {
       ok: false,
       kind: "policy-refusal",
-      reason: `G6: undeclared n/a delegation for engine ${params.engine} on ${params.stage}/${currentLeg}`,
-    };
-  }
-  const reason = nonEmptyText(match.reason);
-  if (!reason) {
-    return {
-      ok: false,
-      kind: "policy-refusal",
-      reason: `G6: delegation declaration for engine ${params.engine} on ${params.stage}/${currentLeg} requires a non-empty reason`,
+      reason: verdict.reason as string,
     };
   }
   const expectedTarget = normalizePlatformLeg(params.targetLeg);
-  const declaredTarget = nonEmptyText(match.delegatedTo);
+  const declaredTarget = nonEmptyText((verdict.declaration as GateStatusDeclaration).delegatedTo);
   if (declaredTarget !== undefined && normalizePlatformLeg(declaredTarget) !== expectedTarget) {
     return {
       ok: false,
@@ -995,7 +1169,7 @@ export function resolveEngineLegDelegation(params: {
       reason: `G6: delegation declaration for engine ${params.engine} on ${params.stage}/${currentLeg} delegates to ${declaredTarget}, expected ${expectedTarget}`,
     };
   }
-  return { ok: true, mode: "delegated", delegatedTo: expectedTarget, reason };
+  return { ok: true, mode: "delegated", delegatedTo: expectedTarget, reason: verdict.reason as string };
 }
 
 export function buildPolyglotMutationDelegations(

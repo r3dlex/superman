@@ -1264,4 +1264,15 @@ describe("validatePolicyInventories — biome.json and live repository", () => {
       }
     }
   });
+
+  it("ticket 153: strict post-commit inventory validation still requires .superman/ci/mutation-dispositions.json", () => {
+    const files = validFixtureFiles();
+    files.delete(".superman/ci/mutation-dispositions.json");
+    const res = validatePolicyInventories({
+      root: "/virtual-fixture",
+      readFile: (relativePath: string) => files.get(relativePath),
+    });
+    expect(res.ok).toBe(false);
+    expect(res.errors).toContain(".superman/ci/mutation-dispositions.json: missing required policy declaration");
+  });
 });
