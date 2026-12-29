@@ -8,6 +8,7 @@ Record newest-first `YYYY-MM-DD` headings with one PR-number-keyed entry per PR 
 - PR #312: ticket 142 - status flip to resolved after implementing PR #275 merged; no wiki content promoted
 - PR #313: ticket 143 - status flip to resolved after implementing PR #281 merged; no wiki content promoted
 - PR #309: ticket 154 - report nearest-rank P99 and high-load tail latency in mutation ROI summaries and stage-mutation receipts; no wiki content promoted
+- PR #314: ticket 153 - implement fail-closed declared-unmeasured mutation and duplication adoption path per spec §5.3; no wiki content promoted
 
 ## 2026-12-28
 
