@@ -4,10 +4,11 @@ import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 
 import type { ExecHost } from "../src/exec.ts";
-import * as gitModule from "../src/git.ts";
 import {
   configValue,
   currentBranch,
+  DEFAULT_GIT_TIMEOUT_MS,
+  gitFact,
   gitPath,
   headSha,
   isLinkedWorktree,
@@ -38,17 +39,9 @@ function tmp(): string {
   return directory;
 }
 
-type TimeoutGitFact = (
-  cwd: string,
-  args: readonly string[],
-  target?: { host?: ExecHost; env?: Record<string, string | undefined>; timeoutMs?: number },
-) => Promise<{ ok: true; stdout: string } | { ok: false; code: number | null; stderr: string }>;
-
-const timeoutExports = gitModule as unknown as { DEFAULT_GIT_TIMEOUT_MS?: number; gitFact?: TimeoutGitFact };
-
-function requireGitFact(): TimeoutGitFact {
-  expect(typeof timeoutExports.gitFact, "gitFact export").toBe("function");
-  return timeoutExports.gitFact as TimeoutGitFact;
+function requireGitFact(): typeof gitFact {
+  expect(typeof gitFact, "gitFact export").toBe("function");
+  return gitFact;
 }
 
 function fakeHost(reply: Reply | ((args: string[]) => Reply)): { host: ExecHost; calls: Call[] } {
@@ -368,7 +361,7 @@ describe("git facts", () => {
   });
 
   test("the default Git timeout constant is exactly 300000 ms", () => {
-    expect(timeoutExports.DEFAULT_GIT_TIMEOUT_MS).toBe(300_000);
+    expect(DEFAULT_GIT_TIMEOUT_MS).toBe(300_000);
   });
 
   test("an existing helper ignores an unknown timeoutMs override on base and honors it on candidate", async () => {

@@ -9,7 +9,7 @@ export const DEFAULT_GIT_TIMEOUT_MS = 300_000;
 export type GitOptions = { host?: ExecHost; env?: Record<string, string | undefined>; timeoutMs?: number };
 export type GitTarget = ExecHost | GitOptions;
 
-export type GitFact = { ok: true; stdout: string } | { ok: false; code: number | null; stderr: string };
+type GitFact = { ok: true; stdout: string } | { ok: false; code: number | null; stderr: string };
 
 const MAX_GIT_BYTES = 16 * 1024 * 1024;
 
