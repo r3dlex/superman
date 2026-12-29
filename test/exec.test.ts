@@ -1694,6 +1694,26 @@ test("execBytes preserves NUL, invalid UTF-8, and multibyte sequences split acro
   expect(Buffer.concat(received)).toEqual(Buffer.from(expected));
 });
 
+test("execBytes spawns non-detached so the child is owned by this process", async () => {
+  const run = await byteExec();
+  const fake = fakeHost(() => ({ stdoutChunks: [Uint8Array.of(1, 2, 3)] }));
+  const received: Uint8Array[] = [];
+  const result = await run(
+    ["git", "show", "HEAD:blob.bin"],
+    {
+      onStdoutChunk: (chunk) => {
+        received.push(chunk.slice());
+      },
+    },
+    fake.host,
+  );
+  expect(result.error).toBeUndefined();
+  expect(result.status).toBe(0);
+  expect(fake.calls).toHaveLength(1);
+  expect(fake.calls[0].options.detached).toBe(false);
+  expect(Buffer.concat(received)).toEqual(Buffer.from([1, 2, 3]));
+});
+
 test("execBytes applies independent exact caps and reports ENOBUFS on either overflow", async () => {
   const run = await byteExec();
   const exact = fakeHost(() => ({

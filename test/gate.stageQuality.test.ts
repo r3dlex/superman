@@ -24,7 +24,7 @@ import { runStageGate } from "../src/gates/gateRunner.ts";
 import { computeSourceDigest } from "../src/gates/qualityRecord.ts";
 import { evaluateFullStageQuality } from "../src/gates/stageQuality.ts";
 import { configTemplate } from "../src/templates/config.ts";
-import { nodeHost, type Reply, type Row, responderHost } from "./support/execHost.ts";
+import { type Call, nodeHost, type Reply, type Row, responderHost } from "./support/execHost.ts";
 
 const directories: string[] = [];
 const FIXED_NOW = () => new Date("2026-12-07T12:00:00.000Z");
@@ -171,6 +171,7 @@ function makeFixtureRepo(options?: {
   strykerDryRunOmitCount?: boolean;
   strykerSurvived?: boolean;
   includeExecutionProfiles?: boolean;
+  censusCatFileResponse?: Reply | ((call: Call) => Reply);
 }) {
   const cwd = mkdtempSync(join(tmpdir(), "superman-stage-q-"));
   directories.push(cwd);
@@ -398,6 +399,15 @@ function makeFixtureRepo(options?: {
 
   let statusCalls = 0;
   const rows: Row[] = [
+    ...(options?.censusCatFileResponse
+      ? ([
+          [
+            ({ program, args }: Call) =>
+              program === "git" && args[0] === "cat-file" && args.some((a) => a.startsWith("--batch-check")),
+            options.censusCatFileResponse,
+          ],
+        ] as Row[])
+      : []),
     [
       ({ program, args }) => program === "git" && args[0] === "status",
       () => {
@@ -1017,6 +1027,232 @@ describe("evaluateFullStageQuality pre-pr, ci, and nightly stages", () => {
     expect(local.code, local.stderr).toBe(0);
     const localReceipt = JSON.parse(readFileSync(local.receipt as string, "utf8"));
     expect(localReceipt.executionIdentity.access).toBeUndefined();
+  });
+});
+
+describe("pre-pr snapshot census materialization", () => {
+  test("pre-pr snapshot census falls back to legacy entries when cat-file batch-check is unimplemented (exit 1, silent)", async () => {
+    const repo = makeFixtureRepo({
+      censusCatFileResponse: { status: 1, stdout: "", stderr: "" },
+    });
+    git(repo.cwd, "checkout", "-b", "ticket/demo-01");
+    writeFile(
+      repo.cwd,
+      "src/feature.ts",
+      "export function add(a: number, b: number): number {\n  return a + b + 1;\n}\n",
+    );
+    git(repo.cwd, "add", ".");
+    git(repo.cwd, "commit", "-m", "edit");
+    const res = await runStageGate({
+      cwd: repo.cwd,
+      stage: "pre-pr",
+      gate: "G10",
+      host: repo.host,
+      now: FIXED_NOW,
+      env: { PATH: process.env.PATH, SUPERMAN_LEG: "linux-x64" },
+    });
+    expect(res.code, res.stderr).toBe(0);
+  });
+
+  test("pre-pr snapshot census falls back to legacy entries when cat-file batch-check exits 0 with empty stdout", async () => {
+    const repo = makeFixtureRepo({
+      censusCatFileResponse: { status: 0, stdout: "", stderr: "" },
+    });
+    git(repo.cwd, "checkout", "-b", "ticket/demo-01");
+    writeFile(
+      repo.cwd,
+      "src/feature.ts",
+      "export function add(a: number, b: number): number {\n  return a + b + 1;\n}\n",
+    );
+    git(repo.cwd, "add", ".");
+    git(repo.cwd, "commit", "-m", "edit");
+    const res = await runStageGate({
+      cwd: repo.cwd,
+      stage: "pre-pr",
+      gate: "G10",
+      host: repo.host,
+      now: FIXED_NOW,
+      env: { PATH: process.env.PATH, SUPERMAN_LEG: "linux-x64" },
+    });
+    expect(res.code, res.stderr).toBe(0);
+  });
+
+  test("pre-pr snapshot census falls back when cat-file exits 1 with whitespace-only stderr", async () => {
+    const repo = makeFixtureRepo({
+      censusCatFileResponse: { status: 1, stdout: "", stderr: "   \n\t  " },
+    });
+    git(repo.cwd, "checkout", "-b", "ticket/demo-01");
+    writeFile(
+      repo.cwd,
+      "src/feature.ts",
+      "export function add(a: number, b: number): number {\n  return a + b + 1;\n}\n",
+    );
+    git(repo.cwd, "add", ".");
+    git(repo.cwd, "commit", "-m", "edit");
+    const res = await runStageGate({
+      cwd: repo.cwd,
+      stage: "pre-pr",
+      gate: "G10",
+      host: repo.host,
+      now: FIXED_NOW,
+      env: { PATH: process.env.PATH, SUPERMAN_LEG: "linux-x64" },
+    });
+    expect(res.code, res.stderr).toBe(0);
+  });
+
+  test("pre-pr snapshot census does not fall back when cat-file exits 1 with a stderr message", async () => {
+    const repo = makeFixtureRepo({
+      censusCatFileResponse: { status: 1, stdout: "", stderr: "fatal: not a git repository" },
+    });
+    git(repo.cwd, "checkout", "-b", "ticket/demo-01");
+    writeFile(
+      repo.cwd,
+      "src/feature.ts",
+      "export function add(a: number, b: number): number {\n  return a + b + 1;\n}\n",
+    );
+    git(repo.cwd, "add", ".");
+    git(repo.cwd, "commit", "-m", "edit");
+    const res = await runStageGate({
+      cwd: repo.cwd,
+      stage: "pre-pr",
+      gate: "G10",
+      host: repo.host,
+      now: FIXED_NOW,
+      env: { PATH: process.env.PATH, SUPERMAN_LEG: "linux-x64" },
+    });
+    expect(res.code).toBe(1);
+    expect(res.stderr).toContain("failed to materialize evaluated commit snapshot");
+  });
+
+  test("pre-pr snapshot census succeeds when cat-file returns valid records for every file", async () => {
+    const repo = makeFixtureRepo({
+      censusCatFileResponse: (call: Call) => {
+        const realOut = execFileSync("git", ["ls-tree", "-r", "--name-only", "-z", "HEAD"], {
+          cwd: call.cwd ?? process.cwd(),
+          encoding: "utf8",
+        });
+        const fileCount = realOut.split("\0").filter(Boolean).length;
+        const records = Array.from({ length: fileCount }, (_, i) =>
+          ["a".repeat(40), "blob", String(100 + i)].join(" "),
+        );
+        return { status: 0, stdout: records.join("\0") + "\0", stderr: "" };
+      },
+    });
+    git(repo.cwd, "checkout", "-b", "ticket/demo-01");
+    writeFile(
+      repo.cwd,
+      "src/feature.ts",
+      "export function add(a: number, b: number): number {\n  return a + b + 1;\n}\n",
+    );
+    git(repo.cwd, "add", ".");
+    git(repo.cwd, "commit", "-m", "edit");
+    const res = await runStageGate({
+      cwd: repo.cwd,
+      stage: "pre-pr",
+      gate: "G10",
+      host: repo.host,
+      now: FIXED_NOW,
+      env: { PATH: process.env.PATH, SUPERMAN_LEG: "linux-x64" },
+    });
+    expect(res.code, res.stderr).toBe(0);
+  });
+
+  test("pre-pr snapshot census fails when cat-file returns fewer records than files", async () => {
+    const repo = makeFixtureRepo({
+      censusCatFileResponse: {
+        status: 0,
+        stdout: ["a".repeat(40), "blob", "100"].join(" ") + "\0",
+        stderr: "",
+      },
+    });
+    git(repo.cwd, "checkout", "-b", "ticket/demo-01");
+    writeFile(
+      repo.cwd,
+      "src/feature.ts",
+      "export function add(a: number, b: number): number {\n  return a + b + 1;\n}\n",
+    );
+    git(repo.cwd, "add", ".");
+    git(repo.cwd, "commit", "-m", "edit");
+    const res = await runStageGate({
+      cwd: repo.cwd,
+      stage: "pre-pr",
+      gate: "G10",
+      host: repo.host,
+      now: FIXED_NOW,
+      env: { PATH: process.env.PATH, SUPERMAN_LEG: "linux-x64" },
+    });
+    expect(res.code).toBe(1);
+    expect(res.stderr).toContain("incomplete git cat-file census");
+  });
+
+  test("pre-pr snapshot census fails when a cat-file record is malformed", async () => {
+    const repo = makeFixtureRepo({
+      censusCatFileResponse: (call: Call) => {
+        const realOut = execFileSync("git", ["ls-tree", "-r", "--name-only", "-z", "HEAD"], {
+          cwd: call.cwd ?? process.cwd(),
+          encoding: "utf8",
+        });
+        const fileCount = realOut.split("\0").filter(Boolean).length;
+        const records = Array.from({ length: fileCount }, (_, i) =>
+          i === 0 ? "not-a-valid-record" : ["a".repeat(40), "blob", String(100 + i)].join(" "),
+        );
+        return { status: 0, stdout: records.join("\0") + "\0", stderr: "" };
+      },
+    });
+    git(repo.cwd, "checkout", "-b", "ticket/demo-01");
+    writeFile(
+      repo.cwd,
+      "src/feature.ts",
+      "export function add(a: number, b: number): number {\n  return a + b + 1;\n}\n",
+    );
+    git(repo.cwd, "add", ".");
+    git(repo.cwd, "commit", "-m", "edit");
+    const res = await runStageGate({
+      cwd: repo.cwd,
+      stage: "pre-pr",
+      gate: "G10",
+      host: repo.host,
+      now: FIXED_NOW,
+      env: { PATH: process.env.PATH, SUPERMAN_LEG: "linux-x64" },
+    });
+    expect(res.code).toBe(1);
+    expect(res.stderr).toContain("invalid git cat-file census entry");
+  });
+
+  test("pre-pr snapshot census fails when a cat-file record has an unsafe integer size", async () => {
+    const repo = makeFixtureRepo({
+      censusCatFileResponse: (call: Call) => {
+        const realOut = execFileSync("git", ["ls-tree", "-r", "--name-only", "-z", "HEAD"], {
+          cwd: call.cwd ?? process.cwd(),
+          encoding: "utf8",
+        });
+        const fileCount = realOut.split("\0").filter(Boolean).length;
+        const records = Array.from({ length: fileCount }, (_, i) =>
+          i === 0
+            ? ["a".repeat(40), "blob", "99999999999999999999"].join(" ")
+            : ["a".repeat(40), "blob", String(100 + i)].join(" "),
+        );
+        return { status: 0, stdout: records.join("\0") + "\0", stderr: "" };
+      },
+    });
+    git(repo.cwd, "checkout", "-b", "ticket/demo-01");
+    writeFile(
+      repo.cwd,
+      "src/feature.ts",
+      "export function add(a: number, b: number): number {\n  return a + b + 1;\n}\n",
+    );
+    git(repo.cwd, "add", ".");
+    git(repo.cwd, "commit", "-m", "edit");
+    const res = await runStageGate({
+      cwd: repo.cwd,
+      stage: "pre-pr",
+      gate: "G10",
+      host: repo.host,
+      now: FIXED_NOW,
+      env: { PATH: process.env.PATH, SUPERMAN_LEG: "linux-x64" },
+    });
+    expect(res.code).toBe(1);
+    expect(res.stderr).toContain("invalid blob size in git cat-file census");
   });
 });
 
