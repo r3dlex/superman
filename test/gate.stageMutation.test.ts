@@ -3376,6 +3376,7 @@ test("executeStageG6 preserves dryRun phases, fallback reason, and zero counts o
         critical: [{ id: "c1", module: "src/a.ts", case: "test/crit.test.ts", runner: "vitest" }],
       },
       now: () => new Date(clockMs),
+      osProbe: { loadavg: () => [], cpus: () => [], readProcFile: () => undefined },
       readUnifiedDiff: async () => {
         clockMs += 250;
         return "@@ -2,1 +2,1 @@\n-  return a;\n+  return a + b;\n";
@@ -3403,6 +3404,7 @@ test("executeStageG6 preserves dryRun phases, fallback reason, and zero counts o
     dryRunMs: 400,
     phases: { controls: 150, startup: 250, dryRun: 400 },
     failureTail: expectedTenLines,
+    timedOut: false,
   });
   expect(Object.hasOwn(hunksDryFail.quality ?? {}, "dryRunMutants")).toBe(false);
 });
@@ -3426,14 +3428,17 @@ test("executeStageG6 records exit-code fallback and zero counts on empty-output 
       baseFiles: ["src/missing-before-dry.ts"],
       candidateFiles: ["src/missing-before-dry.ts"],
       changedFiles: ["src/missing-before-dry.ts"],
+      osProbe: { loadavg: () => [], cpus: () => [], readProcFile: () => undefined },
     }),
   );
   expect(preSpawnDryFail.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
+  expect(Object.hasOwn(preSpawnDryFail.quality ?? {}, "normalizedLoad")).toBe(false);
   expect(preSpawnDryFail.quality).toEqual({
     lane: "normal",
     wallMs: 0,
     dryRunMs: 0,
     phases: { controls: 0, startup: 0, dryRun: 0 },
+    timedOut: false,
   });
 });
 
@@ -6481,33 +6486,35 @@ test("executeStageG6 names the killing signal in the reason of a signal-killed S
   expect(killed.result.reason).toBe("G6: Stryker run failed: exit signal SIGKILL");
 });
 
-test("executeStageG6 names the error code in the reason of an errored Stryker run", async () => {
-  const dir = setupRepo();
-  const baseHost = makeHost(dir).host as NonNullable<StageMutationContext["host"]>;
-  const timedOutHost = interceptCommand(baseHost, (opts, delegate) => {
-    if (!opts.args.includes("stryker") || opts.args.includes("--dryRunOnly")) return delegate();
+function makeHangingStrykerHost(
+  baseHost: NonNullable<StageMutationContext["host"]>,
+  match: (args: readonly string[]) => boolean,
+): NonNullable<StageMutationContext["host"]> {
+  return interceptCommand(baseHost, (opts, delegate) => {
+    if (!match(opts.args)) return delegate();
     let resolveStatus!: (val: { code: number; signal: string | null }) => void;
     const status = new Promise<{ code: number; signal: string | null }>((resolve) => {
       resolveStatus = resolve;
     });
     return {
-      pid: 4245,
-      stdout: new ReadableStream({
-        start(controller) {
-          controller.close();
-        },
-      }),
-      stderr: new ReadableStream({
-        start(controller) {
-          controller.close();
-        },
-      }),
+      pid: 4250,
+      stdout: new ReadableStream({ start: (c) => c.close() }),
+      stderr: new ReadableStream({ start: (c) => c.close() }),
       status,
       kill(signal: string) {
         resolveStatus({ code: 143, signal });
       },
     };
   });
+}
+
+test("executeStageG6 names the error code in the reason of an errored Stryker run", async () => {
+  const dir = setupRepo();
+  const baseHost = makeHost(dir).host as NonNullable<StageMutationContext["host"]>;
+  const timedOutHost = makeHangingStrykerHost(
+    baseHost,
+    (args) => args.includes("stryker") && !args.includes("--dryRunOnly"),
+  );
 
   const timedOut = await executeStageG6(makeCtx(dir, timedOutHost, { timeoutMs: 30 }));
   expect(timedOut.result).toMatchObject({ gate: "G6", status: "fail", kind: "failed-command" });
@@ -10617,4 +10624,280 @@ test("ticket 109: re-key with changed src runs changed-line lane with receipt me
     qualityInputsHash: riskV4,
     ratchetRekey: { fromHash: riskV3, toHash: riskV4, decision: "spec#28" },
   });
+});
+
+test("executeStageG6 samples normalizedLoad at attempt start, tolerates unavailable OS load data without altering wallMs, and sets timedOut only on timeout outcomes", async () => {
+  const dir = setupRepo();
+  const events: string[] = [];
+  let currentLoad = 3;
+  let clockMs = Date.parse(FIXED_TIME);
+
+  const runWithLoadProbe = async (
+    osProbe: StageMutationContext["osProbe"],
+    options?: { runFail?: boolean; dryTimeout?: boolean; overDeadline?: boolean; overBudget?: boolean },
+  ) => {
+    clockMs = Date.parse(FIXED_TIME);
+    let tickAfterRun = false;
+    const host = makeHost(dir, {
+      onDryRun: () => {
+        events.push("dryRun");
+        currentLoad = 12;
+        clockMs += 1_000;
+        return {
+          stdout: `Instrumented 1 source file(s) with ${options?.overBudget ? 400 : 1} mutant(s)\n`,
+        };
+      },
+      onRun: () => {
+        events.push("run");
+        currentLoad = 16;
+        clockMs += options?.overDeadline ? 350_000 : 5_000;
+        tickAfterRun = Boolean(options?.overDeadline);
+        return options?.runFail ? { status: 1, stderr: "exit fail" } : {};
+      },
+    });
+    const baseHost = host.host as NonNullable<StageMutationContext["host"]>;
+    const wrappedHost = options?.dryTimeout
+      ? makeHangingStrykerHost(baseHost, (args) => args.includes("--dryRunOnly"))
+      : baseHost;
+    return executeStageG6(
+      makeCtx(dir, wrappedHost, {
+        osProbe,
+        timeoutMs: options?.dryTimeout ? 30 : undefined,
+        now: () => {
+          const cur = clockMs;
+          if (tickAfterRun) clockMs += 1_000;
+          return new Date(cur);
+        },
+      }),
+    );
+  };
+
+  const sampled = await runWithLoadProbe({
+    loadavg: () => {
+      events.push("loadavg");
+      return [currentLoad, 1, 0.5];
+    },
+    cpus: () => {
+      events.push("cpus");
+      return [{}, {}];
+    },
+  });
+  expect(sampled.result.status).toBe("pass");
+  expect(sampled.quality?.normalizedLoad).toBe(1.5);
+  expect(sampled.quality?.timedOut).toBe(false);
+  expect(sampled.quality?.wallMs).toBe(5_000);
+  expect(events.slice(0, 2)).toEqual(["loadavg", "cpus"]);
+  expect(events.indexOf("loadavg")).toBeLessThan(events.indexOf("dryRun"));
+
+  const liveOsProbeRes = await runWithLoadProbe(undefined);
+  expect(liveOsProbeRes.result.status).toBe("pass");
+  expect(liveOsProbeRes.quality?.normalizedLoad).toBeGreaterThanOrEqual(0);
+
+  const zeroLoad = await runWithLoadProbe({ loadavg: () => [-0, 0, 0], cpus: () => [{}] });
+  expect(zeroLoad.result.status).toBe("pass");
+  expect(Object.is(zeroLoad.quality?.normalizedLoad, 0)).toBe(true);
+  expect(zeroLoad.quality?.timedOut).toBe(false);
+
+  const unavailableProbes: StageMutationContext["osProbe"][] = [
+    {
+      loadavg: () => {
+        throw new Error("loadavg unavailable");
+      },
+      cpus: () => [{}, {}],
+      readProcFile: () => undefined,
+    },
+    { loadavg: () => [2, 1, 1], cpus: () => [], readProcFile: () => undefined },
+    { loadavg: () => [], cpus: () => [{}], readProcFile: () => undefined },
+    { loadavg: () => [-0.5, 0, 0], cpus: () => [{}], readProcFile: () => undefined },
+    { loadavg: () => [Number.NaN, 0, 0], cpus: () => [{}], readProcFile: () => undefined },
+    {
+      loadavg: () => [2, 1, 1],
+      cpus: () => {
+        throw new Error("cpus unavailable");
+      },
+      readProcFile: () => undefined,
+    },
+    {
+      loadavg: () => {
+        throw new Error("NotCapable");
+      },
+      cpus: () => {
+        throw new Error("NotCapable");
+      },
+      readProcFile: (path) => (path === "/proc/loadavg" ? "  \n" : "processor : 0\n"),
+    },
+    {
+      loadavg: () => {
+        throw new Error("NotCapable");
+      },
+      cpus: () => {
+        throw new Error("NotCapable");
+      },
+      readProcFile: (path) => (path === "/proc/loadavg" ? "-0.5 0.1 0.1\n" : "processor : 0\n"),
+    },
+    {
+      loadavg: () => {
+        throw new Error("NotCapable");
+      },
+      cpus: () => {
+        throw new Error("NotCapable");
+      },
+      readProcFile: (path) => (path === "/proc/loadavg" ? "NaN 0.1 0.1\n" : "processor : 0\n"),
+    },
+    {
+      loadavg: () => {
+        throw new Error("NotCapable");
+      },
+      cpus: () => {
+        throw new Error("NotCapable");
+      },
+      readProcFile: (path) => (path === "/proc/loadavg" ? "2.00 1.00 0.50\n" : "model name : cpu0\n"),
+    },
+    {
+      loadavg: () => {
+        throw new Error("NotCapable");
+      },
+      cpus: () => {
+        throw new Error("NotCapable");
+      },
+      readProcFile: (path) => (path === "/proc/loadavg" ? "2.00 1.00 0.50\n" : ""),
+    },
+    {
+      loadavg: () => {
+        throw new Error("NotCapable");
+      },
+      cpus: () => {
+        throw new Error("NotCapable");
+      },
+      loadavgPath: join(dir, "missing-proc-loadavg"),
+      cpuinfoPath: join(dir, "missing-proc-cpuinfo"),
+    },
+  ];
+  for (const probe of unavailableProbes) {
+    const res = await runWithLoadProbe(probe);
+    expect(res.result.status).toBe("pass");
+    expect(Object.hasOwn(res.quality ?? {}, "normalizedLoad")).toBe(false);
+    expect(res.quality?.timedOut).toBe(false);
+    expect(res.quality?.wallMs).toBe(sampled.quality?.wallMs);
+  }
+
+  writeFile(dir, "proc-loadavg", "  3.50 1.50 1.00 2/100 123\n");
+  writeFile(dir, "proc-cpuinfo", "processor: 0\nmodel name\t: processor: fake\nprocessor\t: 1\n");
+  const procfsFallback = await runWithLoadProbe({
+    loadavg: () => {
+      throw new Error("NotCapable: Requires sys access");
+    },
+    cpus: () => {
+      throw new Error("NotCapable: Requires sys access");
+    },
+    loadavgPath: join(dir, "proc-loadavg"),
+    cpuinfoPath: join(dir, "proc-cpuinfo"),
+  });
+  expect(procfsFallback.result.status).toBe("pass");
+  expect(procfsFallback.quality?.normalizedLoad).toBe(1.75);
+  expect(procfsFallback.quality?.timedOut).toBe(false);
+  expect(procfsFallback.quality?.wallMs).toBe(sampled.quality?.wallMs);
+
+  const procfsZeroLoad = await runWithLoadProbe({
+    loadavg: () => [],
+    cpus: () => [],
+    readProcFile: (path) => (path === "/proc/loadavg" ? "0.00 0.00 0.00 1/100 1\n" : "processor : 0\nprocessor : 1\n"),
+  });
+  expect(procfsZeroLoad.result.status).toBe("pass");
+  expect(Object.is(procfsZeroLoad.quality?.normalizedLoad, 0)).toBe(true);
+
+  const nonTimeoutFail = await runWithLoadProbe({ loadavg: () => [2, 1, 1], cpus: () => [{}, {}] }, { runFail: true });
+  expect(nonTimeoutFail.result.status).toBe("fail");
+  expect(nonTimeoutFail.quality?.normalizedLoad).toBe(1);
+  expect(nonTimeoutFail.quality?.timedOut).toBe(false);
+
+  const routedSlow = await runWithLoadProbe({ loadavg: () => [2, 1, 1], cpus: () => [{}, {}] }, { overBudget: true });
+  expect(routedSlow.result).toMatchObject({ gate: "G6", status: "fail", kind: "slow-lane-required" });
+  expect(routedSlow.quality?.normalizedLoad).toBe(1);
+  expect(routedSlow.quality?.timedOut).toBe(false);
+
+  const routedSlowNoLoad = await runWithLoadProbe(
+    { loadavg: () => [], cpus: () => [], readProcFile: () => undefined },
+    { overBudget: true },
+  );
+  expect(routedSlowNoLoad.result).toMatchObject({ gate: "G6", status: "fail", kind: "slow-lane-required" });
+  expect(Object.hasOwn(routedSlowNoLoad.quality ?? {}, "normalizedLoad")).toBe(false);
+  expect(routedSlowNoLoad.quality?.timedOut).toBe(false);
+
+  const deadlineExceeded = await runWithLoadProbe(
+    { loadavg: () => [4, 2, 1], cpus: () => [{}, {}] },
+    { overDeadline: true },
+  );
+  expect(deadlineExceeded.result.status).toBe("fail");
+  expect(deadlineExceeded.quality?.timedOut).toBe(true);
+  expect(deadlineExceeded.quality?.normalizedLoad).toBe(2);
+  expect(deadlineExceeded.quality?.wallMs).toBeGreaterThan(300_000);
+
+  const dryTimedOut = await runWithLoadProbe({ loadavg: () => [2, 1, 1], cpus: () => [{}] }, { dryTimeout: true });
+  expect(dryTimedOut.result.status).toBe("fail");
+  expect(dryTimedOut.quality?.timedOut).toBe(true);
+  expect(dryTimedOut.quality?.normalizedLoad).toBe(2);
+});
+
+test("executeStageG6 sets timedOut on Stryker run ETIMEDOUT, shard ETIMEDOUT, and pre-spawn deadline exhaustion", async () => {
+  const dir = setupRepo();
+  const baseHost = makeHost(dir).host as NonNullable<StageMutationContext["host"]>;
+  const timedOutHost = makeHangingStrykerHost(
+    baseHost,
+    (args) => args.includes("stryker") && !args.includes("--dryRunOnly"),
+  );
+  const etimedoutOutcome = await executeStageG6(
+    makeCtx(dir, timedOutHost, {
+      timeoutMs: 30,
+      osProbe: { loadavg: () => [3, 1, 1], cpus: () => [{}, {}] },
+    }),
+  );
+  expect(etimedoutOutcome.result).toMatchObject({ gate: "G6", status: "fail", kind: "failed-command" });
+  expect(etimedoutOutcome.quality?.timedOut).toBe(true);
+  expect(etimedoutOutcome.quality?.normalizedLoad).toBe(1.5);
+
+  const shardTimedOut = await executeStageG6(
+    makeCtx(dir, timedOutHost, {
+      stage: "nightly",
+      branch: "main",
+      timeoutMs: 30,
+      mutationShard: { shardIndex: 0, shardCount: 1 },
+      readTreeBlobSizes: async () => ({ ok: true, sizes: new Map([["src/a.ts", 100]]) }),
+      osProbe: { loadavg: () => [2, 1, 1], cpus: () => [{}] },
+    }),
+  );
+  expect(shardTimedOut.result).toMatchObject({ gate: "G6", status: "fail", kind: "failed-command" });
+  expect(shardTimedOut.quality?.timedOut).toBe(true);
+  expect(shardTimedOut.quality?.normalizedLoad).toBe(2);
+
+  const shardNonTimeoutFail = await executeStageG6(
+    makeCtx(dir, makeHost(dir, { onRun: () => ({ status: 1, stderr: "shard err" }) }).host, {
+      stage: "nightly",
+      branch: "main",
+      mutationShard: { shardIndex: 0, shardCount: 1 },
+      readTreeBlobSizes: async () => ({ ok: true, sizes: new Map([["src/a.ts", 100]]) }),
+      osProbe: { loadavg: () => [], cpus: () => [], readProcFile: () => undefined },
+    }),
+  );
+  expect(shardNonTimeoutFail.result.status).toBe("fail");
+  expect(shardNonTimeoutFail.quality?.timedOut).toBe(false);
+  expect(Object.hasOwn(shardNonTimeoutFail.quality ?? {}, "normalizedLoad")).toBe(false);
+
+  let preDryStep = 0;
+  const preDryTimes = [0, 0, 0, 3_600_000, 3_600_000, 3_600_000];
+  const preDryHost = makeHost(dir, {
+    dryRun: { stdout: "Instrumented 1 source file(s) with 400 mutant(s)\n" },
+  });
+  const preDryTimeout = await executeStageG6(
+    makeCtx(dir, preDryHost.host, {
+      stage: "ci",
+      mutationLane: "slow",
+      osProbe: { loadavg: () => [1, 1, 1], cpus: () => [{}] },
+      now: () => new Date(preDryTimes[Math.min(preDryStep++, preDryTimes.length - 1)]),
+    }),
+  );
+  expect(preDryTimeout.result.status).toBe("fail");
+  expect(preDryTimeout.result.reason).toContain("exceeded aggregate mutation deadline before spawn");
+  expect(preDryTimeout.quality?.timedOut).toBe(true);
+  expect(preDryTimeout.quality?.normalizedLoad).toBe(1);
 });
