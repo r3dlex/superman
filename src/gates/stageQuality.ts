@@ -602,7 +602,13 @@ async function censusSnapshotBlobs(
     (result.status === 1 && !result.stdout && !result.stderr.trim()) || (result.status === 0 && !result.stdout);
   if (unimplemented) return { ok: true, census: legacySnapshotCensus(files) };
   if (!result.ok) return { ok: false, reason: result.reason };
-  const records = result.stdout.split("\0").filter(Boolean);
+  if (!result.stdout.endsWith("\0")) {
+    return { ok: false, reason: `invalid git cat-file census entry for ${files[0] ?? sha}` };
+  }
+  const records = result.stdout.slice(0, -1).split("\0");
+  if (records.some((record) => !record)) {
+    return { ok: false, reason: `invalid git cat-file census entry for ${files[0] ?? sha}` };
+  }
   if (records.length !== files.length) {
     return { ok: false, reason: `incomplete git cat-file census for ${sha}` };
   }
@@ -651,6 +657,7 @@ async function materializeSnapshot(
     for (const file of files) {
       const dest = join(snap, file);
       mkdirSync(dirname(dest), { recursive: true });
+      appendFileSync(dest, new Uint8Array());
       const blob = await execBytes(
         ["git", "show", `${sha}:${file}`],
         {
