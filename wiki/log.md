@@ -2,6 +2,10 @@
 
 Record newest-first `YYYY-MM-DD` headings with one PR-number-keyed entry per PR before review.
 
+## 2026-12-29
+
+- PR #311: spec(superman-v0) - reclassify ticket 155 from behavior to refactor to resolve G9 testSupport conflict; no wiki content promoted
+
 ## 2026-12-28
 
 - PR #295: track the opencode-agy-rust-agent rename in identity.agent.app.repos (ticket 163) - identity config data correction and brought ticket 163 only; no wiki content promoted
