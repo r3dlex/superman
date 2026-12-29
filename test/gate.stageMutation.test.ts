@@ -3376,7 +3376,7 @@ test("executeStageG6 preserves dryRun phases, fallback reason, and zero counts o
         critical: [{ id: "c1", module: "src/a.ts", case: "test/crit.test.ts", runner: "vitest" }],
       },
       now: () => new Date(clockMs),
-      osProbe: { loadavg: () => [], cpus: () => [] },
+      osProbe: { loadavg: () => [], cpus: () => [], readProcFile: () => undefined },
       readUnifiedDiff: async () => {
         clockMs += 250;
         return "@@ -2,1 +2,1 @@\n-  return a;\n+  return a + b;\n";
@@ -3428,7 +3428,7 @@ test("executeStageG6 records exit-code fallback and zero counts on empty-output 
       baseFiles: ["src/missing-before-dry.ts"],
       candidateFiles: ["src/missing-before-dry.ts"],
       changedFiles: ["src/missing-before-dry.ts"],
-      osProbe: { loadavg: () => [], cpus: () => [] },
+      osProbe: { loadavg: () => [], cpus: () => [], readProcFile: () => undefined },
     }),
   );
   expect(preSpawnDryFail.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
@@ -10704,16 +10704,73 @@ test("executeStageG6 samples normalizedLoad at attempt start, tolerates unavaila
         throw new Error("loadavg unavailable");
       },
       cpus: () => [{}, {}],
+      readProcFile: () => undefined,
     },
-    { loadavg: () => [2, 1, 1], cpus: () => [] },
-    { loadavg: () => [], cpus: () => [{}] },
-    { loadavg: () => [-0.5, 0, 0], cpus: () => [{}] },
-    { loadavg: () => [Number.NaN, 0, 0], cpus: () => [{}] },
+    { loadavg: () => [2, 1, 1], cpus: () => [], readProcFile: () => undefined },
+    { loadavg: () => [], cpus: () => [{}], readProcFile: () => undefined },
+    { loadavg: () => [-0.5, 0, 0], cpus: () => [{}], readProcFile: () => undefined },
+    { loadavg: () => [Number.NaN, 0, 0], cpus: () => [{}], readProcFile: () => undefined },
     {
       loadavg: () => [2, 1, 1],
       cpus: () => {
         throw new Error("cpus unavailable");
       },
+      readProcFile: () => undefined,
+    },
+    {
+      loadavg: () => {
+        throw new Error("NotCapable");
+      },
+      cpus: () => {
+        throw new Error("NotCapable");
+      },
+      readProcFile: (path) => (path === "/proc/loadavg" ? "  \n" : "processor : 0\n"),
+    },
+    {
+      loadavg: () => {
+        throw new Error("NotCapable");
+      },
+      cpus: () => {
+        throw new Error("NotCapable");
+      },
+      readProcFile: (path) => (path === "/proc/loadavg" ? "-0.5 0.1 0.1\n" : "processor : 0\n"),
+    },
+    {
+      loadavg: () => {
+        throw new Error("NotCapable");
+      },
+      cpus: () => {
+        throw new Error("NotCapable");
+      },
+      readProcFile: (path) => (path === "/proc/loadavg" ? "NaN 0.1 0.1\n" : "processor : 0\n"),
+    },
+    {
+      loadavg: () => {
+        throw new Error("NotCapable");
+      },
+      cpus: () => {
+        throw new Error("NotCapable");
+      },
+      readProcFile: (path) => (path === "/proc/loadavg" ? "2.00 1.00 0.50\n" : "model name : cpu0\n"),
+    },
+    {
+      loadavg: () => {
+        throw new Error("NotCapable");
+      },
+      cpus: () => {
+        throw new Error("NotCapable");
+      },
+      readProcFile: (path) => (path === "/proc/loadavg" ? "2.00 1.00 0.50\n" : ""),
+    },
+    {
+      loadavg: () => {
+        throw new Error("NotCapable");
+      },
+      cpus: () => {
+        throw new Error("NotCapable");
+      },
+      loadavgPath: join(dir, "missing-proc-loadavg"),
+      cpuinfoPath: join(dir, "missing-proc-cpuinfo"),
     },
   ];
   for (const probe of unavailableProbes) {
@@ -10723,6 +10780,31 @@ test("executeStageG6 samples normalizedLoad at attempt start, tolerates unavaila
     expect(res.quality?.timedOut).toBe(false);
     expect(res.quality?.wallMs).toBe(sampled.quality?.wallMs);
   }
+
+  writeFile(dir, "proc-loadavg", "  3.50 1.50 1.00 2/100 123\n");
+  writeFile(dir, "proc-cpuinfo", "processor: 0\nmodel name\t: processor: fake\nprocessor\t: 1\n");
+  const procfsFallback = await runWithLoadProbe({
+    loadavg: () => {
+      throw new Error("NotCapable: Requires sys access");
+    },
+    cpus: () => {
+      throw new Error("NotCapable: Requires sys access");
+    },
+    loadavgPath: join(dir, "proc-loadavg"),
+    cpuinfoPath: join(dir, "proc-cpuinfo"),
+  });
+  expect(procfsFallback.result.status).toBe("pass");
+  expect(procfsFallback.quality?.normalizedLoad).toBe(1.75);
+  expect(procfsFallback.quality?.timedOut).toBe(false);
+  expect(procfsFallback.quality?.wallMs).toBe(sampled.quality?.wallMs);
+
+  const procfsZeroLoad = await runWithLoadProbe({
+    loadavg: () => [],
+    cpus: () => [],
+    readProcFile: (path) => (path === "/proc/loadavg" ? "0.00 0.00 0.00 1/100 1\n" : "processor : 0\nprocessor : 1\n"),
+  });
+  expect(procfsZeroLoad.result.status).toBe("pass");
+  expect(Object.is(procfsZeroLoad.quality?.normalizedLoad, 0)).toBe(true);
 
   const nonTimeoutFail = await runWithLoadProbe({ loadavg: () => [2, 1, 1], cpus: () => [{}, {}] }, { runFail: true });
   expect(nonTimeoutFail.result.status).toBe("fail");
@@ -10734,7 +10816,10 @@ test("executeStageG6 samples normalizedLoad at attempt start, tolerates unavaila
   expect(routedSlow.quality?.normalizedLoad).toBe(1);
   expect(routedSlow.quality?.timedOut).toBe(false);
 
-  const routedSlowNoLoad = await runWithLoadProbe({ loadavg: () => [], cpus: () => [] }, { overBudget: true });
+  const routedSlowNoLoad = await runWithLoadProbe(
+    { loadavg: () => [], cpus: () => [], readProcFile: () => undefined },
+    { overBudget: true },
+  );
   expect(routedSlowNoLoad.result).toMatchObject({ gate: "G6", status: "fail", kind: "slow-lane-required" });
   expect(Object.hasOwn(routedSlowNoLoad.quality ?? {}, "normalizedLoad")).toBe(false);
   expect(routedSlowNoLoad.quality?.timedOut).toBe(false);
@@ -10791,7 +10876,7 @@ test("executeStageG6 sets timedOut on Stryker run ETIMEDOUT, shard ETIMEDOUT, an
       branch: "main",
       mutationShard: { shardIndex: 0, shardCount: 1 },
       readTreeBlobSizes: async () => ({ ok: true, sizes: new Map([["src/a.ts", 100]]) }),
-      osProbe: { loadavg: () => [], cpus: () => [] },
+      osProbe: { loadavg: () => [], cpus: () => [], readProcFile: () => undefined },
     }),
   );
   expect(shardNonTimeoutFail.result.status).toBe("fail");

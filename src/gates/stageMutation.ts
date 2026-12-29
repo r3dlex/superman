@@ -154,7 +154,13 @@ export type StageMutationContext = MutationShardControls & {
   env: Record<string, string | undefined>;
   declaredEnv?: readonly string[];
   now: () => Date;
-  osProbe?: { loadavg?: () => readonly number[]; cpus?: () => readonly unknown[] };
+  osProbe?: {
+    loadavg?: () => readonly number[];
+    cpus?: () => readonly unknown[];
+    readProcFile?: (path: string) => string | undefined;
+    loadavgPath?: string;
+    cpuinfoPath?: string;
+  };
   timeoutMs?: number;
   readGitBlob: (sha: string, path: string) => Promise<string | undefined>;
   readUnifiedDiff: (file: string) => Promise<string | undefined>;
@@ -1462,18 +1468,52 @@ function isTimeoutOutcome(result: ReceiptResultInput, budgetStatus?: { ok?: bool
   return TIMEOUT_RESULTS.has(result) || budgetStatus?.ok === false;
 }
 
-function sampleNormalizedLoad(probe?: StageMutationContext["osProbe"]): number | undefined {
-  let normalized: number | undefined;
+function defaultReadProcFile(path: string): string | undefined {
+  let text: string | undefined;
   try {
-    const loads = (probe?.loadavg ?? loadavg)();
-    const cpuList = (probe?.cpus ?? cpus)();
-    const oneMinuteLoad = loads[0];
-    if (cpuList.length > 0 && Number.isFinite(oneMinuteLoad) && oneMinuteLoad >= 0) {
-      const ratio = oneMinuteLoad / cpuList.length;
-      normalized = ratio === 0 ? 0 : ratio;
-    }
+    text = readFileSync(path, "utf8");
   } catch {}
-  return normalized;
+  return text;
+}
+
+function parseLoadValue(value: number): number | undefined {
+  return Number.isFinite(value) && value >= 0 ? value : undefined;
+}
+
+function readOneMinuteLoad(
+  probe: NonNullable<StageMutationContext["osProbe"]>,
+  readProc: (path: string) => string | undefined,
+): number | undefined {
+  try {
+    const loads = (probe.loadavg ?? loadavg)();
+    const parsed = parseLoadValue(loads[0]);
+    if (parsed !== undefined) return parsed;
+  } catch {}
+  const raw = readProc(probe.loadavgPath ?? "/proc/loadavg");
+  const token = raw?.match(/\S+/u)?.[0];
+  return parseLoadValue(Number(token));
+}
+
+function readCpuCount(
+  probe: NonNullable<StageMutationContext["osProbe"]>,
+  readProc: (path: string) => string | undefined,
+): number | undefined {
+  try {
+    const cpuList = (probe.cpus ?? cpus)();
+    if (cpuList.length > 0) return cpuList.length;
+  } catch {}
+  const raw = readProc(probe.cpuinfoPath ?? "/proc/cpuinfo");
+  const count = raw?.match(/^processor\s*:/gmu)?.length ?? 0;
+  return count > 0 ? count : undefined;
+}
+
+function sampleNormalizedLoad(probe: StageMutationContext["osProbe"] = {}): number | undefined {
+  const readProc = probe.readProcFile ?? defaultReadProcFile;
+  const oneMinuteLoad = readOneMinuteLoad(probe, readProc);
+  const cpuCount = readCpuCount(probe, readProc);
+  if (oneMinuteLoad === undefined || cpuCount === undefined) return undefined;
+  const ratio = oneMinuteLoad / cpuCount;
+  return ratio === 0 ? 0 : ratio;
 }
 
 function buildStrykerFailureResult(
