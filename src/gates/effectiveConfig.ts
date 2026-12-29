@@ -34,15 +34,6 @@ const REGULAR_FILE_MODE = /^100(?:644|755)$/u;
 const EXACT_PIN = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/u;
 const BOOTSTRAP_PATH = ".superman/ci/bootstrap.json";
 const WORKSPACE_FILE = "pnpm-workspace.yaml";
-const CHILD_PROCESS_MODULE = ["child", "process"].join("_");
-const NODE_BUILTIN_NAMES = new Set(
-  `assert assert/strict async_hooks buffer ${CHILD_PROCESS_MODULE} cluster console constants crypto dgram
-   diagnostics_channel dns dns/promises domain events fs fs/promises http http2 https inspector
-   inspector/promises module net os path path/posix path/win32 perf_hooks process punycode querystring
-   readline readline/promises repl sea sqlite stream stream/consumers stream/promises stream/web
-   string_decoder sys test test/reporters timers timers/promises tls trace_events tty url util
-   util/types v8 vm wasi worker_threads zlib`.split(/\s+/u),
-);
 const REVIEWED_NODE_BUILTINS = new Set([
   "assert",
   "buffer",
@@ -857,7 +848,8 @@ function packageNameFromImport(ref: string): string | undefined {
 }
 
 function lockVersionMatchesPin(version: string, pin: string): boolean {
-  return version === pin || version.startsWith(`${pin}(`);
+  if (version === pin) return true;
+  return version.startsWith(`${pin}(`) && /(?:\([^()]+\))+$/u.test(version);
 }
 
 function isNestedVitestConfigPath(file: string): boolean {
@@ -922,7 +914,9 @@ async function isReviewedNestedVitestImport(
   }
   const packageName = packageNameFromImport(ref);
   if (!packageName) nestedRefusal("import specifier has no package name");
-  if (NODE_BUILTIN_NAMES.has(packageName)) nestedRefusal("bare Node builtin import is not reviewed");
+  if (process.getBuiltinModule(packageName) !== undefined) {
+    nestedRefusal("bare Node builtin import is not reviewed");
+  }
   const pin = manifestDependencyPin(review.manifest, packageName);
   if (packageName === "vitest" && review.tools.vitest !== pin) {
     nestedRefusal("vitest pin does not match the bootstrap anchor");

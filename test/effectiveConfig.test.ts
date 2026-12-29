@@ -867,6 +867,14 @@ describe("collectProtectedRevisions", () => {
         }),
       ],
       [
+        "multi peer suffix resolved version",
+        nestedVariant({
+          manifest: defaultManifest,
+          lockOverride:
+            "lockfileVersion: '9.0'\nimporters:\n  frontend:\n    devDependencies:\n      '@vitejs/plugin-vue':\n        specifier: 5.2.4\n        version: 5.2.4(vite@8.3.7)(vue@3.5.0)\n      vitest:\n        specifier: 5.1.2\n        version: 5.1.2(vite@8.3.7)(vue@3.5.0)\n",
+        }),
+      ],
+      [
         "dependency, devDependency and optionalDependency pins",
         nestedVariant({
           manifest: {
@@ -1100,6 +1108,24 @@ describe("collectProtectedRevisions", () => {
           manifest,
           lockOverride:
             "lockfileVersion: '9.0'\nimporters:\n  frontend:\n    devDependencies:\n      '@vitejs/plugin-vue':\n        specifier: 5.2.4\n        version: 5.2.4\n      vitest:\n        specifier: 5.1.2\n        version: 5.1.3\n",
+        }),
+        "lock importer version does not match the manifest pin",
+      ],
+      [
+        "lock version empty peer suffix",
+        nestedVariant({
+          manifest,
+          lockOverride:
+            "lockfileVersion: '9.0'\nimporters:\n  frontend:\n    devDependencies:\n      '@vitejs/plugin-vue':\n        specifier: 5.2.4\n        version: 5.2.4\n      vitest:\n        specifier: 5.1.2\n        version: '5.1.2('\n",
+        }),
+        "lock importer version does not match the manifest pin",
+      ],
+      [
+        "lock version peer suffix trailing content",
+        nestedVariant({
+          manifest,
+          lockOverride:
+            "lockfileVersion: '9.0'\nimporters:\n  frontend:\n    devDependencies:\n      '@vitejs/plugin-vue':\n        specifier: 5.2.4\n        version: 5.2.4\n      vitest:\n        specifier: 5.1.2\n        version: 5.1.2(x)extra\n",
         }),
         "lock importer version does not match the manifest pin",
       ],
@@ -1701,7 +1727,7 @@ describe("collectProtectedRevisions", () => {
     }
   });
 
-  test("collectProtectedRevisions accepts reviewed vitest helpers without bootstrap.json and tolerates non-object package.json", async () => {
+  test("collectProtectedRevisions keeps the root absent-bootstrap skip (nested-only parity follow-up) and tolerates non-object package.json", async () => {
     const cwd = mkdtempSync(join(tmpdir(), "superman-eff-edge-"));
     directories.push(cwd);
 
