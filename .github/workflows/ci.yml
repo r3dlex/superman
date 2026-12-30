@@ -1904,6 +1904,7 @@ jobs:
     timeout-minutes: 135
     strategy:
       fail-fast: false
+      max-parallel: 2
       matrix:
         include:
           - shard: 0
