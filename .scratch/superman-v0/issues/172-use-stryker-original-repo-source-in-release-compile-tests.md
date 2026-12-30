@@ -6,7 +6,7 @@
 
 **Blocked by:** none
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 **Kind:** refactor
 
@@ -20,8 +20,8 @@ Citations name `main` at `60e2e384`.
 - Green verification on the branch: normal `vitest run test/release.compile.test.ts` passes 22/22; an in-place Stryker dry run over all 215 `src/**/*.ts` files with `test/release.compile.test.ts` passes 22/22 in about 20 seconds and restores the originals.
 - Scope boundary: `test/release.compile.test.ts` and this ticket file. Zero edits under `src/**` or protected paths, no timeout or timeout-budget change, no new prose comments.
 
-- [ ] `test/release.compile.test.ts` copies original `src/**` and `schema/**` regular files from `liveRepoFileReader` into a temporary root only under Stryker and keeps `REPO_ROOT` otherwise.
-- [ ] The three real-repository tests use the temporary root under Stryker with all existing assertions unchanged.
-- [ ] Normal `vitest run test/release.compile.test.ts` passes 22/22.
-- [ ] Stryker in-place dry run over `src/**/*.ts` with `test/release.compile.test.ts` passes 22/22 without the 60-second timeout.
-- [ ] Zero `src/**` or protected-path edits and zero new prose comments.
+- [x] `test/release.compile.test.ts` copies original `src/**` and `schema/**` regular files from `liveRepoFileReader` into a temporary root only under Stryker and keeps `REPO_ROOT` otherwise.
+- [x] The three real-repository tests use the temporary root under Stryker with all existing assertions unchanged.
+- [x] Normal `vitest run test/release.compile.test.ts` passes 22/22.
+- [x] Stryker in-place dry run over `src/**/*.ts` with `test/release.compile.test.ts` passes 22/22 without the 60-second timeout.
+- [x] Zero `src/**` or protected-path edits and zero new prose comments.
