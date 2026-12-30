@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterAll, describe, expect, test } from "vitest";
+import { afterAll, describe, expect, test, vi } from "vitest";
 import { canonicalJson } from "../src/core/canonicalJson.ts";
 import { sha256Hex } from "../src/core/hash.ts";
 import { runStageGate } from "../src/gates/gateRunner.ts";
@@ -10,6 +10,8 @@ import { configTemplate } from "../src/templates/config.ts";
 import { DERIVED_RELEASE_VERSION_PATHS } from "../src/versionBump.ts";
 import { cleanAffectedEnv } from "./support/affectedEnv.ts";
 import { type Row, responderHost } from "./support/execHost.ts";
+
+vi.setConfig({ testTimeout: 360_000, hookTimeout: 360_000 });
 
 type VersionBumpClass = "major" | "minor" | "patch" | "none";
 

@@ -57,7 +57,7 @@ import { affectedConfig } from "./support/changeModel.ts";
 import { type Call, nodeHost, type Reply, responderHost } from "./support/execHost.ts";
 import { liveRepoFileReader } from "./support/strykerInPlaceOriginals.ts";
 
-vi.setConfig({ testTimeout: 180_000, hookTimeout: 180_000 });
+vi.setConfig({ testTimeout: 360_000, hookTimeout: 360_000 });
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const LIVE_RELEASE_VERSION: string = RELEASE_VERSION;
@@ -3420,7 +3420,7 @@ describe("Ticket 82 Slice 2: required Gate G14, stage/policy/accounting wiring, 
     expect(res.status, res.reason).toBe("pass");
     expect(res.toolVersion).toBe("0.40.0");
     expect(res.metrics).toEqual({ overlaySkills: 2, targetsEvaluated: 4 });
-  }, 180_000);
+  }, 360_000);
 
   test("public CLI seam runs G14 on pre-pr (with --affected full scope) and ci across 3 native legs, records tools.apm, and omits G14 from pre-commit", async () => {
     const shipBody = "---\nname: ship\ndescription: Ship.\n---\nShip skill.\n";

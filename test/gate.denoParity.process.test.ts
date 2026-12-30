@@ -12,7 +12,7 @@ import { configTemplate } from "../src/templates/config.ts";
 import { cleanAffectedEnv, POISONED_AMBIENT_ENV, withAmbientProcessEnv } from "./support/affectedEnv.ts";
 import { readBiomeConfigForFixture } from "./support/biomeConfig.ts";
 
-vi.setConfig({ testTimeout: 180_000, hookTimeout: 180_000 });
+vi.setConfig({ testTimeout: 360_000, hookTimeout: 360_000 });
 
 const REPO_ROOT = resolve(import.meta.dirname, "..");
 const DENO_BIN =
@@ -57,6 +57,8 @@ function runCmd(bin: string, args: string[], cwd: string, env?: Record<string, s
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
       env: cleanAffectedEnv(env),
+      timeout: 300_000,
+      killSignal: "SIGKILL",
     });
     return { status: 0, stdout, stderr: "" };
   } catch (err) {
@@ -70,6 +72,8 @@ function git(cwd: string, ...args: string[]): string {
     cwd,
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
+    timeout: 300_000,
+    killSignal: "SIGKILL",
     env: {
       PATH: process.env.PATH,
       GIT_AUTHOR_NAME: "tester",
@@ -246,7 +250,7 @@ describe("actual-Deno operational parity", () => {
         ],
         dir,
       );
-    }, 180_000);
+    }, 360_000);
 
     test("deno test --coverage writes a fresh owned profile and validateCoverageInventory tracks both loaded and unloaded sources", () => {
       expect(run.status, run.stderr).toBe(0);

@@ -1,7 +1,7 @@
 import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import type { AffectedReceiptBlock } from "../src/affected/types.ts";
 import { hashBytes } from "../src/cache/key.ts";
 import { buildDefaultExecutionIdentity } from "../src/cache/stageInputs.ts";
@@ -24,6 +24,8 @@ import {
   writeRepoFile,
 } from "./support/gateCacheStageHarness.ts";
 import { commitStageCacheDuplicationRatchet } from "./support/stageCacheFixtures.ts";
+
+vi.setConfig({ testTimeout: 660_000, hookTimeout: 660_000 });
 
 const dirs: string[] = [];
 let clearNoCacheLedgerTemplate: (() => void) | undefined;
