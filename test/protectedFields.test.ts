@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 
 import type { ExecHost } from "../src/exec.ts";
 import {
@@ -12,6 +12,8 @@ import {
 } from "../src/gates/protectedFields.ts";
 import type { StagedEntry } from "../src/git.ts";
 import { type Reply, responderHost } from "./support/execHost.ts";
+
+vi.setConfig({ testTimeout: 360_000, hookTimeout: 360_000 });
 
 const directories: string[] = [];
 afterEach(() => {

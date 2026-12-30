@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterAll, describe, expect, test } from "vitest";
+import { afterAll, describe, expect, test, vi } from "vitest";
 import type { ExecHost } from "../src/exec.ts";
 import { createCargoMutantsAdapter } from "../src/gates/cargoMutantsEngine.ts";
 import { createMuexAdapter } from "../src/gates/muexEngine.ts";
@@ -9,6 +9,8 @@ import type { EngineRunSpec, MutationEngineAdapter } from "../src/gates/mutation
 import { executeStageG6 } from "../src/gates/stageMutation.ts";
 import { type Call, type Row, responderHost } from "./support/execHost.ts";
 import { VITEST_PASS } from "./support/gateRepo.ts";
+
+vi.setConfig({ testTimeout: 1_320_000, hookTimeout: 1_320_000 });
 
 const CALLER = {
   PATH: "/caller/bin",

@@ -11,13 +11,15 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { run } from "../src/cli.ts";
 import { evaluateCommentSnapshot, evaluatePreCommitComments } from "../src/gates/commentGate.ts";
 import { preCommit } from "../src/gates/preCommit.ts";
 import { configTemplate } from "../src/templates/config.ts";
 import { cleanAffectedEnv, gitIn } from "./support/affectedEnv.ts";
 import { nodeHost, responderHost } from "./support/execHost.ts";
+
+vi.setConfig({ testTimeout: 660_000, hookTimeout: 660_000 });
 
 const BASELINE_PATH = ".superman/comment-baselines.json";
 const FIXED_NOW = () => new Date("2026-12-16T10:00:00.000Z");

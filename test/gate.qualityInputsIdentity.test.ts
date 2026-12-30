@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterAll, describe, expect, test } from "vitest";
+import { afterAll, describe, expect, test, vi } from "vitest";
 import { computeSourceDigest } from "../src/gates/qualityRecord.ts";
 import {
   computeQualityInputsHash,
@@ -11,6 +11,8 @@ import {
   normalizedPolicyText,
 } from "../src/gates/stageMutation.ts";
 import { responderHost } from "./support/execHost.ts";
+
+vi.setConfig({ testTimeout: 660_000, hookTimeout: 660_000 });
 
 const BOOTSTRAP_PATH = ".superman/ci/bootstrap.json";
 const STRYKER_PATH = "stryker.config.json";

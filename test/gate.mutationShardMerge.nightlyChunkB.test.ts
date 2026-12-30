@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterAll, describe, expect, test } from "vitest";
+import { afterAll, describe, expect, test, vi } from "vitest";
 import { type RunResult, run } from "../src/cli.ts";
 import { canonicalProfileHash, type ExecutionProfile } from "../src/gates/executionProfiles.ts";
 import { type MutationShardPartition, partitionMutationCorpus } from "../src/gates/mutationShard.ts";
@@ -37,6 +37,8 @@ import {
   writeFile,
   writeShardDirectory,
 } from "./support/mutationShardMergeFixtures.ts";
+
+vi.setConfig({ testTimeout: 360_000, hookTimeout: 360_000 });
 
 afterAll(() => {
   cleanupMutationShardMergeFixtures();

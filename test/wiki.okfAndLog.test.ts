@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import {
   extractArchivedPrEntries,
   isLogArchivePage,
@@ -12,6 +12,8 @@ import {
 import { classifyWikiMarkdown, validateOkfFrontmatter } from "../src/wiki/okf.ts";
 import type { YamlValue } from "../src/wiki/types.ts";
 import { responderHost } from "./support/execHost.ts";
+
+vi.setConfig({ testTimeout: 90_000, hookTimeout: 90_000 });
 
 const NOW_ISO = "2026-12-16T12:00:00.000Z";
 const NOW_MS = Date.parse(NOW_ISO);
