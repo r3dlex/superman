@@ -1355,8 +1355,28 @@ describe("createMutationCostRecord and summarizeMutationRoi", () => {
     expect(pilot.slowLanePrRate).toBeCloseTo(0.1, 6);
     expect(pilot.infraFailurePrCount).toBe(1);
     expect(pilot.infraFailurePrRate).toBeCloseTo(0.1, 6);
-    expect(pilot.normalLaneLatency).toEqual({ p95Ms: 13_500, sampleSize: 12, calibrated: true });
-    expect(pilot.allPrLatency).toEqual({ p95Ms: 180_000, sampleSize: 14, calibrated: true });
+    expect(pilot.normalLaneLatency).toEqual({
+      p95Ms: 13_500,
+      p99Ms: 13_500,
+      sampleSize: 12,
+      calibrated: true,
+      highLoadP99Ms: undefined,
+      highLoadSampleSize: 0,
+      highLoadCalibrated: false,
+      missingLoadCount: 12,
+      timedOutCount: 0,
+    });
+    expect(pilot.allPrLatency).toEqual({
+      p95Ms: 180_000,
+      p99Ms: 180_000,
+      sampleSize: 14,
+      calibrated: true,
+      highLoadP99Ms: undefined,
+      highLoadSampleSize: 0,
+      highLoadCalibrated: false,
+      missingLoadCount: 14,
+      timedOutCount: 0,
+    });
     expect(pilot.reviewTriggers).toEqual({
       normalP95Exceeded: false,
       slowLaneIncidenceExceeded: false,
@@ -1464,7 +1484,17 @@ describe("createMutationCostRecord and summarizeMutationRoi", () => {
     const empty = summarizeMutationRoi([]);
     expect("activationDate" in empty.pilotSummary).toBe(false);
     expect(empty.pilotSummary.broadAuditMarginalValue).toBe("unmeasured");
-    expect(empty.pilotSummary.normalLaneLatency).toEqual({ p95Ms: undefined, sampleSize: 0, calibrated: false });
+    expect(empty.pilotSummary.normalLaneLatency).toEqual({
+      p95Ms: undefined,
+      p99Ms: undefined,
+      sampleSize: 0,
+      calibrated: false,
+      highLoadP99Ms: undefined,
+      highLoadSampleSize: 0,
+      highLoadCalibrated: false,
+      missingLoadCount: 0,
+      timedOutCount: 0,
+    });
     expect(empty.pilotSummary.slowLanePrRate).toBe(0);
     expect(empty.pilotSummary.infraFailurePrRate).toBe(0);
     expect(empty.pilotSummary.reviewTriggers.reviewTriggered).toBe(false);
@@ -1509,6 +1539,220 @@ describe("createMutationCostRecord and summarizeMutationRoi", () => {
       totalWallMs: 700_000,
       totalWorkerMs: 1_400_000,
       totalHumanReviewMinutes: 35,
+    });
+  });
+
+  test("validates finite nonnegative normalizedLoad and boolean timedOut with backward-compatible defaults", () => {
+    const omitted = createMutationCostRecord(makeCostInput());
+    expect(omitted.normalizedLoad).toBeUndefined();
+    expect(Object.hasOwn(omitted, "normalizedLoad")).toBe(false);
+    expect(omitted.timedOut).toBe(false);
+    expect(omitted.wallMs).toBe(12_000);
+    expect(omitted.phaseSumMs).toBe(12_000);
+
+    const zeroLoad = createMutationCostRecord(makeCostInput({ normalizedLoad: -0, timedOut: false }));
+    expect(Object.is(zeroLoad.normalizedLoad, 0)).toBe(true);
+    expect(zeroLoad.timedOut).toBe(false);
+
+    const boundaryLoad = createMutationCostRecord(
+      makeCostInput({ normalizedLoad: 1, timedOut: true, outcome: "fail", wallMs: 25_000 }),
+    );
+    expect(boundaryLoad.normalizedLoad).toBe(1);
+    expect(boundaryLoad.timedOut).toBe(true);
+    expect(boundaryLoad.wallMs).toBe(25_000);
+
+    expect(() => createMutationCostRecord(makeCostInput({ normalizedLoad: -0.001 }))).toThrow(RangeError);
+    expect(() => createMutationCostRecord(makeCostInput({ normalizedLoad: Number.NaN }))).toThrow(RangeError);
+    expect(() => createMutationCostRecord(makeCostInput({ normalizedLoad: Number.POSITIVE_INFINITY }))).toThrow(
+      RangeError,
+    );
+    expect(() => createMutationCostRecord(makeCostInput({ normalizedLoad: Number.NEGATIVE_INFINITY }))).toThrow(
+      RangeError,
+    );
+    expect(() => createMutationCostRecord(makeCostInput({ normalizedLoad: "1" as unknown as number }))).toThrow(
+      RangeError,
+    );
+    expect(() => createMutationCostRecord(makeCostInput({ timedOut: "true" as unknown as boolean }))).toThrow(
+      RangeError,
+    );
+    expect(() => createMutationCostRecord(makeCostInput({ timedOut: 1 as unknown as boolean }))).toThrow(RangeError);
+    expect(() =>
+      createMutationCostRecord(makeCostInput({ wallMs: 11_999, normalizedLoad: 1, timedOut: true })),
+    ).toThrow(RangeError);
+  });
+
+  test("computes nearest-rank p99Ms and highLoadP99Ms over 100 samples, respecting load == 1, missing load, outcomes, and calibration", () => {
+    const hundredNormal = Array.from({ length: 100 }, (_, idx) => {
+      const rank = ((idx * 37) % 100) + 1;
+      const wallMs = 12_000 + rank * 1_000;
+      const normalizedLoad =
+        rank === 100 ? 2.5 : rank === 99 ? 1.5 : rank === 98 ? 1 : rank === 97 ? 0.999 : rank <= 3 ? undefined : 0.4;
+      const outcome = rank === 100 ? "fail" : rank === 97 ? "infra-fail" : "pass";
+      const timedOut = rank === 100 || rank === 50;
+      return createMutationCostRecord(
+        makeCostInput({
+          prId: `P99-${rank}`,
+          lane: "normal",
+          outcome,
+          wallMs,
+          normalizedLoad,
+          timedOut,
+        }),
+      );
+    });
+
+    const excluded = [
+      createMutationCostRecord(
+        makeCostInput({
+          prId: "PR-NA",
+          lane: "normal",
+          outcome: "n/a",
+          wallMs: 999_000,
+          normalizedLoad: 4,
+          timedOut: true,
+          phases: {
+            startupMs: 0,
+            dryRunMs: 0,
+            executionMs: 0,
+            controlsMs: 0,
+            replayMs: 0,
+            reportingMs: 0,
+            cleanupMs: 0,
+          },
+        }),
+      ),
+      createMutationCostRecord(
+        makeCostInput({
+          cohort: "preparation",
+          prId: "PREP-IGNORED",
+          lane: "normal",
+          outcome: "fail",
+          wallMs: 888_000,
+          normalizedLoad: 4,
+          timedOut: true,
+        }),
+      ),
+      createMutationCostRecord(
+        makeCostInput({
+          prId: "BROAD-IGNORED",
+          lane: "broad",
+          outcome: "fail",
+          wallMs: 777_000,
+          normalizedLoad: 4,
+          timedOut: true,
+        }),
+      ),
+    ];
+
+    const slowTimedOut = createMutationCostRecord(
+      makeCostInput({
+        prId: "SLOW-1",
+        lane: "slow",
+        outcome: "fail",
+        wallMs: 500_000,
+        normalizedLoad: 1.25,
+        timedOut: true,
+      }),
+    );
+
+    const summary = summarizeMutationRoi([...hundredNormal, ...excluded, slowTimedOut]).pilotSummary;
+    expect(summary.normalLaneLatency).toEqual({
+      p95Ms: 12_000 + 95 * 1_000,
+      p99Ms: 12_000 + 99 * 1_000,
+      sampleSize: 100,
+      calibrated: true,
+      highLoadP99Ms: 12_000 + 100 * 1_000,
+      highLoadSampleSize: 3,
+      highLoadCalibrated: false,
+      missingLoadCount: 3,
+      timedOutCount: 2,
+    });
+    expect(summary.allPrLatency).toEqual({
+      p95Ms: 12_000 + 96 * 1_000,
+      p99Ms: 12_000 + 100 * 1_000,
+      sampleSize: 101,
+      calibrated: true,
+      highLoadP99Ms: 500_000,
+      highLoadSampleSize: 4,
+      highLoadCalibrated: false,
+      missingLoadCount: 3,
+      timedOutCount: 3,
+    });
+
+    const hundredHighLoad = Array.from({ length: 100 }, (_, idx) => {
+      const rank = 100 - idx;
+      return createMutationCostRecord(
+        makeCostInput({
+          prId: `HL-${rank}`,
+          lane: "normal",
+          outcome: rank === 99 ? "fail" : "pass",
+          wallMs: 12_000 + rank * 100,
+          normalizedLoad: rank === 1 ? 1 : 1 + rank * 0.01,
+          timedOut: rank === 99,
+        }),
+      );
+    });
+    const highLoadSummary = summarizeMutationRoi(hundredHighLoad).pilotSummary.normalLaneLatency;
+    expect(highLoadSummary).toEqual({
+      p95Ms: 12_000 + 95 * 100,
+      p99Ms: 12_000 + 99 * 100,
+      sampleSize: 100,
+      calibrated: true,
+      highLoadP99Ms: 12_000 + 99 * 100,
+      highLoadSampleSize: 100,
+      highLoadCalibrated: true,
+      missingLoadCount: 0,
+      timedOutCount: 1,
+    });
+
+    const fourHighLoad = Array.from({ length: 5 }, (_, idx) =>
+      createMutationCostRecord(
+        makeCostInput({
+          prId: `CAL-${idx + 1}`,
+          wallMs: 12_000 + idx * 1_000,
+          normalizedLoad: idx === 0 ? 0.99 : 1,
+        }),
+      ),
+    );
+    const cal4 = summarizeMutationRoi(fourHighLoad).pilotSummary.normalLaneLatency;
+    expect(cal4.calibrated).toBe(true);
+    expect(cal4.highLoadSampleSize).toBe(4);
+    expect(cal4.highLoadCalibrated).toBe(false);
+
+    const fiveHighLoad = [
+      ...fourHighLoad.slice(1),
+      createMutationCostRecord(makeCostInput({ prId: "CAL-5", wallMs: 20_000, normalizedLoad: 1 })),
+    ];
+    const cal5 = summarizeMutationRoi(fiveHighLoad).pilotSummary.normalLaneLatency;
+    expect(cal5.highLoadSampleSize).toBe(5);
+    expect(cal5.highLoadCalibrated).toBe(true);
+  });
+
+  test("new P99 fields leave existing p95, costs, and review triggers unchanged", () => {
+    const records = Array.from({ length: 20 }, (_, idx) =>
+      createMutationCostRecord(
+        makeCostInput({
+          prId: `REV-${idx + 1}`,
+          lane: "normal",
+          outcome: idx === 19 ? "fail" : "pass",
+          wallMs: idx === 19 ? 120_000 : 15_000,
+          normalizedLoad: idx === 19 ? 3 : 0.5,
+          timedOut: idx === 19,
+        }),
+      ),
+    );
+    const pilot = summarizeMutationRoi(records).pilotSummary;
+    expect(pilot.normalLaneLatency.p95Ms).toBe(15_000);
+    expect(pilot.normalLaneLatency.p99Ms).toBe(120_000);
+    expect(pilot.normalLaneLatency.highLoadP99Ms).toBe(120_000);
+    expect(pilot.normalLaneLatency.timedOutCount).toBe(1);
+    expect(pilot.costs.totalWallMs).toBe(19 * 15_000 + 120_000);
+    expect(pilot.reviewTriggers).toEqual({
+      normalP95Exceeded: false,
+      slowLaneIncidenceExceeded: false,
+      infraFailureIncidenceExceeded: false,
+      reviewTriggered: false,
+      reasons: [],
     });
   });
 });
