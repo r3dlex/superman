@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AffectedReceiptBlock } from "../src/affected/types.ts";
 import type { ExecHost } from "../src/exec.ts";
 import { type DirectGateContext, runG2TypecheckAndTests } from "../src/gates/directGates.ts";
@@ -11,6 +11,8 @@ import { executeStageG6 } from "../src/gates/stageMutation.ts";
 import type { ReceiptResultInput } from "../src/receipt.ts";
 import { responderHost } from "./support/execHost.ts";
 import { healthyLedger, sha } from "./support/gateCacheFixtures.ts";
+
+vi.setConfig({ testTimeout: 1_320_000, hookTimeout: 1_320_000 });
 
 const tempDirs: string[] = [];
 

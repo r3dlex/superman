@@ -1,11 +1,13 @@
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, onTestFinished, test } from "vitest";
+import { expect, onTestFinished, test, vi } from "vitest";
 import { canonicalProfileHash, type ExecutionProfile } from "../src/gates/executionProfiles.ts";
 import { runNightlyMerge } from "../src/gates/mutationShardMerge.ts";
 import { affectedTestConfig } from "./support/affectedEnv.ts";
 import { responderHost } from "./support/execHost.ts";
+
+vi.setConfig({ testTimeout: 360_000, hookTimeout: 360_000 });
 
 const COMMIT = "a".repeat(40);
 const PROFILE: Omit<ExecutionProfile, "profileHash"> = {

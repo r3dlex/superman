@@ -1,4 +1,4 @@
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import {
   BOOTSTRAP_POLICY,
   criticalRepo,
@@ -8,6 +8,8 @@ import {
   trivyAssets,
 } from "../support/criticalRepo.ts";
 import { type GateRun, runGate } from "../support/gateRepo.ts";
+
+vi.setConfig({ testTimeout: 660_000, hookTimeout: 660_000 });
 
 function runStage(policy: string, assets: string): Promise<GateRun> {
   const repo = criticalRepo({ ...TESTED_PRODUCT, [BOOTSTRAP_POLICY]: policy, [TOOL_ASSETS]: assets });

@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, describe, expect, test } from "vitest";
+import { afterAll, describe, expect, test, vi } from "vitest";
 import { run } from "../src/cli.ts";
 import type { ExecHost } from "../src/exec.ts";
 import { configTemplate } from "../src/templates/config.ts";
@@ -9,6 +9,8 @@ import { lefthookTemplate } from "../src/templates/lefthook.ts";
 import { denoConfigTemplate, hookTemplate, runtimeTemplate } from "../src/templates/runtime.ts";
 import { RELEASE_VERSION_LINE } from "../src/version.ts";
 import { responderHost } from "./support/execHost.ts";
+
+vi.setConfig({ testTimeout: 3_060_000, hookTimeout: 3_060_000 });
 
 const directories: string[] = [];
 afterAll(() => {

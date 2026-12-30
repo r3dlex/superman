@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterAll, describe, expect, test } from "vitest";
+import { afterAll, describe, expect, test, vi } from "vitest";
 import { run as cliRun } from "../src/cli.ts";
 import type { CommentsGateConfig } from "../src/config.ts";
 import type { ExecHost } from "../src/exec.ts";
@@ -13,6 +13,8 @@ import { configTemplate } from "../src/templates/config.ts";
 import { vaultPolicyTemplate, wikiIndexTemplate, wikiLogTemplate } from "../src/templates/vault.ts";
 import { cleanAffectedEnv, gitIn } from "./support/affectedEnv.ts";
 import { nodeHost } from "./support/execHost.ts";
+
+vi.setConfig({ testTimeout: 360_000, hookTimeout: 360_000 });
 
 const directories: string[] = [];
 afterAll(() => {

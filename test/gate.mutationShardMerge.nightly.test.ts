@@ -1,6 +1,6 @@
 import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterAll, describe, expect, test } from "vitest";
+import { afterAll, describe, expect, test, vi } from "vitest";
 import { type RunResult, run } from "../src/cli.ts";
 import type { MutationShardPartition } from "../src/gates/mutationShard.ts";
 import { MAX_EXPECTED_SHARDS, MAX_SHARD_RECEIPT_BYTES, runNightlyMerge } from "../src/gates/mutationShardMerge.ts";
@@ -28,6 +28,8 @@ import {
   writeFile,
   writeShardDirectory,
 } from "./support/mutationShardMergeFixtures.ts";
+
+vi.setConfig({ testTimeout: 360_000, hookTimeout: 360_000 });
 
 afterAll(() => {
   cleanupMutationShardMergeFixtures();

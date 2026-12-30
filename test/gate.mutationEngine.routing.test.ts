@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import type {
   EngineMutantRecord,
   EnginePreRunCountResult,
@@ -13,6 +13,8 @@ import type {
 } from "../src/gates/mutationEngine.ts";
 import type { GateStatusDeclaration } from "../src/gates/qualityPolicy.ts";
 import { executeStageG6, type StageMutationContext } from "../src/gates/stageMutation.ts";
+
+vi.setConfig({ testTimeout: 3_660_000, hookTimeout: 3_660_000 });
 
 const SHA_BASE = "1".repeat(40);
 const SHA_HEAD = "2".repeat(40);

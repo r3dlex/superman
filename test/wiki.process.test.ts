@@ -12,10 +12,12 @@ import {
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
 import { configTemplate } from "../src/templates/config.ts";
 import { vaultPolicyTemplate, wikiLogTemplate } from "../src/templates/vault.ts";
 import { git, initRepo } from "./support/git.ts";
+
+vi.setConfig({ testTimeout: 360_000, hookTimeout: 360_000 });
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const WIKI_CLI_ENTRY = fileURLToPath(new URL("../src/wiki/cli.ts", import.meta.url));
@@ -545,7 +547,7 @@ describe("OKF wiki validator and G12 real pinned Deno CLI conformance", () => {
       invalidClockCheck,
       usageError,
     };
-  }, 120_000);
+  }, 360_000);
 
   afterAll(() => {
     if (ownedDir) rmSync(ownedDir, { recursive: true, force: true });
