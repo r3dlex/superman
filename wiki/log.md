@@ -4,7 +4,7 @@ Record newest-first `YYYY-MM-DD` headings with one PR-number-keyed entry per PR 
 
 ## 2026-12-29
 
-- PR #321: spec(superman-v0) - add tickets 173 (fix G9 refactor replay on merge commits from main) and 174 (remove load-sensitive self-hosted runner timeouts); tracker and spec table only; no wiki content promoted
+- PR #321: spec(superman-v0) - add tickets 174 (fix G9 refactor replay on merge commits from main) and 175 (remove load-sensitive self-hosted runner timeouts); tracker and spec table only; no wiki content promoted
 - PR #318: cap PR g6-slow-shard at max-parallel 2 so one refresh cannot occupy every observed live r3dlex-org Linux x64 runner; mutation budgets unchanged; GCP overflow remains inactive; no wiki content promoted
 - PR #316: cap PR g6-slow-shard at max-parallel 2 so one refresh cannot occupy every observed live r3dlex-org Linux x64 runner; mutation budgets unchanged; GCP overflow remains inactive; no wiki content promoted
 - PR #317: spec(superman-v0) - authorize G11 delegations from mutation-delegations.json - permits G11 per-leg delegation declarations in `.superman/ci/mutation-delegations.json` under a top-level `delegations` key (array or map) alongside `bootstrap.json`, merges both sources with cycle checks over the merged list, and brings ticket 166; no wiki content promoted
