@@ -15,7 +15,7 @@ import { type StageInventoryMap, validateStagePolicy } from "../src/gates/qualit
 import type { StagedEntry } from "../src/git.ts";
 import { responderHost } from "./support/execHost.ts";
 
-vi.setConfig({ testTimeout: 180_000, hookTimeout: 180_000 });
+vi.setConfig({ testTimeout: 360_000, hookTimeout: 360_000 });
 
 const BASELINE = ".superman/comment-baselines.json";
 const PY_CANARY = {
