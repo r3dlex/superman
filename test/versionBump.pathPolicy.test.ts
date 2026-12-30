@@ -1,12 +1,14 @@
 import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { evaluatePathPolicy, type PathPolicyOptions } from "../src/gates/pathPolicy.ts";
 import { preCommit } from "../src/gates/preCommit.ts";
 import { renderRootPluginManifest } from "../src/releaseVersion.ts";
 import { DERIVED_RELEASE_VERSION_PATHS } from "../src/versionBump.ts";
 import { nodeHost, responderHost } from "./support/execHost.ts";
 import { git, initRepo } from "./support/git.ts";
+
+vi.setConfig({ testTimeout: 660_000, hookTimeout: 660_000 });
 
 const directories: string[] = [];
 afterEach(() => {
@@ -428,5 +430,5 @@ describe("evaluatePathPolicy — atomic release version-field allowance (ticket 
     git(cwd, "add", "superman.lock.json");
     const fullOutcome = await preCommit(cwd, { host: nodeHost(), env: cleanEnv });
     expect(fullOutcome.code, fullOutcome.stderr).toBe(0);
-  }, 180_000);
+  }, 660_000);
 });

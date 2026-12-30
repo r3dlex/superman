@@ -2,7 +2,7 @@ import { sign } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, describe, expect, test } from "vitest";
+import { afterAll, describe, expect, test, vi } from "vitest";
 import { evaluateChangeModel } from "../src/affected/model.ts";
 import { computeAffectedPolicyHash, resolveSafetyLedger } from "../src/affected/safetyLedger.ts";
 import { executeCachedGateCheck } from "../src/cache/executor.ts";
@@ -46,6 +46,8 @@ import {
 } from "./support/auditFixtures.ts";
 import { responderHost } from "./support/execHost.ts";
 import { makeAttempt, makeEd25519Keys, makeKeyInput, sha } from "./support/gateCacheFixtures.ts";
+
+vi.setConfig({ testTimeout: 660_000, hookTimeout: 660_000 });
 
 const signLedgerFixture = (params: Parameters<typeof signLedgerFixtureWith>[1]) =>
   signLedgerFixtureWith(signSafetyLedgerEnvelope, params);

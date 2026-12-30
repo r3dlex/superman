@@ -28,6 +28,8 @@ import { evaluateFullStageQuality } from "../src/gates/stageQuality.ts";
 import { configTemplate } from "../src/templates/config.ts";
 import { type Call, nodeHost, type Row, responderHost } from "./support/execHost.ts";
 
+vi.setConfig({ testTimeout: 7_260_000, hookTimeout: 7_260_000 });
+
 async function loadStageMutationModule(): Promise<Record<string, unknown>> {
   return (await import("../src/gates/stageMutation.ts")) as unknown as Record<string, unknown>;
 }

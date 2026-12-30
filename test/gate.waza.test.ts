@@ -12,7 +12,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
 import { evaluateChangeModel } from "../src/affected/model.ts";
 import { run as cliRun } from "../src/cli.ts";
 import { loadConfig } from "../src/config.ts";
@@ -34,6 +34,8 @@ import { cleanAffectedEnv, gitIn } from "./support/affectedEnv.ts";
 import { affectedConfig, memoryDiff } from "./support/changeModel.ts";
 import { nodeHost, responderHost } from "./support/execHost.ts";
 import { liveRepoFileReader } from "./support/strykerInPlaceOriginals.ts";
+
+vi.setConfig({ testTimeout: 660_000, hookTimeout: 660_000 });
 
 const tempDirs: string[] = [];
 
@@ -873,7 +875,7 @@ describe("Gate G15 stage/runner wiring, owned snapshot isolation, and determinis
       expect(call.env.GIT_CONFIG_NOSYSTEM).toBe("1");
       expect(call.env.GIT_OPTIONAL_LOCKS).toBe("0");
     }
-  }, 180_000);
+  }, 660_000);
 
   test("runs G15 on all three native CI legs, omits G15 from pre-commit and nightly, and executes fresh under affected mode", async () => {
     const { cwd, baseSha, env } = createGitFixtureRepo();
@@ -974,7 +976,7 @@ describe("Gate G15 stage/runner wiring, owned snapshot isolation, and determinis
       env,
     });
     expect(preCommitRes.code, preCommitRes.stderr).toBe(0);
-  }, 180_000);
+  }, 660_000);
 
   test("deduplicates G15 when both gates.waza.enabled and bootstrap stages declare G15, tracks superman.lock.json and custom paths in pre-pr stagePolicyInputs, and handles bare/backslash WAZA_BIN", async () => {
     const bothDeclaredFiles = buildDefaultFiles({

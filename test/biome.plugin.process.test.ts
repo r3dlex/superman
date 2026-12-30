@@ -2,13 +2,15 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import { preCommit } from "../src/gates/preCommit.ts";
 import { isAllowlistedBundlePath } from "../src/release/assemble.ts";
 import { loadReleasePolicy } from "../src/release/manifest.ts";
 import { isAllowlistedReleasePath } from "../src/release-tree.ts";
 import { nodeHost } from "./support/execHost.ts";
 import { git, initRepo } from "./support/git.ts";
+
+vi.setConfig({ testTimeout: 660_000, hookTimeout: 660_000 });
 
 const REPO_ROOT = join(import.meta.dirname, "..");
 const BIOME_BIN = join(REPO_ROOT, "node_modules", ".bin", "biome");

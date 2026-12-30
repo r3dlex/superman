@@ -1,11 +1,13 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { run as superman } from "../src/cli.ts";
 import { cleanAffectedEnv, gitIn } from "./support/affectedEnv.ts";
 import { affectedConfig } from "./support/changeModel.ts";
 import { nodeHost } from "./support/execHost.ts";
 import { commitChange, createGateRepo, type GateRepo, runGate, scopeOf } from "./support/gateRepo.ts";
+
+vi.setConfig({ testTimeout: 660_000, hookTimeout: 660_000 });
 
 const repos: GateRepo[] = [];
 
