@@ -4,6 +4,7 @@ Record newest-first `YYYY-MM-DD` headings with one PR-number-keyed entry per PR 
 
 ## 2026-12-29
 
+- PR #321: spec(superman-v0) - add tickets 174 (fix G9 refactor replay on merge commits from main) and 175 (remove load-sensitive self-hosted runner timeouts); tracker and spec table only; no wiki content promoted
 - PR #307: ticket 152 - review nested Vitest workspace policy evidence behind exact policyInputs profile; dormant by default, no wiki content promoted
 - PR #318: cap PR g6-slow-shard at max-parallel 2 so one refresh cannot occupy every observed live r3dlex-org Linux x64 runner; mutation budgets unchanged; GCP overflow remains inactive; no wiki content promoted
 - PR #316: cap PR g6-slow-shard at max-parallel 2 so one refresh cannot occupy every observed live r3dlex-org Linux x64 runner; mutation budgets unchanged; GCP overflow remains inactive; no wiki content promoted
