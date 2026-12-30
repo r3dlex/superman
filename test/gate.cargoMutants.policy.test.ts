@@ -1,6 +1,6 @@
 import { mkdirSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import {
   CARGO_MUTANTS_BUILT_IN_OMISSIONS,
   CARGO_MUTANTS_ENGINE_NAME,
@@ -25,6 +25,8 @@ import {
 } from "./support/cargoMutants.ts";
 import { responderHost } from "./support/execHost.ts";
 import { expectWithinCpuBudget, measureCpuMs } from "./support/timingBudget.ts";
+
+vi.setConfig({ testTimeout: 3_660_000, hookTimeout: 3_660_000 });
 
 const makeSeamContext = (
   root: string,

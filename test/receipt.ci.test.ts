@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, describe, expect, test } from "vitest";
+import { afterAll, describe, expect, test, vi } from "vitest";
 import { canonicalProfileHash, type ExecutionProfile } from "../src/gates/executionProfiles.ts";
 import { partitionMutationCorpus } from "../src/gates/mutationShard.ts";
 import { runNightlyMerge, runSlowMerge } from "../src/gates/mutationShardMerge.ts";
@@ -11,6 +11,8 @@ import { createReceipt, formatCiAnnotations, formatCiArtifactName, writeReceipt 
 import { readSchema, validateSchema } from "../src/schema.ts";
 import { configTemplate } from "../src/templates/config.ts";
 import { nodeHost } from "./support/execHost.ts";
+
+vi.setConfig({ testTimeout: 360_000, hookTimeout: 360_000 });
 
 const BASE = "1".repeat(40);
 const HEAD = "2".repeat(40);

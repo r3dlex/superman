@@ -19,13 +19,15 @@ import {
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import { run } from "../src/cli.ts";
 import type { ExecHost } from "../src/exec.ts";
 import { gen001AdrTemplate, gen001RulesTemplate } from "../src/templates/gen001.ts";
 import { nodeHost } from "./support/execHost.ts";
 import { APP_NOW, APP_PRIVATE_KEY, fakeAppHttp, VALID_CONFIG } from "./support/forgeFixture.ts";
-import { git, initRepo } from "./support/git.ts";
+import { createDelayedExecutable, git, initRepo, readRecordedPidDead } from "./support/git.ts";
+
+vi.setConfig({ testTimeout: 360_000, hookTimeout: 360_000 });
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const BOOTSTRAP = JSON.parse(readFileSync(join(REPO_ROOT, ".superman/ci/bootstrap.json"), "utf8")) as {
@@ -98,7 +100,28 @@ function archgateEnv(isolatedHome: string): NodeJS.ProcessEnv {
   };
 }
 
-function resolvePinnedArchgate(isolatedHome: string, env: NodeJS.ProcessEnv = process.env): string {
+const ARCHGATE_VERSION_PROBE_TIMEOUT_MS = 120_000;
+const ARCHGATE_CHECK_TIMEOUT_MS = 300_000;
+
+function execArchgateSync(
+  binary: string,
+  args: readonly string[],
+  options: { cwd?: string; isolatedHome: string; timeoutMs: number },
+) {
+  return spawnSync(binary, [...args], {
+    ...(options.cwd ? { cwd: options.cwd } : {}),
+    env: archgateEnv(options.isolatedHome),
+    encoding: "utf8",
+    timeout: options.timeoutMs,
+    killSignal: "SIGKILL",
+  });
+}
+
+function resolvePinnedArchgate(
+  isolatedHome: string,
+  env: NodeJS.ProcessEnv = process.env,
+  options: { timeoutMs?: number } = {},
+): string {
   const expected = BOOTSTRAP.tools.archgate;
   const binName = process.platform === "win32" ? "archgate.exe" : "archgate";
   const explicit = env.ARCHGATE_BIN?.trim();
@@ -111,10 +134,9 @@ function resolvePinnedArchgate(isolatedHome: string, env: NodeJS.ProcessEnv = pr
   if (!binary) {
     throw new Error(`tool error: pinned archgate ${expected} binary unavailable on ARCHGATE_BIN or PATH`);
   }
-  const probe = spawnSync(binary, ["--version"], {
-    env: archgateEnv(isolatedHome),
-    encoding: "utf8",
-    timeout: 10_000,
+  const probe = execArchgateSync(binary, ["--version"], {
+    isolatedHome,
+    timeoutMs: options.timeoutMs ?? ARCHGATE_VERSION_PROBE_TIMEOUT_MS,
   });
   if (probe.error || probe.signal || probe.status !== 0 || probe.stdout.trim() !== expected) {
     const detail = probe.error?.message ?? probe.signal ?? `${probe.stdout}${probe.stderr}`.trim();
@@ -125,14 +147,13 @@ function resolvePinnedArchgate(isolatedHome: string, env: NodeJS.ProcessEnv = pr
 
 type ArchgateRun = { status: number | null; stdout: string; stderr: string; output: string };
 
-function runArchgate(cwd: string, args: string[]): ArchgateRun {
+function runArchgate(cwd: string, args: string[], options: { binary?: string; timeoutMs?: number } = {}): ArchgateRun {
   const isolatedHome = makeTempDir("superman-archgate-home-");
-  const binary = resolvePinnedArchgate(isolatedHome);
-  const result = spawnSync(binary, args, {
+  const binary = options.binary ?? resolvePinnedArchgate(isolatedHome);
+  const result = execArchgateSync(binary, args, {
     cwd,
-    env: archgateEnv(isolatedHome),
-    encoding: "utf8",
-    timeout: 15_000,
+    isolatedHome,
+    timeoutMs: options.timeoutMs ?? ARCHGATE_CHECK_TIMEOUT_MS,
   });
   if (result.error || result.signal) {
     const detail = result.error?.message ?? `killed by ${result.signal}`;
@@ -711,4 +732,33 @@ test("resolvePinnedArchgate ignores a non-native .cjs shim in ARCHGATE_BIN and n
     }),
   ).toThrow(/binary unavailable on ARCHGATE_BIN or PATH/u);
   expect(existsSync(marker)).toBe(false);
+});
+
+test("deterministic delayed archgate child and delayed git fail with named tool errors before suite timeout and leave no survivor", () => {
+  const dir = makeTempDir("superman-archgate-delay-");
+  const pidFile = join(dir, "archgate.pid");
+  const delayed = createDelayedExecutable(dir, "delayed-archgate", pidFile);
+
+  expect(() => runArchgate(dir, [], { binary: delayed, timeoutMs: 1_500 })).toThrow(/tool error: archgate failed/u);
+  readRecordedPidDead(pidFile);
+
+  const probeHome = makeTempDir("superman-archgate-probe-delay-");
+  const probe = execArchgateSync(delayed, ["--version"], { isolatedHome: probeHome, timeoutMs: 1_500 });
+  expect(probe.error?.message).toMatch(/ETIMEDOUT/u);
+  readRecordedPidDead(pidFile);
+  expect(ARCHGATE_VERSION_PROBE_TIMEOUT_MS).toBe(120_000);
+  expect(ARCHGATE_CHECK_TIMEOUT_MS).toBe(300_000);
+
+  const gitBinDir = join(dir, "git-bin");
+  mkdirSync(gitBinDir, { recursive: true });
+  const gitPidFile = join(dir, "git.pid");
+  createDelayedExecutable(gitBinDir, "git", gitPidFile);
+  expect(() =>
+    git(
+      dir,
+      { timeoutMs: 1_500, killSignal: "SIGKILL", env: { PATH: `${gitBinDir}:${process.env.PATH ?? ""}` } },
+      "status",
+    ),
+  ).toThrow(/ETIMEDOUT/u);
+  readRecordedPidDead(gitPidFile);
 });

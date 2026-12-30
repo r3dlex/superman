@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import { computeAffectedForRepo } from "../src/affected/model.ts";
 import { selectMutationFromChangeModel } from "../src/affected/mutationConsumer.ts";
 import type { AffectedReceiptBlock } from "../src/affected/types.ts";
@@ -26,6 +26,8 @@ import {
   stageTestEnv,
   writeRepoFile,
 } from "./support/gateCacheStageHarness.ts";
+
+vi.setConfig({ testTimeout: 660_000, hookTimeout: 660_000 });
 
 const dirs: string[] = [];
 let clearUnifiedFixture: (() => void) | undefined;

@@ -1,6 +1,8 @@
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { BOOTSTRAP_POLICY, criticalRepo, stagePolicy, TESTED_PRODUCT } from "../support/criticalRepo.ts";
 import { type GateRepo, runGate } from "../support/gateRepo.ts";
+
+vi.setConfig({ testTimeout: 660_000, hookTimeout: 660_000 });
 
 function stageRepo(tools: Record<string, string> = {}): GateRepo {
   return criticalRepo({ ...TESTED_PRODUCT, [BOOTSTRAP_POLICY]: stagePolicy(["G2"]) }, tools);

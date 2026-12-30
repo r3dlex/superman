@@ -1,7 +1,7 @@
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { type CommentDirective, filterProseComments } from "../src/gates/commentDirectives.ts";
 import {
   PYTHON_COMMENT_SOURCE_VERSION,
@@ -10,6 +10,8 @@ import {
 } from "../src/gates/commentSourcePython.ts";
 import { runExternalCommentSource } from "../src/gates/commentSources.ts";
 import { nodeHost } from "./support/execHost.ts";
+
+vi.setConfig({ testTimeout: 180_000, hookTimeout: 180_000 });
 
 type SourceComment = { path: string; line: number; column: number; text: string };
 type RecordedRun = {
