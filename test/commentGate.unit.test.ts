@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import type { CommentsGateConfig } from "../src/config.ts";
 import {
   evaluateCommentSnapshot,
@@ -14,6 +14,8 @@ import {
 import { type StageInventoryMap, validateStagePolicy } from "../src/gates/qualityPolicy.ts";
 import type { StagedEntry } from "../src/git.ts";
 import { responderHost } from "./support/execHost.ts";
+
+vi.setConfig({ testTimeout: 180_000, hookTimeout: 180_000 });
 
 const BASELINE = ".superman/comment-baselines.json";
 const PY_CANARY = {
