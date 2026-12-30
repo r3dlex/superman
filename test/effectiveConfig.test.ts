@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import {
   builtInProtectedPaths,
   collectProtectedRevisions,
@@ -16,6 +16,8 @@ import {
   unpackTarget,
 } from "../src/gates/effectiveConfig.ts";
 import { nodeHost, responderHost } from "./support/execHost.ts";
+
+vi.setConfig({ testTimeout: 360_000, hookTimeout: 360_000 });
 
 const directories: string[] = [];
 afterEach(() => {

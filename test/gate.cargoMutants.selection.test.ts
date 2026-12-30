@@ -1,6 +1,6 @@
 import { chmodSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { loadConfig } from "../src/config.ts";
 import type { ExecHost } from "../src/exec.ts";
 import {
@@ -30,6 +30,8 @@ import {
 } from "./support/cargoMutants.ts";
 import { nodeHost, type Row, responderHost } from "./support/execHost.ts";
 import { git, initRepo } from "./support/git.ts";
+
+vi.setConfig({ testTimeout: 3_660_000, hookTimeout: 3_660_000 });
 
 const makeSeamContext = (
   root: string,

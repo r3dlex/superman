@@ -1,7 +1,7 @@
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { commentLanguageForPath, isBuiltinCommentLanguage } from "../src/gates/commentLanguages.ts";
 import {
   canaryMismatch,
@@ -10,6 +10,8 @@ import {
   runExternalCommentSource,
 } from "../src/gates/commentSources.ts";
 import { responderHost } from "./support/execHost.ts";
+
+vi.setConfig({ testTimeout: 180_000, hookTimeout: 180_000 });
 
 const CANARY = {
   path: "canary.py",

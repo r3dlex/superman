@@ -12,7 +12,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import type { ExecHost } from "../src/exec.ts";
 import { createMuexAdapter, MUEX_ENGINE_NAME, MUEX_SELECTION_RULE, parseMuexReport } from "../src/gates/muexEngine.ts";
 import type {
@@ -45,6 +45,8 @@ import {
   UMBRELLA_RED_BASELINE_STDOUT,
 } from "./fixtures/muex-0.13.1/recorded.ts";
 import { nodeHost, type Row, responderHost } from "./support/execHost.ts";
+
+vi.setConfig({ testTimeout: 3_660_000, hookTimeout: 3_660_000 });
 
 const SHA_BASE = "1".repeat(40);
 const SHA_EVAL = "2".repeat(40);

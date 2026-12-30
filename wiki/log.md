@@ -7,11 +7,14 @@ Record newest-first `YYYY-MM-DD` headings with one PR-number-keyed entry per PR 
 - PR #307: ticket 152 - review nested Vitest workspace policy evidence behind exact policyInputs profile; dormant by default, no wiki content promoted
 - PR #318: cap PR g6-slow-shard at max-parallel 2 so one refresh cannot occupy every observed live r3dlex-org Linux x64 runner; mutation budgets unchanged; GCP overflow remains inactive; no wiki content promoted
 - PR #316: cap PR g6-slow-shard at max-parallel 2 so one refresh cannot occupy every observed live r3dlex-org Linux x64 runner; mutation budgets unchanged; GCP overflow remains inactive; no wiki content promoted
+- PR #317: spec(superman-v0) - authorize G11 delegations from mutation-delegations.json - permits G11 per-leg delegation declarations in `.superman/ci/mutation-delegations.json` under a top-level `delegations` key (array or map) alongside `bootstrap.json`, merges both sources with cycle checks over the merged list, and brings ticket 166; no wiki content promoted
 - PR #311: spec(superman-v0) - reclassify ticket 155 from behavior to refactor to resolve G9 testSupport conflict; no wiki content promoted
 - PR #312: ticket 142 - status flip to resolved after implementing PR #275 merged; no wiki content promoted
 - PR #313: ticket 143 - status flip to resolved after implementing PR #281 merged; no wiki content promoted
 - PR #309: ticket 154 - report nearest-rank P99 and high-load tail latency in mutation ROI summaries and stage-mutation receipts; no wiki content promoted
 - PR #314: ticket 153 - implement fail-closed declared-unmeasured mutation and duplication adoption path per spec §5.3; no wiki content promoted
+- PR #308: ticket 156 - bound product Git commands with a 300-second default timeout and per-call timeoutMs override; no wiki content promoted
+- PR #310: ticket 155 - align integration-test and helper timeouts with tool budgets and add deterministic delayed-child proofs; no wiki content promoted
 - PR #315: ticket 171 - keep the doctor environment fixture out of Stryker static coverage - moves runDoctor in test/doctor.toolEnvironment.test.ts from beforeAll into beforeEach so sanitizeChildToolEnv no longer records static coverage that blocked the Step C named-fault replay; test assertions unchanged; no wiki content promoted
 
 ## 2026-12-28

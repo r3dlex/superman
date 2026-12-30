@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterAll, describe, expect, test } from "vitest";
+import { afterAll, describe, expect, test, vi } from "vitest";
 import type { ExecHost } from "../src/exec.ts";
 import { runExternalCommentSource } from "../src/gates/commentSources.ts";
 import {
@@ -15,6 +15,8 @@ import {
 import { evaluateFullCorpusDuplication } from "../src/gates/jscpd.ts";
 import { evaluateFullStageQuality, probeNodeToolHost } from "../src/gates/stageQuality.ts";
 import { type Call, type Reply, type Row, responderHost } from "./support/execHost.ts";
+
+vi.setConfig({ testTimeout: 1_260_000, hookTimeout: 1_260_000 });
 
 const CALLER = {
   PATH: "/caller/bin",
