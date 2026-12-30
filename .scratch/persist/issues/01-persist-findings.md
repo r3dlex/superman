@@ -111,7 +111,7 @@ A run could start at ship for tickets that already passed Gate 1, or at approve 
 
 ## Conflicts with current Superman rules
 
-Under today's rules, a fully autonomous run that also follows every Superman rule is impossible once planning is involved. The citations are current `main` at `8474d7bd`.
+Under today's rules, a fully autonomous run that also follows every Superman rule is impossible once planning is involved. The citations are current `main` at `41be3224`.
 
 | Conflict | Current rule | Status |
 | --- | --- | --- |
