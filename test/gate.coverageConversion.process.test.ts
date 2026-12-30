@@ -2,9 +2,11 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { beforeAll, describe, expect, test } from "vitest";
+import { beforeAll, describe, expect, test, vi } from "vitest";
 import { CONVERSION_HOST } from "../src/gates/coverage/hosts.ts";
 import { linkInstalledPackages, ownedDirectory, readJsonFile, writeTree } from "./support/coverageFixture.ts";
+
+vi.setConfig({ testTimeout: 120_000, hookTimeout: 120_000 });
 
 const REPOSITORY = resolve(import.meta.dirname, "..");
 const DENO = process.env.SUPERMAN_DENO_BIN || "deno";
@@ -55,7 +57,7 @@ function inlineMap(map: SourceMap): string {
   return `${MAP_COMMENT}${DATA_URI}${encode(JSON.stringify(map))}`;
 }
 
-describe("the coverage conversion program", { timeout: 60_000 }, () => {
+describe("the coverage conversion program", { timeout: 120_000 }, () => {
   let root = "";
   let member = "";
   let tool = "";

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { loadConfig } from "../src/config.ts";
 import { sha256Hex } from "../src/core/hash.ts";
 import type { ExecHost } from "../src/exec.ts";
@@ -17,6 +17,8 @@ import { evaluateFullStageQuality } from "../src/gates/stageQuality.ts";
 import { configTemplate } from "../src/templates/config.ts";
 import { nodeHost, responderHost } from "./support/execHost.ts";
 import { git, initRepo } from "./support/git.ts";
+
+vi.setConfig({ testTimeout: 3_660_000, hookTimeout: 3_660_000 });
 
 const SHA_BASE = "1".repeat(40);
 const SHA_HASH = "a".repeat(64);

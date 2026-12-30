@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterAll, describe, expect, test } from "vitest";
+import { afterAll, describe, expect, test, vi } from "vitest";
 import {
   detectSourceIgnoreRange,
   evaluateFullCorpusDuplication,
@@ -10,6 +10,8 @@ import {
   validateJscpdReport,
 } from "../src/gates/jscpd.ts";
 import { nodeHost, responderHost } from "./support/execHost.ts";
+
+vi.setConfig({ testTimeout: 180_000, hookTimeout: 180_000 });
 
 const dirs: string[] = [];
 

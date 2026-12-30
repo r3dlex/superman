@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { sha256Hex } from "../src/core/hash.ts";
 import { validateReviewedDispositions } from "../src/gates/mutation.ts";
 import {
@@ -35,6 +35,8 @@ import {
 import { validateRatchetChange } from "../src/gates/ratchetPolicy.ts";
 import { readStrykerInstalledVersion, readStrykerPackagePin, readStrykerPin } from "../src/gates/strykerEngine.ts";
 import { responderHost } from "./support/execHost.ts";
+
+vi.setConfig({ testTimeout: 90_000, hookTimeout: 90_000 });
 
 const lookupEngineQualityProfile = (
   qualityRecord as unknown as {

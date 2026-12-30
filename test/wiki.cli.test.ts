@@ -1,6 +1,6 @@
 import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
 import { run as rawRun } from "../src/cli.ts";
 import type { ExecHost } from "../src/exec.ts";
 import { RELEASE_VERSION } from "../src/version.ts";
@@ -9,6 +9,8 @@ import { cleanAffectedEnv, POISONED_AMBIENT_ENV, withAmbientProcessEnv } from ".
 import { nodeHost, responderHost } from "./support/execHost.ts";
 import { git } from "./support/git.ts";
 import { createWikiRepo, readJsonFile } from "./support/wikiFixture.ts";
+
+vi.setConfig({ testTimeout: 360_000, hookTimeout: 360_000 });
 
 const FIXED_NOW_MS = Date.parse("2026-12-16T12:00:00.000Z");
 

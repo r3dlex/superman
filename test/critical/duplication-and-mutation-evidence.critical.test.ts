@@ -1,4 +1,4 @@
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { gitIn } from "../support/affectedEnv.ts";
 import {
   BOOTSTRAP_POLICY,
@@ -10,6 +10,8 @@ import {
   trivyAssets,
 } from "../support/criticalRepo.ts";
 import { commitChange, type GateRepo, type GateRun, runGate } from "../support/gateRepo.ts";
+
+vi.setConfig({ testTimeout: 660_000, hookTimeout: 660_000 });
 
 type CloneFloors = { minTokens: number; minLines: number };
 

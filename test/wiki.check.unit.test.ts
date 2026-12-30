@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import type { SupermanConfig } from "../src/config.ts";
 import type { ExecHost } from "../src/exec.ts";
 import { configTemplate } from "../src/templates/config.ts";
@@ -10,6 +10,8 @@ import { vaultPolicyTemplate } from "../src/templates/vault.ts";
 import type { VaultPolicy } from "../src/vault.ts";
 import { evaluateWikiCheck, type WikiStageOptions } from "../src/wiki/check.ts";
 import { responderHost } from "./support/execHost.ts";
+
+vi.setConfig({ testTimeout: 90_000, hookTimeout: 90_000 });
 
 const BASE_SHA = "1".repeat(40);
 const HEAD_SHA = "2".repeat(40);

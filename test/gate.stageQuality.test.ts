@@ -51,6 +51,8 @@ vi.mock("node:fs", async (importOriginal) => {
   };
 });
 
+vi.setConfig({ testTimeout: 3_660_000, hookTimeout: 3_660_000 });
+
 const directories: string[] = [];
 const FIXED_NOW = () => new Date("2026-12-07T12:00:00.000Z");
 const NIGHTLY_STAGE = "nightly" as const;

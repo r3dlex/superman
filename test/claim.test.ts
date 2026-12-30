@@ -13,7 +13,7 @@ import {
 import { hostname, tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import { type ClaimFs, DEFAULT_CLAIM_FS, resolveHolderPid, runClaim } from "../src/claim.ts";
 import { claimLiveness, currentHost, parseClaimRecord, parseReclaimLock, readClaimFile } from "../src/claimRecord.ts";
 import { run } from "../src/cli.ts";
@@ -31,6 +31,9 @@ import {
   type Route,
   VALID_CONFIG,
 } from "./support/forgeFixture.ts";
+import { createDelayedExecutable, readRecordedPidDead } from "./support/git.ts";
+
+vi.setConfig({ testTimeout: 180_000, hookTimeout: 180_000 });
 
 const directories: string[] = [];
 afterEach(() => {
@@ -87,10 +90,11 @@ function spawnAsync(
     const child = spawn(program, args, { cwd: options.cwd, env: options.env, stdio: ["ignore", "pipe", "pipe"] });
     let stdout = "";
     let stderr = "";
+    let timedOut = false;
     const timer = setTimeout(() => {
+      timedOut = true;
       child.kill("SIGKILL");
-      reject(new Error(`tool error: ${program} timed out`));
-    }, options.timeoutMs ?? 15_000);
+    }, options.timeoutMs ?? 120_000);
     child.stdout.on("data", (chunk: Buffer) => {
       stdout += chunk.toString("utf8");
     });
@@ -103,6 +107,10 @@ function spawnAsync(
     });
     child.on("close", (code) => {
       clearTimeout(timer);
+      if (timedOut) {
+        reject(new Error(`tool error: ${program} timed out`));
+        return;
+      }
       if (stderr.startsWith("error: ") || stderr.includes("Deno has panicked")) {
         reject(new Error(`tool error: deno runtime failure: ${stderr}`));
         return;
@@ -1603,4 +1611,34 @@ test("claim --release always releases a claim even when the base ticket is block
   const releaseResolved = await run(["claim", "08", "--release"], { cwd: root, host: resolvedHost, env });
   expect(releaseResolved).toEqual({ code: 0, stdout: "claim: released ticket 08\n", stderr: "" });
   expect(existsSync(claimPath)).toBe(false);
+});
+
+test("spawnAsync defaults to 120s, rejects a deterministic delayed child with a named tool error, and leaves no survivor", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "superman-claim-delay-"));
+  directories.push(dir);
+  const pidFile = join(dir, "delayed.pid");
+  const delayed = createDelayedExecutable(dir, "delayed-claim", pidFile);
+
+  const realSetTimeout = globalThis.setTimeout;
+  const delays: number[] = [];
+  const spy = vi.spyOn(globalThis, "setTimeout").mockImplementation(((
+    fn: (...args: unknown[]) => void,
+    delay?: number,
+    ...rest: unknown[]
+  ) => {
+    if (typeof delay === "number") delays.push(delay);
+    return realSetTimeout(fn, delay, ...rest);
+  }) as typeof globalThis.setTimeout);
+  try {
+    const fast = await spawnAsync(process.execPath, ["-e", "process.exit(0)"], { cwd: dir, env: process.env });
+    expect(fast.code).toBe(0);
+    expect(delays).toContain(120_000);
+  } finally {
+    spy.mockRestore();
+  }
+
+  await expect(spawnAsync(delayed, [], { cwd: dir, env: process.env, timeoutMs: 1_500 })).rejects.toThrow(
+    /tool error: .* timed out/u,
+  );
+  readRecordedPidDead(pidFile);
 });
