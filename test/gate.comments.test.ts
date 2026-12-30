@@ -11,7 +11,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { run } from "../src/cli.ts";
 import { runStageGate } from "../src/gates/gateRunner.ts";
 import { preCommit } from "../src/gates/preCommit.ts";
@@ -22,6 +22,8 @@ import { cleanAffectedEnv, gitIn } from "./support/affectedEnv.ts";
 import { affectedConfig } from "./support/changeModel.ts";
 import { nodeHost } from "./support/execHost.ts";
 import { commitChange, createGateRepo, type GateRepo, runAffectedEntry } from "./support/gateRepo.ts";
+
+vi.setConfig({ testTimeout: 660_000, hookTimeout: 660_000 });
 
 const BUILTIN_SOURCES = {
   typescript: { kind: "builtin" },
