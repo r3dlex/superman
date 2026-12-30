@@ -4,6 +4,7 @@ Record newest-first `YYYY-MM-DD` headings with one PR-number-keyed entry per PR 
 
 ## 2026-12-29
 
+- PR #319: ticket 172 - use Stryker in-place original repository sources in release compile tests - materializes original `src/**` and `schema/**` regular files under Stryker with `liveRepoFileReader` so the three real-repository checks scan pre-instrumentation bytes; assertions, timeouts and gates unchanged; no wiki content promoted
 - PR #318: cap PR g6-slow-shard at max-parallel 2 so one refresh cannot occupy every observed live r3dlex-org Linux x64 runner; mutation budgets unchanged; GCP overflow remains inactive; no wiki content promoted
 - PR #316: cap PR g6-slow-shard at max-parallel 2 so one refresh cannot occupy every observed live r3dlex-org Linux x64 runner; mutation budgets unchanged; GCP overflow remains inactive; no wiki content promoted
 - PR #311: spec(superman-v0) - reclassify ticket 155 from behavior to refactor to resolve G9 testSupport conflict; no wiki content promoted
