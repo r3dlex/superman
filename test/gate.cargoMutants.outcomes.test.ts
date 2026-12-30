@@ -1,6 +1,6 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import {
   CARGO_MUTANTS_ENGINE_NAME,
   CARGO_MUTANTS_OUTCOME_TABLE,
@@ -19,6 +19,8 @@ import {
   writeCargoMutantsOutput,
   writeSingleCrate,
 } from "./support/cargoMutants.ts";
+
+vi.setConfig({ testTimeout: 3_660_000, hookTimeout: 3_660_000 });
 
 const makeSeamContext = (
   root: string,

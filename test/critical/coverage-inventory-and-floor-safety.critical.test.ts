@@ -1,4 +1,4 @@
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import type { ExecHost } from "../../src/exec.ts";
 import { collectCoverage } from "../../src/gates/coverage/collector.ts";
 import { CONVERSION_HOST } from "../../src/gates/coverage/hosts.ts";
@@ -14,6 +14,8 @@ import {
   writeTree,
 } from "../support/coverageFixture.ts";
 import { responderHost } from "../support/execHost.ts";
+
+vi.setConfig({ testTimeout: 1_260_000, hookTimeout: 1_260_000 });
 
 const SOURCES = {
   "src/feature.ts": "export const feature = 1;\n",

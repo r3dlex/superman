@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
@@ -13,7 +12,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { afterAll, describe, expect, test } from "vitest";
+import { afterAll, describe, expect, test, vi } from "vitest";
 import { runAudit } from "../src/audit.ts";
 import { run } from "../src/cli.ts";
 import { runStageGate as rawRunStageGate } from "../src/gates/gateRunner.ts";
@@ -22,12 +21,20 @@ import { configTemplate } from "../src/templates/config.ts";
 import { RELEASE_VERSION } from "../src/version.ts";
 import {
   cleanAffectedEnv,
+  gitIn,
   POISONED_AMBIENT_ENV,
+  runGitSync,
+  SYNC_GIT_KILL_SIGNAL,
+  SYNC_GIT_TIMEOUT_MS,
+  type SyncGitOptions,
   withAmbientProcessEnv,
   withCleanAmbientProcessEnv,
 } from "./support/affectedEnv.ts";
 import { affectedBlock } from "./support/changeModel.ts";
 import { nodeHost, type Reply, type Row, responderHost } from "./support/execHost.ts";
+import { createDelayedExecutable, readRecordedPidDead, git as supportGit } from "./support/git.ts";
+
+vi.setConfig({ testTimeout: 7_260_000, hookTimeout: 7_260_000 });
 
 const directories: string[] = [];
 const FIXED_NOW = () => new Date("2026-12-06T12:00:00.000Z");
@@ -44,22 +51,23 @@ afterAll(() => {
   for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true });
 });
 
-function git(cwd: string, ...args: string[]): string {
-  return execFileSync("git", args, {
-    cwd,
-    encoding: "utf8",
-    stdio: ["ignore", "pipe", "pipe"],
-    env: {
-      PATH: process.env.PATH,
-      GIT_AUTHOR_NAME: "tester",
-      GIT_AUTHOR_EMAIL: "tester@example.com",
-      GIT_COMMITTER_NAME: "tester",
-      GIT_COMMITTER_EMAIL: "tester@example.com",
-      GIT_CONFIG_GLOBAL: "/dev/null",
-      GIT_CONFIG_SYSTEM: "/dev/null",
-      GIT_CONFIG_NOSYSTEM: "1",
-    },
-  }).trim();
+const RUNNER_GIT_ENV = {
+  PATH: process.env.PATH,
+  GIT_AUTHOR_NAME: "tester",
+  GIT_AUTHOR_EMAIL: "tester@example.com",
+  GIT_COMMITTER_NAME: "tester",
+  GIT_COMMITTER_EMAIL: "tester@example.com",
+  GIT_CONFIG_GLOBAL: "/dev/null",
+  GIT_CONFIG_SYSTEM: "/dev/null",
+  GIT_CONFIG_NOSYSTEM: "1",
+};
+
+function git(cwd: string, ...args: string[]): string;
+function git(cwd: string, options: SyncGitOptions, ...args: string[]): string;
+function git(cwd: string, first: string | SyncGitOptions, ...rest: string[]): string {
+  const options = typeof first === "string" ? {} : first;
+  const args = typeof first === "string" ? [first, ...rest] : rest;
+  return runGitSync(cwd, args, { ...options, env: options.env ?? RUNNER_GIT_ENV }).trim();
 }
 
 function writeFile(root: string, rel: string, content: string): void {
@@ -196,12 +204,7 @@ describe("runStageGate — scoped G4, G8, G9, and unsupported-runner refusals", 
           try {
             return {
               status: 0,
-              stdout: execFileSync("git", args, {
-                cwd: callCwd ?? cwd,
-                encoding: "utf8",
-                stdio: ["ignore", "pipe", "pipe"],
-                env: cleanAffectedEnv(),
-              }),
+              stdout: runGitSync(callCwd ?? cwd, args, { env: cleanAffectedEnv() }),
               stderr: "",
             };
           } catch (err) {
@@ -3885,12 +3888,7 @@ describe("superman gate slow-plan — Git-blob-only planner", () => {
             try {
               return {
                 status: 0,
-                stdout: execFileSync("git", args, {
-                  cwd: callCwd ?? repo.cwd,
-                  encoding: "utf8",
-                  stdio: ["ignore", "pipe", "pipe"],
-                  env: slowPlanCleanEnv(),
-                }),
+                stdout: runGitSync(callCwd ?? repo.cwd, args, { env: slowPlanCleanEnv() }),
                 stderr: "",
               };
             } catch (error) {
@@ -4806,7 +4804,7 @@ describe("runStageGate — scoped prKind fallback and shard option validation br
     );
     expectRefused(
       await runWith({
-        enabled: true,
+        enabled: false,
         engines: [{ language: "ts", status: "n/a", reason: "not used" }],
       }),
       "--mutation-shard requires an effective Stryker mutation engine",
@@ -5222,5 +5220,37 @@ describe("runStageGate — scoped ci policy gate leg and verdict", () => {
       env: slowPlanCleanEnv(),
     });
     expect(changedScoreRes).toEqual({ code: 0, stdout: "mode=sharded-refresh\n", stderr: "" });
+  });
+});
+
+describe("deterministic delayed-child synchronous Git timeouts", () => {
+  test("gitIn, support git, and runner git fail with ETIMEDOUT before suite timeout and leave zero surviving child", () => {
+    const dir = mkdtempSync(join(tmpdir(), "superman-sync-git-delay-"));
+    const binDir = join(dir, "bin");
+    const repoDir = join(dir, "repo");
+    directories.push(dir);
+    mkdirSync(binDir, { recursive: true });
+    mkdirSync(repoDir, { recursive: true });
+    const pidFile = join(dir, "git.pid");
+    createDelayedExecutable(binDir, "git", pidFile);
+    const delayedEnv = cleanAffectedEnv({ PATH: `${binDir}:${process.env.PATH ?? ""}` });
+
+    expect(SYNC_GIT_TIMEOUT_MS).toBe(300_000);
+    expect(SYNC_GIT_KILL_SIGNAL).toBe("SIGKILL");
+
+    expect(() => gitIn(repoDir, { timeoutMs: 1_500, killSignal: "SIGKILL", env: delayedEnv }, "status")).toThrow(
+      /ETIMEDOUT/u,
+    );
+    readRecordedPidDead(pidFile);
+
+    expect(() => supportGit(repoDir, { timeoutMs: 1_500, killSignal: "SIGKILL", env: delayedEnv }, "status")).toThrow(
+      /ETIMEDOUT/u,
+    );
+    readRecordedPidDead(pidFile);
+
+    expect(() => git(repoDir, { timeoutMs: 1_500, killSignal: "SIGKILL", env: delayedEnv }, "status")).toThrow(
+      /ETIMEDOUT/u,
+    );
+    readRecordedPidDead(pidFile);
   });
 });

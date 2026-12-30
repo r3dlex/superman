@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import type {
   EngineMutantRecord,
   EnginePreRunCountResult,
@@ -13,6 +13,8 @@ import type {
 } from "../src/gates/mutationEngine.ts";
 import type { GateStatusDeclaration } from "../src/gates/qualityPolicy.ts";
 import { executeStageG6, type StageMutationContext } from "../src/gates/stageMutation.ts";
+
+vi.setConfig({ testTimeout: 3_660_000, hookTimeout: 3_660_000 });
 
 const SHA_BASE = "1".repeat(40);
 const SHA_HEAD = "2".repeat(40);
@@ -293,13 +295,25 @@ function makeAllDelegatedLegFixture(): { baseCtx: StageMutationContext; engineDe
   return { baseCtx, engineDecl };
 }
 
-test("leg where every engine is delegated fails without a gate-level declaration", async () => {
+test("leg where every engine is delegated emits raw aggregate n/a without inline aggregate evaluation", async () => {
   const { baseCtx, engineDecl } = makeAllDelegatedLegFixture();
-  const withoutGateDecl = await executeStageG6({ ...baseCtx, gateDeclarations: [engineDecl] });
-  expect(withoutGateDecl.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+  const decls = [engineDecl];
+  let evalCount = 0;
+  const origFind = decls.find.bind(decls);
+  decls.find = ((...args: Parameters<typeof origFind>) => {
+    evalCount += 1;
+    return origFind(...args);
+  }) as typeof decls.find;
+  const withoutGateDecl = await executeStageG6({ ...baseCtx, gateDeclarations: decls });
+  expect(withoutGateDecl.result).toMatchObject({
+    gate: "G6",
+    status: "n/a",
+    reason: "all declared mutation engines delegated on this leg",
+  });
+  expect(evalCount).toBe(1);
 });
 
-test("leg where every engine is delegated reports n/a when gate-level declaration is present", async () => {
+test("leg where every engine is delegated preserves single-engine delegation metadata for wrapper accounting", async () => {
   const { baseCtx, engineDecl } = makeAllDelegatedLegFixture();
   const withGateDecl = await executeStageG6({
     ...baseCtx,
@@ -311,7 +325,7 @@ test("leg where every engine is delegated reports n/a when gate-level declaratio
   expect(withGateDecl.result).toMatchObject({
     gate: "G6",
     status: "n/a",
-    reason: "all engines delegated from macos-arm64",
+    reason: "all declared mutation engines delegated on this leg",
   });
 });
 

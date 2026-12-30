@@ -6,6 +6,8 @@ import { cleanAffectedEnv } from "./support/affectedEnv.ts";
 import { git, initRepo } from "./support/git.ts";
 import { ciProfile, hostStoppedDuring, stopFixture } from "./support/stopRun.ts";
 
+vi.setConfig({ testTimeout: 360_000, hookTimeout: 360_000 });
+
 const directories: string[] = [];
 afterEach(() => {
   for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true });

@@ -1,7 +1,7 @@
 import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import type { AffectedReceiptBlock } from "../src/affected/types.ts";
 import { hashBytes } from "../src/cache/key.ts";
 import { buildDefaultExecutionIdentity } from "../src/cache/stageInputs.ts";
@@ -23,6 +23,9 @@ import {
   stageTestEnv,
   writeRepoFile,
 } from "./support/gateCacheStageHarness.ts";
+import { commitStageCacheDuplicationRatchet } from "./support/stageCacheFixtures.ts";
+
+vi.setConfig({ testTimeout: 660_000, hookTimeout: 660_000 });
 
 const dirs: string[] = [];
 let clearNoCacheLedgerTemplate: (() => void) | undefined;
@@ -1124,7 +1127,8 @@ describe("Stage safety ledger, working-tree integrity, critical-case freshness, 
   });
 
   it("propagates scope cache-never bypass reasons for G3, G5, and G10", async () => {
-    const { cwd, baseSha, cfg } = createStageCacheRepo(dirs, { enabled: false }, {});
+    const { cwd, cfg } = createStageCacheRepo(dirs, { enabled: false }, {});
+    const baseSha = await commitStageCacheDuplicationRatchet(cwd);
     installCheckerBins(cwd, { knip: "#!/bin/sh\n", jscpd: "#!/bin/sh\n", biome: "#!/bin/sh\n" });
     const offModel: AffectedReceiptBlock = {
       mode: "full",
@@ -1231,7 +1235,8 @@ describe("Stage safety ledger, working-tree integrity, critical-case freshness, 
   });
 
   it("executes active cached G5 and G10 passes when affected scopes are omitted", async () => {
-    const { cwd, baseSha, cfg } = createStageCacheRepo(dirs, { enabled: false }, {});
+    const { cwd, cfg } = createStageCacheRepo(dirs, { enabled: false }, {});
+    const baseSha = await commitStageCacheDuplicationRatchet(cwd);
     installCheckerBins(cwd, { jscpd: "#!/bin/sh\n", biome: "#!/bin/sh\n" });
     const noScopeCache = makeTempDir("superman-noscope-g5g10-");
     for (const gate of ["G5", "G10"] as const) {

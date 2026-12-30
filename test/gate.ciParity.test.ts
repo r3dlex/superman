@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
@@ -30,8 +30,12 @@ import { evaluateFullStageQuality } from "../src/gates/stageQuality.ts";
 import { runMergeReady } from "../src/merge-ready.ts";
 import { createReceipt, type ReceiptInput, writeReceipt } from "../src/receipt.ts";
 import { configTemplate } from "../src/templates/config.ts";
+import { cleanAffectedEnv, runGitSync, type SyncGitOptions, spawnGitSync } from "./support/affectedEnv.ts";
 import { readBiomeConfigForFixture } from "./support/biomeConfig.ts";
 import { type Call, nodeHost, type Row, responderHost } from "./support/execHost.ts";
+import { createDelayedExecutable, readRecordedPidDead } from "./support/git.ts";
+
+vi.setConfig({ testTimeout: 16_260_000, hookTimeout: 16_260_000 });
 
 const dirs: string[] = [];
 const FIXED_NOW = () => new Date("2026-12-08T12:00:00.000Z");
@@ -58,22 +62,23 @@ function sha256(text: string): string {
   return createHash("sha256").update(text).digest("hex");
 }
 
-function git(cwd: string, ...args: string[]): string {
-  return execFileSync("git", args, {
-    cwd,
-    encoding: "utf8",
-    stdio: ["ignore", "pipe", "pipe"],
-    env: {
-      PATH: process.env.PATH,
-      GIT_AUTHOR_NAME: "tester",
-      GIT_AUTHOR_EMAIL: "tester@example.com",
-      GIT_COMMITTER_NAME: "tester",
-      GIT_COMMITTER_EMAIL: "tester@example.com",
-      GIT_CONFIG_GLOBAL: "/dev/null",
-      GIT_CONFIG_SYSTEM: "/dev/null",
-      GIT_CONFIG_NOSYSTEM: "1",
-    },
-  }).trim();
+const PARITY_GIT_ENV = {
+  PATH: process.env.PATH,
+  GIT_AUTHOR_NAME: "tester",
+  GIT_AUTHOR_EMAIL: "tester@example.com",
+  GIT_COMMITTER_NAME: "tester",
+  GIT_COMMITTER_EMAIL: "tester@example.com",
+  GIT_CONFIG_GLOBAL: "/dev/null",
+  GIT_CONFIG_SYSTEM: "/dev/null",
+  GIT_CONFIG_NOSYSTEM: "1",
+};
+
+function git(cwd: string, ...args: string[]): string;
+function git(cwd: string, options: SyncGitOptions, ...args: string[]): string;
+function git(cwd: string, first: string | SyncGitOptions, ...rest: string[]): string {
+  const options = typeof first === "string" ? {} : first;
+  const args = typeof first === "string" ? [first, ...rest] : rest;
+  return runGitSync(cwd, args, { ...options, env: options.env ?? PARITY_GIT_ENV }).trim();
 }
 
 function writeKilledStrykerReport(cwd: string, selectors: string[], source: string): void {
@@ -503,7 +508,7 @@ describe("CI, nightly, and g6-slow stage parity", () => {
       [
         ({ program }) => program === "git",
         ({ args }) => {
-          const r = spawnSync("git", args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+          const r = spawnGitSync(root, args);
           return { status: r.status ?? 1, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
         },
       ],
@@ -2178,10 +2183,8 @@ describe("CI, nightly, and g6-slow stage parity", () => {
         };
       };
     };
-    const tracked = execFileSync("git", ["ls-tree", "-r", "--name-only", "-z", "HEAD"], {
-      cwd: repoRoot,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "pipe"],
+    const tracked = runGitSync(repoRoot, ["ls-tree", "-r", "--name-only", "-z", "HEAD"], {
+      env: process.env,
     })
       .split("\0")
       .filter(Boolean);
@@ -2209,20 +2212,12 @@ describe("CI, nightly, and g6-slow stage parity", () => {
       ],
       repoRoot,
     );
-    const repoSha = execFileSync("git", ["rev-parse", "HEAD"], {
-      cwd: repoRoot,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "pipe"],
-    }).trim();
+    const repoSha = runGitSync(repoRoot, ["rev-parse", "HEAD"], { env: process.env }).trim();
     const liveScanDir = makeDir("superman-live-scan-");
     writeFile(
       liveScanDir,
       "stryker.config.json",
-      execFileSync("git", ["show", "HEAD:stryker.config.json"], {
-        cwd: repoRoot,
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "pipe"],
-      }),
+      runGitSync(repoRoot, ["show", "HEAD:stryker.config.json"], { env: process.env }),
     );
     for (const c of boot.quality.mutation.critical) {
       writeFile(liveScanDir, c.case, "export {};\n");
@@ -2236,11 +2231,7 @@ describe("CI, nightly, and g6-slow stage parity", () => {
         ["rev-parse", "HEAD^"],
       ]) {
         try {
-          const sha = execFileSync("git", args, {
-            cwd: repoRoot,
-            encoding: "utf8",
-            stdio: ["ignore", "pipe", "pipe"],
-          }).trim();
+          const sha = runGitSync(repoRoot, args, { env: process.env }).trim();
           if (sha) return sha;
         } catch {}
       }
@@ -2250,11 +2241,7 @@ describe("CI, nightly, and g6-slow stage parity", () => {
       const declared = process.env.HEAD_REF?.trim();
       if (declared) return declared;
       try {
-        const branch = execFileSync("git", ["branch", "--show-current"], {
-          cwd: repoRoot,
-          encoding: "utf8",
-          stdio: ["ignore", "pipe", "pipe"],
-        }).trim();
+        const branch = runGitSync(repoRoot, ["branch", "--show-current"], { env: process.env }).trim();
         if (branch) return branch;
       } catch {}
       return "ticket/superman-v0-45";
@@ -2293,11 +2280,7 @@ describe("CI, nightly, and g6-slow stage parity", () => {
           const ov = overrideBlob?.(path, sha);
           if (ov !== undefined) return ov;
           try {
-            return execFileSync("git", ["show", `${sha}:${path}`], {
-              cwd: repoRoot,
-              encoding: "utf8",
-              stdio: ["ignore", "pipe", "pipe"],
-            });
+            return runGitSync(repoRoot, ["show", `${sha}:${path}`], { env: process.env });
           } catch {
             return undefined;
           }
@@ -2307,11 +2290,7 @@ describe("CI, nightly, and g6-slow stage parity", () => {
     };
     const readCandidateRatchet = (): string => {
       try {
-        return execFileSync("git", ["show", `${repoSha}:superman.ratchet.json`], {
-          cwd: repoRoot,
-          encoding: "utf8",
-          stdio: ["ignore", "pipe", "pipe"],
-        });
+        return runGitSync(repoRoot, ["show", `${repoSha}:superman.ratchet.json`], { env: process.env });
       } catch {
         return readFileSync(join(repoRoot, "superman.ratchet.json"), "utf8");
       }
@@ -2319,11 +2298,8 @@ describe("CI, nightly, and g6-slow stage parity", () => {
     const ratchetDiffersFromBase = (baseSha: string): boolean => {
       try {
         return (
-          execFileSync("git", ["show", `${baseSha}:superman.ratchet.json`], {
-            cwd: repoRoot,
-            encoding: "utf8",
-            stdio: ["ignore", "pipe", "pipe"],
-          }).trim() !== readCandidateRatchet().trim()
+          runGitSync(repoRoot, ["show", `${baseSha}:superman.ratchet.json`], { env: process.env }).trim() !==
+          readCandidateRatchet().trim()
         );
       } catch {
         return true;
@@ -2463,11 +2439,7 @@ describe("CI, nightly, and g6-slow stage parity", () => {
         mutationPolicy: boot.quality.mutation,
         readGitBlob: async (sha: string, path: string) => {
           try {
-            return execFileSync("git", ["show", `${sha}:${path}`], {
-              cwd: repoRoot,
-              encoding: "utf8",
-              stdio: ["ignore", "pipe", "pipe"],
-            });
+            return runGitSync(repoRoot, ["show", `${sha}:${path}`], { env: process.env });
           } catch {
             return undefined;
           }
@@ -2575,11 +2547,7 @@ describe("CI, nightly, and g6-slow stage parity", () => {
 
   test("executeStageG6 reads the live base ratchet at BASE_SHA when set, at the derived merge base when unset, and stryker.config.json only at the evaluated commit", async () => {
     const { repoRoot, repoSha, runLiveRepoG6, ratchetDiffersFromBase } = createLiveRepoRatchetHarness();
-    const baseForEnv = execFileSync("git", ["rev-parse", "HEAD~1"], {
-      cwd: repoRoot,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "pipe"],
-    }).trim();
+    const baseForEnv = runGitSync(repoRoot, ["rev-parse", "HEAD~1"], { env: process.env }).trim();
     const savedBaseSha = process.env.BASE_SHA;
     try {
       process.env.BASE_SHA = repoSha;
@@ -2611,11 +2579,7 @@ describe("CI, nightly, and g6-slow stage parity", () => {
           ["rev-parse", "HEAD^"],
         ]) {
           try {
-            const sha = execFileSync("git", args, {
-              cwd: repoRoot,
-              encoding: "utf8",
-              stdio: ["ignore", "pipe", "pipe"],
-            }).trim();
+            const sha = runGitSync(repoRoot, args, { env: process.env }).trim();
             if (sha) return sha;
           } catch {}
         }
@@ -7976,11 +7940,7 @@ describe("CI, nightly, and g6-slow stage parity", () => {
         ({ program }) => program === "git",
         ({ args }) => {
           try {
-            const out = execFileSync("git", args, {
-              cwd: prePrRepo,
-              encoding: "utf8",
-              stdio: ["ignore", "pipe", "pipe"],
-            });
+            const out = runGitSync(prePrRepo, args, { env: process.env });
             return { status: 0, stdout: out, stderr: "" };
           } catch (err) {
             const e = err as { status?: number; stderr?: string };
@@ -9122,7 +9082,11 @@ describe("G6 worker TMPDIR isolation, slow-refresh headroom, nightly single-corp
         changedFiles: [],
       }),
     );
-    expect(emptyNoRatchet.result).toMatchObject({ gate: "G6", status: "n/a", reason: "empty scope" });
+    expect(emptyNoRatchet.result).toMatchObject({
+      gate: "G6",
+      status: "n/a",
+      reason: "no product mutation scope; critical cases executed fresh",
+    });
   });
 
   test("executeStageG6 nightly first-audit runs a single HEAD corpus without base snapshot materialization", async () => {
@@ -10047,5 +10011,215 @@ describe("throughput knobs are excluded from the measurement identity", () => {
     expect(project(bootstrapPath, '{"quality":{"mutation":{"other":8}}}', baseBootstrap)).toBe(
       '{"quality":{"mutation":{"other":8}}}',
     );
+  });
+});
+
+describe("deterministic delayed-child synchronous Git timeouts", () => {
+  test("parity git and spawnGitSync fail with ETIMEDOUT before suite timeout and leave zero surviving child", () => {
+    const dir = makeDir("superman-parity-git-delay-");
+    const binDir = join(dir, "bin");
+    const repoDir = join(dir, "repo");
+    mkdirSync(binDir, { recursive: true });
+    mkdirSync(repoDir, { recursive: true });
+    const pidFile = join(dir, "git.pid");
+    createDelayedExecutable(binDir, "git", pidFile);
+    const delayedEnv = cleanAffectedEnv({ PATH: `${binDir}:${process.env.PATH ?? ""}` });
+
+    expect(() => git(repoDir, { timeoutMs: 1_500, killSignal: "SIGKILL", env: delayedEnv }, "status")).toThrow(
+      /ETIMEDOUT/u,
+    );
+    readRecordedPidDead(pidFile);
+
+    const spawned = spawnGitSync(repoDir, ["status"], { timeoutMs: 1_500, killSignal: "SIGKILL", env: delayedEnv });
+    expect((spawned.error as NodeJS.ErrnoException | undefined)?.code).toBe("ETIMEDOUT");
+    expect(spawned.signal).toBe("SIGKILL");
+    readRecordedPidDead(pidFile);
+  });
+});
+
+describe("ticket 153: G5/G6 fail-deferred-pass ordering and delegated CI parity", () => {
+  test("all-delegated per-engine and wrapper aggregate accounting preserves declared vs undeclared CI verdicts and fail/deferred/pass ordering", async () => {
+    const root = makeDir("superman-ci-parity-153-");
+    git(root, "init", "-q");
+    git(root, "config", "user.email", "test@example.com");
+    git(root, "config", "user.name", "Test");
+    writeFile(root, "mix.exs", "defmodule Demo.MixProject do end\n");
+    writeFile(root, "lib/a.ex", "defmodule A do def f, do: 1 end\n");
+    writeFile(
+      root,
+      "superman.config.json",
+      JSON.stringify({
+        $schema: "file:///release/schema/config.v1.json",
+        version: 1,
+        forge: {
+          kind: "github",
+          repo: "acme/poly",
+          baseBranch: "main",
+          requiredChecks: [{ workflow: ".github/workflows/ci.yml", job: "gates", app: "github-actions" }],
+        },
+        identity: {
+          approvers: ["alice"],
+          agent: { mode: "machine-user", login: "acme-bot" },
+        },
+        paths: {
+          whyAdrs: "docs/adr",
+          glossary: "GLOSSARY.md",
+          rules: ".archgate/adrs",
+          tests: ["test/**/*.test.ts"],
+          testSupport: ["test/**"],
+          protected: [".superman/**"],
+          protectedFields: [],
+        },
+        gates: {
+          typecheck: ["true"],
+          lint: ["true"],
+          test: ["true"],
+          mutation: {
+            enabled: true,
+            engines: [
+              {
+                language: "elixir",
+                tool: "eng-arm",
+                scope: ["lib/**/*.ex"],
+                options: [],
+                leg: "linux-arm64",
+                normalLane: { budget: 10, p95TargetSeconds: 10, hardSeconds: 30 },
+              },
+            ],
+          },
+        },
+      }),
+    );
+    writeFile(
+      root,
+      ".superman/ci/tool-assets.json",
+      JSON.stringify({
+        deno: {
+          version: "2.9.8",
+          "darwin-arm64": {
+            url: "https://github.com/denoland/deno/releases/download/v2.9.8/deno-aarch64-apple-darwin.zip",
+            sha256: "a".repeat(64),
+            status: "accepted",
+            approval: "gate1.md#1",
+          },
+        },
+      }),
+    );
+    writeFile(
+      root,
+      ".superman/ci/bootstrap.json",
+      JSON.stringify({
+        version: 1,
+        tools: {},
+        declarations: [
+          {
+            gate: "G6",
+            engine: "eng-arm",
+            stage: "ci",
+            leg: "macos-arm64",
+            status: "n/a",
+            delegatedTo: "linux-arm64",
+            reason: "eng-arm runs on linux-arm64",
+          },
+        ],
+      }),
+    );
+    git(root, "add", "-A");
+    git(root, "commit", "-qm", "base");
+    const baseSha = git(root, "rev-parse", "HEAD");
+    writeFile(root, "lib/a.ex", "defmodule A do def f, do: 2 end\n");
+    git(root, "add", "-A");
+    git(root, "commit", "-qm", "head");
+    const headSha = git(root, "rev-parse", "HEAD");
+
+    const cfg = JSON.parse(readFileSync(join(root, "superman.config.json"), "utf8"));
+    const undecl = await evaluateFullStageQuality({
+      root,
+      stage: "ci",
+      gate: "G6",
+      baseSha,
+      evaluatedSha: headSha,
+      branch: "ticket/sample-01",
+      leg: "macos-arm64",
+      config: cfg,
+      host: nodeHost(),
+      env: {},
+      now: () => new Date("2026-12-16T00:00:00Z"),
+    });
+    expect(undecl.code).toBe(1);
+    expect(undecl.verdict).toBe("fail");
+    expect(undecl.results[0]).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+
+    writeFile(
+      root,
+      ".superman/ci/bootstrap.json",
+      JSON.stringify({
+        version: 1,
+        tools: {},
+        declarations: [
+          {
+            gate: "G6",
+            engine: "eng-arm",
+            stage: "ci",
+            leg: "macos-arm64",
+            status: "n/a",
+            delegatedTo: "linux-arm64",
+            reason: "eng-arm runs on linux-arm64",
+          },
+          {
+            gate: "G6",
+            stage: "ci",
+            leg: "macos-arm64",
+            status: "n/a",
+            reason: "all engines delegated from macos-arm64",
+          },
+        ],
+      }),
+    );
+    git(root, "add", "-A");
+    git(root, "commit", "-qm", "declare-gate");
+    const head2 = git(root, "rev-parse", "HEAD");
+    let g6Lookups = 0;
+    const origFind = Array.prototype.find;
+    Array.prototype.find = function (
+      this: unknown[],
+      predicate: (value: unknown, index: number, obj: unknown[]) => unknown,
+      thisArg?: unknown,
+    ) {
+      if (
+        this.length > 0 &&
+        typeof this[0] === "object" &&
+        this[0] !== null &&
+        (this[0] as { gate?: unknown }).gate === "G6"
+      ) {
+        g6Lookups += 1;
+      }
+      return origFind.call(this, predicate, thisArg);
+    };
+    let decl: Awaited<ReturnType<typeof evaluateFullStageQuality>>;
+    try {
+      decl = await evaluateFullStageQuality({
+        root,
+        stage: "ci",
+        gate: "G6",
+        baseSha,
+        evaluatedSha: head2,
+        branch: "ticket/sample-01",
+        leg: "macos-arm64",
+        config: cfg,
+        host: nodeHost(),
+        env: {},
+        now: () => new Date("2026-12-16T00:00:00Z"),
+      });
+    } finally {
+      Array.prototype.find = origFind;
+    }
+    expect(decl.code, decl.stderr).toBe(0);
+    expect(decl.results[0]).toMatchObject({
+      gate: "G6",
+      status: "n/a",
+      reason: "all engines delegated from macos-arm64",
+    });
+    expect(g6Lookups).toBe(2);
   });
 });

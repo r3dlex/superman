@@ -75,6 +75,7 @@ import type { MutationEngineAdapter } from "./mutationEngine.ts";
 import type { MutationShardControls } from "./mutationShard.ts";
 import {
   assertCompleteAccounting,
+  declarationHasDecisionCitation,
   evaluateGateStatus,
   type G11DelegationDeclaration,
   type GateStatusDeclaration,
@@ -222,6 +223,10 @@ function parseDeclarationEntry(
   if (entry.delegatedTo !== undefined && !delegatedTo) {
     return { ok: false, reason: `GC01: invalid delegatedTo for ${gate}/${stage}` };
   }
+  const decision = nonEmptyText(entry.decision);
+  if (entry.decision !== undefined && !decision) {
+    return { ok: false, reason: `GC01: invalid decision for ${gate}/${stage}` };
+  }
   return {
     ok: true,
     decl: {
@@ -232,6 +237,7 @@ function parseDeclarationEntry(
       reason,
       ...(engine ? { engine } : {}),
       ...(delegatedTo ? { delegatedTo } : {}),
+      ...(decision ? { decision } : {}),
     },
   };
 }
@@ -388,7 +394,7 @@ function parseBroadAuditPolicy(
   return { ok: true, policy: { status: "deferred", until, reason } };
 }
 
-function loadBootstrapPolicy(
+export function loadBootstrapPolicy(
   root: string,
   leg: string,
 ): { ok: true; policy: ParsedBootstrapPolicy } | { ok: false; reason: string } {
@@ -651,7 +657,11 @@ type GateDispatchContext = {
   tempDirs: string[];
 };
 
-function enforceDeclaredOutcome(result: ReceiptResultInput, d: GateDispatchContext): ReceiptResultInput {
+function enforceDeclaredOutcome(
+  result: ReceiptResultInput,
+  d: GateDispatchContext,
+  requireDecisionCitation = false,
+): ReceiptResultInput {
   if (result.gate === "G14" && result.status === "pass") {
     const targets = asObject(result.metrics)?.targetsEvaluated;
     const evaluatedUnits = Number.isSafeInteger(targets) ? (targets as number) : 0;
@@ -679,6 +689,14 @@ function enforceDeclaredOutcome(result: ReceiptResultInput, d: GateDispatchConte
   );
   if (!verdict.ok) {
     return { gate: result.gate, status: "fail", kind: "policy-refusal", reason: verdict.reason };
+  }
+  if (requireDecisionCitation && !declarationHasDecisionCitation(verdict.declaration as GateStatusDeclaration)) {
+    return {
+      gate: result.gate,
+      status: "fail",
+      kind: "policy-refusal",
+      reason: `${result.gate}: declared unmeasured n/a for ${d.options.stage}/${d.leg} requires a decision citation (<record>#<number>)`,
+    };
   }
   return { ...result, status: verdict.status, reason: verdict.reason };
 }
@@ -1191,6 +1209,17 @@ async function runStageG5(d: GateDispatchContext): Promise<ReceiptResultInput> {
       ? candPct
       : undefined;
   const effectiveBaselinePct = ratchet.proposed ? undefined : d.baselinePct;
+  if (effectiveBaselinePct === undefined && proposedPct === undefined) {
+    return enforceDeclaredOutcome(
+      {
+        gate: "G5",
+        status: "n/a",
+        reason: "no approved duplication baseline (neither baselinePct nor proposedPct is defined)",
+      },
+      d,
+      d.options.config?.gates.mutation?.enabled === false,
+    );
+  }
   const g5Scope = d.scopes?.G5;
   const executeFresh = async (): Promise<ReceiptResultInput> => {
     const outcome = await evaluateFullCorpusDuplication({
@@ -1274,6 +1303,7 @@ async function runStageG6Wrapper(d: GateDispatchContext): Promise<ReceiptResultI
     mutationShard: d.options.mutationShard,
     shardLegOrder: d.options.shardLegOrder ?? d.options.shardLeg ?? d.options.legOrder,
     shardWeights: d.options.shardWeights,
+    mutationEnabled: d.options.config?.gates.mutation?.enabled,
     mutationEngines: d.options.config?.gates.mutation?.engines,
     mutationAdapters: d.options.mutationAdapters,
     affectedProviders: d.options.affectedModel?.providers.map((entry) => entry.id),
@@ -1332,7 +1362,7 @@ async function runStageG6Wrapper(d: GateDispatchContext): Promise<ReceiptResultI
   });
   d.quality = outcome.quality;
   d.broadAudit = outcome.broadAudit;
-  return outcome.result;
+  return enforceDeclaredOutcome(outcome.result, d, d.options.config?.gates.mutation?.enabled === false);
 }
 
 async function dispatchPolicyGate(gate: "G4" | "G8" | "G9", d: GateDispatchContext): Promise<ReceiptResultInput> {

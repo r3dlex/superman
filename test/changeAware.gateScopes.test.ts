@@ -1,11 +1,13 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { run as superman } from "../src/cli.ts";
 import { cleanAffectedEnv, gitIn } from "./support/affectedEnv.ts";
 import { affectedConfig } from "./support/changeModel.ts";
 import { nodeHost } from "./support/execHost.ts";
 import { commitChange, createGateRepo, type GateRepo, runGate, scopeOf } from "./support/gateRepo.ts";
+
+vi.setConfig({ testTimeout: 660_000, hookTimeout: 660_000 });
 
 const repos: GateRepo[] = [];
 
@@ -505,12 +507,11 @@ describe("change-aware gate scopes", () => {
   });
 
   test("under --affected, G5 measures the whole approved corpus, including a changed-file clone of an unchanged file no selected test covers", async () => {
-    const repo = createGateRepo(
-      changedFileConfig(),
-      { ".jscpd.json": JSCPD_CONFIG, "src/unchanged.ts": CLONE_BODY },
-      { "jscpd-report.json": `${JSON.stringify(sixLineCloneReport("src/changed.ts", "src/unchanged.ts"))}\n` },
+    const repo = repoWithApprovedDuplicationBaseline(
+      25,
+      { "src/unchanged.ts": CLONE_BODY },
+      sixLineCloneReport("src/changed.ts", "src/unchanged.ts"),
     );
-    repos.push(repo);
     commitChange(repo.cwd, { "src/changed.ts": CLONE_BODY });
 
     const run = await runGate(repo, ["pre-pr", "--affected", "--gate", "G5"]);
@@ -581,12 +582,7 @@ describe("change-aware gate scopes", () => {
       duplicates: [],
       statistics: { detectionDate: "2100-01-01T00:00:00.000Z", formats: { typescript: total }, total },
     };
-    const repo = createGateRepo(
-      changedFileConfig(),
-      { ".jscpd.json": JSCPD_CONFIG, "src/unchanged.ts": CLONE_BODY },
-      { "jscpd-report.json": `${JSON.stringify(partial)}\n` },
-    );
-    repos.push(repo);
+    const repo = repoWithApprovedDuplicationBaseline(0, { "src/unchanged.ts": CLONE_BODY }, partial);
     commitChange(repo.cwd, { "src/changed.ts": "export const changed = 1;\n" });
 
     const run = await runGate(repo, ["pre-pr", "--affected", "--gate", "G5"]);

@@ -23,6 +23,7 @@ const toolAssetsPath = join(repository, ".superman/ci/tool-assets.json");
 const isolated = fixtureEnvironment();
 
 const PR_SLOW_SHARD_COUNT = 8;
+const PR_SLOW_SHARD_MAX_PARALLEL = 2;
 const NIGHTLY_SHARD_COUNT = 12;
 const NIGHTLY_BOOTSTRAP_GATES = ["G1", "G2", "G3", "G5", "G7", "G10", "G11", "G12", "G13"] as const;
 const FROZEN_PNPM_INSTALL = "pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile";
@@ -151,6 +152,7 @@ type WorkflowJob = {
   timeoutMinutes?: string;
   if?: string;
   failFast?: string;
+  maxParallel?: string;
   needs: string[];
   outputs: Record<string, string>;
   env: Record<string, string>;
@@ -388,6 +390,7 @@ function parseJob(id: string, block: SourceLine[]): WorkflowJob {
       const inner = readBlock(block, index + 1, 6);
       const strategyMap = readMapping(inner.lines, 6);
       if (strategyMap["fail-fast"] !== undefined) job.failFast = strategyMap["fail-fast"];
+      if (strategyMap["max-parallel"] !== undefined) job.maxParallel = strategyMap["max-parallel"];
       job.legs = readMatrixLegs(inner.lines);
       index = inner.next;
       continue;
@@ -1511,6 +1514,7 @@ test("ci.yml enforces D26 PR g6-slow-plan, K=8 g6-slow-shard matrix, pre-downloa
     "github.event_name == 'pull_request' && needs.g6-slow-plan.result == 'success' && needs.g6-slow-plan.outputs.mode == 'sharded-refresh'",
   );
   assert.equal(ci.g6SlowShard.failFast, "false");
+  assert.equal(ci.g6SlowShard.maxParallel, String(PR_SLOW_SHARD_MAX_PARALLEL));
   assert.deepEqual(
     ci.g6SlowShard.legs.map((leg) => leg.shard),
     Array.from({ length: PR_SLOW_SHARD_COUNT }, (_, idx) => String(idx)),
