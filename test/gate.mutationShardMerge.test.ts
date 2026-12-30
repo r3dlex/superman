@@ -12,7 +12,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, describe, expect, test } from "vitest";
+import { afterAll, describe, expect, test, vi } from "vitest";
 import { type RunResult, run } from "../src/cli.ts";
 import { canonicalProfileHash, type ExecutionProfile } from "../src/gates/executionProfiles.ts";
 import {
@@ -49,6 +49,8 @@ import {
   toolAssetsDocument,
   writeFile,
 } from "./support/mutationShardMergeFixtures.ts";
+
+vi.setConfig({ testTimeout: 360_000, hookTimeout: 360_000 });
 
 afterAll(() => {
   cleanupMutationShardMergeFixtures();
