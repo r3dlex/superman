@@ -1901,9 +1901,10 @@ jobs:
     needs: [g6-slow-plan]
     if: github.event_name == 'pull_request' && needs.g6-slow-plan.result == 'success' && needs.g6-slow-plan.outputs.mode == 'sharded-refresh'
     runs-on: ["self-hosted", "Linux", "X64", "r3dlex-org"]
-    timeout-minutes: 90
+    timeout-minutes: 135
     strategy:
       fail-fast: false
+      max-parallel: 2
       matrix:
         include:
           - shard: 0

@@ -34,6 +34,7 @@ import {
   VITEST_PASS_JSON,
   writeRepoFile,
 } from "./support/gateCacheStageHarness.ts";
+import { commitStageCacheDuplicationRatchet } from "./support/stageCacheFixtures.ts";
 
 const dirs: string[] = [];
 
@@ -187,7 +188,9 @@ describe("Stage gate cache per-target execution and invalidation", () => {
     ["G10", "biome"],
   ] as const) {
     it(`caches eligible ${gate} passes locally and bypasses cache on nightly`, async () => {
-      const { cwd, baseSha } = createStageCacheRepo(dirs, {}, {});
+      const repo = createStageCacheRepo(dirs, {}, {});
+      const { cwd } = repo;
+      const baseSha = gate === "G5" ? await commitStageCacheDuplicationRatchet(cwd) : repo.baseSha;
       installCheckerBins(cwd, { knip: "#!/bin/sh\n", jscpd: "#!/bin/sh\n", biome: "#!/bin/sh\n" });
       const env = stageTestEnv(cwd);
 

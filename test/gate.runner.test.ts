@@ -4403,8 +4403,8 @@ describe("runStageGate — sharded g6-slow CLI/runner validation, prKind, and re
       leg: slowPlanCliLegOrder()[0],
       shardWeights: [1, 1],
       qualityInputsHash: fixture.hash,
-      deadlineMs: 4_500_000,
-      jobCapMs: 5_400_000,
+      deadlineMs: 7_200_000,
+      jobCapMs: 8_100_000,
       dryRunSkipped: true,
     });
     const ownedFiles = (shard?.ownedFiles as string[] | undefined) ?? [];
@@ -4806,7 +4806,7 @@ describe("runStageGate — scoped prKind fallback and shard option validation br
     );
     expectRefused(
       await runWith({
-        enabled: true,
+        enabled: false,
         engines: [{ language: "ts", status: "n/a", reason: "not used" }],
       }),
       "--mutation-shard requires an effective Stryker mutation engine",

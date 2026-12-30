@@ -2,6 +2,17 @@
 
 Record newest-first `YYYY-MM-DD` headings with one PR-number-keyed entry per PR before review.
 
+## 2026-12-29
+
+- PR #318: cap PR g6-slow-shard at max-parallel 2 so one refresh cannot occupy every observed live r3dlex-org Linux x64 runner; mutation budgets unchanged; GCP overflow remains inactive; no wiki content promoted
+- PR #316: cap PR g6-slow-shard at max-parallel 2 so one refresh cannot occupy every observed live r3dlex-org Linux x64 runner; mutation budgets unchanged; GCP overflow remains inactive; no wiki content promoted
+- PR #311: spec(superman-v0) - reclassify ticket 155 from behavior to refactor to resolve G9 testSupport conflict; no wiki content promoted
+- PR #312: ticket 142 - status flip to resolved after implementing PR #275 merged; no wiki content promoted
+- PR #313: ticket 143 - status flip to resolved after implementing PR #281 merged; no wiki content promoted
+- PR #309: ticket 154 - report nearest-rank P99 and high-load tail latency in mutation ROI summaries and stage-mutation receipts; no wiki content promoted
+- PR #314: ticket 153 - implement fail-closed declared-unmeasured mutation and duplication adoption path per spec §5.3; no wiki content promoted
+- PR #315: ticket 171 - keep the doctor environment fixture out of Stryker static coverage - moves runDoctor in test/doctor.toolEnvironment.test.ts from beforeAll into beforeEach so sanitizeChildToolEnv no longer records static coverage that blocked the Step C named-fault replay; test assertions unchanged; no wiki content promoted
+
 ## 2026-12-28
 
 - PR #295: track the opencode-agy-rust-agent rename in identity.agent.app.repos (ticket 163) - identity config data correction and brought ticket 163 only; no wiki content promoted
@@ -9,8 +20,11 @@ Record newest-first `YYYY-MM-DD` headings with one PR-number-keyed entry per PR 
 - PR #291: wire the nightly G12 execution step (ticket 160) - adds the Nightly G12 scoped step mirroring G13 between the G11 and G13 steps, adds G12 to NIGHTLY_BOOTSTRAP_GATES and the :1473 allowlist regex, and removes the 2026-12-27 deferral amendment from spec.md
 - PR #296: portable deployments - replace the installation-coverage contract and specify repo-neutral `superman init` - supersedes the #288 installation-coverage declaration with target-membership coverage, adds ADR 0028and glossary terms, amends ADR 0005, documents any-repository init and adds behavior tickets 164 and 165
 - PR #299: ticket 167 - raise Stryker dry-run count budget and PR slow-shard internal deadline - DRY_RUN_COUNT_MS 660_000 -> 960_000, SLOW_SHARD_STRYKER_MS 2_700_000 -> 3_300_000, SLOW_SHARD_JOB_CAP_MS 3_600_000 unchanged; protected follow-up spec/superman-v0-mutation-budget-retune
+- PR #300: ticket 167/169/170 protected follow-up - raise Stryker dryRunTimeoutMinutes 10 -> 20, mutation-budget DRY_RUN_COUNT_MS pin 660_000 -> 1_260_000 (minimum 20), align legacy twin/parity pins to 1_260_000, refresh ratchet hash/cite Round 10, align spec/WORKFLOW/ADR to 21-minute dry-run and 120-minute PR slow-shard internal deadline inside the 135-minute job cap
 - PR #301: raise the g6-slow-shard job cap to 90 minutes - ci.yml g6-slow-shard timeout-minutes 60 -> 90 and ci-workflow contract pin; first half of the retune before the accompanying ticket PR raises internal deadline/job-cap constants
 - PR #302: ticket 169 - raise Stryker dry-run count budget and PR slow-shard budgets again - DRY_RUN_COUNT_MS 960_000 -> 1_260_000, SLOW_SHARD_STRYKER_MS 3_300_000 -> 4_500_000, SLOW_SHARD_JOB_CAP_MS 3_600_000 -> 5_400_000, slow-merge cap validation parameterized; protected follow-up spec/superman-v0-mutation-budget-retune
+- PR #303: raise the g6-slow-shard job cap to 135 minutes - ci.yml g6-slow-shard timeout-minutes 90 -> 135 and ci-workflow contract pin; paired with ticket PR raising internal/job-cap constants to 120/135 and PR #300 docs sync
+- PR #304: ticket 170 - raise PR slow-shard internal deadline and modeled job cap to 120/135 minutes - SLOW_SHARD_STRYKER_MS 4_500_000 -> 7_200_000, SLOW_SHARD_JOB_CAP_MS 5_400_000 -> 8_100_000 matching PR #303 ci.yml 135 with 15-minute flush margin; protected follow-up spec/superman-v0-mutation-budget-retune
 
 ## 2026-12-27
 

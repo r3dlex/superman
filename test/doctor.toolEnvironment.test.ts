@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from "vitest";
 import { runDoctor } from "../src/doctor.ts";
 import { type Call, responderHost } from "./support/execHost.ts";
 
@@ -41,6 +41,9 @@ beforeAll(async () => {
   writeFileSync(join(root, "superman.config.json"), JSON.stringify({ ...VALID_CONFIG, gates }));
   writeFileSync(join(root, "superman.lock.json"), JSON.stringify(lock));
   writeFileSync(join(root, "mix.exs"), "defmodule Demo.MixProject do\nend\n");
+});
+
+beforeEach(async () => {
   const recording = responderHost([[({ program }) => program === DENO, {}]], root);
   const http = async () => ({ status: 404, text: async () => "{}" });
   await runDoctor({ cwd: root, host: recording.host, env: CALLER, http });

@@ -22,7 +22,7 @@ import {
   isEngineDeclaration,
   type MutationEngineConfigEntry,
   resolveEngineLeg,
-  validateMutationEnginesConfig,
+  validateMutationConfig,
 } from "../gates/mutationEngine.ts";
 import { configValue, type GitOptions, gitPath, isLinkedWorktree, repoRoot, setLocalConfig } from "../git.ts";
 import { parseHarness } from "../harness.ts";
@@ -168,7 +168,9 @@ function isValidAdoptedTrivy(argv: readonly string[]): boolean {
 }
 
 function isValidAdoptedMutation(value: Record<string, unknown>): boolean {
-  return value.enabled === true && validateMutationEnginesConfig(value.engines).length === 0;
+  const mutation = value as { enabled: boolean; engines?: MutationEngineConfigEntry[] };
+  if (validateMutationConfig(mutation).length > 0) return false;
+  return mutation.enabled === true || (Array.isArray(mutation.engines) && mutation.engines.length > 0);
 }
 
 function isValidAdoptedCandidate(candidate: Record<string, unknown>): boolean {
@@ -253,9 +255,15 @@ function readPolyglotMutationEngines(root: string, profile: CiProfile): Mutation
   } catch {}
   const gates = isRecord(parsed) && isRecord(parsed.gates) ? parsed.gates : undefined;
   const mutation = gates && isRecord(gates.mutation) ? gates.mutation : undefined;
-  const entries =
-    mutation && Array.isArray(mutation.engines) ? (mutation.engines as MutationEngineConfigEntry[]) : undefined;
-  if (!entries || validateMutationEnginesConfig(entries).length > 0 || !entries.every(hasAllowedEngineKeys)) {
+  if (!mutation || mutation.enabled === false) {
+    return undefined;
+  }
+  const entries = Array.isArray(mutation.engines) ? (mutation.engines as MutationEngineConfigEntry[]) : undefined;
+  if (
+    !entries ||
+    validateMutationConfig({ enabled: true, engines: entries }).length > 0 ||
+    !entries.every(hasAllowedEngineKeys)
+  ) {
     return undefined;
   }
   const hasInvalidNonStrykerLeg = entries.some(
