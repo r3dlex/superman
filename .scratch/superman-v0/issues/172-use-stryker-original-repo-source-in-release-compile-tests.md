@@ -10,15 +10,15 @@
 
 **Kind:** refactor
 
-**Protected-path follow-up:** None. Reuses `liveRepoFileReader` from ticket 144 (`test/support/strykerInPlaceOriginals.ts`).
+**Protected-path follow-up:** a workaround ADR scoping `test/release.compile.test.ts` (Stryker `--inPlace` leaves originals in `.stryker-tmp/backup-*`; `liveSourceRoot()` materializes them so the three real-repository checks scan pre-instrumentation bytes), alongside ticket 144's existing follow-up for `test/support/strykerInPlaceOriginals.ts`; `.archgate/**` is protected, so the record needs a spec-kind PR. Reuses `liveRepoFileReader` from ticket 144 (`test/support/strykerInPlaceOriginals.ts`).
 
 Citations name `main` at `60e2e384`.
 
-**What proves it:** Only `test/release.compile.test.ts` and this ticket file change, zero `src/**` changes, zero new or changed assertions, and normal Vitest stays green on the base, so the Kind is `refactor` (same as tickets 139 and 144).
+**What proves it:** Only `test/release.compile.test.ts`, this brought ticket file, and the required `wiki/log.md` PR entry change, zero `src/**` changes, zero new or changed assertions, and normal Vitest stays green on the base, so the Kind is `refactor` (same as tickets 139 and 144).
 
 - Red reproduction on `main` at `60e2e384`: an in-place Stryker dry run over `src/**/*.ts` with `test/release.compile.test.ts` runs the three real-repository tests against 10.2 MB of instrumented source bytes and takes about 42 seconds (and about 14.3 seconds per audit on the local host); the CI dry runs above reached the 60-second per-test timeout.
 - Green verification on the branch: normal `vitest run test/release.compile.test.ts` passes 22/22; an in-place Stryker dry run over all 215 `src/**/*.ts` files with `test/release.compile.test.ts` passes 22/22 in about 20 seconds and restores the originals.
-- Scope boundary: `test/release.compile.test.ts` and this ticket file. Zero edits under `src/**` or protected paths, no timeout or timeout-budget change, no new prose comments.
+- Scope boundary: `test/release.compile.test.ts`, this ticket file, and the required `wiki/log.md` PR entry. Zero edits under `src/**` or protected paths, no timeout or timeout-budget change, no new prose comments.
 
 - [x] `test/release.compile.test.ts` copies original `src/**` and `schema/**` regular files from `liveRepoFileReader` into a temporary root only under Stryker and keeps `REPO_ROOT` otherwise.
 - [x] The three real-repository tests use the temporary root under Stryker with all existing assertions unchanged.
