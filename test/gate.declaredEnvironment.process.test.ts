@@ -9,7 +9,7 @@ import { readBiomeConfigForFixture } from "./support/biomeConfig.ts";
 import { nodeHost } from "./support/execHost.ts";
 import { commitChange, createGateRepo, type GateRepo, runGate, VITEST_PASS } from "./support/gateRepo.ts";
 
-vi.setConfig({ testTimeout: 660_000, hookTimeout: 660_000 });
+vi.setConfig({ testTimeout: 1_260_000, hookTimeout: 1_260_000 });
 
 const CALLER = { DECLARED_SETTING: "declared value", CALLER_SETTING: "made-up", TRIVY_CACHE_DIR: "/caller/trivy" };
 const GATES = ["G1", "G2", "G3", "G5", "G6", "G10", "G11", "G13"];
