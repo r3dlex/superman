@@ -17,20 +17,51 @@ export type WikiRepoFixture = {
   eventFile: (payload: Record<string, unknown>) => string;
 };
 
+export function bindWikiFixture(dir: string, baseSha: string): WikiRepoFixture {
+  let eventCount = 0;
+  return {
+    dir,
+    baseSha,
+    write(relPath: string, content: string | Uint8Array): void {
+      const full = join(dir, relPath);
+      mkdirSync(dirname(full), { recursive: true });
+      writeFileSync(full, content);
+    },
+    remove(relPath: string): void {
+      rmSync(join(dir, relPath), { force: true });
+    },
+    symlink(target: string, relPath: string): void {
+      const full = join(dir, relPath);
+      mkdirSync(dirname(full), { recursive: true });
+      symlinkSync(target, full);
+    },
+    commit(message: string): string {
+      git(dir, "add", "-A");
+      git(dir, "commit", "-qm", message);
+      return git(dir, "rev-parse", "HEAD");
+    },
+    checkout(branch: string, create = false): void {
+      if (create) {
+        git(dir, "checkout", "-qb", branch);
+      } else {
+        git(dir, "checkout", "-q", branch);
+      }
+    },
+    eventFile(payload: Record<string, unknown>): string {
+      eventCount += 1;
+      const filePath = join(dir, ".git", `event-${eventCount}.json`);
+      writeFileSync(filePath, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
+      return filePath;
+    },
+  };
+}
+
 export function createWikiRepo(options: { enableWikiGate?: boolean; enableAffected?: boolean } = {}): WikiRepoFixture {
   const dir = initRepo("superman-wiki-");
   const write = (relPath: string, content: string | Uint8Array): void => {
     const full = join(dir, relPath);
     mkdirSync(dirname(full), { recursive: true });
     writeFileSync(full, content);
-  };
-  const remove = (relPath: string): void => {
-    rmSync(join(dir, relPath), { force: true });
-  };
-  const symlink = (target: string, relPath: string): void => {
-    const full = join(dir, relPath);
-    mkdirSync(dirname(full), { recursive: true });
-    symlinkSync(target, full);
   };
 
   const config = JSON.parse(
@@ -66,32 +97,7 @@ export function createWikiRepo(options: { enableWikiGate?: boolean; enableAffect
   const baseSha = git(dir, "rev-parse", "HEAD");
   git(dir, "update-ref", "refs/remotes/origin/main", baseSha);
 
-  let eventCount = 0;
-  return {
-    dir,
-    baseSha,
-    write,
-    remove,
-    symlink,
-    commit(message: string): string {
-      git(dir, "add", "-A");
-      git(dir, "commit", "-qm", message);
-      return git(dir, "rev-parse", "HEAD");
-    },
-    checkout(branch: string, create = false): void {
-      if (create) {
-        git(dir, "checkout", "-qb", branch);
-      } else {
-        git(dir, "checkout", "-q", branch);
-      }
-    },
-    eventFile(payload: Record<string, unknown>): string {
-      eventCount += 1;
-      const filePath = join(dir, ".git", `event-${eventCount}.json`);
-      writeFileSync(filePath, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
-      return filePath;
-    },
-  };
+  return bindWikiFixture(dir, baseSha);
 }
 
 export function createGitAndGhHost(

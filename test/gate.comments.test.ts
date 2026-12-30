@@ -1,6 +1,5 @@
 import {
   chmodSync,
-  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -12,7 +11,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterAll, afterEach, describe, expect, test, vi } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { run } from "../src/cli.ts";
 import { runStageGate } from "../src/gates/gateRunner.ts";
 import { preCommit } from "../src/gates/preCommit.ts";
@@ -34,11 +33,7 @@ const BUILTIN_SOURCES = {
 };
 
 const tempDirs: string[] = [];
-const suiteTempDirs: string[] = [];
 const gateRepos: GateRepo[] = [];
-let sharedPassToolsDir: string | undefined;
-let sharedGitInitTemplate: string | undefined;
-let defaultCommentRepoTemplate: { cwd: string; baseSha: string } | undefined;
 const FIXED_NOW = () => new Date("2026-12-13T10:00:00.000Z");
 const STRICT_TRIPLE_SLASH_PATTERN =
   "^///\\s*<reference(?:\\s+(?:path|types|lib|no-default-lib|resolution-mode)\\s*=\\s*(?:\"[^\"\\r\\n]*\"|'[^'\\r\\n]*'))+\\s*/>\\s*$";
@@ -46,13 +41,6 @@ const STRICT_TRIPLE_SLASH_PATTERN =
 afterEach(() => {
   for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
   for (const repo of gateRepos.splice(0)) repo.dispose();
-});
-
-afterAll(() => {
-  for (const dir of suiteTempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
-  sharedPassToolsDir = undefined;
-  sharedGitInitTemplate = undefined;
-  defaultCommentRepoTemplate = undefined;
 });
 
 function writeFiles(root: string, files: Record<string, string>): void {
@@ -119,29 +107,18 @@ function installPassTools(binDir: string): void {
   }
 }
 
-function requirePassToolsDir(): string {
-  if (!sharedPassToolsDir) {
-    sharedPassToolsDir = mkdtempSync(join(tmpdir(), "superman-g13-tools-"));
-    suiteTempDirs.push(sharedPassToolsDir);
-    installPassTools(sharedPassToolsDir);
-  }
-  return sharedPassToolsDir;
-}
-
-function requireGitInitTemplate(): string {
-  if (!sharedGitInitTemplate) {
-    sharedGitInitTemplate = mkdtempSync(join(tmpdir(), "superman-g13-init-"));
-    suiteTempDirs.push(sharedGitInitTemplate);
-    gitIn(sharedGitInitTemplate, "init", "-b", "main");
-  }
-  return sharedGitInitTemplate;
-}
-
-function buildCommentRepoFiles(options?: {
+function makeCommentRepo(options?: {
   commentsConfig?: Record<string, unknown> | null;
   baseline?: string | null;
   files?: Record<string, string>;
-}): Record<string, string> {
+  branch?: string;
+  withTools?: boolean;
+}): { cwd: string; baseSha: string; binDir: string; env: Record<string, string | undefined> } {
+  const cwd = mkdtempSync(join(tmpdir(), "superman-g13-"));
+  const binDir = mkdtempSync(join(tmpdir(), "superman-g13-bin-"));
+  tempDirs.push(cwd, binDir);
+  if (options?.withTools) installPassTools(binDir);
+  gitIn(cwd, "init", "-b", "main");
   const config = JSON.parse(
     configTemplate({
       repoKind: "ts",
@@ -162,7 +139,7 @@ function buildCommentRepoFiles(options?: {
   gates.jscpd = { enabled: false };
   if (options?.commentsConfig === null) delete gates.comments;
   else gates.comments = options?.commentsConfig ?? { enabled: true, sources: BUILTIN_SOURCES };
-  return {
+  const initialFiles: Record<string, string> = {
     "superman.config.json": `${JSON.stringify(config, null, 2)}\n`,
     ".gitignore": "node_modules/\n.superman-ci/\n",
     ".scratch/demo/spec.md": "# Demo\n",
@@ -173,50 +150,13 @@ function buildCommentRepoFiles(options?: {
       : { ".superman/comment-baselines.json": options?.baseline ?? defaultBaseline() }),
     ...(options?.files ?? {}),
   };
-}
-
-function makeCommentRepo(options?: {
-  commentsConfig?: Record<string, unknown> | null;
-  baseline?: string | null;
-  files?: Record<string, string>;
-  branch?: string;
-  withTools?: boolean;
-}): { cwd: string; baseSha: string; binDir: string; env: Record<string, string | undefined> } {
-  const cwd = mkdtempSync(join(tmpdir(), "superman-g13-"));
-  tempDirs.push(cwd);
-  const binDir = options?.withTools ? requirePassToolsDir() : mkdtempSync(join(tmpdir(), "superman-g13-bin-"));
-  if (!options?.withTools) tempDirs.push(binDir);
-  const isDefaultTemplate =
-    options?.commentsConfig === undefined &&
-    options?.baseline === undefined &&
-    options?.files === undefined &&
-    (options?.branch === undefined || options.branch === "ticket/demo-01");
-  let baseSha: string;
-  if (isDefaultTemplate) {
-    if (!defaultCommentRepoTemplate) {
-      const templateDir = mkdtempSync(join(tmpdir(), "superman-g13-tpl-"));
-      suiteTempDirs.push(templateDir);
-      cpSync(requireGitInitTemplate(), templateDir, { recursive: true, verbatimSymlinks: true });
-      writeFiles(templateDir, buildCommentRepoFiles());
-      gitIn(templateDir, "add", "-A");
-      gitIn(templateDir, "commit", "-m", "base");
-      const sha = gitIn(templateDir, "rev-parse", "HEAD");
-      gitIn(templateDir, "update-ref", "refs/remotes/origin/main", sha);
-      gitIn(templateDir, "checkout", "-b", "ticket/demo-01");
-      defaultCommentRepoTemplate = { cwd: templateDir, baseSha: sha };
-    }
-    cpSync(defaultCommentRepoTemplate.cwd, cwd, { recursive: true, verbatimSymlinks: true });
-    baseSha = defaultCommentRepoTemplate.baseSha;
-  } else {
-    cpSync(requireGitInitTemplate(), cwd, { recursive: true, verbatimSymlinks: true });
-    writeFiles(cwd, buildCommentRepoFiles(options));
-    gitIn(cwd, "add", "-A");
-    gitIn(cwd, "commit", "-m", "base");
-    baseSha = gitIn(cwd, "rev-parse", "HEAD");
-    gitIn(cwd, "update-ref", "refs/remotes/origin/main", baseSha);
-    if (options?.branch !== "main") {
-      gitIn(cwd, "checkout", "-b", options?.branch ?? "ticket/demo-01");
-    }
+  writeFiles(cwd, initialFiles);
+  gitIn(cwd, "add", "-A");
+  gitIn(cwd, "commit", "-m", "base");
+  const baseSha = gitIn(cwd, "rev-parse", "HEAD");
+  gitIn(cwd, "update-ref", "refs/remotes/origin/main", baseSha);
+  if (options?.branch !== "main") {
+    gitIn(cwd, "checkout", "-b", options?.branch ?? "ticket/demo-01");
   }
   const env = cleanAffectedEnv(options?.withTools ? { PATH: `${binDir}:${process.env.PATH ?? ""}` } : {});
   return { cwd, baseSha, binDir, env };
