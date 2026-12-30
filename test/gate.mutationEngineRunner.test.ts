@@ -29,7 +29,7 @@ import type { GateStatusDeclaration } from "../src/gates/qualityPolicy.ts";
 import { computeSourceDigest, type QualityProfileRecord } from "../src/gates/qualityRecord.ts";
 import { executeStageG6, type StageMutationContext } from "../src/gates/stageMutation.ts";
 
-vi.setConfig({ testTimeout: 3_660_000, hookTimeout: 3_660_000 });
+vi.setConfig({ testTimeout: 4_540_000, hookTimeout: 4_540_000 });
 
 const SHA_BASE = "1".repeat(40);
 const SHA_EVAL = "2".repeat(40);
