@@ -12,7 +12,7 @@
 
 This ticket is a findings record. `Kind: knowledge` keeps a later ticket PR from treating persist as product behavior. `Status: blocked` with the unsatisfied selector `spec/persist-gate1` keeps `superman next` and `superman claim` from starting persist work while the open decisions remain. `post-v0` is the wrong status: André decided persist need not wait for v0. `ready-for-agent` would let an agent pick the ticket up.
 
-Citations below were checked against `main` at `8474d7bd` on 2026-12-30, after this branch was merged with main and PR #317 shifted spec lines after line 499 by two on top of PR #314's earlier two-line shift after line 391. The design review that this ticket records was written against `dbf5c26` on 2026-12-27. Drift is listed under *Citation check against current main*.
+Citations below were checked against `main` at `8474d7bd` on 2026-12-30, after this branch was merged with main and PR #317 shifted spec lines after line 499 by two on top of PR #318's earlier two-line shift after line 391. The design review that this ticket records was written against `dbf5c26` on 2026-12-27. Drift is listed under *Citation check against current main*.
 
 ## What André decided
 
@@ -169,7 +169,7 @@ The review also left these as proposed rather than decided: the 80-line persist 
 
 ## Citation check against current main
 
-Checked on 2026-12-30 against `main` at `8474d7bd`, after this branch was merged with main. An earlier check used `60e2e384`; before that `d39443c`; the first recording used `eb4bb27`. PRs #289 and #296 then moved spec line numbers and the installation-coverage rule; PR #314 then inserted two lines after line 391, so every spec line reference after 391 moved up by two (reflected in the `60e2e384` check); PR #317 then inserted two lines after line 499, so every spec line reference after 499 moved up by two more (reflected in the current `8474d7bd` check). These drifted or went stale after the review's `dbf5c26` snapshot:
+Checked on 2026-12-30 against `main` at `8474d7bd`, after this branch was merged with main. An earlier check used `60e2e384`; before that `d39443c`; the first recording used `eb4bb27`. PRs #289 and #296 then moved spec line numbers and the installation-coverage rule; PR #318 then inserted two lines after line 391, so every spec line reference after 391 moved up by two (reflected in the `60e2e384` check); PR #317 then inserted two lines after line 499, so every spec line reference after 499 moved up by two more (reflected in the current `8474d7bd` check). These drifted or went stale after the review's `dbf5c26` snapshot:
 
 | Review citation | Current main |
 | --- | --- |
