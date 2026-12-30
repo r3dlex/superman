@@ -12,7 +12,7 @@
 
 This ticket is a findings record. `Kind: knowledge` keeps a later ticket PR from treating persist as product behavior. `Status: blocked` with the unsatisfied selector `spec/persist-gate1` keeps `superman next` and `superman claim` from starting persist work while the open decisions remain. `post-v0` is the wrong status: André decided persist need not wait for v0. `ready-for-agent` would let an agent pick the ticket up.
 
-Citations below were checked against `main` at `8474d7bd` on 2026-12-30, after this branch was merged with main and PR #317 shifted spec lines after line 499 by two on top of PR #318's earlier two-line shift after line 391. The design review that this ticket records was written against `dbf5c26` on 2026-12-27. Drift is listed under *Citation check against current main*.
+Citations below were checked against `main` at `41be3224` on 2026-12-30, after this branch was merged with main; PR #321 then added §14 rows after line 1728 without moving any cited line, following PR #317's two-line shift after line 499 and PR #318's earlier two-line shift after line 391. The design review that this ticket records was written against `dbf5c26` on 2026-12-27. Drift is listed under *Citation check against current main*.
 
 ## What André decided
 
@@ -169,7 +169,7 @@ The review also left these as proposed rather than decided: the 80-line persist 
 
 ## Citation check against current main
 
-Checked on 2026-12-30 against `main` at `8474d7bd`, after this branch was merged with main. An earlier check used `60e2e384`; before that `d39443c`; the first recording used `eb4bb27`. PRs #289 and #296 then moved spec line numbers and the installation-coverage rule; PR #318 then inserted two lines after line 391, so every spec line reference after 391 moved up by two (reflected in the `60e2e384` check); PR #317 then inserted two lines after line 499, so every spec line reference after 499 moved up by two more (reflected in the current `8474d7bd` check). These drifted or went stale after the review's `dbf5c26` snapshot:
+Checked on 2026-12-30 against `main` at `41be3224`, after this branch was merged with main. An earlier check used `8474d7bd`; before that `60e2e384`, `d39443c`, and the first recording used `eb4bb27`. PRs #289 and #296 then moved spec line numbers and the installation-coverage rule; PR #318 then inserted two lines after line 391, so every spec line reference after 391 moved up by two (reflected in the `60e2e384` check); PR #317 then inserted two lines after line 499, so every spec line reference after 499 moved up by two more (reflected in the `8474d7bd` check); PR #321 then added §14 rows after line 1728, after every cited line, so the current `41be3224` line numbers are unchanged. These drifted or went stale after the review's `dbf5c26` snapshot:
 
 | Review citation | Current main |
 | --- | --- |
@@ -179,7 +179,7 @@ Checked on 2026-12-30 against `main` at `8474d7bd`, after this branch was merged
 | `src/gates/pathPolicy.ts` line 421 for G4 protected paths | That line is blank on current main. Ticket-PR protected-path refusal is `:475`. Spec G4 row is `:474`. The protected glob list is `superman.config.json` `paths.protected`. |
 | `src/gates/stageQuality.ts` line 501 for uncommitted-tree / evaluated commit | That line is now `src/gates/stageQuality.ts:507` (`captureStatusSnapshot`). The review's claim that tests on an uncommitted tree prove nothing about HEAD remains a design note; this ticket does not re-cite that drifted line as evidence. |
 | PR #288: `doctor`, `claim` and `pr open` refuse because the App installation covers 12 repositories | PR #288 merged as `974bd16` and declared the twelve-repository list. PR #296 then superseded that declaration: spec `:1325` now requires only that the installation covers `forge.repo`, and says `identity.agent.app` has no repository list. `superman.config.json` on this main still carries the twelve-repository `repos` array; ticket 165 is the follow-up that removes legacy `repos` schema acceptance. The review's refusal is no longer current. PR #292, which declared `actions: write`, closed without merging. |
-| Review snapshot of open PRs #288, #279, #290, #289, #262 | #288, #289, #290, #291, #295 and #296 have merged. #292 closed without merging. Still open at this check, besides this PR: #262, #279, #294, #298, #306, #307, #319, #320, #321, #322. |
+| Review snapshot of open PRs #288, #279, #290, #289, #262 | #288, #289, #290, #291, #295 and #296 have merged. #292 closed without merging. Still open at this check, besides this PR: #262, #279, #294, #298, #306, #307, #319, #320, #322. |
 
 Unchanged citations used above include `WORKFLOW.md:33`, `:50`, `:195`, `:300`–`:302`, `:443`; spec `:13`, `:46`, `:72`, `:76`; `skills/ship/SKILL.md:37`, `:82`, `:90`, `:91`; `src/pr.ts:272`–`:287`; `src/skills-policy.ts:18`; `src/release-tree.ts:30`; ADR 0007; SUP-004.
 
