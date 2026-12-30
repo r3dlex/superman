@@ -282,3 +282,4 @@ Kept by André: none (default), or any of the above
 ## Comments
 
 - 2026-12-28: CI on `0805eda` failed only `bootstrap (ubuntu-24.04-arm)` with `G2: tests failed` and no named test. The same job's coverage suite passed 230 files, and the macos-15 and ubuntu-24.04 legs passed. The earlier head `8c9896c` ARM check passed. This note retriggers CI.
+- 2026-12-30: CI on `1f5d02b` failed only `bootstrap (ubuntu-24.04)`: coverage Deno process tests hit the 20-minute timeout (`SIGKILL` / `ETIMEDOUT`) and printed no test names. The macos-15 and ubuntu-24.04-arm legs passed, and recent ubuntu-24.04 coverage on other PRs against current `main` finished inside the budget. This note retriggers CI.
