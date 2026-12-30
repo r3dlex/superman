@@ -1,6 +1,17 @@
-import { chmodSync, readdirSync, readFileSync, rmSync } from "node:fs";
-import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import {
+  chmodSync,
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { afterAll, afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { run as rawRun } from "../src/cli.ts";
 import type { ExecHost } from "../src/exec.ts";
 import { runStageGate as rawRunStageGate } from "../src/gates/gateRunner.ts";
@@ -10,11 +21,12 @@ import type { WikiReceiptData } from "../src/wiki/types.ts";
 import { cleanAffectedEnv, POISONED_AMBIENT_ENV, withAmbientProcessEnv } from "./support/affectedEnv.ts";
 import { nodeHost, responderHost } from "./support/execHost.ts";
 import { git } from "./support/git.ts";
-import { createGitAndGhHost, createWikiRepo, readJsonFile } from "./support/wikiFixture.ts";
+import { createGitAndGhHost, createWikiRepo, readJsonFile, type WikiRepoFixture } from "./support/wikiFixture.ts";
 
 vi.setConfig({ testTimeout: 660_000, hookTimeout: 660_000 });
 
 const cleanupDirs: string[] = [];
+const pageRepoTemplates = new Map<string, { dir: string; baseSha: string }>();
 const FIXED_NOW_MS = Date.parse("2026-12-16T12:00:00.000Z");
 let savedArchgateBin: string | undefined;
 
@@ -44,62 +56,110 @@ afterEach(() => {
   for (const dir of cleanupDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
+afterAll(() => {
+  for (const template of pageRepoTemplates.values()) rmSync(template.dir, { recursive: true, force: true });
+  pageRepoTemplates.clear();
+});
+
+function bindWikiFixture(dir: string, baseSha: string): WikiRepoFixture {
+  let eventCount = 0;
+  return {
+    dir,
+    baseSha,
+    write(relPath: string, content: string | Uint8Array): void {
+      const full = join(dir, relPath);
+      mkdirSync(dirname(full), { recursive: true });
+      writeFileSync(full, content);
+    },
+    remove(relPath: string): void {
+      rmSync(join(dir, relPath), { force: true });
+    },
+    symlink(target: string, relPath: string): void {
+      const full = join(dir, relPath);
+      mkdirSync(dirname(full), { recursive: true });
+      symlinkSync(target, full);
+    },
+    commit(message: string): string {
+      git(dir, "add", "-A");
+      git(dir, "commit", "-qm", message);
+      return git(dir, "rev-parse", "HEAD");
+    },
+    checkout(branch: string, create = false): void {
+      if (create) git(dir, "checkout", "-qb", branch);
+      else git(dir, "checkout", "-q", branch);
+    },
+    eventFile(payload: Record<string, unknown>): string {
+      eventCount += 1;
+      const filePath = join(dir, ".git", `event-${eventCount}.json`);
+      writeFileSync(filePath, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
+      return filePath;
+    },
+  };
+}
+
 function createRepoWithPages(options: { enableWikiGate?: boolean; enableAffected?: boolean } = {}) {
-  const fixture = createWikiRepo({
-    enableWikiGate: options.enableWikiGate ?? true,
-    enableAffected: options.enableAffected,
-  });
-  cleanupDirs.push(fixture.dir);
-  fixture.write(
-    "wiki/target.md",
-    ["---", "type: concept", "---", "", "# Target Guide", "", "## Original Heading", "", "Details here.", ""].join(
-      "\n",
-    ),
-  );
-  fixture.write(
-    "wiki/consumer.md",
-    [
-      "---",
-      "type: architecture-note",
-      "defaults: &shared_provenance",
-      "  by: human:alice",
-      "  at: 2026-12-10T09:30:00Z",
-      "generated: *shared_provenance",
-      "verified:",
-      "  - *shared_provenance",
-      "custom_tag: !local-meta preserved",
-      "---",
-      "",
-      "# Consumer Page",
-      "",
-      "Read the [target section][target-ref] for details.",
-      "",
-      "[target-ref]: target.md#original-heading",
-      "",
-    ].join("\n"),
-  );
-  fixture.write(
-    "wiki/index.md",
-    [
-      "---",
-      'okf_version: "0.2"',
-      "---",
-      "",
-      "# Wiki Index",
-      "",
-      "* [Update Log](log.md)",
-      "* [Target Guide](target.md)",
-      "* [Consumer Page](consumer.md)",
-      "",
-    ].join("\n"),
-  );
-  fixture.write(
-    "wiki/log.md",
-    ["# Wiki Update Log", "", "## 2026-12-15", "", "- PR #10: initial target and consumer wiki pages", ""].join("\n"),
-  );
-  const baseSha = fixture.commit("add baseline wiki pages");
-  git(fixture.dir, "update-ref", "refs/remotes/origin/main", baseSha);
-  return { fixture, baseSha };
+  const enableWikiGate = options.enableWikiGate ?? true;
+  const enableAffected = options.enableAffected ?? false;
+  const key = `${enableWikiGate}:${enableAffected}`;
+  let template = pageRepoTemplates.get(key);
+  if (!template) {
+    const built = createWikiRepo({ enableWikiGate, enableAffected });
+    built.write(
+      "wiki/target.md",
+      ["---", "type: concept", "---", "", "# Target Guide", "", "## Original Heading", "", "Details here.", ""].join(
+        "\n",
+      ),
+    );
+    built.write(
+      "wiki/consumer.md",
+      [
+        "---",
+        "type: architecture-note",
+        "defaults: &shared_provenance",
+        "  by: human:alice",
+        "  at: 2026-12-10T09:30:00Z",
+        "generated: *shared_provenance",
+        "verified:",
+        "  - *shared_provenance",
+        "custom_tag: !local-meta preserved",
+        "---",
+        "",
+        "# Consumer Page",
+        "",
+        "Read the [target section][target-ref] for details.",
+        "",
+        "[target-ref]: target.md#original-heading",
+        "",
+      ].join("\n"),
+    );
+    built.write(
+      "wiki/index.md",
+      [
+        "---",
+        'okf_version: "0.2"',
+        "---",
+        "",
+        "# Wiki Index",
+        "",
+        "* [Update Log](log.md)",
+        "* [Target Guide](target.md)",
+        "* [Consumer Page](consumer.md)",
+        "",
+      ].join("\n"),
+    );
+    built.write(
+      "wiki/log.md",
+      ["# Wiki Update Log", "", "## 2026-12-15", "", "- PR #10: initial target and consumer wiki pages", ""].join("\n"),
+    );
+    const baseSha = built.commit("add baseline wiki pages");
+    git(built.dir, "update-ref", "refs/remotes/origin/main", baseSha);
+    template = { dir: built.dir, baseSha };
+    pageRepoTemplates.set(key, template);
+  }
+  const dir = mkdtempSync(join(tmpdir(), "superman-wiki-clone-"));
+  cleanupDirs.push(dir);
+  cpSync(template.dir, dir, { recursive: true, verbatimSymlinks: true });
+  return { fixture: bindWikiFixture(dir, template.baseSha), baseSha: template.baseSha };
 }
 
 function ghForBranch(branch: string, prNumber: number): ExecHost {
