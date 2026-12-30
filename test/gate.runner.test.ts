@@ -458,6 +458,58 @@ describe("runStageGate — scoped G4, G8, G9, and unsupported-runner refusals", 
     expect(uReceipt.results.at(-1)).toMatchObject({ gate: "G9", status: "fail", kind: "unimplemented" });
   });
 
+  test("runStageGate G9 replays a refactor merge commit from main with per-commit isolated HOME and TMPDIR", async () => {
+    const { cwd, binDir } = createRepo({ ticketKind: "refactor", testCmd: ["fake-suite"] });
+    makeFakeScript(
+      binDir,
+      "fake-suite",
+      `
+import { existsSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+const homeMarker = join(process.env.HOME ?? "", "g9-replay-leak");
+const tmpMarker = join(process.env.TMPDIR ?? "", "g9-replay-leak");
+if (!existsSync(join(process.cwd(), "src", "main.txt"))) {
+  writeFileSync(homeMarker, "leaked");
+  writeFileSync(tmpMarker, "leaked");
+  process.exit(0);
+}
+process.exit(existsSync(homeMarker) || existsSync(tmpMarker) ? 1 : 0);
+`,
+    );
+    git(cwd, "checkout", "-b", "ticket/demo-01");
+    writeFile(cwd, "src/feature.ts", "export function value(): number {\n  return 1 + 0;\n}\n");
+    git(cwd, "add", "src/feature.ts");
+    git(cwd, "commit", "-m", "refactor step 1");
+    const step1 = git(cwd, "rev-parse", "HEAD");
+    git(cwd, "checkout", "main");
+    writeFile(cwd, "src/main.txt", "main advance\n");
+    git(cwd, "add", "src/main.txt");
+    git(cwd, "commit", "-m", "main advance");
+    const mainSha = git(cwd, "rev-parse", "HEAD");
+    git(cwd, "update-ref", "refs/remotes/origin/main", mainSha);
+    git(cwd, "checkout", "ticket/demo-01");
+    git(cwd, "merge", "--no-ff", "--no-edit", "main");
+    const mergeSha = git(cwd, "rev-parse", "HEAD");
+    expect(git(cwd, "rev-list", "--parents", "-n", "1", mergeSha).split(" ")).toHaveLength(3);
+    const env = cleanAffectedEnv({ PATH: `${binDir}:${process.env.PATH ?? ""}` });
+
+    const result = await runStageGate({
+      cwd,
+      stage: "pre-pr",
+      gate: "G9",
+      host: nodeHost(),
+      env,
+      now: FIXED_NOW,
+    });
+
+    expect(result.code, result.stderr).toBe(0);
+    const receipt = JSON.parse(readFileSync(result.receipt as string, "utf8"));
+    expect(receipt.refactorReplay.commits).toEqual([
+      { sha: step1, status: "pass" },
+      { sha: mergeSha, status: "pass" },
+    ]);
+  });
+
   test("CI stage validates H/B/M pull_request event and tested merge parent pair", async () => {
     const { cwd, baseSha } = createRepo({ ticketKind: "behavior" });
     git(cwd, "checkout", "-b", "ticket/demo-01");

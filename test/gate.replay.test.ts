@@ -1623,11 +1623,16 @@ test("runRefactorReplay passes an all-green three-commit history with --no-cache
   });
   const vitestRuns = greenHost.calls.filter((c) => c.program === "pnpm" && c.args.includes("vitest"));
   expect(vitestRuns).toHaveLength(3);
+  expect(new Set(vitestRuns.map((run) => run.env?.HOME)).size).toBe(3);
+  expect(new Set(vitestRuns.map((run) => run.env?.TMPDIR)).size).toBe(3);
   for (const run of vitestRuns) {
     expect(run.args).toEqual(["exec", "vitest", "run", "--no-cache", "--testTimeout=180000"]);
     expect(run.env?.CI).toBe("true");
     expect(run.env?.NO_COLOR).toBe("1");
     expect(run.env?.TSRS_FAST).toBeUndefined();
+    expect(run.env?.TMPDIR).toBe(dirname(run.env?.HOME ?? ""));
+    expect(run.env?.TEMP).toBe(run.env?.TMPDIR);
+    expect(run.env?.TMP).toBe(run.env?.TMPDIR);
   }
   const receipt = createReceipt(
     Object.assign(
