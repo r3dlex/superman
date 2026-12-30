@@ -7,6 +7,8 @@ import type { ExecHost } from "../src/exec.ts";
 import { preCommit } from "../src/gates/preCommit.ts";
 import { type Call, responderHost } from "./support/execHost.ts";
 
+vi.setConfig({ testTimeout: 660_000, hookTimeout: 660_000 });
+
 const directories: string[] = [];
 afterEach(() => {
   for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true });

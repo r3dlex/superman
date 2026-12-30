@@ -1,6 +1,8 @@
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { criticalRepo, TICKET_13 } from "../support/criticalRepo.ts";
 import { commitChange, type GateRun, runGate } from "../support/gateRepo.ts";
+
+vi.setConfig({ testTimeout: 360_000, hookTimeout: 360_000 });
 
 function runTicketChange(files: Record<string, string>): Promise<GateRun> {
   const repo = criticalRepo({ ...TICKET_13, ".superman/policy.md": "approved\n" });

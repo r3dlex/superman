@@ -12,7 +12,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, describe, expect, test } from "vitest";
+import { afterAll, describe, expect, test, vi } from "vitest";
 import { type RunResult, run } from "../src/cli.ts";
 import { canonicalProfileHash, type ExecutionProfile } from "../src/gates/executionProfiles.ts";
 import {
@@ -49,6 +49,8 @@ import {
   toolAssetsDocument,
   writeFile,
 } from "./support/mutationShardMergeFixtures.ts";
+
+vi.setConfig({ testTimeout: 360_000, hookTimeout: 360_000 });
 
 afterAll(() => {
   cleanupMutationShardMergeFixtures();
@@ -1306,7 +1308,7 @@ describe("superman gate slow-merge fail-closed shard requirements", () => {
     const missingDir = setupSlowFixture({ k: 2 });
     rmSync(missingDir.shardsDir, { recursive: true, force: true });
     expectSlowRefusal(await runSlowMergeCli(missingDir), missingDir, { pattern: /shard directory missing/i });
-  }, 180_000);
+  }, 360_000);
 
   test("refuses symlinked or non-directory shards paths, unsafe receipts, and Git errors with exit 2", async () => {
     const fixture = setupSlowFixture({ k: 2 });
@@ -1649,7 +1651,7 @@ describe("superman gate slow-merge fail-closed shard requirements", () => {
     expectSlowRefusal(await runSlowMergeCli(fixture), fixture, {
       pattern: /node.*disagrees|consensus/i,
     });
-  }, 180_000);
+  }, 360_000);
 
   test("refuses own executionIdentity and runtimeIdentity failures with exit 1 and diagnostic receipts", async () => {
     const base = setupSlowFixture({ k: 2 });

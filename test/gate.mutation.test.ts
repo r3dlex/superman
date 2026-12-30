@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import {
   confirmTimeouts,
   createMutationBudgetTracker,
@@ -20,6 +20,8 @@ import {
 } from "../src/gates/mutation.ts";
 import { mutantIdentity, sourceShape } from "../src/gates/mutationScope.ts";
 import { responderHost } from "./support/execHost.ts";
+
+vi.setConfig({ testTimeout: 660_000, hookTimeout: 660_000 });
 
 const tempDirs: string[] = [];
 

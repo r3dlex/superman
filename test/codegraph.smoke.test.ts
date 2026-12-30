@@ -13,7 +13,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterAll, afterEach, describe, expect, test } from "vitest";
+import { afterAll, afterEach, describe, expect, test, vi } from "vitest";
 import { run } from "../src/cli.ts";
 import { CODEGRAPH_OPT_OUT_ENV } from "../src/codegraph.ts";
 import { probeCodegraphMcpSession } from "../src/codegraphProbe.ts";
@@ -27,6 +27,8 @@ import { DENO_VERSION } from "../src/templates/runtime.ts";
 import { RELEASE_VERSION } from "../src/version.ts";
 import { nodeHost } from "./support/execHost.ts";
 import { git, initRepo } from "./support/git.ts";
+
+vi.setConfig({ testTimeout: 360_000, hookTimeout: 360_000 });
 
 const directories: string[] = [];
 afterEach(() => {

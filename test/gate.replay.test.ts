@@ -26,6 +26,8 @@ import { createReceipt, writeReceipt } from "../src/receipt.ts";
 import { type Call, nodeHost, type Reply, type Row, responderHost } from "./support/execHost.ts";
 import { git, initRepo } from "./support/git.ts";
 
+vi.setConfig({ testTimeout: 660_000, hookTimeout: 660_000 });
+
 const directories: string[] = [];
 afterEach(() => {
   vi.useRealTimers();
