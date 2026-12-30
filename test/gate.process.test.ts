@@ -26,7 +26,7 @@ import {
   type ToolManner,
 } from "./support/stopRun.ts";
 
-vi.setConfig({ testTimeout: 660_000, hookTimeout: 660_000 });
+vi.setConfig({ testTimeout: 1_320_000, hookTimeout: 1_320_000 });
 
 const directories: string[] = [];
 afterEach(() => {

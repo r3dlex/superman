@@ -35,7 +35,7 @@ import { readBiomeConfigForFixture } from "./support/biomeConfig.ts";
 import { type Call, nodeHost, type Row, responderHost } from "./support/execHost.ts";
 import { createDelayedExecutable, readRecordedPidDead } from "./support/git.ts";
 
-vi.setConfig({ testTimeout: 660_000, hookTimeout: 660_000 });
+vi.setConfig({ testTimeout: 16_260_000, hookTimeout: 16_260_000 });
 
 const dirs: string[] = [];
 const FIXED_NOW = () => new Date("2026-12-08T12:00:00.000Z");

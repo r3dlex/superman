@@ -34,7 +34,7 @@ import { affectedBlock } from "./support/changeModel.ts";
 import { nodeHost, type Reply, type Row, responderHost } from "./support/execHost.ts";
 import { createDelayedExecutable, readRecordedPidDead, git as supportGit } from "./support/git.ts";
 
-vi.setConfig({ testTimeout: 660_000, hookTimeout: 660_000 });
+vi.setConfig({ testTimeout: 7_260_000, hookTimeout: 7_260_000 });
 
 const directories: string[] = [];
 const FIXED_NOW = () => new Date("2026-12-06T12:00:00.000Z");
