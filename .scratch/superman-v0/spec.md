@@ -1725,6 +1725,8 @@ Milestone labels are thematic. §8.6 restructuring coexistence governs the merge
 | 154 | M7 | Report P99 and high-load tail latency | None | None |
 | 155 | M7 | Align integration-test and helper timeouts with tool budgets | None | None |
 | 156 | M7 | Fail closed on product Git spawn timeouts | None | None |
+| 174 | M7 | Fix G9 refactor replay on merge commits from main | None | None |
+| 175 | M7 | Remove load-sensitive self-hosted runner timeouts | None | `spec/superman-v0-self-hosted-load-controls`: encode the measured per-physical-host heavy-job concurrency limit in workflow/runner configuration and record the measured runtime and margin policy |
 
 The **Blocked by** column is the machine-readable value from each ticket's own `**Blocked by:**` line; readiness is derived from that grammar, not declared here. Ticket 11's `**Blocked by:**` line includes tickets 80–85 and their five named protected follow-ups (`spec/superman-v0-release-version-rule`, `spec/superman-v0-apm-g14`, `spec/superman-v0-waza-g15`, `spec/superman-v0-copilot-catalog`, `spec/superman-v0-npm-package-adopt`); `spec/superman-v0-release` is named in ticket 11's `**Follow-up:**` line as its later activation follow-up, not as a separate blocker.
 
