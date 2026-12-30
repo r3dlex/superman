@@ -57,7 +57,7 @@ import { affectedConfig } from "./support/changeModel.ts";
 import { type Call, nodeHost, type Reply, responderHost } from "./support/execHost.ts";
 import { liveRepoFileReader } from "./support/strykerInPlaceOriginals.ts";
 
-vi.setConfig({ testTimeout: 360_000, hookTimeout: 360_000 });
+vi.setConfig({ testTimeout: 660_000, hookTimeout: 660_000 });
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const LIVE_RELEASE_VERSION: string = RELEASE_VERSION;

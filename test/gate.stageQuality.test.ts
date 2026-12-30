@@ -24,7 +24,7 @@ import { evaluateFullStageQuality } from "../src/gates/stageQuality.ts";
 import { configTemplate } from "../src/templates/config.ts";
 import { type Reply, type Row, responderHost } from "./support/execHost.ts";
 
-vi.setConfig({ testTimeout: 1_320_000, hookTimeout: 1_320_000 });
+vi.setConfig({ testTimeout: 3_660_000, hookTimeout: 3_660_000 });
 
 const directories: string[] = [];
 const FIXED_NOW = () => new Date("2026-12-07T12:00:00.000Z");

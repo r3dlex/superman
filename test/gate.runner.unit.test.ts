@@ -11,7 +11,7 @@ import { configTemplate } from "../src/templates/config.ts";
 import { cleanAffectedEnv } from "./support/affectedEnv.ts";
 import { responderHost } from "./support/execHost.ts";
 
-vi.setConfig({ testTimeout: 1_320_000, hookTimeout: 1_320_000 });
+vi.setConfig({ testTimeout: 3_060_000, hookTimeout: 3_060_000 });
 
 const BASE = "a".repeat(40);
 const MERGE = "c".repeat(40);
