@@ -4,6 +4,7 @@ Record newest-first `YYYY-MM-DD` headings with one PR-number-keyed entry per PR 
 
 ## 2026-12-31
 
+- PR #330: spec(superman-v0) - record normal-lane candidate Stryker internal initial-test-run decoupling under DRY_RUN_COUNT_MS, wallMs/dryRun receipt semantics, and WRK-033 stdout-timing workaround ADR; documentation-only spec follow-up; no wiki content promoted
 - PR #324: spec(superman-v0) - add the narrow regression-test ticket kind (ticket 184) with a test-only path boundary including `wiki/log.md`, G9 `n/a (regression-test ticket)` with PR-description mutation evidence, and unchanged G9 behavior/refactor/knowledge rules; no wiki content promoted
 
 ## 2026-12-30
