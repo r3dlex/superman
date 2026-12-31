@@ -6,7 +6,7 @@ import { afterAll, describe, expect, test } from "vitest";
 import { run as cliRun } from "../src/cli.ts";
 import type { ExecHost } from "../src/exec.ts";
 import { partitionMutationBlobs } from "../src/gates/mutationShard.ts";
-import type { TicketKind } from "../src/gates/pathPolicy.ts";
+import type { TicketKind } from "../src/gates/traceability.ts";
 import * as qualityAccounting from "../src/mergeReady/qualityAccounting.ts";
 import { isCommitSha, isSha256Hex, isValidIso } from "../src/mergeReady/types.ts";
 

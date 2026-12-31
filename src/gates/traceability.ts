@@ -4,8 +4,17 @@ import { type GitTarget, parseLsTreeZ, showBlob, type TreeEntry } from "../git.t
 import { compileTicketBranch, parseTicketBranch } from "../glob.ts";
 
 export type TicketTreeEntry = { number: number; rawNumber: string; path: string; mode: string };
-export type TicketKind = "behavior" | "refactor" | "knowledge" | "regression-test";
+const TICKET_KINDS = ["behavior", "refactor", "knowledge", "regression-test"] as const;
+export type TicketKind = (typeof TICKET_KINDS)[number];
 export type TicketKindResult = { ok: true; kind: TicketKind } | { ok: false; reason: string };
+
+const TICKET_KIND_SET: ReadonlySet<string> = new Set(TICKET_KINDS);
+const REPLAY_EXEMPT_TICKET_KINDS: ReadonlySet<TicketKind> = new Set(["knowledge", "regression-test"]);
+const EXPECTED_TICKET_KINDS = `${TICKET_KINDS.slice(0, -1).join(", ")}, or ${TICKET_KINDS.at(-1)}`;
+
+export function isReplayExemptTicketKind(kind: TicketKind): boolean {
+  return REPLAY_EXEMPT_TICKET_KINDS.has(kind);
+}
 
 export type TraceabilityInput = {
   cwd: string;
@@ -60,7 +69,6 @@ const DEFAULT_TICKET_TEMPLATE = "ticket/{slug}-{nn}";
 const MAX_GIT_BYTES = 16_777_216;
 const ISSUE_FILENAME = /^(\d+)-[^/]*\.md$/u;
 const STATUS_DIFF_LINE = /^[+-](?:\*\*)?Status:(?:\*\*)?\s/u;
-const TICKET_KINDS = new Set<string>(["behavior", "refactor", "knowledge", "regression-test"]);
 const TICKET_STATUSES = new Set<string>(["blocked", "ready-for-agent", "resolved", "post-v0"]);
 const TICKET_ID_BLOCKER = /^\d{2,}$/u;
 const SPEC_SELECTOR_BLOCKER = /^spec\/[A-Za-z0-9._-]+$/u;
@@ -195,8 +203,8 @@ export function parseTicketKind(markdown: string): TicketKindResult {
   if (kinds.length === 0) return { ok: false, reason: "missing Kind line" };
   if (kinds.length > 1) return { ok: false, reason: `multiple Kind lines (${kinds.join(", ")})` };
   const kind = kinds[0];
-  if (!TICKET_KINDS.has(kind)) {
-    return { ok: false, reason: `invalid Kind "${kind}" (expected behavior, refactor, knowledge, or regression-test)` };
+  if (!TICKET_KIND_SET.has(kind)) {
+    return { ok: false, reason: `invalid Kind "${kind}" (expected ${EXPECTED_TICKET_KINDS})` };
   }
   return { ok: true, kind: kind as TicketKind };
 }
@@ -289,7 +297,7 @@ async function readBroughtKind(
     errors.push(`G8: brought ticket ${brought.path}: ${parsedKind.reason}`);
     return undefined;
   }
-  if (parsedKind.kind === "knowledge" || parsedKind.kind === "regression-test") {
+  if (isReplayExemptTicketKind(parsedKind.kind)) {
     errors.push(`G8: brought ticket ${brought.path} cannot declare Kind: ${parsedKind.kind}`);
     return undefined;
   }

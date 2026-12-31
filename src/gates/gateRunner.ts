@@ -50,7 +50,12 @@ import {
   evaluateFullStageQuality,
   probeNodeToolHost,
 } from "./stageQuality.ts";
-import { checkMarkdownCitations, resolveTicketTraceability, type TicketResolution } from "./traceability.ts";
+import {
+  checkMarkdownCitations,
+  isReplayExemptTicketKind,
+  resolveTicketTraceability,
+  type TicketResolution,
+} from "./traceability.ts";
 
 export type GateStage = "pre-pr" | "ci" | "nightly";
 export type GateRunnerOptions = MutationShardControls & {
@@ -537,7 +542,7 @@ async function runG9(
   if (!resolution) return nonTicketEvaluation("G9", policy);
   const prKind = receiptPrKind(policy.classification);
   const g4 = g4PassOrNa(policy);
-  if (resolution.kind === "knowledge" || resolution.kind === "regression-test") {
+  if (isReplayExemptTicketKind(resolution.kind)) {
     const reason = resolution.kind === "knowledge" ? "knowledge-only ticket" : "regression-test ticket";
     return {
       results: [g4, { gate: "G8", status: "pass" }, { gate: "G9", status: "n/a", reason }],

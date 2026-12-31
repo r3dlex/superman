@@ -16,7 +16,7 @@ import { afterAll, describe, expect, test, vi } from "vitest";
 import { runAudit } from "../src/audit.ts";
 import { run } from "../src/cli.ts";
 import { runStageGate as rawRunStageGate } from "../src/gates/gateRunner.ts";
-import type { TicketKind } from "../src/gates/pathPolicy.ts";
+import type { TicketKind } from "../src/gates/traceability.ts";
 import { runMergeReady } from "../src/merge-ready.ts";
 import { configTemplate } from "../src/templates/config.ts";
 import { RELEASE_VERSION } from "../src/version.ts";

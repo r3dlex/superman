@@ -947,7 +947,7 @@ describe("resolveTicketTraceability (temp-git nodeHost integration)", () => {
     );
   });
 
-  test("reads regression-test from the approved base and refuses changing it in the ticket PR", async () => {
+  test("resolveTicketTraceability reads regression-test Kind from the approved base", async () => {
     const repo = initRepo("superman-trace-regression-");
     tempDirs.push(repo);
     const host = nodeHost();
@@ -966,14 +966,14 @@ describe("resolveTicketTraceability (temp-git nodeHost integration)", () => {
       "# 01\n\n**Status:** resolved\n\n**Kind:** regression-test\n",
     );
     writeRepoFile(repo, "test/regression.test.ts", "export const regression = true;\n");
-    const statusOnlySha = commitAll(repo, "status and regression test");
+    const candidateSha = commitAll(repo, "status and regression test");
 
     expect(
       await resolveTicketTraceability({
         cwd: repo,
         branch: "ticket/demo-01",
         baseSha,
-        candidateSha: statusOnlySha,
+        candidateSha,
         target: host,
       }),
     ).toEqual({
@@ -986,15 +986,30 @@ describe("resolveTicketTraceability (temp-git nodeHost integration)", () => {
         number: 1,
       },
     });
+  });
 
+  test("resolveTicketTraceability refuses a ticket PR that changes regression-test Kind", async () => {
+    const repo = initRepo("superman-trace-regression-kind-");
+    tempDirs.push(repo);
+    const host = nodeHost();
+    writeRepoFile(repo, ".scratch/demo/spec.md", "# Spec\n");
+    writeRepoFile(
+      repo,
+      ".scratch/demo/issues/01-task.md",
+      "# 01\n\n**Status:** ready-for-agent\n\n**Kind:** regression-test\n",
+    );
+    const baseSha = commitAll(repo, "base");
+
+    git(repo, "checkout", "-q", "-b", "ticket/demo-01");
     writeRepoFile(repo, ".scratch/demo/issues/01-task.md", "# 01\n\n**Status:** resolved\n\n**Kind:** behavior\n");
-    const kindSha = commitAll(repo, "attempt reclassification");
+    const candidateSha = commitAll(repo, "attempt reclassification");
+
     expectFailure(
       await resolveTicketTraceability({
         cwd: repo,
         branch: "ticket/demo-01",
         baseSha,
-        candidateSha: kindSha,
+        candidateSha,
         target: host,
       }),
       /may only edit the Status line/u,
