@@ -4,7 +4,8 @@ Record newest-first `YYYY-MM-DD` headings with one PR-number-keyed entry per PR 
 
 ## 2026-12-31
 
-- PR #327: ticket 180 - allow `gates.mutation.enabled=true` with non-empty N/A-only `gates.mutation.engines` in `validateMutationConfig` (`src/gates/mutationEngine.ts`), keeping empty-array and runtime fail-closed guards intact; adds 6 public-seam regression test suites; no wiki content promoted
+- PR #327: ticket 180 - allow `gates.mutation.enabled=true` with non-empty N/A-only `gates.mutation.engines` in `validateMutationConfig` (`src/gates/mutationEngine.ts`), keeping empty-array and runtime fail-closed guards intact; adds regression tests across 6 existing test files; no wiki content promoted
+- PR #324: spec(superman-v0) - add the narrow regression-test ticket kind (ticket 184) with a test-only path boundary including `wiki/log.md`, G9 `n/a (regression-test ticket)` with PR-description mutation evidence, and unchanged G9 behavior/refactor/knowledge rules; no wiki content promoted
 
 ## 2026-12-30
 
