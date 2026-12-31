@@ -43,6 +43,7 @@ type GateSpec = {
   testRelated?: string[];
   knip?: { enabled: boolean } | false;
   jscpd?: { enabled: boolean; minTokens?: number } | false;
+  mutation?: { enabled: boolean; tool?: string; engines?: unknown[] } | false;
   archgate?: { strict: boolean } | false;
 };
 
@@ -799,4 +800,45 @@ test("preCommit honors ARCHGATE_BIN, passes ARCHGATE_TELEMETRY=0, and refuses np
   });
   expect(relShimRes.code).toBe(2);
   expect(relShimRes.stderr).toContain(realpathSync(localPnpmShim));
+});
+
+test("preCommit succeeds when gates.mutation.enabled is true with only N/A engine entries and refuses empty engines", async () => {
+  const baseGates: GateSpec = {
+    typecheck: ["node", "tools/fake.mjs", "typecheck"],
+    lint: ["node", "tools/fake.mjs", "lint"],
+    lintStaged: ["node", "tools/fake.mjs", "lint", "--staged"],
+    test: ["node", "tools/fake.mjs", "test"],
+    testRelated: ["node", "tools/fake.mjs", "testRelated"],
+    knip: { enabled: false },
+    jscpd: { enabled: false },
+    archgate: { strict: false },
+  };
+  const naOnly = fixture({
+    branch: "ticket/demo-01",
+    gates: {
+      ...baseGates,
+      mutation: {
+        enabled: true,
+        engines: [{ language: "ts", status: "n/a", reason: "Deno-only repo without an active TS mutation engine" }],
+      },
+    },
+  });
+  writeFileSync(join(naOnly.cwd, "src", "a.ts"), "export const a = 2;\n");
+  stage(naOnly.cwd, "src/a.ts");
+  const okRes = await preCommit(naOnly.cwd, { host: nodeHost() });
+  expect(okRes.code).toBe(0);
+  expect(okRes.stderr).toBe("");
+
+  const emptyEngines = fixture({
+    branch: "ticket/demo-01",
+    gates: {
+      ...baseGates,
+      mutation: { enabled: true, engines: [] },
+    },
+  });
+  writeFileSync(join(emptyEngines.cwd, "src", "a.ts"), "export const a = 2;\n");
+  stage(emptyEngines.cwd, "src/a.ts");
+  const emptyRes = await preCommit(emptyEngines.cwd, { host: nodeHost() });
+  expect(emptyRes.code).toBe(2);
+  expect(emptyRes.stderr).toContain("/gates/mutation/engines");
 });

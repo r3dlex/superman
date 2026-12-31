@@ -449,13 +449,12 @@ export function validateMutationConfig(
   if (mutation === undefined) return [];
   const errors = validateMutationEnginesConfig(mutation.engines);
   if (mutation.engines === undefined || errors.length > 0) return errors;
-  const activeCount = mutation.engines.filter(isEngineDeclaration).length;
-  if (mutation.enabled && activeCount === 0) {
+  if (mutation.enabled && mutation.engines.length === 0) {
     errors.push({
       pointer: "/gates/mutation/engines",
-      message: "gates.mutation.enabled is true; requires at least one active engine declaration",
+      message: "gates.mutation.enabled is true; requires at least one engine entry",
     });
-  } else if (!mutation.enabled && activeCount > 0) {
+  } else if (!mutation.enabled && mutation.engines.some(isEngineDeclaration)) {
     errors.push({
       pointer: "/gates/mutation/engines",
       message: "gates.mutation.enabled is false; active engine declarations are not allowed",
