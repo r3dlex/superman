@@ -27,6 +27,7 @@ Status meanings:
 | [`local-gate-decisions.md`](local-gate-decisions.md) | Decisions LG1 and LG2 (2026-12-22) on the full local `superman gate pre-pr`: earlier agent merges without it, and which PRs need it (spec §9.3, condition 4, and §13) |
 | [`deno-only-gate-decisions.md`](deno-only-gate-decisions.md) | Deno-only repository gate decisions D1–D9 and tickets 176–179, 181–182; D4's vulnerable-dependency conflict flagged, D5/D7/D8/D9 recorded without tickets |
 | [`runtime-repairs-amendment-decisions.md`](runtime-repairs-amendment-decisions.md) | Decisions for the 2026-12-27 runtime-repairs clarification: ticket 151 taxonomy, callers, timeout and ticket 70 ordering, and ticket 152 synthetic HR evidence and multi-importer parser reuse |
+| [`regression-test-kind-decisions.md`](regression-test-kind-decisions.md) | André's 2026-12-31 ruling on r3dlex/ai-tool-workspace ticket 07, its non-bugfix confirmation and mutation evidence, and the narrow `regression-test` kind's path, G9 and downstream pinning choices (backing ticket 184) |
 
 ## Superseded
 
