@@ -1142,6 +1142,15 @@ describe("collectProtectedRevisions", () => {
         "lock importer version does not match the manifest pin",
       ],
       [
+        "lock version different pin with peer suffix",
+        nestedVariant({
+          manifest,
+          lockOverride:
+            "lockfileVersion: '9.0'\nimporters:\n  frontend:\n    devDependencies:\n      '@vitejs/plugin-vue':\n        specifier: 5.2.4\n        version: 5.2.4\n      vitest:\n        specifier: 5.1.2\n        version: 6.1.2(vite@8.3.7)\n",
+        }),
+        "lock importer version does not match the manifest pin",
+      ],
+      [
         "lock version empty peer suffix",
         nestedVariant({
           manifest,

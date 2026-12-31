@@ -848,7 +848,6 @@ function packageNameFromImport(ref: string): string | undefined {
 }
 
 function isPeerSuffix(tail: string): boolean {
-  if (!tail.startsWith("(")) return false;
   const content: boolean[] = [];
   for (const character of tail) {
     if (character === "(") {
@@ -864,7 +863,6 @@ function isPeerSuffix(tail: string): boolean {
 }
 
 function lockVersionMatchesPin(version: string, pin: string): boolean {
-  if (version === pin) return true;
   return version.startsWith(pin) && isPeerSuffix(version.slice(pin.length));
 }
 
