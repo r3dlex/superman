@@ -16,7 +16,7 @@ Citations name `main` at `41be322`, because in this ticket's own PR G8 checks a 
 
 **Protected-path follow-up:** None.
 
-- [ ] Red-first test at the §16 Deno-only repository fixture seam: `superman gate pre-pr` (and `ci`, and `nightly` where the stage list includes G3) in a tiny temporary Deno-only git repository with fake `pnpm`, `knip` and `trivy` first on `PATH` exits 0 with G3's receipt status `n/a` and the `bootstrap.json` declaration reason when `gates.knip.enabled` is false, asserting exit code and receipt JSON; red on base, where G3 fails structurally without `knip.json`.
+- [ ] Red-first test at the §16 Deno-only repository fixture seam: `superman gate pre-pr` (and `ci`, and `nightly` where the stage list includes G3) in a tiny temporary Deno-only git repository with fake `pnpm`, `knip`, `trivy` and Deno audit stand-ins first on `PATH` exits 0 with G3's receipt status `n/a` and the `bootstrap.json` declaration reason when `gates.knip.enabled` is false, asserting exit code and receipt JSON; red on base, where G3 fails structurally without `knip.json`.
 - [ ] Red-first tests prove a repository with knip enabled stays fail-closed in the full stages: a missing knip tool, a missing `knip.json` and a nonzero knip run each fail G3.
 - [ ] The `n/a` is declared per gate, stage and leg with a non-empty reason, and an undeclared `n/a` fails (spec §5.4 *No vacuous green*).
 - [ ] G9 red–green replay fails on the approved base and passes on the candidate, and all mutants on the changed lines are killed.
