@@ -34,9 +34,9 @@ A protected "gates.jscpd.corpus" glob list in superman.config.json declares the 
 
 No "disable skills" switch. G7 arms when the skills config is present, not on lock-file existence alone; init writes the skills config and the lock atomically, so a stub lock without a config cannot exist. A repository that adopts no skills declares G7 n/a through the existing reviewed declaration path (bootstrap.json declarations), never a silent pass. The umbrella completes its real Pocock + overlay catalog through its own ticket 02 (pin mattpocock/skills at 688f28b1fffc493a91d0d92f4a41ec1a8a853194; pocock list = the twelve skills its WORKFLOW.md names; overlay = ship), which makes G7 verify an actual catalog.
 
-### D4 — G11 splits scope for repositories with no supported lockfile
+### D4 — G11 fallback dependency audit for repositories with no supported lockfile
 
-Trivy secret and misconfiguration scans remain mandatory. The vulnerable-dependency scan is an explicit reviewed n/a for a repository with no lockfile Trivy supports (Deno-only today), declared per gate, stage and leg with a reason; any future Deno scanner or SBOM support is its own spec. _Contradicts ADR 0009 (Biome and Trivy are blocking gates) in its vulnerable-dependency dimension for such repositories, but worth reopening because the secret and misconfiguration scans stay mandatory and the n/a is reviewed, never silent._ André answered round 1: split scope, yes.
+Trivy secret and misconfiguration scans remain mandatory. For a repository with no lockfile Trivy supports (Deno-only today), the vulnerable-dependency dimension runs the pinned Deno 2.9.9 fallback audit `deno audit --frozen-lockfile --level=high`. The [deno audit docs](https://docs.deno.com/runtime/reference/cli/audit/) state that it reads the project's lock file and that `--lock` defaults to `./deno.lock`; the [Deno 2.6 release notes](https://deno.com/blog/v2.6#security-auditing-with-deno-audit) record JSR and npm dependency-graph auditing. High and critical findings block; missing or wrong-version Deno, missing or out-of-date lock or manifest evidence, registry or network errors, nonzero exit or missing evidence fail closed; ignore flags are not passed. A reviewed vulnerable-dependency `n/a` is allowed only when no dependency manifest or lock of any kind exists, declared per gate, stage and leg with a reason. This resolves the earlier contradiction of ADR 0009 (Biome and Trivy are blocking gates) by keeping vulnerable dependencies audited and blocking; any additional ecosystem fallback scanner or broader SBOM support is its own spec. André answered round 1: split scope, yes; on 31 December 2026 André amended D4 to require this fallback audit instead of a vulnerable-dependency `n/a` while dependency evidence exists.
 
 ### D5 — init generates a candidate tool-assets.json
 
@@ -64,7 +64,7 @@ The original draft reserved numbers 143-150, which are occupied or stale on curr
 
 - 176 — G3 honors gates.knip.enabled in every stage that runs G3, as a declared n/a (D1, Kind: behavior).
 - 177 — G5 corpus from protected gates.jscpd.corpus config (D2, Kind: behavior).
-- 178 — G11 split scope with a reviewed n/a for unsupported lockfiles (D4, Kind: behavior).
+- 178 — G11 fallback dependency audit with absence-only reviewed n/a for unsupported lockfiles (amended D4, Kind: behavior).
 - 179 — G9 approved-base behavior replay for a Deno test runner (Deno replay need from the r3dlex/ai-tool-workspace adoption ticket 07, Kind: behavior).
 - 181 — G7 arms on skills-config presence; init writes config and lock atomically (D3, Kind: behavior).
 - 182 — init output without prose comments (D6, Kind: behavior; protected hook asset follow-up `spec/superman-v0-init-comment-free-hook`).
@@ -75,7 +75,7 @@ The umbrella adoption's behavior ticket PR (r3dlex/ai-tool-workspace ticket 07, 
 
 ## Proposed test seams (André confirms)
 
-Per spec §16: for each Deno-only gate ticket (176–179 and 181), the red test runs the public CLI ("superman gate <stage>") in a tiny temporary Deno-only git repository with fake pnpm, knip and trivy first on PATH, asserting exit code and receipt JSON. G11 refusal-order and G7 arming get an exported-function unit test red first (runG11Trivy, runG7Skills). Ticket 182's red test asserts the generated hook body and CODEOWNERS templates directly without a Deno-only CLI fixture. Real-tool process tests use the pinned tools where a ticket requires them. No network in tests.
+Per spec §16: for each Deno-only gate ticket (176–179 and 181), the red test runs the public CLI ("superman gate <stage>") in a tiny temporary Deno-only git repository with fake pnpm, knip, trivy and Deno audit stand-ins first on PATH, asserting exit code and receipt JSON. G11 refusal-order and G7 arming get an exported-function unit test red first (runG11Trivy, runG7Skills). Ticket 182's red test asserts the generated hook body and CODEOWNERS templates directly without a Deno-only CLI fixture. Real-tool process tests use the pinned tools where a ticket requires them. No network in tests.
 
 ## Spec amendments this input implies (to-spec input)
 
