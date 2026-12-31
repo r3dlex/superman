@@ -2,6 +2,10 @@
 
 Record newest-first `YYYY-MM-DD` headings with one PR-number-keyed entry per PR before review.
 
+## 2026-12-30
+
+- PR #323: spec(identity) - add r3dlex/rib-bug-tracking to identity.agent.app.repos (transitional operator decision 2026-12-30); fail-closed check and ADR 0028 unchanged; no wiki content promoted
+
 ## 2026-12-29
 
 - PR #319: ticket 172 - use Stryker in-place original repository sources in release compile tests - materializes original `src/**` and `schema/**` regular files under Stryker with `liveRepoFileReader` so the three real-repository checks scan pre-instrumentation bytes; assertions, timeouts and gates unchanged; no wiki content promoted
