@@ -15,7 +15,7 @@ import { basename, dirname, join } from "node:path";
 import { afterAll, describe, expect, test, vi } from "vitest";
 import { runAudit } from "../src/audit.ts";
 import { run } from "../src/cli.ts";
-import { runStageGate as rawRunStageGate, withBaseOnlyTicketG9Reason } from "../src/gates/gateRunner.ts";
+import { runStageGate as rawRunStageGate } from "../src/gates/gateRunner.ts";
 import type { TicketKind } from "../src/gates/pathPolicy.ts";
 import { runMergeReady } from "../src/merge-ready.ts";
 import { configTemplate } from "../src/templates/config.ts";
@@ -2500,7 +2500,11 @@ describe("runStageGate — unit branch coverage via responderHost", () => {
     },
   );
 
-  test("withBaseOnlyTicketG9Reason returns the original outcome for non-base-only ticket kinds", () => {
+  test("withBaseOnlyTicketG9Reason returns the original outcome for non-base-only ticket kinds", async () => {
+    const module = await import("../src/gates/gateRunner.ts");
+    expect(module.withBaseOnlyTicketG9Reason).toBeTypeOf("function");
+    const withBaseOnlyTicketG9Reason = module.withBaseOnlyTicketG9Reason;
+    if (typeof withBaseOnlyTicketG9Reason !== "function") return;
     const outcome = {
       results: [{ gate: "G9", status: "n/a", reason: "declared" }],
       declarations: [{ gate: "G9", status: "n/a", reason: "declared" }],
@@ -2513,7 +2517,11 @@ describe("runStageGate — unit branch coverage via responderHost", () => {
   test.each([
     { kind: "knowledge" as const, reason: "knowledge-only ticket" },
     { kind: "regression-test" as const, reason: "regression-test ticket" },
-  ])("withBaseOnlyTicketG9Reason rewrites only $kind G9 n/a entries", ({ kind, reason }) => {
+  ])("withBaseOnlyTicketG9Reason rewrites only $kind G9 n/a entries", async ({ kind, reason }) => {
+    const module = await import("../src/gates/gateRunner.ts");
+    expect(module.withBaseOnlyTicketG9Reason).toBeTypeOf("function");
+    const withBaseOnlyTicketG9Reason = module.withBaseOnlyTicketG9Reason;
+    if (typeof withBaseOnlyTicketG9Reason !== "function") return;
     const outcome = {
       results: [
         { gate: "G9", status: "n/a", reason: "declared" },
