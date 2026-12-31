@@ -1786,7 +1786,7 @@ test("executeStageG6 runs normal-lane dry-run under the decoupled 1260s timeout 
 test("executeStageG6 decouples Stryker's internal initial test run from the normal-lane 300s mutation deadline when mutation work fits", async () => {
   const dir = setupRepo();
   const internalDryRunLine =
-    "13:27:00 (1) INFO DryRunExecutor Initial test run succeeded. Ran 10 tests in 6 minutes 40 seconds (net 399000 ms, overhead 1000 ms).\n";
+    "13:27:00 (42) INFO DryRunExecutor Initial test run succeeded. Ran 10 tests in 6 minutes 40 seconds (net 399000 ms, overhead 1000 ms).\n";
   await recordTimeoutDelays(async (delays) => {
     let clock = 0;
     const host = makeHost(dir, {
@@ -1810,7 +1810,7 @@ test("executeStageG6 decouples Stryker's internal initial test run from the norm
 test("executeStageG6 still fails normal-lane mutation work that exceeds 300s after a decoupled internal initial test run", async () => {
   const dir = setupRepo();
   const internalDryRunLine =
-    "13:27:00 (1) INFO DryRunExecutor Initial test run succeeded. Ran 10 tests in 6 minutes 40 seconds (net 399000 ms, overhead 1000 ms).\n";
+    "13:27:00 (42) INFO DryRunExecutor Initial test run succeeded. Ran 10 tests in 6 minutes 40 seconds (net 399000 ms, overhead 1000 ms).\n";
   let clock = 0;
   const host = makeHost(dir, {
     onDryRun: () => {
@@ -1830,13 +1830,13 @@ test("executeStageG6 still fails normal-lane mutation work that exceeds 300s aft
 
 test("executeStageG6 bounds and validates Stryker internal initial-test-run timing lines", async () => {
   const line = (net: number | string, overhead: number | string) =>
-    `13:27:00 (1) INFO DryRunExecutor Initial test run succeeded. Ran 10 tests in 6 minutes 40 seconds (net ${net} ms, overhead ${overhead} ms).\n`;
+    `13:27:00 (42) INFO DryRunExecutor Initial test run succeeded. Ran 10 tests in 6 minutes 40 seconds (net ${net} ms, overhead ${overhead} ms).\n`;
   const cases = [
     { name: "missing line", stdout: "", stepMs: 20_000, wallMs: 20_000, dryRun: 10_000, candidateRun: 20_000 },
     {
       name: "malformed line",
       stdout:
-        "13:27:00 (1) INFO DryRunExecutor Initial test run succeeded. Ran 10 tests (net abc ms, overhead 0 ms).\n",
+        "13:27:00 (42) INFO DryRunExecutor Initial test run succeeded. Ran 10 tests (net abc ms, overhead 0 ms).\n",
       stepMs: 20_000,
       wallMs: 20_000,
       dryRun: 10_000,
@@ -1916,7 +1916,7 @@ test("executeStageG6 bounds and validates Stryker internal initial-test-run timi
 
 test("executeStageG6 does not decouple internal initial test runs on normal-lane baseRun or slow-lane measurements", async () => {
   const internalDryRunLine =
-    "13:27:00 (1) INFO DryRunExecutor Initial test run succeeded. Ran 10 tests in 6 minutes 40 seconds (net 399000 ms, overhead 1000 ms).\n";
+    "13:27:00 (42) INFO DryRunExecutor Initial test run succeeded. Ran 10 tests in 6 minutes 40 seconds (net 399000 ms, overhead 1000 ms).\n";
   const dir = setupRepo();
   const baseDir = setupRepo();
   let normalClock = 0;
