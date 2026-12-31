@@ -767,6 +767,229 @@ describe("evaluatePathPolicy (ticket/* branches)", () => {
     expect(badBrought.findings[0].message).toMatch(/brought ticket cannot declare Kind: knowledge/u);
   });
 
+  test("enforces base-declared Kind: regression-test strictly (test/test-support/Status/wiki log only, regular, no deletions, at least one test)", async () => {
+    const ticketPath = ".scratch/demo/issues/01-task.md";
+    const ticket = (status: string, kind = "regression-test", title = "# 01: Regression") =>
+      `${title}\n\n**Status:** ${status}\n\n**Kind:** ${kind}\n`;
+    const repo = createVirtualPolicyRepo({
+      [ticketPath]: ticket("ready-for-agent"),
+      "test/app.test.ts": "export const baseline = 1;\n",
+      "test/fixture.ts": "export const fixture = 1;\n",
+      "wiki/log.md": "# Log\n",
+      "superman.ratchet.json": JSON.stringify({ mutationScore: 90, jscpdPct: 2 }),
+      ".superman/comment-baselines.json": commentBaseline({ counts: { "src/app.ts": 0 } }),
+    });
+    const options = { ticketKind: "regression-test" as const, ticketPath, config: CUSTOM_CONFIG };
+    const pass = await repo.evaluate(
+      "ticket/demo-01",
+      {
+        "test/app.test.ts": "export const baseline = 2;\n",
+        "test/fixture.ts": "export const fixture = 2;\n",
+        "wiki/log.md": "# Log\n\n- PR #1 entry\n",
+        [ticketPath]: ticket("resolved"),
+      },
+      options,
+    );
+    expect(pass.status, JSON.stringify(pass.findings)).toBe("pass");
+
+    const wikiProtectedConfig = {
+      ...CUSTOM_CONFIG,
+      paths: { ...CUSTOM_CONFIG.paths, protected: ["wiki/**"] },
+    };
+    const wikiProtectedLog = await repo.evaluate(
+      "ticket/demo-01",
+      {
+        "test/app.test.ts": "export const baseline = 2;\n",
+        "wiki/log.md": "# Log\n\n- PR #1 entry\n",
+        [ticketPath]: ticket("resolved"),
+      },
+      { ...options, config: wikiProtectedConfig },
+    );
+    expect(wikiProtectedLog.status, JSON.stringify(wikiProtectedLog.findings)).toBe("pass");
+    const wikiProtectedOther = await repo.evaluate(
+      "ticket/demo-01",
+      {
+        "test/app.test.ts": "export const baseline = 2;\n",
+        "wiki/other.md": "# Other\n",
+        [ticketPath]: ticket("resolved"),
+      },
+      { ...options, config: wikiProtectedConfig },
+    );
+    expect(wikiProtectedOther.status).toBe("fail");
+
+    const noConfig = createVirtualPolicyRepo({
+      [ticketPath]: ticket("ready-for-agent"),
+      "test/app.test.ts": "export const baseline = 1;\n",
+      "test/fixture.ts": "export const fixture = 1;\n",
+      "src/unit.test.ts": "export const unit = 1;\n",
+    });
+    const defaultPaths = await noConfig.evaluate(
+      "ticket/demo-01",
+      {
+        "test/app.test.ts": "export const baseline = 2;\n",
+        "test/fixture.ts": "export const fixture = 2;\n",
+        [ticketPath]: ticket("resolved"),
+      },
+      { ticketKind: "regression-test", ticketPath },
+    );
+    expect(defaultPaths.status, JSON.stringify(defaultPaths.findings)).toBe("pass");
+
+    const defaultSrcTest = await noConfig.evaluate(
+      "ticket/demo-01",
+      {
+        "src/unit.test.ts": "export const unit = 2;\n",
+        [ticketPath]: ticket("resolved"),
+      },
+      { ticketKind: "regression-test", ticketPath },
+    );
+    expect(defaultSrcTest.status, JSON.stringify(defaultSrcTest.findings)).toBe("pass");
+
+    const refusals: readonly [string, Record<string, string | { text: string; mode?: string } | undefined>, RegExp][] =
+      [
+        ["src/app.ts", { "src/app.ts": "export const app = 2;\n" }, /only change/u],
+        ["docs/guide.md", { "docs/guide.md": "# Guide\n" }, /only change/u],
+        ["wiki/other.md", { "wiki/other.md": "# Other\n" }, /only change/u],
+        ["wiki/index.md", { "wiki/log.md": "# Log\nchanged\n", "wiki/index.md": "# Changed\n" }, /only change/u],
+        ["superman.config.json", { "superman.config.json": "{}\n" }, /protected paths/u],
+        [
+          "superman.ratchet.json",
+          { "superman.ratchet.json": JSON.stringify({ mutationScore: 91, jscpdPct: 2 }) },
+          /only change/u,
+        ],
+        [
+          ".superman/comment-baselines.json",
+          { ".superman/comment-baselines.json": commentBaseline({ counts: { "src/app.ts": 1 } }) },
+          /only change/u,
+        ],
+        [".github/workflows/ci.yml", { ".github/workflows/ci.yml": "name: ci\n" }, /protected paths/u],
+        ["BIOME.jsonc", { "BIOME.jsonc": "{}\n" }, /protected paths/u],
+        ["test/tsconfig.json", { "test/tsconfig.json": "{}\n" }, /protected paths/u],
+        ["test/.gitignore", { "test/.gitignore": "dist\n" }, /protected paths/u],
+        [".scratch/demo/issues/02-other.md", { ".scratch/demo/issues/02-other.md": "# 02\n" }, /only change/u],
+        ["test/fixture.ts", { "test/fixture.ts": undefined }, /delete/u],
+        ["test/app.test.ts", { "test/app.test.ts": undefined }, /delete/u],
+        ["test/app.test.ts", { "test/app.test.ts": { text: "src/app.ts", mode: "120000" } }, /regular files/u],
+        [
+          "test/app.test.ts",
+          { "test/app.test.ts": { text: "export const x = 1;\n", mode: "100755" } },
+          /regular files/u,
+        ],
+        [ticketPath, { [ticketPath]: ticket("resolved", "regression-test", "# 01 edited") }, /Status line/u],
+        [ticketPath, { [ticketPath]: ticket("resolved", "behavior") }, /Status line/u],
+      ];
+    for (const [label, changes, pattern] of refusals) {
+      const res = await repo.evaluate(
+        "ticket/demo-01",
+        { "test/app.test.ts": "export const baseline = 3;\n", ...changes },
+        options,
+      );
+      expect(res.status, label).toBe("fail");
+      expect(
+        res.findings.some((f: PathPolicyFinding) => f.file === label && pattern.test(f.message)),
+        `${label}: ${JSON.stringify(res.findings)}`,
+      ).toBe(true);
+    }
+
+    const policyPathsRepo = createVirtualPolicyRepo({
+      [ticketPath]: ticket("ready-for-agent"),
+      "test/app.test.ts": "export const baseline = 1;\n",
+      "package.json": JSON.stringify({ name: "fixture", description: "base" }),
+      ".superman/ci/bootstrap.json": JSON.stringify({ policyInputs: ["package.json"] }),
+    });
+    const policyPathRefusal = await policyPathsRepo.evaluate(
+      "ticket/demo-01",
+      {
+        "test/app.test.ts": "export const baseline = 2;\n",
+        "package.json": JSON.stringify({ name: "fixture", description: "changed" }),
+      },
+      options,
+    );
+    expect(policyPathRefusal.status).toBe("fail");
+    expect(
+      policyPathRefusal.findings.some(
+        (f: PathPolicyFinding) => f.file === "package.json" && /protected paths/u.test(f.message),
+      ),
+    ).toBe(true);
+
+    const supportOnly = await repo.evaluate(
+      "ticket/demo-01",
+      {
+        "test/fixture.ts": "export const fixture = 2;\n",
+        "wiki/log.md": "# Log\n\n- PR #1 entry\n",
+        [ticketPath]: ticket("resolved"),
+      },
+      options,
+    );
+    expect(supportOnly.status).toBe("fail");
+    expect(
+      supportOnly.findings.some((f: PathPolicyFinding) => /at least one changed regular test file/u.test(f.message)),
+    ).toBe(true);
+
+    const overrideTrue = await repo.evaluate(
+      "ticket/demo-01",
+      {
+        "test/app.test.ts": "export const baseline = 2;\n",
+        [ticketPath]: ticket("resolved", "regression-test", "# 01 edited"),
+      },
+      { ...options, onlyStatusChanged: true },
+    );
+    expect(overrideTrue.status, JSON.stringify(overrideTrue.findings)).toBe("pass");
+
+    const overrideFalse = await repo.evaluate(
+      "ticket/demo-01",
+      {
+        "test/app.test.ts": "export const baseline = 2;\n",
+        [ticketPath]: ticket("resolved"),
+      },
+      { ...options, onlyStatusChanged: false },
+    );
+    expect(overrideFalse.status).toBe("fail");
+    expect(
+      overrideFalse.findings.some(
+        (f: PathPolicyFinding) => f.file === ticketPath && /only edit the Status line/u.test(f.message),
+      ),
+    ).toBe(true);
+
+    const customConfig = {
+      ...CUSTOM_CONFIG,
+      paths: { ...CUSTOM_CONFIG.paths, tests: ["tests/**/*.test.ts"], testSupport: ["tests/**"] },
+    };
+    const customBad = await repo.evaluate(
+      "ticket/demo-01",
+      { "test/app.test.ts": "export const baseline = 4;\n" },
+      { ...options, config: customConfig },
+    );
+    expect(customBad.status).toBe("fail");
+
+    const customBase = createVirtualPolicyRepo({
+      [ticketPath]: ticket("ready-for-agent"),
+      "tests/app.test.ts": "export const baseline = 1;\n",
+      "tests/helper.ts": "export const helper = 1;\n",
+    });
+    const customOk = await customBase.evaluate(
+      "ticket/demo-01",
+      {
+        "tests/app.test.ts": "export const baseline = 2;\n",
+        "tests/helper.ts": "export const helper = 2;\n",
+      },
+      { ...options, config: customConfig },
+    );
+    expect(customOk.status, JSON.stringify(customOk.findings)).toBe("pass");
+
+    const brought = await repo.evaluate(
+      "ticket/demo-01",
+      {},
+      {
+        ticketKind: "regression-test",
+        ticketPath,
+        broughtTicket: true,
+        config: CUSTOM_CONFIG,
+      },
+    );
+    expect(brought.status).toBe("fail");
+    expect(brought.findings[0]?.message).toMatch(/brought ticket cannot declare Kind: regression-test/u);
+  });
+
   test("evaluatePathPolicy rejects case-variant and NFD protected aliases and NFC lowercase tree collisions", async () => {
     const repo = createVirtualPolicyRepo();
 

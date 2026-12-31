@@ -16,6 +16,7 @@ import { afterAll, describe, expect, test, vi } from "vitest";
 import { runAudit } from "../src/audit.ts";
 import { run } from "../src/cli.ts";
 import { runStageGate as rawRunStageGate } from "../src/gates/gateRunner.ts";
+import type { TicketKind } from "../src/gates/pathPolicy.ts";
 import { runMergeReady } from "../src/merge-ready.ts";
 import { configTemplate } from "../src/templates/config.ts";
 import { RELEASE_VERSION } from "../src/version.ts";
@@ -85,7 +86,7 @@ function makeFakeScript(dir: string, name: string, body: string): string {
 }
 
 function createRepo(options?: {
-  ticketKind?: "behavior" | "refactor" | "knowledge";
+  ticketKind?: TicketKind;
   includeTicket?: boolean;
   testCmd?: string[];
   typecheckCmd?: string[];
@@ -459,6 +460,33 @@ describe("runStageGate — scoped G4, G8, G9, and unsupported-runner refusals", 
     expect(unimpl.code).toBe(1);
     const uReceipt = JSON.parse(readFileSync(unimpl.receipt as string, "utf8"));
     expect(uReceipt.results.at(-1)).toMatchObject({ gate: "G9", status: "fail", kind: "unimplemented" });
+  });
+
+  test("runStageGate G9 marks regression-test tickets n/a without replay, including with a configured Deno test command", async () => {
+    const { cwd } = createRepo({ ticketKind: "regression-test", testCmd: ["deno", "test", "tests"] });
+    git(cwd, "checkout", "-b", "ticket/demo-01");
+    writeFile(cwd, "test/feature.test.ts", "export const updated = true;\n");
+    git(cwd, "add", "test/feature.test.ts");
+    git(cwd, "commit", "-m", "add regression assertions");
+
+    const regressionG9 = await runStageGate({
+      cwd,
+      stage: "pre-pr",
+      gate: "G9",
+      host: nodeHost(),
+      now: FIXED_NOW,
+    });
+    expect(regressionG9.code, regressionG9.stderr).toBe(0);
+    expect(regressionG9.stdout).toBe("G9: n/a (regression-test ticket)\n");
+    expect(regressionG9.stderr).toBe("");
+    const receipt = JSON.parse(readFileSync(regressionG9.receipt as string, "utf8"));
+    expect(receipt.results).toEqual([
+      { gate: "G4", status: "pass" },
+      { gate: "G8", status: "pass" },
+      { gate: "G9", status: "n/a", reason: "regression-test ticket" },
+    ]);
+    expect(receipt).not.toHaveProperty("behaviorReplay");
+    expect(receipt).not.toHaveProperty("refactorReplay");
   });
 
   test("CI stage validates H/B/M pull_request event and tested merge parent pair", async () => {

@@ -153,11 +153,13 @@ describe("onlyStatusLineChanged", () => {
 });
 
 describe("parseTicketKind", () => {
-  test("parses valid behavior, refactor, and knowledge Kind lines in bold or plain form", () => {
+  test("parses valid behavior, refactor, knowledge, and regression-test Kind lines in bold or plain form", () => {
     const cases: readonly [string, TicketKind][] = [
       ["# 01\n\n**Kind:** behavior\n", "behavior"],
       ["# 02\r\nKind: refactor  \r\n", "refactor"],
       ["# 03\n**Kind:**\tknowledge\n", "knowledge"],
+      ["# 04\n\n**Kind:** regression-test\n", "regression-test"],
+      ["# 05\r\nKind: regression-test  \r\n", "regression-test"],
     ];
     for (const [markdown, kind] of cases) {
       const result: TicketKindResult = parseTicketKind(markdown);
@@ -185,7 +187,10 @@ describe("parseTicketKind", () => {
     for (const bad of ["**Kind:**   \n", "**Kind:** feature\n", "**Kind:** behavior extra\n"]) {
       const res = parseTicketKind(bad);
       expect(res.ok).toBe(false);
-      if (!res.ok) expect(res.reason).toContain("invalid Kind");
+      if (!res.ok) {
+        expect(res.reason).toContain("invalid Kind");
+        expect(res.reason).toContain("regression-test");
+      }
     }
   });
 });
@@ -810,6 +815,10 @@ describe("resolveTicketTraceability (responderHost)", () => {
         { [`${CAND}:.scratch/demo/issues/02-fix.md`]: { stdout: "**Kind:** knowledge\n" } },
         /cannot declare Kind: knowledge/u,
       ],
+      [
+        { [`${CAND}:.scratch/demo/issues/02-fix.md`]: { stdout: "**Kind:** regression-test\n" } },
+        /cannot declare Kind: regression-test/u,
+      ],
     ];
     for (const [blobs, pattern] of badBroughtBlobs) {
       expectFailure(
@@ -932,6 +941,60 @@ describe("resolveTicketTraceability (temp-git nodeHost integration)", () => {
         branch: "ticket/demo-01",
         baseSha,
         candidateSha: bodyEditSha,
+        target: host,
+      }),
+      /may only edit the Status line/u,
+    );
+  });
+
+  test("reads regression-test from the approved base and refuses changing it in the ticket PR", async () => {
+    const repo = initRepo("superman-trace-regression-");
+    tempDirs.push(repo);
+    const host = nodeHost();
+    writeRepoFile(repo, ".scratch/demo/spec.md", "# Spec\n");
+    writeRepoFile(
+      repo,
+      ".scratch/demo/issues/01-task.md",
+      "# 01\n\n**Status:** ready-for-agent\n\n**Kind:** regression-test\n",
+    );
+    const baseSha = commitAll(repo, "base");
+
+    git(repo, "checkout", "-q", "-b", "ticket/demo-01");
+    writeRepoFile(
+      repo,
+      ".scratch/demo/issues/01-task.md",
+      "# 01\n\n**Status:** resolved\n\n**Kind:** regression-test\n",
+    );
+    writeRepoFile(repo, "test/regression.test.ts", "export const regression = true;\n");
+    const statusOnlySha = commitAll(repo, "status and regression test");
+
+    expect(
+      await resolveTicketTraceability({
+        cwd: repo,
+        branch: "ticket/demo-01",
+        baseSha,
+        candidateSha: statusOnlySha,
+        target: host,
+      }),
+    ).toEqual({
+      ok: true,
+      resolution: {
+        ticket: ".scratch/demo/issues/01-task.md",
+        kind: "regression-test",
+        brought: false,
+        slug: "demo",
+        number: 1,
+      },
+    });
+
+    writeRepoFile(repo, ".scratch/demo/issues/01-task.md", "# 01\n\n**Status:** resolved\n\n**Kind:** behavior\n");
+    const kindSha = commitAll(repo, "attempt reclassification");
+    expectFailure(
+      await resolveTicketTraceability({
+        cwd: repo,
+        branch: "ticket/demo-01",
+        baseSha,
+        candidateSha: kindSha,
         target: host,
       }),
       /may only edit the Status line/u,

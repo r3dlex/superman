@@ -644,10 +644,11 @@ function buildDynamicDeclarations(
       { gate: "G8", stage: "ci", leg, status: "n/a", reason: "non-ticket PR" },
       { gate: "G9", stage: "ci", leg, status: "n/a", reason: "non-ticket PR" },
     );
-  } else if (ticketKind === "knowledge") {
+  } else if (ticketKind === "knowledge" || ticketKind === "regression-test") {
+    const reason = `${ticketKind} ticket`;
     dynamic.push(
-      { gate: "G6", stage: "ci", leg, status: "n/a", reason: "knowledge ticket" },
-      { gate: "G9", stage: "ci", leg, status: "n/a", reason: "knowledge ticket" },
+      { gate: "G6", stage: "ci", leg, status: "n/a", reason },
+      { gate: "G9", stage: "ci", leg, status: "n/a", reason },
     );
   }
   return dynamic;

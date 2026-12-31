@@ -4,7 +4,7 @@ import { type GitTarget, parseLsTreeZ, showBlob, type TreeEntry } from "../git.t
 import { compileTicketBranch, parseTicketBranch } from "../glob.ts";
 
 export type TicketTreeEntry = { number: number; rawNumber: string; path: string; mode: string };
-export type TicketKind = "behavior" | "refactor" | "knowledge";
+export type TicketKind = "behavior" | "refactor" | "knowledge" | "regression-test";
 export type TicketKindResult = { ok: true; kind: TicketKind } | { ok: false; reason: string };
 
 export type TraceabilityInput = {
@@ -60,7 +60,7 @@ const DEFAULT_TICKET_TEMPLATE = "ticket/{slug}-{nn}";
 const MAX_GIT_BYTES = 16_777_216;
 const ISSUE_FILENAME = /^(\d+)-[^/]*\.md$/u;
 const STATUS_DIFF_LINE = /^[+-](?:\*\*)?Status:(?:\*\*)?\s/u;
-const TICKET_KINDS = new Set<string>(["behavior", "refactor", "knowledge"]);
+const TICKET_KINDS = new Set<string>(["behavior", "refactor", "knowledge", "regression-test"]);
 const TICKET_STATUSES = new Set<string>(["blocked", "ready-for-agent", "resolved", "post-v0"]);
 const TICKET_ID_BLOCKER = /^\d{2,}$/u;
 const SPEC_SELECTOR_BLOCKER = /^spec\/[A-Za-z0-9._-]+$/u;
@@ -196,7 +196,7 @@ export function parseTicketKind(markdown: string): TicketKindResult {
   if (kinds.length > 1) return { ok: false, reason: `multiple Kind lines (${kinds.join(", ")})` };
   const kind = kinds[0];
   if (!TICKET_KINDS.has(kind)) {
-    return { ok: false, reason: `invalid Kind "${kind}" (expected behavior, refactor, or knowledge)` };
+    return { ok: false, reason: `invalid Kind "${kind}" (expected behavior, refactor, knowledge, or regression-test)` };
   }
   return { ok: true, kind: kind as TicketKind };
 }
@@ -289,8 +289,8 @@ async function readBroughtKind(
     errors.push(`G8: brought ticket ${brought.path}: ${parsedKind.reason}`);
     return undefined;
   }
-  if (parsedKind.kind === "knowledge") {
-    errors.push(`G8: brought ticket ${brought.path} cannot declare Kind: knowledge`);
+  if (parsedKind.kind === "knowledge" || parsedKind.kind === "regression-test") {
+    errors.push(`G8: brought ticket ${brought.path} cannot declare Kind: ${parsedKind.kind}`);
     return undefined;
   }
   return parsedKind.kind;
