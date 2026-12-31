@@ -1389,6 +1389,16 @@ function strykerCommand(ctx: StageMutationContext, strykerEnv: Record<string, st
   };
 }
 
+function strykerInternalDryRunMs(stdout: string, totalRunMs: number): number {
+  const matches = [...stdout.matchAll(/Initial test run succeeded\.[^\n]*?\(net (\d+) ms, overhead (\d+) ms\)/gu)];
+  const last = matches.at(-1);
+  if (!last) return 0;
+  const net = Number(last[1]);
+  const overhead = Number(last[2]);
+  if (!Number.isSafeInteger(net) || !Number.isSafeInteger(overhead) || net < 0 || overhead < 0) return 0;
+  return Math.min(totalRunMs, DRY_RUN_COUNT_MS, net + overhead);
+}
+
 function isOriginalIntact(full: string, original: string): boolean {
   try {
     return lstatSync(full).isFile() && readFileSync(full, "utf8") === original;
@@ -1874,8 +1884,11 @@ async function runSingleStrykerMeasurement(
   }
   const budgetRem = requireRemainingBudget(ctx, params.budget);
   if (!budgetRem.ok) return budgetRem;
+  const decoupledNormalDryRun =
+    params.phase !== undefined && params.timeoutCapMs === undefined && params.budget.lane === "normal";
   const runTimeoutMs =
     params.timeoutCapMs === undefined ? budgetRem.remainingMs : Math.min(params.timeoutCapMs, budgetRem.remainingMs);
+  const spawnTimeoutMs = runTimeoutMs + (decoupledNormalDryRun ? DRY_RUN_COUNT_MS : 0);
   const cleanBegan = ctx.now().getTime();
   rmSync(join(params.snapshotDir, ".superman-ci", "mutation.json"), { force: true });
   params.budget.recordPhase("cleanup", ctx.now().getTime() - cleanBegan);
@@ -1898,10 +1911,15 @@ async function runSingleStrykerMeasurement(
       params.snapshotDir,
       ["pnpm", "exec", ...args],
       strykerCommand(ctx, params.strykerEnv),
-      runTimeoutMs,
+      spawnTimeoutMs,
       STRYKER_MAX_BYTES,
     );
-    if (params.phase) params.budget.recordPhase(params.phase, ctx.now().getTime() - began);
+    if (params.phase) {
+      const totalRunMs = ctx.now().getTime() - began;
+      const internalDryRunMs = decoupledNormalDryRun ? strykerInternalDryRunMs(run.stdout, totalRunMs) : 0;
+      if (internalDryRunMs > 0) params.budget.recordDecoupledDryRun(internalDryRunMs);
+      params.budget.recordPhase(params.phase, totalRunMs - internalDryRunMs);
+    }
     outcome =
       run.error || run.status !== 0
         ? { ok: false, result: buildStrykerFailureResult(ctx, "run", run) }

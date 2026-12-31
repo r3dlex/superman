@@ -1751,7 +1751,7 @@ async function recordTimeoutDelays(run: (delays: readonly number[]) => Promise<v
   }
 }
 
-test("executeStageG6 runs normal-lane dry-run under the decoupled 1260s timeout and grants measurement a fresh 300s cap while emitting wallMs and phase timings", async () => {
+test("executeStageG6 runs normal-lane dry-run under the decoupled 1260s timeout and grants measurement a fresh 300s mutation cap plus the bounded internal dry-run allowance", async () => {
   const dir = setupRepo();
   await recordTimeoutDelays(async (delays) => {
     let clockMs = 0;
@@ -1768,7 +1768,7 @@ test("executeStageG6 runs normal-lane dry-run under the decoupled 1260s timeout 
     const res = await executeStageG6(makeCtx(dir, timedHost.host, { now: () => new Date(clockMs) }));
     expect(res.result.status).toBe("pass");
     expect(delays).toContain(1_260_000);
-    expect(delays).toContain(300_000);
+    expect(delays).toContain(1_560_000);
     expect(res.quality?.wallMs).toBe(5_000);
     expect(res.quality?.phases).toMatchObject({
       startup: 0,
@@ -1780,6 +1780,46 @@ test("executeStageG6 runs normal-lane dry-run under the decoupled 1260s timeout 
       reporting: 0,
       cleanup: 0,
     });
+  });
+});
+
+test("executeStageG6 decouples Stryker's internal initial test run from the normal-lane 300s mutation deadline and still fails mutation work past it", async () => {
+  const dir = setupRepo();
+  const internalDryRunLine =
+    "13:27:00 (1) INFO DryRunExecutor Initial test run succeeded. Ran 10 tests in 6 minutes 40 seconds (net 399000 ms, overhead 1000 ms).\n";
+  await recordTimeoutDelays(async (delays) => {
+    let passClock = 0;
+    const passHost = makeHost(dir, {
+      onDryRun: () => {
+        passClock += 10_000;
+        return { stdout: "Instrumented 1 source file(s) with 1 mutant(s)\n" };
+      },
+      onRun: () => {
+        passClock += 420_000;
+        return { stdout: internalDryRunLine };
+      },
+    });
+    const passed = await executeStageG6(makeCtx(dir, passHost.host, { now: () => new Date(passClock) }));
+    expect(passed.result.status, passed.result.reason).toBe("pass");
+    expect(delays).toContain(1_560_000);
+    expect(passed.quality?.wallMs).toBe(20_000);
+    expect(passed.quality?.phases).toMatchObject({ dryRun: 410_000, candidateRun: 20_000 });
+
+    let failClock = 0;
+    const failHost = makeHost(dir, {
+      onDryRun: () => {
+        failClock += 10_000;
+        return { stdout: "Instrumented 1 source file(s) with 1 mutant(s)\n" };
+      },
+      onRun: () => {
+        failClock += 720_000;
+        return { stdout: internalDryRunLine };
+      },
+    });
+    const over = await executeStageG6(makeCtx(dir, failHost.host, { now: () => new Date(failClock) }));
+    expect(over.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
+    expect(over.result.reason).toContain("exceeded aggregate mutation deadline");
+    expect(over.quality?.phases).toMatchObject({ dryRun: 410_000, candidateRun: 320_000 });
   });
 });
 
