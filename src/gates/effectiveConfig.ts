@@ -848,29 +848,22 @@ function packageNameFromImport(ref: string): string | undefined {
 }
 
 function isPeerSuffix(tail: string): boolean {
-  let index = 0;
-  const readGroup = (): boolean => {
-    if (tail.charAt(index) !== "(") return false;
-    index += 1;
-    let hasContent = false;
-    while (index < tail.length && tail.charAt(index) !== ")") {
-      if (tail.charAt(index) === "(") {
-        if (!readGroup()) return false;
-        hasContent = true;
-      } else {
-        hasContent = true;
-        index += 1;
-      }
+  let depth = 0;
+  let hasContent = false;
+  for (const character of tail) {
+    if (character === "(") {
+      depth += 1;
+      hasContent = false;
+    } else if (character === ")") {
+      if (depth === 0 || !hasContent) return false;
+      depth -= 1;
+      hasContent = true;
+    } else {
+      if (depth === 0) return false;
+      hasContent = true;
     }
-    if (tail.charAt(index) !== ")" || !hasContent) return false;
-    index += 1;
-    return true;
-  };
-  if (!tail) return false;
-  while (index < tail.length) {
-    if (!readGroup()) return false;
   }
-  return true;
+  return depth === 0 && hasContent;
 }
 
 function lockVersionMatchesPin(version: string, pin: string): boolean {
