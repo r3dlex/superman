@@ -4,7 +4,8 @@ Record newest-first `YYYY-MM-DD` headings with one PR-number-keyed entry per PR 
 
 ## 2026-12-31
 
-- PR #326: ticket 175 - reduce load-sensitive test work in `test/wiki.process.test.ts` (move 18 real Deno invocations out of `beforeAll`), `test/affected.rust.test.ts` (88 pure graph cases on `responderHost`), and `test/wiki.check.test.ts` / `test/support/wikiFixture.ts` (template cloning); zero `src/` edits, timeouts, or dropped assertions; no wiki content promoted
+- PR #326: ticket 175 - reduce load-sensitive test work in `test/wiki.process.test.ts` (move 18 real Deno invocations out of `beforeAll`), `test/affected.rust.test.ts` (87 static `affectedFor` call sites on `responderHost`), and `test/wiki.check.test.ts` / `test/support/wikiFixture.ts` (template cloning); zero `src/` edits, zero new/widened timeouts, and zero dropped assertions; no wiki content promoted
+- PR #324: spec(superman-v0) - add the narrow regression-test ticket kind (ticket 184) with a test-only path boundary including `wiki/log.md`, G9 `n/a (regression-test ticket)` with PR-description mutation evidence, and unchanged G9 behavior/refactor/knowledge rules; no wiki content promoted
 
 ## 2026-12-30
 
