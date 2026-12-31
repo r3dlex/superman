@@ -51,7 +51,7 @@ The ticket's declared change type, `behavior`, `refactor`, content-only `knowled
 _Avoid_: type, category
 
 **Regression-test ticket**:
-A ticket whose tested behavior already exists on the approved base and whose PR changes only test or test-support files plus its own Status line. Its Kind is `regression-test`; its G9 is `n/a (regression-test ticket)`, and its PR's Evidence section records a deliberately broken line or uncommitted mutant that makes the new or tightened test fail and the restored run that passes, with the broken change never committed.
+A ticket whose tested behavior already exists on the approved base and whose PR changes only test or test-support files, its own Status line and `wiki/log.md` for its required current-PR entry. Its Kind is `regression-test`; its G9 is `n/a (regression-test ticket)`, and its PR's Evidence section records a deliberately broken line or uncommitted mutant that makes the new or tightened test fail and the restored run that passes, with the broken change never committed.
 _Avoid_: bugfix ticket, test-only behavior ticket
 
 **Spec-kind PR**:
