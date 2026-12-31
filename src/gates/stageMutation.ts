@@ -1885,7 +1885,7 @@ async function runSingleStrykerMeasurement(
   const budgetRem = requireRemainingBudget(ctx, params.budget);
   if (!budgetRem.ok) return budgetRem;
   const decoupledNormalDryRun =
-    params.phase !== undefined && params.timeoutCapMs === undefined && params.budget.lane === "normal";
+    params.phase === "candidateRun" && params.timeoutCapMs === undefined && params.budget.lane === "normal";
   const runTimeoutMs =
     params.timeoutCapMs === undefined ? budgetRem.remainingMs : Math.min(params.timeoutCapMs, budgetRem.remainingMs);
   const spawnTimeoutMs = runTimeoutMs + (decoupledNormalDryRun ? DRY_RUN_COUNT_MS : 0);
@@ -1917,7 +1917,7 @@ async function runSingleStrykerMeasurement(
     if (params.phase) {
       const totalRunMs = ctx.now().getTime() - began;
       const internalDryRunMs = decoupledNormalDryRun ? strykerInternalDryRunMs(run.stdout, totalRunMs) : 0;
-      if (internalDryRunMs > 0) params.budget.recordDecoupledDryRun(internalDryRunMs);
+      if (internalDryRunMs > 0) params.budget.recordPhase("dryRun", internalDryRunMs, { decoupled: true });
       params.budget.recordPhase(params.phase, totalRunMs - internalDryRunMs);
     }
     outcome =

@@ -50,8 +50,7 @@ type BudgetStatus =
 
 export type MutationBudgetTracker = {
   lane: MutationLaneKind;
-  recordPhase: (phase: MutationPhase, durationMs: number) => void;
-  recordDecoupledDryRun: (durationMs: number) => void;
+  recordPhase: (phase: MutationPhase, durationMs: number, options?: { decoupled?: boolean }) => void;
   elapsedMs: () => number;
   remainingMs: () => number;
   checkStatus: () => BudgetStatus;
@@ -121,13 +120,10 @@ export function createMutationBudgetTracker(
   };
   return {
     lane,
-    recordPhase: (phase, durationMs) => {
-      phases[phase] += Math.max(0, Math.round(durationMs));
-    },
-    recordDecoupledDryRun: (durationMs) => {
+    recordPhase: (phase, durationMs, options) => {
       const bounded = Math.max(0, Math.round(durationMs));
-      phases.dryRun += bounded;
-      decoupledDryRunMs += bounded;
+      phases[phase] += bounded;
+      if (options?.decoupled === true && phase === "dryRun") decoupledDryRunMs += bounded;
     },
     elapsedMs,
     remainingMs,

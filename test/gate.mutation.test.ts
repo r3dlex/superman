@@ -583,11 +583,11 @@ describe("aggregate deadlines (5/60/60 min), job caps (15/120/120 min), slow-lan
     if (!over.ok) expect(over.kind).toBe("incomplete-report");
   });
 
-  it("createMutationBudgetTracker decouples a recorded dry run from elapsed time, remaining time, and the deadline while keeping the dryRun phase", () => {
+  it("createMutationBudgetTracker records a decoupled dryRun phase without charging elapsed time, remaining time, or the deadline", () => {
     let clock = 0;
     const tracker = createMutationBudgetTracker("normal", () => clock);
     clock = 600_000;
-    tracker.recordDecoupledDryRun(600_000);
+    tracker.recordPhase("dryRun", 600_000, { decoupled: true });
     clock = 690_000;
     tracker.recordPhase("candidateRun", 90_000);
     const under = tracker.checkStatus();
