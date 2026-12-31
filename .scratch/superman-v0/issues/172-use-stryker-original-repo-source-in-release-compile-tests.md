@@ -10,7 +10,7 @@
 
 **Kind:** refactor
 
-**Protected-path follow-up:** a workaround ADR scoping `test/release.compile.test.ts` (Stryker `--inPlace` leaves originals in `.stryker-tmp/backup-*`; `liveSourceRoot()` materializes them so the three real-repository checks scan pre-instrumentation bytes), alongside ticket 144's existing follow-up for `test/support/strykerInPlaceOriginals.ts`; `.archgate/**` is protected, so the record needs a spec-kind PR. Reuses `liveRepoFileReader` from ticket 144 (`test/support/strykerInPlaceOriginals.ts`).
+**Protected-path follow-up:** extend the existing workaround ADR `.archgate/adrs/WRK-018-release-compile-deno-embedded-tree.md` (already scoped to `test/release.compile.test.ts`) for Stryker `--inPlace` leaving originals in `.stryker-tmp/backup-*` and `makeLiveSourceRoot()` materializing them so the three real-repository checks scan pre-instrumentation bytes, alongside ticket 144's existing follow-up for `test/support/strykerInPlaceOriginals.ts`; `.archgate/**` is protected, so the record needs a spec-kind PR. Reuses `liveRepoFileReader` from ticket 144 (`test/support/strykerInPlaceOriginals.ts`).
 
 Citations name `main` at `60e2e384`.
 

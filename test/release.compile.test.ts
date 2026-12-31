@@ -78,7 +78,7 @@ function listFiles(root: string): string[] {
   return files;
 }
 
-function liveSourceRoot(): string {
+function makeLiveSourceRoot(): string {
   if (!isUnderStryker()) return REPO_ROOT;
   const reader = liveRepoFileReader(REPO_ROOT);
   const root = makeTempDir("superman-live-src-");
@@ -129,7 +129,7 @@ function makePinnedPolicyAndToolchain(platform: ReleasePlatform): {
 
 test("buildCompileInvocationPlan supports all 3 targets, verifies exact digests, and builds neutralized env -i argv", () => {
   const minSourceRoot = makeMinimalSourceRoot();
-  const liveRoot = liveSourceRoot();
+  const liveRoot = makeLiveSourceRoot();
   for (const platform of RELEASE_PLATFORMS) {
     const { policy, denoBin, denortBin, denoZip, denortZip } = makePinnedPolicyAndToolchain(platform);
     const outDir = makeTempDir(`superman-out-${platform}-`);
@@ -692,7 +692,7 @@ test("inspectEmbeddedCompileReport rejects forbidden dev, config, package, and r
 });
 
 test("auditCompileImportGraph accepts REPO_ROOT with only non-test TypeScript modules under src", () => {
-  const realAudited = auditCompileImportGraph(liveSourceRoot(), "src/main.ts");
+  const realAudited = auditCompileImportGraph(makeLiveSourceRoot(), "src/main.ts");
   expect(realAudited).toContain("src/main.ts");
   expect(realAudited).toContain("src/cli.ts");
   expect(realAudited.every((p: string) => p.startsWith("src/") && p.endsWith(".ts") && !p.endsWith(".test.ts"))).toBe(
@@ -1176,7 +1176,7 @@ test("compileReleaseBinary runs version probe, executes compile, and returns ver
   const record = await compileReleaseBinary({
     policy,
     platform: "linux-arm64",
-    sourceRoot: liveSourceRoot(),
+    sourceRoot: makeLiveSourceRoot(),
     outputBinaryPath: outBin,
     denoBin,
     denortBin,
