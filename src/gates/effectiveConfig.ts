@@ -848,27 +848,24 @@ function packageNameFromImport(ref: string): string | undefined {
 }
 
 function isPeerSuffix(tail: string): boolean {
-  let depth = 0;
-  let hasContent = false;
+  if (!tail.startsWith("(")) return false;
+  const content: boolean[] = [];
   for (const character of tail) {
     if (character === "(") {
-      depth += 1;
-      hasContent = false;
+      content.push(false);
     } else if (character === ")") {
-      if (depth === 0 || !hasContent) return false;
-      depth -= 1;
-      hasContent = true;
+      if (!content.pop()) return false;
     } else {
-      if (depth === 0) return false;
-      hasContent = true;
+      if (content.length === 0) return false;
+      content[content.length - 1] = true;
     }
   }
-  return depth === 0 && hasContent;
+  return content.length === 0;
 }
 
 function lockVersionMatchesPin(version: string, pin: string): boolean {
   if (version === pin) return true;
-  return version.startsWith(`${pin}(`) && isPeerSuffix(version.slice(pin.length));
+  return version.startsWith(pin) && isPeerSuffix(version.slice(pin.length));
 }
 
 function isNestedVitestConfigPath(file: string): boolean {
