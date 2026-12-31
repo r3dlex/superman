@@ -1,7 +1,7 @@
 # Deno-only repository gate decisions — to-spec input
 
 **Date:** 2026-12-26. **Source:** the r3dlex/ai-tool-workspace adoption (umbrella spec decision 9, ADR 0006, ticket 06) and its executed full-stage receipt at umbrella head 80c691d (simulated merge a305f2a). Walked with André on 2026-12-26; his round-1 answers are recorded inline. Fact base re-verified at superman 079f322.
-**Status:** decisions, not implementation. On current main 41be322, D1 is carried by ticket 176, D2 by ticket 177, D4 by ticket 178 and the G9 Deno replay need by ticket 179. D3 and D5-D8 remain recorded decisions for later tickets; the original draft numbers 143-150 are not free on current main and are not used here.
+**Status:** decisions, not implementation. On current main 41be322, D1 is carried by ticket 176, D2 by ticket 177, D4 by ticket 178 and the G9 Deno replay need by ticket 179; D3 is carried by follow-up ticket 181. D5-D8 remain recorded decisions for later tickets; the original draft numbers 143-150 are not free on current main and are not used here.
 
 ## Evidence
 
@@ -51,12 +51,13 @@ The umbrella ADR 0004 (App key available to PR jobs for the doctor step) conflic
 
 ## Rebased ticket breakdown (current main 41be322)
 
-The original draft reserved numbers 143-150, which are occupied or stale on current main. This spec PR carries the independent Deno-only gate work under fresh numbers; D3 and D5-D8 remain recorded decisions without tickets here:
+The original draft reserved numbers 143-150, which are occupied or stale on current main. This spec PR carries the independent Deno-only gate work under fresh numbers; follow-up ticket 181 carries D3, and D5-D8 remain recorded decisions without tickets here:
 
 - 176 — G3 honors gates.knip.enabled in every stage that runs G3, as a declared n/a (D1, Kind: behavior).
 - 177 — G5 corpus from protected gates.jscpd.corpus config (D2, Kind: behavior).
 - 178 — G11 split scope with a reviewed n/a for unsupported lockfiles (D4, Kind: behavior).
 - 179 — G9 approved-base behavior replay for a Deno test runner (Deno replay need from the r3dlex/ai-tool-workspace adoption ticket 07, Kind: behavior).
+- 181 — G7 arms on skills-config presence; init writes config and lock atomically (D3, Kind: behavior).
 
 ### G9 — approved-base behavior replay for a Deno test runner (recorded need)
 
