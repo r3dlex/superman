@@ -877,6 +877,14 @@ describe("collectProtectedRevisions", () => {
         }),
       ],
       [
+        "nested peer suffix resolved version",
+        nestedVariant({
+          manifest: defaultManifest,
+          lockOverride:
+            "lockfileVersion: '9.0'\nimporters:\n  frontend:\n    devDependencies:\n      '@vitejs/plugin-vue':\n        specifier: 5.2.4\n        version: 5.2.4(vite@8.3.7)\n      vitest:\n        specifier: 5.1.2\n        version: 5.1.2(@types/node@26.6.12)(@vitest/coverage-v8@5.1.2)(vite@8.3.7(@types/node@26.6.12)(jiti@2.7.0)(yaml@2.9.1))\n",
+        }),
+      ],
+      [
         "dependency, devDependency and optionalDependency pins",
         nestedVariant({
           manifest: {
@@ -985,7 +993,8 @@ describe("collectProtectedRevisions", () => {
       ["leading percent scalar", "packages:\n  - %frontend\n", "reserved workspace scalar prefix"],
       ["bracket scalar", "packages:\n  - frontend[0]\n", "reserved workspace scalar character"],
       ["brace scalar", "packages:\n  - {frontend}\n", "reserved workspace scalar character"],
-      ["empty single quoted scalar", "packages:\n  - ''\n", "unterminated workspace quote"],
+      ["empty single quoted scalar", "packages:\n  - ''\n", "invalid workspace package pattern"],
+      ["empty double quoted scalar", 'packages:\n  - ""\n', "invalid workspace package pattern"],
     ];
     for (const [label, workspaceText, detail] of workspaceCases) {
       const out = await run(nestedVariant({ workspaceText, manifest }));
@@ -1146,6 +1155,42 @@ describe("collectProtectedRevisions", () => {
           manifest,
           lockOverride:
             "lockfileVersion: '9.0'\nimporters:\n  frontend:\n    devDependencies:\n      '@vitejs/plugin-vue':\n        specifier: 5.2.4\n        version: 5.2.4\n      vitest:\n        specifier: 5.1.2\n        version: 5.1.2(a)junk(b)\n",
+        }),
+        "lock importer version does not match the manifest pin",
+      ],
+      [
+        "lock version empty peer group",
+        nestedVariant({
+          manifest,
+          lockOverride:
+            "lockfileVersion: '9.0'\nimporters:\n  frontend:\n    devDependencies:\n      '@vitejs/plugin-vue':\n        specifier: 5.2.4\n        version: 5.2.4\n      vitest:\n        specifier: 5.1.2\n        version: 5.1.2()\n",
+        }),
+        "lock importer version does not match the manifest pin",
+      ],
+      [
+        "lock version nested empty peer group",
+        nestedVariant({
+          manifest,
+          lockOverride:
+            "lockfileVersion: '9.0'\nimporters:\n  frontend:\n    devDependencies:\n      '@vitejs/plugin-vue':\n        specifier: 5.2.4\n        version: 5.2.4\n      vitest:\n        specifier: 5.1.2\n        version: 5.1.2(vite@8.3.7())\n",
+        }),
+        "lock importer version does not match the manifest pin",
+      ],
+      [
+        "lock version unbalanced nested peer suffix",
+        nestedVariant({
+          manifest,
+          lockOverride:
+            "lockfileVersion: '9.0'\nimporters:\n  frontend:\n    devDependencies:\n      '@vitejs/plugin-vue':\n        specifier: 5.2.4\n        version: 5.2.4\n      vitest:\n        specifier: 5.1.2\n        version: 5.1.2(vite@8.3.7(jiti@2.7.0)\n",
+        }),
+        "lock importer version does not match the manifest pin",
+      ],
+      [
+        "lock version stray closing peer suffix",
+        nestedVariant({
+          manifest,
+          lockOverride:
+            "lockfileVersion: '9.0'\nimporters:\n  frontend:\n    devDependencies:\n      '@vitejs/plugin-vue':\n        specifier: 5.2.4\n        version: 5.2.4\n      vitest:\n        specifier: 5.1.2\n        version: 5.1.2(vite@8.3.7))\n",
         }),
         "lock importer version does not match the manifest pin",
       ],

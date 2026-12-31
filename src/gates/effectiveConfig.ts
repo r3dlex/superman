@@ -715,7 +715,7 @@ function workspaceScalar(raw: string): string {
   const trimmed = raw.trim();
   const first = trimmed.charAt(0);
   if (first === "'" || first === '"') {
-    if (trimmed.length < 3 || trimmed.charAt(trimmed.length - 1) !== first) {
+    if (trimmed.length === 1 || trimmed.charAt(trimmed.length - 1) !== first) {
       nestedRefusal("unterminated workspace quote");
     }
     if (first === '"') {
@@ -847,9 +847,35 @@ function packageNameFromImport(ref: string): string | undefined {
   return ref.split("/")[0] || undefined;
 }
 
+function isPeerSuffix(tail: string): boolean {
+  let index = 0;
+  const readGroup = (): boolean => {
+    if (tail.charAt(index) !== "(") return false;
+    index += 1;
+    let hasContent = false;
+    while (index < tail.length && tail.charAt(index) !== ")") {
+      if (tail.charAt(index) === "(") {
+        if (!readGroup()) return false;
+        hasContent = true;
+      } else {
+        hasContent = true;
+        index += 1;
+      }
+    }
+    if (tail.charAt(index) !== ")" || !hasContent) return false;
+    index += 1;
+    return true;
+  };
+  if (!tail) return false;
+  while (index < tail.length) {
+    if (!readGroup()) return false;
+  }
+  return true;
+}
+
 function lockVersionMatchesPin(version: string, pin: string): boolean {
   if (version === pin) return true;
-  return version.startsWith(`${pin}(`) && /^(?:\([^()]+\))+$/u.test(version.slice(pin.length));
+  return version.startsWith(`${pin}(`) && isPeerSuffix(version.slice(pin.length));
 }
 
 function isNestedVitestConfigPath(file: string): boolean {
