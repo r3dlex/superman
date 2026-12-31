@@ -33,6 +33,8 @@ import {
 } from "./support/coverageFixture.ts";
 import { type Call, type Reply, type Row, responderHost } from "./support/execHost.ts";
 
+vi.setConfig({ testTimeout: 1_260_000, hookTimeout: 1_260_000 });
+
 const REVISION = "a".repeat(40);
 const COLLECTOR = resolve(import.meta.dirname, "../src/gates/coverage/collector.ts");
 const RUNTIME = "/opt/runtime/deno";

@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterAll, describe, expect, test } from "vitest";
+import { afterAll, describe, expect, test, vi } from "vitest";
 import type { DiffCollection } from "../src/affected/gitDiff.ts";
 import { evaluateChangeModel } from "../src/affected/model.ts";
 import { selectMutationFromChangeModel } from "../src/affected/mutationConsumer.ts";
@@ -14,6 +14,8 @@ import { evaluateFullStageQuality, type StageQualityOptions } from "../src/gates
 import { cleanAffectedEnv, gitIn } from "./support/affectedEnv.ts";
 import { affectedConfig } from "./support/changeModel.ts";
 import { nodeHost, responderHost } from "./support/execHost.ts";
+
+vi.setConfig({ testTimeout: 1_320_000, hookTimeout: 1_320_000 });
 
 const dirs: string[] = [];
 

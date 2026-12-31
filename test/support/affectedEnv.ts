@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { DiffCollection } from "../../src/affected/gitDiff.ts";
@@ -126,18 +126,51 @@ export function writeValidSafetyLedger(root: string, config: SupermanConfig, upd
   );
 }
 
-export function gitIn(cwd: string, ...args: string[]): string {
-  return execFileSync("git", args, {
+export const SYNC_GIT_TIMEOUT_MS = 300_000;
+export const SYNC_GIT_KILL_SIGNAL: NodeJS.Signals = "SIGKILL";
+
+export type SyncGitOptions = {
+  timeoutMs?: number;
+  killSignal?: NodeJS.Signals;
+  env?: Record<string, string | undefined>;
+  stdio?: "ignore" | "pipe" | ["ignore", "pipe", "pipe"];
+};
+
+export function runGitSync(cwd: string, args: readonly string[], options: SyncGitOptions = {}): string {
+  return execFileSync("git", [...args], {
     cwd,
     encoding: "utf8",
-    stdio: ["ignore", "pipe", "pipe"],
-    env: cleanAffectedEnv({
-      GIT_AUTHOR_NAME: "Test Author",
-      GIT_AUTHOR_EMAIL: "test@example.com",
-      GIT_COMMITTER_NAME: "Test Author",
-      GIT_COMMITTER_EMAIL: "test@example.com",
-    }),
-  }).trim();
+    stdio: options.stdio ?? ["ignore", "pipe", "pipe"],
+    timeout: options.timeoutMs ?? SYNC_GIT_TIMEOUT_MS,
+    killSignal: options.killSignal ?? SYNC_GIT_KILL_SIGNAL,
+    env:
+      options.env ??
+      cleanAffectedEnv({
+        GIT_AUTHOR_NAME: "Test Author",
+        GIT_AUTHOR_EMAIL: "test@example.com",
+        GIT_COMMITTER_NAME: "Test Author",
+        GIT_COMMITTER_EMAIL: "test@example.com",
+      }),
+  });
+}
+
+export function spawnGitSync(cwd: string, args: readonly string[], options: SyncGitOptions = {}) {
+  return spawnSync("git", [...args], {
+    cwd,
+    encoding: "utf8",
+    stdio: options.stdio ?? ["ignore", "pipe", "pipe"],
+    timeout: options.timeoutMs ?? SYNC_GIT_TIMEOUT_MS,
+    killSignal: options.killSignal ?? SYNC_GIT_KILL_SIGNAL,
+    ...(options.env ? { env: options.env } : {}),
+  });
+}
+
+export function gitIn(cwd: string, ...args: string[]): string;
+export function gitIn(cwd: string, options: SyncGitOptions, ...args: string[]): string;
+export function gitIn(cwd: string, first: string | SyncGitOptions, ...rest: string[]): string {
+  const options = typeof first === "string" ? {} : first;
+  const args = typeof first === "string" ? [first, ...rest] : rest;
+  return runGitSync(cwd, args, options).trim();
 }
 
 const TEMPLATE_APP_IDENTITY = {

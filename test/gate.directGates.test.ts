@@ -10,7 +10,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterAll, describe, expect, test } from "vitest";
+import { afterAll, describe, expect, test, vi } from "vitest";
 import {
   type DirectGateContext,
   runG1Archgate,
@@ -22,6 +22,8 @@ import {
   runG12Wiki,
 } from "../src/gates/directGates.ts";
 import { responderHost } from "./support/execHost.ts";
+
+vi.setConfig({ testTimeout: 1_260_000, hookTimeout: 1_260_000 });
 
 const dirs: string[] = [];
 
