@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { ExecHost } from "../../src/exec.ts";
 import { configTemplate } from "../../src/templates/config.ts";
@@ -17,15 +17,23 @@ export type WikiRepoFixture = {
   eventFile: (payload: Record<string, unknown>) => string;
 };
 
+export function writeWikiFile(root: string, relPath: string, content: string | Uint8Array): void {
+  const full = join(root, relPath);
+  mkdirSync(dirname(full), { recursive: true });
+  writeFileSync(full, content);
+}
+
+export function cloneWikiDir(sourceDir: string, destDir: string): void {
+  cpSync(sourceDir, destDir, { recursive: true, verbatimSymlinks: true });
+}
+
 export function bindWikiFixture(dir: string, baseSha: string): WikiRepoFixture {
   let eventCount = 0;
   return {
     dir,
     baseSha,
     write(relPath: string, content: string | Uint8Array): void {
-      const full = join(dir, relPath);
-      mkdirSync(dirname(full), { recursive: true });
-      writeFileSync(full, content);
+      writeWikiFile(dir, relPath, content);
     },
     remove(relPath: string): void {
       rmSync(join(dir, relPath), { force: true });
@@ -59,9 +67,7 @@ export function bindWikiFixture(dir: string, baseSha: string): WikiRepoFixture {
 export function createWikiRepo(options: { enableWikiGate?: boolean; enableAffected?: boolean } = {}): WikiRepoFixture {
   const dir = initRepo("superman-wiki-");
   const write = (relPath: string, content: string | Uint8Array): void => {
-    const full = join(dir, relPath);
-    mkdirSync(dirname(full), { recursive: true });
-    writeFileSync(full, content);
+    writeWikiFile(dir, relPath, content);
   };
 
   const config = JSON.parse(

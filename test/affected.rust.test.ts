@@ -6,6 +6,7 @@ import type { DiffCollection } from "../src/affected/gitDiff.ts";
 import { evaluateChangeModel } from "../src/affected/model.ts";
 import { resolveProviders } from "../src/affected/providers.ts";
 import type { AffectedProvider, AffectedReceiptBlock, ChangedFile, ProviderOutput } from "../src/affected/types.ts";
+import type { ExecHost } from "../src/exec.ts";
 import { RELEASE_VERSION } from "../src/version.ts";
 import {
   BUILD_SCRIPT_METADATA,
@@ -116,25 +117,31 @@ async function affectedFor(
     config?: Record<string, unknown>;
     gates?: { test?: string[]; typecheck?: string[] | string[][] };
     providers?: AffectedProvider[];
+    host?: ExecHost;
+    root?: string;
+    env?: NodeJS.ProcessEnv;
   } = {},
 ): Promise<AffectedReceiptBlock> {
-  const { host } = responderHost([
-    [
-      (call) => call.program === "cargo" && call.args.join(" ") === "--version",
-      { status: CARGO_VERSION.code, stdout: CARGO_VERSION.stdout, stderr: CARGO_VERSION.stderr },
-    ],
-    [
-      (call) => call.program === "cargo" && call.args.join(" ") === "metadata --format-version 1 --locked",
-      { status: 0, stdout: `${recorded}\n` },
-    ],
-    [(call) => call.program === "cargo", { status: 101, stderr: "fake cargo: unexpected argv\n" }],
-  ]);
+  const host =
+    options.host ??
+    responderHost([
+      [
+        (call) => call.program === "cargo" && call.args.join(" ") === "--version",
+        { status: CARGO_VERSION.code, stdout: CARGO_VERSION.stdout, stderr: CARGO_VERSION.stderr },
+      ],
+      [
+        (call) => call.program === "cargo" && call.args.join(" ") === "metadata --format-version 1 --locked",
+        { status: 0, stdout: `${recorded}\n` },
+      ],
+      [(call) => call.program === "cargo", { status: 101, stderr: "fake cargo: unexpected argv\n" }],
+    ]).host;
   const config = affectedTestConfig(options.config);
   return evaluateChangeModel({
-    root: WORKSPACE_ROOT,
+    root: options.root ?? WORKSPACE_ROOT,
     config: { ...config, gates: { ...config.gates, ...CARGO_GATES, ...options.gates } },
     diff: workspaceDiff(changedFiles, options),
     host,
+    env: options.env,
     providers: options.providers,
   });
 }
@@ -223,13 +230,10 @@ function expectProviderError(model: AffectedReceiptBlock, failure: string): void
 describe("rust provider: recorded cargo metadata for core ← api ← cli (AC 1)", () => {
   test("a core change selects core and its reverse dependents api and cli with cargo test -p argv", async () => {
     const { root, env } = fakeCargoWorkspace(CORE_API_CLI_METADATA);
-    const config = affectedTestConfig();
-    const model = await evaluateChangeModel({
+    const model = await affectedFor(CORE_API_CLI_METADATA, [{ path: "crates/core/src/lib.rs", status: "M" }], {
       root,
-      config: { ...config, gates: { ...config.gates, ...CARGO_GATES } },
-      diff: workspaceDiff([{ path: "crates/core/src/lib.rs", status: "M" }]),
-      host: nodeHost(),
       env,
+      host: nodeHost(),
     });
 
     expect(model.mode).toBe("affected");

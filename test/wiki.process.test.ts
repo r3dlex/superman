@@ -1,15 +1,5 @@
 import { spawnSync } from "node:child_process";
-import {
-  cpSync,
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  realpathSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -17,6 +7,7 @@ import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
 import { configTemplate } from "../src/templates/config.ts";
 import { vaultPolicyTemplate, wikiLogTemplate } from "../src/templates/vault.ts";
 import { git, initRepo } from "./support/git.ts";
+import { cloneWikiDir, writeWikiFile as writeRepoFile } from "./support/wikiFixture.ts";
 
 vi.setConfig({ testTimeout: 360_000, hookTimeout: 360_000 });
 
@@ -78,12 +69,6 @@ function probePinnedDeno(denoBin: string, pinned: string, env: NodeJS.ProcessEnv
     const reported = probe.error?.message ?? (probe.stdout.split("\n")[0] || ended);
     throw new Error(`tool error: ${denoBin} is not Deno ${pinned} (${reported})`);
   }
-}
-
-function writeRepoFile(root: string, rel: string, content: string): void {
-  const full = join(root, rel);
-  mkdirSync(dirname(full), { recursive: true });
-  writeFileSync(full, content, "utf8");
 }
 
 function buildConformanceRepo(ownedDir: string, name: string): { dir: string; baseSha: string } {
@@ -197,17 +182,17 @@ function buildConformanceRepo(ownedDir: string, name: string): { dir: string; ba
   return { dir, baseSha };
 }
 
-function runDenoCli(params: {
-  denoBin: string;
-  cwd: string;
-  args: string[];
-  readRoots: readonly string[];
-  writeRoots: readonly string[];
-  env: NodeJS.ProcessEnv;
-  receiptPath?: string;
-}): ProcessResult {
+function runDenoCli(
+  envCtx: ConformanceEnv,
+  params: {
+    cwd: string;
+    args: string[];
+    env?: NodeJS.ProcessEnv;
+    receiptPath?: string;
+  },
+): ProcessResult {
   const result = spawnSync(
-    params.denoBin,
+    envCtx.denoBin,
     [
       "run",
       "--no-prompt",
@@ -215,8 +200,8 @@ function runDenoCli(params: {
       "--no-lock",
       "--no-npm",
       "--no-remote",
-      `--allow-read=${[...new Set(params.readRoots)].join(",")}`,
-      `--allow-write=${[...new Set(params.writeRoots)].join(",")}`,
+      `--allow-read=${[...new Set(envCtx.readRoots)].join(",")}`,
+      `--allow-write=${[...new Set(envCtx.writeRoots)].join(",")}`,
       "--allow-env",
       "--allow-run=git,gh,node,pnpm",
       MAIN_ENTRY,
@@ -225,7 +210,7 @@ function runDenoCli(params: {
     {
       cwd: params.cwd,
       encoding: "utf8",
-      env: params.env,
+      env: params.env ?? envCtx.baseEnv,
       timeout: 30_000,
     },
   );
@@ -242,7 +227,6 @@ function runDenoCli(params: {
 describe("OKF wiki validator and G12 real pinned Deno CLI conformance", () => {
   let ctx: ConformanceEnv | undefined;
   let ownedDir: string | undefined;
-  let ciFixture: CiFixture | undefined;
 
   beforeAll(() => {
     if (!existsSync(WIKI_CLI_ENTRY)) return;
@@ -293,32 +277,26 @@ describe("OKF wiki validator and G12 real pinned Deno CLI conformance", () => {
 
   function cloneConformanceRepo(envCtx: ConformanceEnv, label: string): { dir: string; baseSha: string } {
     const dir = mkdtempSync(join(envCtx.owned, `superman-deno-wiki-${label}-`));
-    cpSync(envCtx.templateDir, dir, { recursive: true, verbatimSymlinks: true });
+    cloneWikiDir(envCtx.templateDir, dir);
     return { dir, baseSha: envCtx.templateBaseSha };
   }
 
-  function runAdversarial(label: string, mutate: (dir: string) => void): ProcessResult {
+  function runFullCheck(label: string, mutate: (dir: string) => void): ProcessResult {
     const envCtx = requireCtx();
     const { dir, baseSha } = cloneConformanceRepo(envCtx, label);
     mutate(dir);
     git(dir, "add", "-A");
     git(dir, "commit", "-qm", label);
     const receiptPath = join(dir, `.superman-ci/${label}.json`);
-    return runDenoCli({
-      denoBin: envCtx.denoBin,
+    return runDenoCli(envCtx, {
       cwd: dir,
       args: ["wiki", "check", "--base", baseSha, "--full", "--receipt", `.superman-ci/${label}.json`],
-      readRoots: envCtx.readRoots,
-      writeRoots: envCtx.writeRoots,
-      env: envCtx.baseEnv,
       receiptPath,
     });
   }
 
-  function requireCiFixture(): CiFixture {
-    if (ciFixture) return ciFixture;
-    const envCtx = requireCtx();
-    const { dir, baseSha } = cloneConformanceRepo(envCtx, "ci-gate");
+  function makeCiFixture(envCtx: ConformanceEnv, label: string): CiFixture {
+    const { dir, baseSha } = cloneConformanceRepo(envCtx, label);
     git(dir, "checkout", "-qb", "ticket/wiki-ci-03");
     writeRepoFile(
       dir,
@@ -331,7 +309,7 @@ describe("OKF wiki validator and G12 real pinned Deno CLI conformance", () => {
     git(dir, "checkout", "-q", "--detach", baseSha);
     git(dir, "merge", "--no-ff", "--no-edit", "-q", ciHead);
     const ciMerge = git(dir, "rev-parse", "HEAD");
-    const ciEvent = join(envCtx.owned, "ci-event.json");
+    const ciEvent = join(envCtx.owned, `${label}-event.json`);
     writeFileSync(
       ciEvent,
       JSON.stringify({
@@ -343,7 +321,7 @@ describe("OKF wiki validator and G12 real pinned Deno CLI conformance", () => {
         },
       }),
     );
-    ciFixture = {
+    return {
       dir,
       baseSha,
       env: {
@@ -355,7 +333,6 @@ describe("OKF wiki validator and G12 real pinned Deno CLI conformance", () => {
         HEAD_REF: "ticket/wiki-ci-03",
       },
     };
-    return ciFixture;
   }
 
   test("passes nontrivial YAML, Markdown, wikilinks, and timestamps under pinned Deno with runtime and asset identities", () => {
@@ -372,12 +349,9 @@ describe("OKF wiki validator and G12 real pinned Deno CLI conformance", () => {
     const validEvent = join(envCtx.owned, "valid-event.json");
     writeFileSync(validEvent, JSON.stringify({ pull_request: { number: 61 } }));
     const validReceipt = join(validDir, ".superman-ci/valid.json");
-    const validCheck = runDenoCli({
-      denoBin: envCtx.denoBin,
+    const validCheck = runDenoCli(envCtx, {
       cwd: validDir,
       args: ["wiki", "check", "--base", validBase, "--pr", "61", "--receipt", ".superman-ci/valid.json"],
-      readRoots: envCtx.readRoots,
-      writeRoots: envCtx.writeRoots,
       env: { ...envCtx.baseEnv, GITHUB_EVENT_NAME: "pull_request", GITHUB_EVENT_PATH: validEvent },
       receiptPath: validReceipt,
     });
@@ -424,12 +398,9 @@ describe("OKF wiki validator and G12 real pinned Deno CLI conformance", () => {
     const renameEvent = join(envCtx.owned, "rename-event.json");
     writeFileSync(renameEvent, JSON.stringify({ pull_request: { number: 62 } }));
     const renameReceipt = join(renameDir, ".superman-ci/rename.json");
-    const headingRenameAffected = runDenoCli({
-      denoBin: envCtx.denoBin,
+    const headingRenameAffected = runDenoCli(envCtx, {
       cwd: renameDir,
       args: ["wiki", "check", "--base", renameBase, "--pr", "62", "--receipt", ".superman-ci/rename.json"],
-      readRoots: envCtx.readRoots,
-      writeRoots: envCtx.writeRoots,
       env: { ...envCtx.baseEnv, GITHUB_EVENT_NAME: "pull_request", GITHUB_EVENT_PATH: renameEvent },
       receiptPath: renameReceipt,
     });
@@ -439,7 +410,7 @@ describe("OKF wiki validator and G12 real pinned Deno CLI conformance", () => {
   });
 
   test("blocks billion-laughs YAML alias expansion under pinned Deno", () => {
-    const yamlBombCheck = runAdversarial("bomb", (dir) => {
+    const yamlBombCheck = runFullCheck("bomb", (dir) => {
       writeRepoFile(
         dir,
         "wiki/page.md",
@@ -461,7 +432,7 @@ describe("OKF wiki validator and G12 real pinned Deno CLI conformance", () => {
   });
 
   test("blocks executable YAML tags under pinned Deno", () => {
-    const executableTagCheck = runAdversarial("exec-tag", (dir) => {
+    const executableTagCheck = runFullCheck("exec-tag", (dir) => {
       writeRepoFile(dir, "wiki/page.md", '---\ntype: concept\nhook: !!js/function "()=>1"\n---\n# Tag\n');
     });
     expect(executableTagCheck.status).toBe(1);
@@ -469,7 +440,7 @@ describe("OKF wiki validator and G12 real pinned Deno CLI conformance", () => {
   });
 
   test("blocks duplicate YAML keys under pinned Deno", () => {
-    const duplicateKeyCheck = runAdversarial("dup-key", (dir) => {
+    const duplicateKeyCheck = runFullCheck("dup-key", (dir) => {
       writeRepoFile(dir, "wiki/page.md", '---\ntype: concept\n"type": override\n---\n# Dup\n');
     });
     expect(duplicateKeyCheck.status).toBe(1);
@@ -477,7 +448,7 @@ describe("OKF wiki validator and G12 real pinned Deno CLI conformance", () => {
   });
 
   test("blocks __proto__ YAML frontmatter bypass under pinned Deno", () => {
-    const protoPollutionCheck = runAdversarial("proto-bypass", (dir) => {
+    const protoPollutionCheck = runFullCheck("proto-bypass", (dir) => {
       writeRepoFile(
         dir,
         "wiki/page.md",
@@ -489,14 +460,14 @@ describe("OKF wiki validator and G12 real pinned Deno CLI conformance", () => {
   });
 
   test("parses astral Unicode emojis inside flow sequences under pinned Deno", () => {
-    const astralUnicodeCheck = runAdversarial("astral-unicode", (dir) => {
+    const astralUnicodeCheck = runFullCheck("astral-unicode", (dir) => {
       writeRepoFile(dir, "wiki/page.md", "---\ntype: concept\ntags: [🚀, ok]\n---\n\n# Astral\n");
     });
     expect(astralUnicodeCheck.status, astralUnicodeCheck.stderr).toBe(0);
   });
 
   test("blocks date-only ISO timestamps under pinned Deno", () => {
-    const dateOnlyTimestampCheck = runAdversarial("date-only", (dir) => {
+    const dateOnlyTimestampCheck = runFullCheck("date-only", (dir) => {
       writeRepoFile(dir, "wiki/page.md", "---\ntype: concept\nstale_after: 2026-12-16\n---\n# DateOnly\n");
     });
     expect(dateOnlyTimestampCheck.status).toBe(1);
@@ -504,7 +475,7 @@ describe("OKF wiki validator and G12 real pinned Deno CLI conformance", () => {
   });
 
   test("blocks basename wikilink lookup under pinned Deno", () => {
-    const brokenBasenameWikiCheck = runAdversarial("basename", (dir) => {
+    const brokenBasenameWikiCheck = runFullCheck("basename", (dir) => {
       writeRepoFile(dir, "wiki/page.md", "---\ntype: concept\n---\n\nSee [[target]].\n");
     });
     expect(brokenBasenameWikiCheck.status).toBe(1);
@@ -512,7 +483,7 @@ describe("OKF wiki validator and G12 real pinned Deno CLI conformance", () => {
   });
 
   test("blocks fake future merge metadata in log entries under pinned Deno", () => {
-    const fakeMergeLogCheck = runAdversarial("fake-merge", (dir) => {
+    const fakeMergeLogCheck = runFullCheck("fake-merge", (dir) => {
       writeRepoFile(
         dir,
         "wiki/log.md",
@@ -524,7 +495,7 @@ describe("OKF wiki validator and G12 real pinned Deno CLI conformance", () => {
   });
 
   test("blocks multi-line fake future merge metadata in log sub-bullets under pinned Deno", () => {
-    const multiLineFakeMergeCheck = runAdversarial("multi-fake-merge", (dir) => {
+    const multiLineFakeMergeCheck = runFullCheck("multi-fake-merge", (dir) => {
       writeRepoFile(
         dir,
         "wiki/log.md",
@@ -536,7 +507,7 @@ describe("OKF wiki validator and G12 real pinned Deno CLI conformance", () => {
   });
 
   test("passes ordinary concept page mentioning a prior PR without duplicate-log false positive under pinned Deno", () => {
-    const ordinaryConceptPrMentionCheck = runAdversarial("concept-pr-mention", (dir) => {
+    const ordinaryConceptPrMentionCheck = runFullCheck("concept-pr-mention", (dir) => {
       writeRepoFile(
         dir,
         "wiki/page.md",
@@ -547,7 +518,7 @@ describe("OKF wiki validator and G12 real pinned Deno CLI conformance", () => {
   });
 
   test("blocks duplicate PR numbers within the same indexed log archive under pinned Deno", () => {
-    const sameArchiveDuplicateCheck = runAdversarial("same-archive-dup", (dir) => {
+    const sameArchiveDuplicateCheck = runFullCheck("same-archive-dup", (dir) => {
       writeRepoFile(
         dir,
         "wiki/log-2025.md",
@@ -564,7 +535,7 @@ describe("OKF wiki validator and G12 real pinned Deno CLI conformance", () => {
   });
 
   test("blocks committed symlinks inside governed roots under pinned Deno", () => {
-    const symlinkCheck = runAdversarial("symlink", (dir) => {
+    const symlinkCheck = runFullCheck("symlink", (dir) => {
       symlinkSync("sub/target.md", join(dir, "wiki/escape-link.md"));
     });
     expect(symlinkCheck.status).toBe(1);
@@ -573,14 +544,11 @@ describe("OKF wiki validator and G12 real pinned Deno CLI conformance", () => {
 
   test("executes full armed blocking G12 inside gate ci without --affected under pinned Deno", () => {
     const envCtx = requireCtx();
-    const ci = requireCiFixture();
+    const ci = makeCiFixture(envCtx, "ci-gate-full");
     const ciReceipt = join(ci.dir, ".superman-ci/ci-g12.json");
-    const ciArmedGate = runDenoCli({
-      denoBin: envCtx.denoBin,
+    const ciArmedGate = runDenoCli(envCtx, {
       cwd: ci.dir,
       args: ["gate", "ci", "--base", ci.baseSha, "--gate", "G12", "--receipt", ".superman-ci/ci-g12.json"],
-      readRoots: envCtx.readRoots,
-      writeRoots: envCtx.writeRoots,
       env: ci.env,
       receiptPath: ciReceipt,
     });
@@ -607,10 +575,9 @@ describe("OKF wiki validator and G12 real pinned Deno CLI conformance", () => {
 
   test("executes affected armed blocking G12 inside gate ci --affected under pinned Deno", () => {
     const envCtx = requireCtx();
-    const ci = requireCiFixture();
+    const ci = makeCiFixture(envCtx, "ci-gate-affected");
     const ciAffectedReceipt = join(ci.dir, ".superman-ci/ci-g12-affected.json");
-    const ciAffectedGate = runDenoCli({
-      denoBin: envCtx.denoBin,
+    const ciAffectedGate = runDenoCli(envCtx, {
       cwd: ci.dir,
       args: [
         "gate",
@@ -623,8 +590,6 @@ describe("OKF wiki validator and G12 real pinned Deno CLI conformance", () => {
         "--receipt",
         ".superman-ci/ci-g12-affected.json",
       ],
-      readRoots: envCtx.readRoots,
-      writeRoots: envCtx.writeRoots,
       env: ci.env,
       receiptPath: ciAffectedReceipt,
     });
@@ -692,13 +657,9 @@ describe("OKF wiki validator and G12 real pinned Deno CLI conformance", () => {
 
   test("exits 2 on invalid wiki check CLI flags under pinned Deno", () => {
     const envCtx = requireCtx();
-    const usageError = runDenoCli({
-      denoBin: envCtx.denoBin,
+    const usageError = runDenoCli(envCtx, {
       cwd: envCtx.templateDir,
       args: ["wiki", "check", "--bogus"],
-      readRoots: envCtx.readRoots,
-      writeRoots: envCtx.writeRoots,
-      env: envCtx.baseEnv,
     });
     expect(usageError.status).toBe(2);
     expect(usageError.stderr).toContain("usage: superman wiki check");

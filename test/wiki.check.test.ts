@@ -1,4 +1,4 @@
-import { chmodSync, cpSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -11,12 +11,17 @@ import type { WikiReceiptData } from "../src/wiki/types.ts";
 import { cleanAffectedEnv, POISONED_AMBIENT_ENV, withAmbientProcessEnv } from "./support/affectedEnv.ts";
 import { nodeHost, responderHost } from "./support/execHost.ts";
 import { git } from "./support/git.ts";
-import { bindWikiFixture, createGitAndGhHost, createWikiRepo, readJsonFile } from "./support/wikiFixture.ts";
+import {
+  bindWikiFixture,
+  cloneWikiDir,
+  createGitAndGhHost,
+  createWikiRepo,
+  readJsonFile,
+} from "./support/wikiFixture.ts";
 
 vi.setConfig({ testTimeout: 660_000, hookTimeout: 660_000 });
 
 const cleanupDirs: string[] = [];
-const suiteTemplateDirs: string[] = [];
 const pageRepoTemplates = new Map<string, { dir: string; baseSha: string }>();
 const FIXED_NOW_MS = Date.parse("2026-12-16T12:00:00.000Z");
 let savedArchgateBin: string | undefined;
@@ -48,9 +53,63 @@ afterEach(() => {
 });
 
 afterAll(() => {
-  for (const dir of suiteTemplateDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  for (const template of pageRepoTemplates.values()) rmSync(template.dir, { recursive: true, force: true });
   pageRepoTemplates.clear();
 });
+
+function buildPageTemplate(enableWikiGate: boolean, enableAffected: boolean): { dir: string; baseSha: string } {
+  const built = createWikiRepo({ enableWikiGate, enableAffected });
+  built.write(
+    "wiki/target.md",
+    ["---", "type: concept", "---", "", "# Target Guide", "", "## Original Heading", "", "Details here.", ""].join(
+      "\n",
+    ),
+  );
+  built.write(
+    "wiki/consumer.md",
+    [
+      "---",
+      "type: architecture-note",
+      "defaults: &shared_provenance",
+      "  by: human:alice",
+      "  at: 2026-12-10T09:30:00Z",
+      "generated: *shared_provenance",
+      "verified:",
+      "  - *shared_provenance",
+      "custom_tag: !local-meta preserved",
+      "---",
+      "",
+      "# Consumer Page",
+      "",
+      "Read the [target section][target-ref] for details.",
+      "",
+      "[target-ref]: target.md#original-heading",
+      "",
+    ].join("\n"),
+  );
+  built.write(
+    "wiki/index.md",
+    [
+      "---",
+      'okf_version: "0.2"',
+      "---",
+      "",
+      "# Wiki Index",
+      "",
+      "* [Update Log](log.md)",
+      "* [Target Guide](target.md)",
+      "* [Consumer Page](consumer.md)",
+      "",
+    ].join("\n"),
+  );
+  built.write(
+    "wiki/log.md",
+    ["# Wiki Update Log", "", "## 2026-12-15", "", "- PR #10: initial target and consumer wiki pages", ""].join("\n"),
+  );
+  const baseSha = built.commit("add baseline wiki pages");
+  git(built.dir, "update-ref", "refs/remotes/origin/main", baseSha);
+  return { dir: built.dir, baseSha };
+}
 
 function createRepoWithPages(options: { enableWikiGate?: boolean; enableAffected?: boolean } = {}) {
   const enableWikiGate = options.enableWikiGate ?? true;
@@ -58,63 +117,12 @@ function createRepoWithPages(options: { enableWikiGate?: boolean; enableAffected
   const key = `${enableWikiGate}:${enableAffected}`;
   let template = pageRepoTemplates.get(key);
   if (!template) {
-    const built = createWikiRepo({ enableWikiGate, enableAffected });
-    suiteTemplateDirs.push(built.dir);
-    built.write(
-      "wiki/target.md",
-      ["---", "type: concept", "---", "", "# Target Guide", "", "## Original Heading", "", "Details here.", ""].join(
-        "\n",
-      ),
-    );
-    built.write(
-      "wiki/consumer.md",
-      [
-        "---",
-        "type: architecture-note",
-        "defaults: &shared_provenance",
-        "  by: human:alice",
-        "  at: 2026-12-10T09:30:00Z",
-        "generated: *shared_provenance",
-        "verified:",
-        "  - *shared_provenance",
-        "custom_tag: !local-meta preserved",
-        "---",
-        "",
-        "# Consumer Page",
-        "",
-        "Read the [target section][target-ref] for details.",
-        "",
-        "[target-ref]: target.md#original-heading",
-        "",
-      ].join("\n"),
-    );
-    built.write(
-      "wiki/index.md",
-      [
-        "---",
-        'okf_version: "0.2"',
-        "---",
-        "",
-        "# Wiki Index",
-        "",
-        "* [Update Log](log.md)",
-        "* [Target Guide](target.md)",
-        "* [Consumer Page](consumer.md)",
-        "",
-      ].join("\n"),
-    );
-    built.write(
-      "wiki/log.md",
-      ["# Wiki Update Log", "", "## 2026-12-15", "", "- PR #10: initial target and consumer wiki pages", ""].join("\n"),
-    );
-    const baseSha = built.commit("add baseline wiki pages");
-    git(built.dir, "update-ref", "refs/remotes/origin/main", baseSha);
-    template = { dir: built.dir, baseSha };
+    template = buildPageTemplate(enableWikiGate, enableAffected);
     pageRepoTemplates.set(key, template);
   }
   const dir = mkdtempSync(join(tmpdir(), "superman-wiki-clone-"));
   cleanupDirs.push(dir);
-  cpSync(template.dir, dir, { recursive: true, verbatimSymlinks: true });
+  cloneWikiDir(template.dir, dir);
   return { fixture: bindWikiFixture(dir, template.baseSha), baseSha: template.baseSha };
 }
 
