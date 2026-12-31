@@ -2,6 +2,10 @@
 
 Record newest-first `YYYY-MM-DD` headings with one PR-number-keyed entry per PR before review.
 
+## 2026-12-31
+
+- PR #326: ticket 175 - reduce load-sensitive test work in `test/wiki.process.test.ts` (move 18 real Deno invocations out of `beforeAll`), `test/affected.rust.test.ts` (88 pure graph cases on `responderHost`), and `test/wiki.check.test.ts` / `test/support/wikiFixture.ts` (template cloning); zero `src/` edits, timeouts, or dropped assertions; no wiki content promoted
+
 ## 2026-12-30
 
 - PR #323: spec(identity) - add r3dlex/rib-bug-tracking to identity.agent.app.repos (transitional operator decision 2026-12-30); fail-closed check and ADR 0028 unchanged; no wiki content promoted
