@@ -895,6 +895,34 @@ describe("evaluatePathPolicy (ticket/* branches)", () => {
     ).toBe(true);
   });
 
+  test("refuses a regression-test ticket changing a configured comment baseline under testSupport", async () => {
+    const baselinePath = "test/comment-baselines.json";
+    const config = {
+      ...CUSTOM_CONFIG,
+      gates: { ...CUSTOM_CONFIG.gates, comments: { enabled: true, baseline: baselinePath } },
+    };
+    const repo = createRegressionPolicyRepo({
+      [baselinePath]: commentBaseline({ counts: { "src/app.ts": 0 } }),
+    });
+    const res = await repo.evaluate(
+      "ticket/demo-01",
+      {
+        "test/app.test.ts": "export const baseline = 2;\n",
+        [baselinePath]: commentBaseline({ counts: { "src/app.ts": 1 } }),
+        [regressionTicketPath]: regressionTicket("resolved"),
+      },
+      { ...regressionOptions, config },
+    );
+    expect(res.status).toBe("fail");
+    expect(
+      res.findings.some(
+        (finding: PathPolicyFinding) =>
+          finding.file === baselinePath && /mutation ratchet or comment baseline/u.test(finding.message),
+      ),
+      JSON.stringify(res.findings),
+    ).toBe(true);
+  });
+
   test("matches a slash-free paths.tests glob on a regression-test ticket", async () => {
     const config = {
       ...CUSTOM_CONFIG,
@@ -1129,11 +1157,14 @@ describe("evaluatePathPolicy (ticket/* branches)", () => {
     ).toBe(true);
   });
 
-  test("refuses a brought regression-test ticket", async () => {
+  test("refuses a brought regression-test ticket and reports other G4 findings", async () => {
     const repo = createRegressionPolicyRepo();
     const res = await repo.evaluate(
       "ticket/demo-01",
-      {},
+      {
+        "test/app.test.ts": "export const baseline = 2;\n",
+        "biome.json": '{"formatter":{"indentWidth":2}}\n',
+      },
       {
         ticketKind: "regression-test",
         ticketPath: regressionTicketPath,
@@ -1142,7 +1173,12 @@ describe("evaluatePathPolicy (ticket/* branches)", () => {
       },
     );
     expect(res.status).toBe("fail");
-    expect(res.findings[0]?.message).toMatch(/brought ticket cannot declare Kind: regression-test/u);
+    expect(res.findings.map((finding: PathPolicyFinding) => finding.message)).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(/brought ticket cannot declare Kind: regression-test/u),
+        expect.stringMatching(/protected paths/u),
+      ]),
+    );
   });
 
   test("evaluatePathPolicy rejects case-variant and NFD protected aliases and NFC lowercase tree collisions", async () => {

@@ -34,9 +34,7 @@ import {
 } from "./effectiveConfig.ts";
 import { type FieldChange, protectedFieldChangesForRevisions } from "./protectedFields.ts";
 import { validateRatchetChange } from "./ratchetPolicy.ts";
-import { isReplayExemptTicketKind, onlyStatusLineChanged, type TicketKind } from "./traceability.ts";
-
-export type { TicketKind } from "./traceability.ts";
+import { isBaseOnlyTicketKind, onlyStatusLineChanged } from "./traceability.ts";
 
 export type ClassifyBranchOptions = {
   baseSpecSlugs: readonly string[];
@@ -51,6 +49,8 @@ export type BranchClassification =
   | { kind: "ticket"; slug: string; number: number; rawNumber: string }
   | { kind: "chore"; subtype: "skills" | "wiki" }
   | { kind: "unknown"; error: string };
+
+export type TicketKind = "behavior" | "refactor" | "knowledge" | "regression-test";
 
 export type PathPolicyFinding = {
   file?: string;
@@ -470,6 +470,7 @@ async function evaluateRegressionTestFiles(context: TicketPolicyContext): Promis
     findings.push({ message: "G4: regression-test tickets require configured paths.tests and paths.testSupport" });
     return;
   }
+  const baselinePath = resolveCommentBaselinePath(config.gates.comments);
   let hasChangedTest = false;
   for (const file of changedFiles) {
     const isOwnTicket = file === options.ticketPath;
@@ -478,6 +479,13 @@ async function evaluateRegressionTestFiles(context: TicketPolicyContext): Promis
     const isSupport = matchesAny(config.paths.testSupport, file);
     if (isProtectedTicketPath(file, protectedGlobs, policyPaths, isWikiLogPath)) {
       findings.push(protectedTicketFinding(file));
+      continue;
+    }
+    if (file === RATCHET_FILE || file === baselinePath) {
+      findings.push({
+        file,
+        message: "G4: regression-test tickets may not change the mutation ratchet or comment baseline",
+      });
       continue;
     }
     if (!(isOwnTicket || isWikiLog || isTest || isSupport)) {
@@ -515,12 +523,11 @@ async function evaluateTicketFiles(context: NormalTicketPolicyContext): Promise<
   const { options, baseView, candidateView, changedFiles, protectedGlobs, policyPaths, findings } = context;
   const baselinePath = resolveCommentBaselinePath(options.config?.gates.comments);
   const checkOnlyStatus = statusOnlyChecker(options);
-  if (options.broughtTicket && options.ticketKind && isReplayExemptTicketKind(options.ticketKind)) {
+  if (options.broughtTicket && options.ticketKind && isBaseOnlyTicketKind(options.ticketKind)) {
     findings.push({
       file: options.ticketPath,
       message: `G4: a brought ticket cannot declare Kind: ${options.ticketKind}`,
     });
-    if (options.ticketKind === "regression-test") return;
   }
   if (options.ticketKind === "regression-test") {
     await evaluateRegressionTestFiles({

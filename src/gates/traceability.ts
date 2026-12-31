@@ -2,26 +2,26 @@ import { posix } from "node:path";
 import { exec } from "../exec.ts";
 import { type GitTarget, parseLsTreeZ, showBlob, type TreeEntry } from "../git.ts";
 import { compileTicketBranch, parseTicketBranch } from "../glob.ts";
+import type { TicketKind } from "./pathPolicy.ts";
 
 export type TicketTreeEntry = { number: number; rawNumber: string; path: string; mode: string };
-const TICKET_KINDS = ["behavior", "refactor", "knowledge", "regression-test"] as const;
-export type TicketKind = (typeof TICKET_KINDS)[number];
+const TICKET_KINDS = ["behavior", "refactor", "knowledge", "regression-test"] as const satisfies readonly TicketKind[];
 export type TicketKindResult = { ok: true; kind: TicketKind } | { ok: false; reason: string };
 
 const TICKET_KIND_SET: ReadonlySet<string> = new Set(TICKET_KINDS);
-type ReplayExemptLabels = { gateReason: string; declarationReason: string };
-const REPLAY_EXEMPT_LABELS = new Map<TicketKind, ReplayExemptLabels>([
+type BaseOnlyTicketKindLabels = { gateReason: string; declarationReason: string };
+const BASE_ONLY_TICKET_KIND_LABELS = new Map<TicketKind, BaseOnlyTicketKindLabels>([
   ["knowledge", { gateReason: "knowledge-only ticket", declarationReason: "knowledge ticket" }],
   ["regression-test", { gateReason: "regression-test ticket", declarationReason: "regression-test ticket" }],
 ]);
 const EXPECTED_TICKET_KINDS = `${TICKET_KINDS.slice(0, -1).join(", ")}, or ${TICKET_KINDS.at(-1)}`;
 
-export function replayExemptLabels(kind: TicketKind): ReplayExemptLabels | undefined {
-  return REPLAY_EXEMPT_LABELS.get(kind);
+export function baseOnlyTicketKindLabels(kind: TicketKind): BaseOnlyTicketKindLabels | undefined {
+  return BASE_ONLY_TICKET_KIND_LABELS.get(kind);
 }
 
-export function isReplayExemptTicketKind(kind: TicketKind): boolean {
-  return REPLAY_EXEMPT_LABELS.has(kind);
+export function isBaseOnlyTicketKind(kind: TicketKind): boolean {
+  return BASE_ONLY_TICKET_KIND_LABELS.has(kind);
 }
 
 export type TraceabilityInput = {
@@ -305,7 +305,7 @@ async function readBroughtKind(
     errors.push(`G8: brought ticket ${brought.path}: ${parsedKind.reason}`);
     return undefined;
   }
-  if (isReplayExemptTicketKind(parsedKind.kind)) {
+  if (isBaseOnlyTicketKind(parsedKind.kind)) {
     errors.push(`G8: brought ticket ${brought.path} cannot declare Kind: ${parsedKind.kind}`);
     return undefined;
   }

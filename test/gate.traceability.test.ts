@@ -2,6 +2,7 @@ import { chmodSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:f
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import type { ExecHost } from "../src/exec.ts";
+import type { TicketKind } from "../src/gates/pathPolicy.ts";
 import {
   checkDerivedReadiness,
   checkMarkdownCitations,
@@ -12,7 +13,6 @@ import {
   parseTicketKind,
   type ReadinessTicket,
   resolveTicketTraceability,
-  type TicketKind,
   type TicketKindResult,
   type TicketResolution,
   type TicketStatus,

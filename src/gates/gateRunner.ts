@@ -58,8 +58,8 @@ import {
   type StageQualityOutcome,
 } from "./stageQuality.ts";
 import {
+  baseOnlyTicketKindLabels,
   checkMarkdownCitations,
-  replayExemptLabels,
   resolveTicketTraceability,
   type TicketResolution,
 } from "./traceability.ts";
@@ -340,12 +340,12 @@ function createPolicyGateEvaluator(ctx: {
   return state;
 }
 
-function withReplayExemptG9Reason(
+function withBaseOnlyTicketG9Reason(
   outcome: StageQualityOutcome,
   ticketKind: TicketKind | undefined,
 ): StageQualityOutcome {
   if (!ticketKind) return outcome;
-  const reason = replayExemptLabels(ticketKind)?.gateReason;
+  const reason = baseOnlyTicketKindLabels(ticketKind)?.gateReason;
   if (!reason) return outcome;
   return {
     ...outcome,
@@ -368,7 +368,7 @@ async function evaluateQualityDriver(ctx: {
 }): Promise<Evaluation> {
   const { root, config, identity, options, affectedModel } = ctx;
   const policyState = createPolicyGateEvaluator(ctx);
-  const outcome = withReplayExemptG9Reason(
+  const outcome = withBaseOnlyTicketG9Reason(
     await evaluateFullStageQuality({
       root,
       stage: options.stage,
@@ -573,9 +573,9 @@ async function runG9(
   if (!resolution) return nonTicketEvaluation("G9", policy);
   const prKind = receiptPrKind(policy.classification);
   const g4 = g4PassOrNa(policy);
-  const replayExempt = replayExemptLabels(resolution.kind);
-  if (replayExempt) {
-    const reason = replayExempt.gateReason;
+  const baseOnly = baseOnlyTicketKindLabels(resolution.kind);
+  if (baseOnly) {
+    const reason = baseOnly.gateReason;
     return {
       results: [g4, { gate: "G8", status: "pass" }, { gate: "G9", status: "n/a", reason }],
       prKind,

@@ -23,7 +23,7 @@ import {
   validateStagePolicy,
   withArmedGates,
 } from "../gates/qualityPolicy.ts";
-import { replayExemptLabels } from "../gates/traceability.ts";
+import { baseOnlyTicketKindLabels } from "../gates/traceability.ts";
 import { validateReceiptCoverage, validateReplayAndQuality } from "./coverageReplay.ts";
 import type { CoverageRetirementDecision } from "./coverageRetirement.ts";
 import type { PolicyLoadResult } from "./policyLoader.ts";
@@ -646,7 +646,7 @@ function buildDynamicDeclarations(
       { gate: "G9", stage: "ci", leg, status: "n/a", reason: "non-ticket PR" },
     );
   } else if (ticketKind) {
-    const reason = replayExemptLabels(ticketKind)?.declarationReason;
+    const reason = baseOnlyTicketKindLabels(ticketKind)?.declarationReason;
     if (reason) {
       dynamic.push(
         { gate: "G6", stage: "ci", leg, status: "n/a", reason },
