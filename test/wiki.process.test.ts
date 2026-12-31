@@ -271,7 +271,6 @@ describe("OKF wiki validator and G12 real pinned Deno CLI conformance", () => {
 
   function requireCtx(): ConformanceEnv {
     expect(existsSync(WIKI_CLI_ENTRY)).toBe(true);
-    expect(ctx).toBeDefined();
     if (!ctx) throw new Error("conformance context unavailable");
     return ctx;
   }
