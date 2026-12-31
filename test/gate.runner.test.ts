@@ -2422,66 +2422,83 @@ describe("runStageGate — unit branch coverage via responderHost", () => {
     });
   });
 
-  test("runStageGate full stage keeps the regression-test G9 n/a reason through a bootstrap declaration", async () => {
-    const boot = makePolicyStagesBootstrap(
-      ["G4", "G9"],
-      [
+  test.each([
+    {
+      kind: "regression-test",
+      gateReason: "regression-test ticket",
+      changedPath: "test/feature.test.ts",
+      candidateContent: "export const t = 2;\n",
+    },
+    {
+      kind: "knowledge",
+      gateReason: "knowledge-only ticket",
+      changedPath: "wiki/topic.md",
+      candidateContent: "Updated topic\n",
+    },
+  ])(
+    "runStageGate full stage keeps the $kind G9 n/a reason through a bootstrap declaration",
+    async ({ kind, gateReason, changedPath, candidateContent }) => {
+      const boot = makePolicyStagesBootstrap(
+        ["G4", "G9"],
+        [
+          {
+            gate: "G9",
+            stage: "pre-pr",
+            leg: "linux-x64",
+            status: "n/a",
+            reason: "non-code PR kind (spec/chore or knowledge-only ticket); no code replay applies",
+          },
+        ],
+      );
+      const ticketPath = ".scratch/demo/issues/01-feature.md";
+      const baseEntries: VirtualTreeEntry[] = [
+        { path: ".scratch/demo/spec.md", content: "# Demo spec\n" },
         {
-          gate: "G9",
-          stage: "pre-pr",
-          leg: "linux-x64",
-          status: "n/a",
-          reason: "non-code PR kind (spec/chore or knowledge-only ticket); no code replay applies",
+          path: ticketPath,
+          content: `# 01: Feature\n\n**Blocked by:** None\n\n**Status:** ready-for-agent\n\n**Kind:** ${kind}\n`,
         },
-      ],
-    );
-    const ticketPath = ".scratch/demo/issues/01-feature.md";
-    const baseEntries: VirtualTreeEntry[] = [
-      { path: ".scratch/demo/spec.md", content: "# Demo spec\n" },
-      {
-        path: ticketPath,
-        content: "# 01: Feature\n\n**Blocked by:** None\n\n**Status:** ready-for-agent\n\n**Kind:** regression-test\n",
-      },
-      { path: "src/feature.ts", content: "export const v = 1;\n" },
-      { path: "test/feature.test.ts", content: "export const t = 1;\n" },
-      { path: ".superman/ci/bootstrap.json", content: boot },
-    ];
-    const candidateEntries = baseEntries.map((entry) => {
-      if (entry.path === ticketPath) {
-        return {
-          ...entry,
-          content: "# 01: Feature\n\n**Blocked by:** None\n\n**Status:** resolved\n\n**Kind:** regression-test\n",
-        };
-      }
-      return entry.path === "test/feature.test.ts" ? { ...entry, content: "export const t = 2;\n" } : entry;
-    });
-    const repo = setupVirtualRunner({
-      diskFiles: { ".superman/ci/bootstrap.json": boot },
-      baseEntries,
-      candidateEntries,
-      diffFiles: [ticketPath, "test/feature.test.ts"],
-    });
-    const res = await runStageGate({
-      cwd: repo.cwd,
-      stage: "pre-pr",
-      host: repo.host,
-      env: { SUPERMAN_LEG: "linux-x64" },
-      now: FIXED_NOW,
-    });
-    expect(res.code, res.stderr).toBe(0);
-    const receipt = JSON.parse(readFileSync(res.receipt as string, "utf8"));
-    expect(receipt.results).toEqual([
-      { gate: "G4", status: "pass" },
-      { gate: "G9", status: "n/a", reason: "regression-test ticket" },
-    ]);
-    expect(receipt.declarations).toContainEqual({
-      gate: "G9",
-      stage: "pre-pr",
-      leg: "linux-x64",
-      status: "n/a",
-      reason: "regression-test ticket",
-    });
-  });
+        { path: "src/feature.ts", content: "export const v = 1;\n" },
+        { path: "test/feature.test.ts", content: "export const t = 1;\n" },
+        { path: "wiki/topic.md", content: "# Topic\n" },
+        { path: ".superman/ci/bootstrap.json", content: boot },
+      ];
+      const candidateEntries = baseEntries.map((entry) => {
+        if (entry.path === ticketPath) {
+          return {
+            ...entry,
+            content: `# 01: Feature\n\n**Blocked by:** None\n\n**Status:** resolved\n\n**Kind:** ${kind}\n`,
+          };
+        }
+        return entry.path === changedPath ? { ...entry, content: candidateContent } : entry;
+      });
+      const repo = setupVirtualRunner({
+        diskFiles: { ".superman/ci/bootstrap.json": boot },
+        baseEntries,
+        candidateEntries,
+        diffFiles: [ticketPath, changedPath],
+      });
+      const res = await runStageGate({
+        cwd: repo.cwd,
+        stage: "pre-pr",
+        host: repo.host,
+        env: { SUPERMAN_LEG: "linux-x64" },
+        now: FIXED_NOW,
+      });
+      expect(res.code, res.stderr).toBe(0);
+      const receipt = JSON.parse(readFileSync(res.receipt as string, "utf8"));
+      expect(receipt.results).toEqual([
+        { gate: "G4", status: "pass" },
+        { gate: "G9", status: "n/a", reason: gateReason },
+      ]);
+      expect(receipt.declarations).toContainEqual({
+        gate: "G9",
+        stage: "pre-pr",
+        leg: "linux-x64",
+        status: "n/a",
+        reason: gateReason,
+      });
+    },
+  );
 
   test("runStageGate resolves GITHUB_HEAD_REF, emits deno in tools, and marks scoped G4 receipts", async () => {
     const ghRefRepo = setupVirtualRunner({ branch: "" });

@@ -41,7 +41,13 @@ import {
   normalizeShardLegOrder,
   normalizeShardWeights,
 } from "./mutationShard.ts";
-import { type BranchClassification, classifyBranch, evaluatePathPolicy, type PathPolicyResult } from "./pathPolicy.ts";
+import {
+  type BranchClassification,
+  classifyBranch,
+  evaluatePathPolicy,
+  type PathPolicyResult,
+  type TicketKind,
+} from "./pathPolicy.ts";
 import { runBehaviorReplay, runRefactorReplay } from "./replay.ts";
 import { inspectStrykerSlowLane } from "./stageMutation.ts";
 import {
@@ -55,7 +61,6 @@ import {
   checkMarkdownCitations,
   replayExemptLabels,
   resolveTicketTraceability,
-  type TicketKind,
   type TicketResolution,
 } from "./traceability.ts";
 
@@ -335,11 +340,11 @@ function createPolicyGateEvaluator(ctx: {
   return state;
 }
 
-function withRegressionTestG9Reason(
+function withReplayExemptG9Reason(
   outcome: StageQualityOutcome,
   ticketKind: TicketKind | undefined,
 ): StageQualityOutcome {
-  if (ticketKind !== "regression-test") return outcome;
+  if (!ticketKind) return outcome;
   const reason = replayExemptLabels(ticketKind)?.gateReason;
   if (!reason) return outcome;
   return {
@@ -363,7 +368,7 @@ async function evaluateQualityDriver(ctx: {
 }): Promise<Evaluation> {
   const { root, config, identity, options, affectedModel } = ctx;
   const policyState = createPolicyGateEvaluator(ctx);
-  const outcome = withRegressionTestG9Reason(
+  const outcome = withReplayExemptG9Reason(
     await evaluateFullStageQuality({
       root,
       stage: options.stage,
