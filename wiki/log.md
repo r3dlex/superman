@@ -2,6 +2,10 @@
 
 Record newest-first `YYYY-MM-DD` headings with one PR-number-keyed entry per PR before review.
 
+## 2026-12-31
+
+- PR #324: spec(superman-v0) - add the narrow regression-test ticket kind (ticket 184) with a test-only path boundary including `wiki/log.md`, G9 `n/a (regression-test ticket)` with PR-description mutation evidence, and unchanged G9 behavior/refactor/knowledge rules; no wiki content promoted
+
 ## 2026-12-29
 
 - PR #321: spec(superman-v0) - add tickets 174 (fix G9 refactor replay on merge commits from main) and 175 (remove load-sensitive self-hosted runner timeouts); tracker and spec table only; no wiki content promoted
