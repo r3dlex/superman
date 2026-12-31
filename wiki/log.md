@@ -2,6 +2,10 @@
 
 Record newest-first `YYYY-MM-DD` headings with one PR-number-keyed entry per PR before review.
 
+## 2026-12-30
+
+- PR #323: spec(identity) - add r3dlex/rib-bug-tracking to identity.agent.app.repos (transitional operator decision 2026-12-30); fail-closed check and ADR 0028 unchanged; no wiki content promoted
+
 ## 2026-12-29
 
 - PR #321: spec(superman-v0) - add tickets 174 (fix G9 refactor replay on merge commits from main) and 175 (remove load-sensitive self-hosted runner timeouts); tracker and spec table only; no wiki content promoted
