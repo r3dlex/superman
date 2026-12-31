@@ -43,8 +43,19 @@ type GateSpec = {
   testRelated?: string[];
   knip?: { enabled: boolean } | false;
   jscpd?: { enabled: boolean; minTokens?: number } | false;
-  mutation?: { enabled: boolean; tool?: string; engines?: unknown[] } | false;
+  mutation?: { enabled: boolean; engines?: unknown[] } | false;
   archgate?: { strict: boolean } | false;
+};
+
+const DEFAULT_GATES: GateSpec = {
+  typecheck: ["node", "tools/fake.mjs", "typecheck"],
+  lint: ["node", "tools/fake.mjs", "lint"],
+  lintStaged: ["node", "tools/fake.mjs", "lint", "--staged"],
+  test: ["node", "tools/fake.mjs", "test"],
+  testRelated: ["node", "tools/fake.mjs", "testRelated"],
+  knip: { enabled: false },
+  jscpd: { enabled: false },
+  archgate: { strict: false },
 };
 
 function fixture(options: { branch?: string; gates?: GateSpec; branches?: boolean; unborn?: boolean } = {}): {
@@ -61,16 +72,7 @@ function fixture(options: { branch?: string; gates?: GateSpec; branches?: boolea
   writeFileSync(join(directory, "tools", "fake.mjs"), "#!/usr/bin/env node\nprocess.exit(0);\n");
   writeFileSync(join(directory, "package.json"), '{\n  "name": "fixture",\n  "packageManager": "pnpm@12.16.1"\n}\n');
   writeFileSync(join(directory, "src", "a.ts"), "export const a = 1;\n");
-  const gates: GateSpec = options.gates ?? {
-    typecheck: ["node", "tools/fake.mjs", "typecheck"],
-    lint: ["node", "tools/fake.mjs", "lint"],
-    lintStaged: ["node", "tools/fake.mjs", "lint", "--staged"],
-    test: ["node", "tools/fake.mjs", "test"],
-    testRelated: ["node", "tools/fake.mjs", "testRelated"],
-    knip: { enabled: false },
-    jscpd: { enabled: false },
-    archgate: { strict: false },
-  };
+  const gates: GateSpec = options.gates ?? DEFAULT_GATES;
   const gateConfig: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(gates)) {
     if (value === false) continue;
@@ -803,42 +805,21 @@ test("preCommit honors ARCHGATE_BIN, passes ARCHGATE_TELEMETRY=0, and refuses np
 });
 
 test("preCommit succeeds when gates.mutation.enabled is true with only N/A engine entries and refuses empty engines", async () => {
-  const baseGates: GateSpec = {
-    typecheck: ["node", "tools/fake.mjs", "typecheck"],
-    lint: ["node", "tools/fake.mjs", "lint"],
-    lintStaged: ["node", "tools/fake.mjs", "lint", "--staged"],
-    test: ["node", "tools/fake.mjs", "test"],
-    testRelated: ["node", "tools/fake.mjs", "testRelated"],
-    knip: { enabled: false },
-    jscpd: { enabled: false },
-    archgate: { strict: false },
+  const runWithMutation = async (mutation: { enabled: boolean; engines: unknown[] }) => {
+    const repo = fixture({ branch: "ticket/demo-01", gates: { ...DEFAULT_GATES, mutation } });
+    writeFileSync(join(repo.cwd, "src", "a.ts"), "export const a = 2;\n");
+    stage(repo.cwd, "src/a.ts");
+    return preCommit(repo.cwd, { host: nodeHost() });
   };
-  const naOnly = fixture({
-    branch: "ticket/demo-01",
-    gates: {
-      ...baseGates,
-      mutation: {
-        enabled: true,
-        engines: [{ language: "ts", status: "n/a", reason: "Deno-only repo without an active TS mutation engine" }],
-      },
-    },
+
+  const okRes = await runWithMutation({
+    enabled: true,
+    engines: [{ language: "ts", status: "n/a", reason: "Deno-only repo without an active TS mutation engine" }],
   });
-  writeFileSync(join(naOnly.cwd, "src", "a.ts"), "export const a = 2;\n");
-  stage(naOnly.cwd, "src/a.ts");
-  const okRes = await preCommit(naOnly.cwd, { host: nodeHost() });
   expect(okRes.code).toBe(0);
   expect(okRes.stderr).toBe("");
 
-  const emptyEngines = fixture({
-    branch: "ticket/demo-01",
-    gates: {
-      ...baseGates,
-      mutation: { enabled: true, engines: [] },
-    },
-  });
-  writeFileSync(join(emptyEngines.cwd, "src", "a.ts"), "export const a = 2;\n");
-  stage(emptyEngines.cwd, "src/a.ts");
-  const emptyRes = await preCommit(emptyEngines.cwd, { host: nodeHost() });
+  const emptyRes = await runWithMutation({ enabled: true, engines: [] });
   expect(emptyRes.code).toBe(2);
   expect(emptyRes.stderr).toContain("/gates/mutation/engines");
 });
