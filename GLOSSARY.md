@@ -47,8 +47,12 @@ An exclusive reservation of a ticket for one active worker, distinct from the ti
 _Avoid_: claimed status (alone does not coordinate workers)
 
 **Kind**:
-The ticket's declared change type, `behavior`, `refactor` or content-only `knowledge`, fixed at Gate 1, except that a brought ticket's PR declares its Kind, behavior or refactor only; any later change is spec-kind. Knowledge work cannot change code or policy and has no code-behavior replay.
+The ticket's declared change type, `behavior`, `refactor`, content-only `knowledge` or test-only `regression-test`, fixed at Gate 1, except that a brought ticket's PR declares its Kind, behavior or refactor only; any later change is spec-kind. Knowledge work cannot change code or policy and has no code-behavior replay. Regression-test work locks in behavior the approved base already has and has G9 `n/a (regression-test ticket)` with mutation evidence in its PR description.
 _Avoid_: type, category
+
+**Regression-test ticket**:
+A ticket whose tested behavior already exists on the approved base and whose PR changes only test or test-support files plus its own Status line. Its Kind is `regression-test`; its G9 is `n/a (regression-test ticket)`, and its PR's Evidence section records a deliberately broken line or uncommitted mutant that makes the new or tightened test fail and the restored run that passes, with the broken change never committed.
+_Avoid_: bugfix ticket, test-only behavior ticket
 
 **Spec-kind PR**:
 A PR for planning, policy, adoption or distribution artifacts, reviewed at Gate 1 and distinct from product implementation.
