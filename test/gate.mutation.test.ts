@@ -604,6 +604,28 @@ describe("aggregate deadlines (5/60/60 min), job caps (15/120/120 min), slow-lan
     if (!over.ok) expect(over.reason).toContain("exceeded aggregate mutation deadline");
   });
 
+  it("createMutationBudgetTracker ignores decoupled options for non-dryRun phases and non-decoupled dry runs", () => {
+    let clock = 0;
+    const tracker = createMutationBudgetTracker("normal", () => clock);
+    clock = 100_000;
+    tracker.recordPhase("candidateRun", 100_000, { decoupled: true });
+    expect(tracker.checkStatus()).toMatchObject({ ok: true, elapsedMs: 100_000 });
+    clock = 150_000;
+    tracker.recordPhase("dryRun", 50_000, { decoupled: false });
+    expect(tracker.checkStatus()).toMatchObject({ ok: true, elapsedMs: 150_000, phases: { dryRun: 50_000 } });
+    clock = 200_000;
+    tracker.recordPhase("dryRun", 50_000);
+    expect(tracker.checkStatus()).toMatchObject({ ok: true, elapsedMs: 200_000, phases: { dryRun: 100_000 } });
+    clock = 300_000;
+    tracker.recordPhase("dryRun", 100_000, { decoupled: true });
+    expect(tracker.checkStatus()).toMatchObject({
+      ok: true,
+      elapsedMs: 200_000,
+      remainingMs: 100_000,
+      phases: { dryRun: 200_000 },
+    });
+  });
+
   it("requires justified slow-lane entry preserving H/B/M identity and prior failures", () => {
     const hbm = { headSha: "h1", baseSha: "b1", mergeSha: "m1" };
     const refusedUnjustified = evaluateSlowLaneEntry({

@@ -1829,7 +1829,7 @@ test("executeStageG6 still fails normal-lane mutation work that exceeds 300s aft
 });
 
 test("executeStageG6 bounds and validates Stryker internal initial-test-run timing lines", async () => {
-  const line = (net: number | string, overhead: number) =>
+  const line = (net: number | string, overhead: number | string) =>
     `13:27:00 (1) INFO DryRunExecutor Initial test run succeeded. Ran 10 tests in 6 minutes 40 seconds (net ${net} ms, overhead ${overhead} ms).\n`;
   const cases = [
     { name: "missing line", stdout: "", stepMs: 20_000, wallMs: 20_000, dryRun: 10_000, candidateRun: 20_000 },
@@ -1843,11 +1843,27 @@ test("executeStageG6 bounds and validates Stryker internal initial-test-run timi
       candidateRun: 20_000,
     },
     {
-      name: "unsafe integer",
+      name: "unsafe net integer",
       stdout: line("99999999999999999999", 0),
       stepMs: 20_000,
       wallMs: 20_000,
       dryRun: 10_000,
+      candidateRun: 20_000,
+    },
+    {
+      name: "unsafe overhead integer",
+      stdout: line(1_000, "99999999999999999999"),
+      stepMs: 20_000,
+      wallMs: 20_000,
+      dryRun: 10_000,
+      candidateRun: 20_000,
+    },
+    {
+      name: "unanchored noise line ignored",
+      stdout: `${line(100_000, 0)}test > Initial test run succeeded. Ran 1 tests (net 999999 ms, overhead 0 ms).\n`,
+      stepMs: 120_000,
+      wallMs: 20_000,
+      dryRun: 110_000,
       candidateRun: 20_000,
     },
     {
@@ -1896,6 +1912,56 @@ test("executeStageG6 bounds and validates Stryker internal initial-test-run timi
       candidateRun: item.candidateRun,
     });
   }
+});
+
+test("executeStageG6 does not decouple internal initial test runs on normal-lane baseRun or slow-lane measurements", async () => {
+  const internalDryRunLine =
+    "13:27:00 (1) INFO DryRunExecutor Initial test run succeeded. Ran 10 tests in 6 minutes 40 seconds (net 399000 ms, overhead 1000 ms).\n";
+  const dir = setupRepo();
+  const baseDir = setupRepo();
+  let normalClock = 0;
+  const normalHost = makeHost(dir, {
+    onDryRun: () => {
+      normalClock += 10_000;
+      return { stdout: "Instrumented 1 source file(s) with 1 mutant(s)\n" };
+    },
+    onRun: () => {
+      normalClock += 420_000;
+      return { stdout: internalDryRunLine };
+    },
+  });
+  const baseRun = await executeStageG6(
+    makeCtx(dir, normalHost.host, {
+      now: () => new Date(normalClock),
+      materializeBaseSnapshot: async () => baseDir,
+    }),
+  );
+  expect(baseRun.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
+  expect(baseRun.result.reason).toContain("exceeded aggregate mutation deadline");
+  expect(baseRun.quality?.phases).toMatchObject({ dryRun: 410_000, candidateRun: 20_000, baseRun: 420_000 });
+
+  let slowClock = 0;
+  const slowHost = makeHost(dir, {
+    onDryRun: () => {
+      slowClock += 10_000;
+      return { stdout: "Instrumented 1 source file(s) with 1 mutant(s)\n" };
+    },
+    onRun: () => {
+      slowClock += 420_000;
+      return { stdout: internalDryRunLine };
+    },
+  });
+  const slow = await executeStageG6(
+    makeCtx(dir, slowHost.host, {
+      mutationLane: "slow",
+      now: () => new Date(slowClock),
+      env: { SUPERMAN_SLOW_REASON: "normal lane budget exceeded" },
+      mutationPolicy: { scope: ["src/**/*.ts"], budget: 300, critical: [] },
+    }),
+  );
+  expect(slow.result.status, slow.result.reason).toBe("pass");
+  expect(slow.quality?.wallMs).toBe(430_000);
+  expect(slow.quality?.phases).toMatchObject({ dryRun: 10_000, candidateRun: 420_000 });
 });
 
 test("executeStageG6 fails closed before spawning dry-run when the slow-lane budget is already exhausted", async () => {

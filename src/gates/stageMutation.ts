@@ -1390,12 +1390,16 @@ function strykerCommand(ctx: StageMutationContext, strykerEnv: Record<string, st
 }
 
 function strykerInternalDryRunMs(stdout: string, totalRunMs: number): number {
-  const matches = [...stdout.matchAll(/Initial test run succeeded\.[^\n]*?\(net (\d+) ms, overhead (\d+) ms\)/gu)];
+  const matches = [
+    ...stdout.matchAll(
+      /(?:^|\n)\d{1,2}:\d{2}:\d{2} \(\d+\) INFO DryRunExecutor Initial test run succeeded\.[^\n]*?\(net (\d+) ms, overhead (\d+) ms\)\./gu,
+    ),
+  ];
   const last = matches.at(-1);
   if (!last) return 0;
   const net = Number(last[1]);
   const overhead = Number(last[2]);
-  if (!Number.isSafeInteger(net) || !Number.isSafeInteger(overhead) || net < 0 || overhead < 0) return 0;
+  if (!Number.isSafeInteger(net) || !Number.isSafeInteger(overhead)) return 0;
   return Math.min(totalRunMs, DRY_RUN_COUNT_MS, net + overhead);
 }
 
@@ -1884,8 +1888,7 @@ async function runSingleStrykerMeasurement(
   }
   const budgetRem = requireRemainingBudget(ctx, params.budget);
   if (!budgetRem.ok) return budgetRem;
-  const decoupledNormalDryRun =
-    params.phase === "candidateRun" && params.timeoutCapMs === undefined && params.budget.lane === "normal";
+  const decoupledNormalDryRun = params.phase === "candidateRun" && params.budget.lane === "normal";
   const runTimeoutMs =
     params.timeoutCapMs === undefined ? budgetRem.remainingMs : Math.min(params.timeoutCapMs, budgetRem.remainingMs);
   const spawnTimeoutMs = runTimeoutMs + (decoupledNormalDryRun ? DRY_RUN_COUNT_MS : 0);
@@ -1917,7 +1920,7 @@ async function runSingleStrykerMeasurement(
     if (params.phase) {
       const totalRunMs = ctx.now().getTime() - began;
       const internalDryRunMs = decoupledNormalDryRun ? strykerInternalDryRunMs(run.stdout, totalRunMs) : 0;
-      if (internalDryRunMs > 0) params.budget.recordPhase("dryRun", internalDryRunMs, { decoupled: true });
+      params.budget.recordPhase("dryRun", internalDryRunMs, { decoupled: true });
       params.budget.recordPhase(params.phase, totalRunMs - internalDryRunMs);
     }
     outcome =
