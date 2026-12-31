@@ -2,6 +2,10 @@
 
 Record newest-first `YYYY-MM-DD` headings with one PR-number-keyed entry per PR before review.
 
+## 2026-12-31
+
+- PR #327: ticket 180 - allow `gates.mutation.enabled=true` with non-empty N/A-only `gates.mutation.engines` in `validateMutationConfig` (`src/gates/mutationEngine.ts`), keeping empty-array and runtime fail-closed guards intact; adds 6 public-seam regression test suites; no wiki content promoted
+
 ## 2026-12-30
 
 - PR #323: spec(identity) - add r3dlex/rib-bug-tracking to identity.agent.app.repos (transitional operator decision 2026-12-30); fail-closed check and ADR 0028 unchanged; no wiki content promoted
