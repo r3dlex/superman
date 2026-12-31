@@ -953,6 +953,34 @@ describe("collectProtectedRevisions", () => {
     }
   });
 
+  test("reviews nested imports without dynamically loading Node builtins", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "superman-eff-nested-no-loader-"));
+    directories.push(cwd);
+    const manifest = { devDependencies: { vitest: "5.1.2", "@vitejs/plugin-vue": "5.2.4" } };
+    const loader = vi.spyOn(process, "getBuiltinModule").mockImplementation(() => {
+      throw new Error("dynamic builtin load");
+    });
+    try {
+      const out = await collectProtectedRevisions(
+        cwd,
+        ["base"],
+        undefined,
+        revHost({ base: nestedVariant({ manifest }) }).host,
+      );
+      expect(out.errors).toEqual([]);
+      expect(loader).not.toHaveBeenCalled();
+    } finally {
+      loader.mockRestore();
+    }
+    const bareBuiltin = nestedVariant({
+      manifest,
+      configText:
+        'import { defineConfig } from "vitest/config";\nimport { spawn } from "child_process";\nexport default defineConfig({});\n',
+    });
+    const out = await collectProtectedRevisions(cwd, ["base"], undefined, revHost({ base: bareBuiltin }).host);
+    expect(out.errors.map((error) => error.message).join("\n")).toContain("bare Node builtin import is not reviewed");
+  });
+
   test("fails closed on malformed workspace declarations and nested manifest or import defects", async () => {
     const cwd = mkdtempSync(join(tmpdir(), "superman-eff-nested-syntax-neg-"));
     directories.push(cwd);

@@ -54,6 +54,61 @@ const REVIEWED_NODE_BUILTINS = new Set([
   "util",
   "zlib",
 ]);
+const NODE_BUILTIN_MODULE_NAMES = new Set([
+  "_http_agent",
+  "_http_client",
+  "_http_common",
+  "_http_incoming",
+  "_http_outgoing",
+  "_http_server",
+  "_tls_common",
+  "_tls_wrap",
+  "assert",
+  "async_hooks",
+  "buffer",
+  "child_process",
+  "cluster",
+  "console",
+  "constants",
+  "crypto",
+  "dgram",
+  "diagnostics_channel",
+  "dns",
+  "domain",
+  "events",
+  "fs",
+  "http",
+  "http2",
+  "https",
+  "inspector",
+  "module",
+  "net",
+  "os",
+  "path",
+  "perf_hooks",
+  "process",
+  "punycode",
+  "querystring",
+  "readline",
+  "repl",
+  "sea",
+  "sqlite",
+  "stream",
+  "string_decoder",
+  "sys",
+  "test",
+  "timers",
+  "tls",
+  "trace_events",
+  "tty",
+  "url",
+  "util",
+  "v8",
+  "vm",
+  "wasi",
+  "worker_threads",
+  "zlib",
+]);
 export const KNOWLEDGE_PATTERNS = ["wiki/**.md", ".superman/vault/candidates/**.md"] as const;
 
 export function isRegularFileMode(mode: string): boolean {
@@ -928,7 +983,7 @@ async function isReviewedNestedVitestImport(
   }
   const packageName = packageNameFromImport(ref);
   if (!packageName) nestedRefusal("import specifier has no package name");
-  if (process.getBuiltinModule(packageName) !== undefined) {
+  if (NODE_BUILTIN_MODULE_NAMES.has(packageName)) {
     nestedRefusal("bare Node builtin import is not reviewed");
   }
   const pin = manifestDependencyPin(review.manifest, packageName);
