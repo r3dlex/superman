@@ -15,7 +15,7 @@ import { basename, dirname, join } from "node:path";
 import { afterAll, describe, expect, test, vi } from "vitest";
 import { runAudit } from "../src/audit.ts";
 import { run } from "../src/cli.ts";
-import { runStageGate as rawRunStageGate } from "../src/gates/gateRunner.ts";
+import { runStageGate as rawRunStageGate, withBaseOnlyTicketG9Reason } from "../src/gates/gateRunner.ts";
 import type { TicketKind } from "../src/gates/pathPolicy.ts";
 import { runMergeReady } from "../src/merge-ready.ts";
 import { configTemplate } from "../src/templates/config.ts";
@@ -2499,6 +2499,45 @@ describe("runStageGate — unit branch coverage via responderHost", () => {
       });
     },
   );
+
+  test("withBaseOnlyTicketG9Reason returns the original outcome for non-base-only ticket kinds", () => {
+    const outcome = {
+      results: [{ gate: "G9", status: "n/a", reason: "declared" }],
+      declarations: [{ gate: "G9", status: "n/a", reason: "declared" }],
+    } as unknown as Parameters<typeof withBaseOnlyTicketG9Reason>[0];
+    for (const kind of [undefined, "behavior", "refactor"] as const) {
+      expect(withBaseOnlyTicketG9Reason(outcome, kind)).toBe(outcome);
+    }
+  });
+
+  test.each([
+    { kind: "knowledge" as const, reason: "knowledge-only ticket" },
+    { kind: "regression-test" as const, reason: "regression-test ticket" },
+  ])("withBaseOnlyTicketG9Reason rewrites only $kind G9 n/a entries", ({ kind, reason }) => {
+    const outcome = {
+      results: [
+        { gate: "G9", status: "n/a", reason: "declared" },
+        { gate: "G9", status: "pass" },
+        { gate: "G8", status: "n/a", reason: "declared g8" },
+        { gate: "G4", status: "pass" },
+      ],
+      declarations: [
+        { gate: "G9", status: "n/a", reason: "declared" },
+        { gate: "G6", status: "n/a", reason: "declared g6" },
+      ],
+    } as unknown as Parameters<typeof withBaseOnlyTicketG9Reason>[0];
+    const result = withBaseOnlyTicketG9Reason(outcome, kind);
+    expect(result.results).toEqual([
+      { gate: "G9", status: "n/a", reason },
+      { gate: "G9", status: "pass" },
+      { gate: "G8", status: "n/a", reason: "declared g8" },
+      { gate: "G4", status: "pass" },
+    ]);
+    expect(result.declarations).toEqual([
+      { gate: "G9", status: "n/a", reason },
+      { gate: "G6", status: "n/a", reason: "declared g6" },
+    ]);
+  });
 
   test("runStageGate resolves GITHUB_HEAD_REF, emits deno in tools, and marks scoped G4 receipts", async () => {
     const ghRefRepo = setupVirtualRunner({ branch: "" });

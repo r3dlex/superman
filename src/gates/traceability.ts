@@ -10,13 +10,13 @@ export type TicketKindResult = { ok: true; kind: TicketKind } | { ok: false; rea
 
 const TICKET_KIND_SET: ReadonlySet<string> = new Set(TICKET_KINDS);
 type BaseOnlyTicketKindLabels = { gateReason: string; declarationReason: string };
-const BASE_ONLY_TICKET_KIND_LABELS = new Map<TicketKind, BaseOnlyTicketKindLabels>([
+const BASE_ONLY_TICKET_KIND_LABELS = new Map<TicketKind | undefined, BaseOnlyTicketKindLabels>([
   ["knowledge", { gateReason: "knowledge-only ticket", declarationReason: "knowledge ticket" }],
   ["regression-test", { gateReason: "regression-test ticket", declarationReason: "regression-test ticket" }],
 ]);
 const EXPECTED_TICKET_KINDS = `${TICKET_KINDS.slice(0, -1).join(", ")}, or ${TICKET_KINDS.at(-1)}`;
 
-export function baseOnlyTicketKindLabels(kind: TicketKind): BaseOnlyTicketKindLabels | undefined {
+export function baseOnlyTicketKindLabels(kind: TicketKind | undefined): BaseOnlyTicketKindLabels | undefined {
   return BASE_ONLY_TICKET_KIND_LABELS.get(kind);
 }
 

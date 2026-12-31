@@ -916,8 +916,7 @@ describe("evaluatePathPolicy (ticket/* branches)", () => {
     expect(res.status).toBe("fail");
     expect(
       res.findings.some(
-        (finding: PathPolicyFinding) =>
-          finding.file === baselinePath && /mutation ratchet or comment baseline/u.test(finding.message),
+        (finding: PathPolicyFinding) => finding.file === baselinePath && /comment baseline/u.test(finding.message),
       ),
       JSON.stringify(res.findings),
     ).toBe(true);

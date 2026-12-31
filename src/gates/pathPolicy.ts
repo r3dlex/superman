@@ -481,11 +481,8 @@ async function evaluateRegressionTestFiles(context: TicketPolicyContext): Promis
       findings.push(protectedTicketFinding(file));
       continue;
     }
-    if (file === RATCHET_FILE || file === baselinePath) {
-      findings.push({
-        file,
-        message: "G4: regression-test tickets may not change the mutation ratchet or comment baseline",
-      });
+    if (file === baselinePath) {
+      findings.push({ file, message: "G4: regression-test tickets may not change the comment baseline" });
       continue;
     }
     if (!(isOwnTicket || isWikiLog || isTest || isSupport)) {

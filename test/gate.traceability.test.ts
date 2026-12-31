@@ -189,7 +189,7 @@ describe("parseTicketKind", () => {
       expect(res.ok).toBe(false);
       if (!res.ok) {
         expect(res.reason).toContain("invalid Kind");
-        expect(res.reason).toContain("regression-test");
+        expect(res.reason).toContain("(expected behavior, refactor, knowledge, or regression-test)");
       }
     }
   });

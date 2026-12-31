@@ -340,21 +340,20 @@ function createPolicyGateEvaluator(ctx: {
   return state;
 }
 
-function withBaseOnlyTicketG9Reason(
+function withG9NaReason<T extends { gate?: unknown; status?: unknown }>(entry: T, reason: string): T {
+  return entry.gate === "G9" && entry.status === "n/a" ? { ...entry, reason } : entry;
+}
+
+export function withBaseOnlyTicketG9Reason(
   outcome: StageQualityOutcome,
   ticketKind: TicketKind | undefined,
 ): StageQualityOutcome {
-  if (!ticketKind) return outcome;
   const reason = baseOnlyTicketKindLabels(ticketKind)?.gateReason;
   if (!reason) return outcome;
   return {
     ...outcome,
-    results: outcome.results.map((result) =>
-      result.gate === "G9" && result.status === "n/a" ? { ...result, reason } : result,
-    ),
-    declarations: outcome.declarations.map((declaration) =>
-      declaration.gate === "G9" && declaration.status === "n/a" ? { ...declaration, reason } : declaration,
-    ),
+    results: outcome.results.map((result) => withG9NaReason(result, reason)),
+    declarations: outcome.declarations.map((declaration) => withG9NaReason(declaration, reason)),
   };
 }
 
