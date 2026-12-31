@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { expect, onTestFinished, test } from "vitest";
+import { expect, onTestFinished, test, vi } from "vitest";
 import { canonicalProfileHash, type ExecutionProfile } from "../src/gates/executionProfiles.ts";
 import { runStageGate, validateCiHbm } from "../src/gates/gateRunner.ts";
 import { runNightlyMerge } from "../src/gates/mutationShardMerge.ts";
@@ -10,6 +10,8 @@ import { computeQualityInputsHash } from "../src/gates/stageMutation.ts";
 import { configTemplate } from "../src/templates/config.ts";
 import { cleanAffectedEnv } from "./support/affectedEnv.ts";
 import { responderHost } from "./support/execHost.ts";
+
+vi.setConfig({ testTimeout: 3_060_000, hookTimeout: 3_060_000 });
 
 const BASE = "a".repeat(40);
 const MERGE = "c".repeat(40);

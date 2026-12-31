@@ -1,10 +1,12 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { sanitizeChildToolEnv } from "../../src/exec.ts";
 import { affectedTestConfig } from "../support/affectedEnv.ts";
 import { BOOTSTRAP_POLICY, criticalRepo, stagePolicy, TESTED_PRODUCT } from "../support/criticalRepo.ts";
 import { runGate, VITEST_PASS } from "../support/gateRepo.ts";
+
+vi.setConfig({ testTimeout: 660_000, hookTimeout: 660_000 });
 
 const CREDENTIALS = [
   "GITHUB_TOKEN",

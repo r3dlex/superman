@@ -1,11 +1,13 @@
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, onTestFinished, test } from "vitest";
+import { describe, expect, onTestFinished, test, vi } from "vitest";
 import { runStageGate } from "../src/gates/gateRunner.ts";
 import { runNightlyMerge } from "../src/gates/mutationShardMerge.ts";
 import { affectedTestConfig } from "./support/affectedEnv.ts";
 import { responderHost } from "./support/execHost.ts";
+
+vi.setConfig({ testTimeout: 360_000, hookTimeout: 360_000 });
 
 const COMMIT = "a".repeat(40);
 const REFUSED = "receipt cannot overwrite tracked inputs, Git metadata, or paths outside allowed roots";

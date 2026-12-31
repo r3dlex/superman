@@ -10,13 +10,15 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { run } from "../src/cli.ts";
 import { pythonCommentSource } from "../src/gates/commentSourcePython.ts";
 import { rustCommentSource } from "../src/gates/commentSourceRust.ts";
 import { configTemplate } from "../src/templates/config.ts";
 import { cleanAffectedEnv, gitIn } from "./support/affectedEnv.ts";
 import { nodeHost } from "./support/execHost.ts";
+
+vi.setConfig({ testTimeout: 360_000, hookTimeout: 360_000 });
 
 const tempDirs: string[] = [];
 

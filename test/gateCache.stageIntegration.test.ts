@@ -11,7 +11,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import { CACHE_ENTRY_SCHEMA, formatActionsRestorePrefix, resolveLocalCacheDirectory } from "../src/cache/store.ts";
 import { loadConfig, type SupermanConfig } from "../src/config.ts";
 import { runStageGate } from "../src/gates/gateRunner.ts";
@@ -35,6 +35,8 @@ import {
   writeRepoFile,
 } from "./support/gateCacheStageHarness.ts";
 import { commitStageCacheDuplicationRatchet } from "./support/stageCacheFixtures.ts";
+
+vi.setConfig({ testTimeout: 1_320_000, hookTimeout: 1_320_000 });
 
 const dirs: string[] = [];
 

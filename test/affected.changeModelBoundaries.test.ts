@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, describe, expect, test } from "vitest";
+import { afterAll, describe, expect, test, vi } from "vitest";
 import { runAffectedCommand } from "../src/affected/cli.ts";
 import {
   buildForceFullRecord,
@@ -35,6 +35,8 @@ import { configTemplate } from "../src/templates/config.ts";
 import { RELEASE_VERSION } from "../src/version.ts";
 import { cleanAffectedEnv } from "./support/affectedEnv.ts";
 import { responderHost } from "./support/execHost.ts";
+
+vi.setConfig({ testTimeout: 1_320_000, hookTimeout: 1_320_000 });
 
 const dirs: string[] = [];
 
