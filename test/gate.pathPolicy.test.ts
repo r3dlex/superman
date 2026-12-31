@@ -6,8 +6,8 @@ import {
   evaluatePathPolicy,
   type PathPolicyFinding,
   type PathPolicyOptions,
+  type TicketKind,
 } from "../src/gates/pathPolicy.ts";
-import type { TicketKind } from "../src/gates/traceability.ts";
 import { nodeHost, type Reply, responderHost } from "./support/execHost.ts";
 import { git, initRepo } from "./support/git.ts";
 
@@ -765,6 +765,27 @@ describe("evaluatePathPolicy (ticket/* branches)", () => {
     const badBrought = await repo.evaluate("ticket/demo-01", {}, { ticketKind: "knowledge", broughtTicket: true });
     expect(badBrought.status).toBe("fail");
     expect(badBrought.findings[0].message).toMatch(/brought ticket cannot declare Kind: knowledge/u);
+  });
+
+  test("continues normal ticket checks after refusing a brought knowledge ticket", async () => {
+    const repo = createVirtualPolicyRepo();
+    const res = await repo.evaluate(
+      "ticket/demo-01",
+      { "biome.json": '{"formatter":{"indentWidth":2}}\n' },
+      {
+        ticketKind: "knowledge",
+        ticketPath: ".scratch/demo/issues/01-task.md",
+        broughtTicket: true,
+        config: CUSTOM_CONFIG,
+      },
+    );
+    expect(res.status).toBe("fail");
+    expect(res.findings.map((finding) => finding.message)).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(/brought ticket cannot declare Kind: knowledge/u),
+        expect.stringMatching(/protected paths/u),
+      ]),
+    );
   });
 
   const regressionTicketPath = ".scratch/demo/issues/01-task.md";

@@ -2,8 +2,8 @@ import type { SupermanConfig } from "../config.ts";
 import { asObject, nonEmptyText } from "../core/json.ts";
 import type { ExecHost } from "../exec.ts";
 import { type ForgeContext, gh, ToolFailure } from "../forge.ts";
-import { evaluatePathPolicy } from "../gates/pathPolicy.ts";
-import { resolveTicketTraceability, type TicketKind } from "../gates/traceability.ts";
+import { evaluatePathPolicy, type TicketKind } from "../gates/pathPolicy.ts";
+import { resolveTicketTraceability } from "../gates/traceability.ts";
 import { hasVersionBumpDeclarationCandidate, parseVersionBumpDeclaration } from "../prBody.ts";
 import {
   evaluateReleaseVersionTransition,

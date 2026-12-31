@@ -8,6 +8,7 @@ import {
   type ShardCounts,
   type ShardMergeMetadata,
 } from "../gates/mutationShard.ts";
+import type { TicketKind } from "../gates/pathPolicy.ts";
 import {
   assertCompleteAccounting,
   evaluateGateStatus,
@@ -22,7 +23,7 @@ import {
   validateStagePolicy,
   withArmedGates,
 } from "../gates/qualityPolicy.ts";
-import { isReplayExemptTicketKind, type TicketKind } from "../gates/traceability.ts";
+import { replayExemptLabels } from "../gates/traceability.ts";
 import { validateReceiptCoverage, validateReplayAndQuality } from "./coverageReplay.ts";
 import type { CoverageRetirementDecision } from "./coverageRetirement.ts";
 import type { PolicyLoadResult } from "./policyLoader.ts";
@@ -644,12 +645,14 @@ function buildDynamicDeclarations(
       { gate: "G8", stage: "ci", leg, status: "n/a", reason: "non-ticket PR" },
       { gate: "G9", stage: "ci", leg, status: "n/a", reason: "non-ticket PR" },
     );
-  } else if (ticketKind && isReplayExemptTicketKind(ticketKind)) {
-    const reason = `${ticketKind} ticket`;
-    dynamic.push(
-      { gate: "G6", stage: "ci", leg, status: "n/a", reason },
-      { gate: "G9", stage: "ci", leg, status: "n/a", reason },
-    );
+  } else if (ticketKind) {
+    const reason = replayExemptLabels(ticketKind)?.declarationReason;
+    if (reason) {
+      dynamic.push(
+        { gate: "G6", stage: "ci", leg, status: "n/a", reason },
+        { gate: "G9", stage: "ci", leg, status: "n/a", reason },
+      );
+    }
   }
   return dynamic;
 }

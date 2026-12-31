@@ -22,7 +22,7 @@ import {
   ToolFailure,
 } from "./forge.ts";
 import { parseStrictJsonObject } from "./gates/effectiveConfig.ts";
-import type { TicketKind } from "./gates/traceability.ts";
+import type { TicketKind } from "./gates/pathPolicy.ts";
 import { branchTemplate } from "./glob.ts";
 import { createIdentity } from "./identity.ts";
 import { type AgentChoicesOutcome, evaluateAgentChoices } from "./mergeReady/agentChoices.ts";

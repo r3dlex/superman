@@ -36,6 +36,8 @@ import { type FieldChange, protectedFieldChangesForRevisions } from "./protected
 import { validateRatchetChange } from "./ratchetPolicy.ts";
 import { isReplayExemptTicketKind, onlyStatusLineChanged, type TicketKind } from "./traceability.ts";
 
+export type { TicketKind } from "./traceability.ts";
+
 export type ClassifyBranchOptions = {
   baseSpecSlugs: readonly string[];
   baseBranch?: string;
@@ -518,7 +520,7 @@ async function evaluateTicketFiles(context: NormalTicketPolicyContext): Promise<
       file: options.ticketPath,
       message: `G4: a brought ticket cannot declare Kind: ${options.ticketKind}`,
     });
-    return;
+    if (options.ticketKind === "regression-test") return;
   }
   if (options.ticketKind === "regression-test") {
     await evaluateRegressionTestFiles({

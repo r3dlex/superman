@@ -16,7 +16,7 @@ import { afterAll, describe, expect, test, vi } from "vitest";
 import { runAudit } from "../src/audit.ts";
 import { run } from "../src/cli.ts";
 import { runStageGate as rawRunStageGate } from "../src/gates/gateRunner.ts";
-import type { TicketKind } from "../src/gates/traceability.ts";
+import type { TicketKind } from "../src/gates/pathPolicy.ts";
 import { runMergeReady } from "../src/merge-ready.ts";
 import { configTemplate } from "../src/templates/config.ts";
 import { RELEASE_VERSION } from "../src/version.ts";
@@ -2163,7 +2163,7 @@ describe("runStageGate — unit branch coverage via responderHost", () => {
   });
 
   const policyFullNightlyGates = ["G1", "G2", "G3", "G4", "G5", "G6", "G7", "G8", "G9", "G10", "G11"];
-  const makePolicyStagesBootstrap = (gates: string[]) =>
+  const makePolicyStagesBootstrap = (gates: string[], declarations?: Record<string, unknown>[]) =>
     JSON.stringify({
       policyInputs: [],
       stages: {
@@ -2172,6 +2172,7 @@ describe("runStageGate — unit branch coverage via responderHost", () => {
         ci: { feedback: "partial", scope: "staged", gates },
         nightly: { feedback: "full", scope: "full", gates: policyFullNightlyGates },
       },
+      ...(declarations ? { declarations } : {}),
     });
   const countPolicyLsTrees = (calls: { program: string; args: string[] }[]) =>
     calls.filter((c) => c.program === "git" && c.args[0] === "ls-tree" && !c.args.includes("--name-only")).length;
@@ -2418,6 +2419,67 @@ describe("runStageGate — unit branch coverage via responderHost", () => {
       tests: ["test/feature.test.ts"],
       baseOutcome: { status: "feature-red", classification: "assertion" },
       candidateOutcome: { status: "pass" },
+    });
+  });
+
+  test("runStageGate full stage keeps the regression-test G9 n/a reason through a bootstrap declaration", async () => {
+    const boot = makePolicyStagesBootstrap(
+      ["G4", "G9"],
+      [
+        {
+          gate: "G9",
+          stage: "pre-pr",
+          leg: "linux-x64",
+          status: "n/a",
+          reason: "non-code PR kind (spec/chore or knowledge-only ticket); no code replay applies",
+        },
+      ],
+    );
+    const ticketPath = ".scratch/demo/issues/01-feature.md";
+    const baseEntries: VirtualTreeEntry[] = [
+      { path: ".scratch/demo/spec.md", content: "# Demo spec\n" },
+      {
+        path: ticketPath,
+        content: "# 01: Feature\n\n**Blocked by:** None\n\n**Status:** ready-for-agent\n\n**Kind:** regression-test\n",
+      },
+      { path: "src/feature.ts", content: "export const v = 1;\n" },
+      { path: "test/feature.test.ts", content: "export const t = 1;\n" },
+      { path: ".superman/ci/bootstrap.json", content: boot },
+    ];
+    const candidateEntries = baseEntries.map((entry) => {
+      if (entry.path === ticketPath) {
+        return {
+          ...entry,
+          content: "# 01: Feature\n\n**Blocked by:** None\n\n**Status:** resolved\n\n**Kind:** regression-test\n",
+        };
+      }
+      return entry.path === "test/feature.test.ts" ? { ...entry, content: "export const t = 2;\n" } : entry;
+    });
+    const repo = setupVirtualRunner({
+      diskFiles: { ".superman/ci/bootstrap.json": boot },
+      baseEntries,
+      candidateEntries,
+      diffFiles: [ticketPath, "test/feature.test.ts"],
+    });
+    const res = await runStageGate({
+      cwd: repo.cwd,
+      stage: "pre-pr",
+      host: repo.host,
+      env: { SUPERMAN_LEG: "linux-x64" },
+      now: FIXED_NOW,
+    });
+    expect(res.code, res.stderr).toBe(0);
+    const receipt = JSON.parse(readFileSync(res.receipt as string, "utf8"));
+    expect(receipt.results).toEqual([
+      { gate: "G4", status: "pass" },
+      { gate: "G9", status: "n/a", reason: "regression-test ticket" },
+    ]);
+    expect(receipt.declarations).toContainEqual({
+      gate: "G9",
+      stage: "pre-pr",
+      leg: "linux-x64",
+      status: "n/a",
+      reason: "regression-test ticket",
     });
   });
 
