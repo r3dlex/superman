@@ -52,7 +52,7 @@ import {
 } from "./stageQuality.ts";
 import {
   checkMarkdownCitations,
-  isReplayExemptTicketKind,
+  replayExemptReason,
   resolveTicketTraceability,
   type TicketResolution,
 } from "./traceability.ts";
@@ -542,12 +542,12 @@ async function runG9(
   if (!resolution) return nonTicketEvaluation("G9", policy);
   const prKind = receiptPrKind(policy.classification);
   const g4 = g4PassOrNa(policy);
-  if (isReplayExemptTicketKind(resolution.kind)) {
-    const reason = resolution.kind === "knowledge" ? "knowledge-only ticket" : "regression-test ticket";
+  const replayExempt = replayExemptReason(resolution.kind);
+  if (replayExempt) {
     return {
-      results: [g4, { gate: "G8", status: "pass" }, { gate: "G9", status: "n/a", reason }],
+      results: [g4, { gate: "G8", status: "pass" }, { gate: "G9", status: "n/a", reason: replayExempt }],
       prKind,
-      stdout: line(`G9: n/a (${reason})`),
+      stdout: line(`G9: n/a (${replayExempt})`),
       stderr: "",
       code: 0,
     };

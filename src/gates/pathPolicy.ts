@@ -34,7 +34,7 @@ import {
 } from "./effectiveConfig.ts";
 import { type FieldChange, protectedFieldChangesForRevisions } from "./protectedFields.ts";
 import { validateRatchetChange } from "./ratchetPolicy.ts";
-import { onlyStatusLineChanged, type TicketKind } from "./traceability.ts";
+import { isReplayExemptTicketKind, onlyStatusLineChanged, type TicketKind } from "./traceability.ts";
 
 export type ClassifyBranchOptions = {
   baseSpecSlugs: readonly string[];
@@ -76,16 +76,16 @@ export type PathPolicyResult = {
   notes: string[];
 };
 
-type TicketCheckContext = {
+type TicketPolicyContext = {
   options: PathPolicyOptions;
   candidateView: RevisionTreeView;
   changedFiles: readonly string[];
   protectedGlobs: readonly string[];
   policyPaths: ReadonlySet<string>;
   findings: PathPolicyFinding[];
-  baselinePath: string;
-  checkOnlyStatus: (file: string) => Promise<boolean>;
 };
+
+type NormalTicketPolicyContext = TicketPolicyContext & { baseView: RevisionTreeView };
 
 const MAX_GIT_BYTES = 16 * 1024 * 1024;
 const DEFAULT_SPEC_TEMPLATE = "spec/{slug}";
@@ -359,16 +359,20 @@ function statusOnlyChecker(options: PathPolicyOptions): (file: string) => Promis
       : isOnlyStatusLineChanged(options.cwd, options.baseSha, options.candidateSha, file, options.target);
 }
 
+function isWikiLogPath(file: string): boolean {
+  return file === WIKI_LOG_PATH;
+}
+
 function isProtectedTicketPath(
   file: string,
   protectedGlobs: readonly string[],
   policyPaths: ReadonlySet<string>,
-  useProtectedGlobs = true,
+  isGlobExempt: (file: string) => boolean,
 ): boolean {
   return (
     policyPaths.has(file) ||
     isDisallowedGovernedWrite(file) ||
-    (useProtectedGlobs && matchesAnchored(protectedGlobs, file, { caseInsensitive: true }))
+    (!isGlobExempt(file) && matchesAnchored(protectedGlobs, file, { caseInsensitive: true }))
   );
 }
 
@@ -456,8 +460,9 @@ async function evaluateSpecFiles(
   }
 }
 
-async function evaluateRegressionTestFiles(context: TicketCheckContext): Promise<void> {
-  const { options, candidateView, changedFiles, protectedGlobs, policyPaths, findings, checkOnlyStatus } = context;
+async function evaluateRegressionTestFiles(context: TicketPolicyContext): Promise<void> {
+  const { options, candidateView, changedFiles, protectedGlobs, policyPaths, findings } = context;
+  const checkOnlyStatus = statusOnlyChecker(options);
   const config = options.config;
   if (!config) {
     findings.push({ message: "G4: regression-test tickets require configured paths.tests and paths.testSupport" });
@@ -466,10 +471,10 @@ async function evaluateRegressionTestFiles(context: TicketCheckContext): Promise
   let hasChangedTest = false;
   for (const file of changedFiles) {
     const isOwnTicket = file === options.ticketPath;
-    const isWikiLog = file === WIKI_LOG_PATH;
+    const isWikiLog = isWikiLogPath(file);
     const isTest = matchesAny(config.paths.tests, file);
     const isSupport = matchesAny(config.paths.testSupport, file);
-    if (isProtectedTicketPath(file, protectedGlobs, policyPaths, !isWikiLog)) {
+    if (isProtectedTicketPath(file, protectedGlobs, policyPaths, isWikiLogPath)) {
       findings.push(protectedTicketFinding(file));
       continue;
     }
@@ -504,21 +509,26 @@ async function evaluateRegressionTestFiles(context: TicketCheckContext): Promise
   }
 }
 
-async function evaluateTicketFiles(context: TicketCheckContext, baseView: RevisionTreeView): Promise<void> {
-  const { options, candidateView, changedFiles, protectedGlobs, policyPaths, findings, baselinePath, checkOnlyStatus } =
-    context;
-  if (options.broughtTicket && options.ticketKind === "knowledge") {
-    findings.push({ file: options.ticketPath, message: "G4: a brought ticket cannot declare Kind: knowledge" });
-  }
-  if (options.broughtTicket && options.ticketKind === "regression-test") {
+async function evaluateTicketFiles(context: NormalTicketPolicyContext): Promise<void> {
+  const { options, baseView, candidateView, changedFiles, protectedGlobs, policyPaths, findings } = context;
+  const baselinePath = resolveCommentBaselinePath(options.config?.gates.comments);
+  const checkOnlyStatus = statusOnlyChecker(options);
+  if (options.broughtTicket && options.ticketKind && isReplayExemptTicketKind(options.ticketKind)) {
     findings.push({
       file: options.ticketPath,
-      message: "G4: a brought ticket cannot declare Kind: regression-test",
+      message: `G4: a brought ticket cannot declare Kind: ${options.ticketKind}`,
     });
     return;
   }
   if (options.ticketKind === "regression-test") {
-    await evaluateRegressionTestFiles(context);
+    await evaluateRegressionTestFiles({
+      options,
+      candidateView,
+      changedFiles,
+      protectedGlobs,
+      policyPaths,
+      findings,
+    });
     return;
   }
   const knowledgeTicket = !options.broughtTicket && options.ticketKind === "knowledge";
@@ -550,7 +560,7 @@ async function evaluateTicketFiles(context: TicketCheckContext, baseView: Revisi
       await checkCommentBaselineFile(options, "ticket", findings);
     } else if (versionAllowance.exemptedPaths.has(file)) {
     } else if (file === "package.json" && !policyPaths.has(file)) {
-    } else if (isProtectedTicketPath(file, protectedGlobs, policyPaths, !isWritableKnowledgePath(file))) {
+    } else if (isProtectedTicketPath(file, protectedGlobs, policyPaths, isWritableKnowledgePath)) {
       findings.push(protectedTicketFinding(file));
     } else if (file.startsWith(".scratch/")) {
       const allowedOwnTicket =
@@ -710,19 +720,15 @@ export async function evaluatePathPolicy(options: PathPolicyOptions): Promise<Pa
         notes.push("kind: chore/wiki");
       }
     } else {
-      await evaluateTicketFiles(
-        {
-          options,
-          candidateView,
-          changedFiles,
-          protectedGlobs: policy.globs,
-          policyPaths: policyPathSet,
-          findings,
-          baselinePath: resolveCommentBaselinePath(options.config?.gates.comments),
-          checkOnlyStatus: statusOnlyChecker(options),
-        },
+      await evaluateTicketFiles({
+        options,
         baseView,
-      );
+        candidateView,
+        changedFiles,
+        protectedGlobs: policy.globs,
+        policyPaths: policyPathSet,
+        findings,
+      });
       notes.push(`kind: ticket (${classification.slug} #${classification.rawNumber})`);
     }
   }

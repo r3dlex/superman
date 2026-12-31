@@ -9,11 +9,18 @@ export type TicketKind = (typeof TICKET_KINDS)[number];
 export type TicketKindResult = { ok: true; kind: TicketKind } | { ok: false; reason: string };
 
 const TICKET_KIND_SET: ReadonlySet<string> = new Set(TICKET_KINDS);
-const REPLAY_EXEMPT_TICKET_KINDS: ReadonlySet<TicketKind> = new Set(["knowledge", "regression-test"]);
+const REPLAY_EXEMPT_REASONS = new Map<TicketKind, string>([
+  ["knowledge", "knowledge-only ticket"],
+  ["regression-test", "regression-test ticket"],
+]);
 const EXPECTED_TICKET_KINDS = `${TICKET_KINDS.slice(0, -1).join(", ")}, or ${TICKET_KINDS.at(-1)}`;
 
+export function replayExemptReason(kind: TicketKind): string | undefined {
+  return REPLAY_EXEMPT_REASONS.get(kind);
+}
+
 export function isReplayExemptTicketKind(kind: TicketKind): boolean {
-  return REPLAY_EXEMPT_TICKET_KINDS.has(kind);
+  return REPLAY_EXEMPT_REASONS.has(kind);
 }
 
 export type TraceabilityInput = {

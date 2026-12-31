@@ -786,7 +786,7 @@ describe("evaluatePathPolicy (ticket/* branches)", () => {
       ...overrides,
     });
 
-  test("accepts a ticket-07-shaped regression-test ticket diff", async () => {
+  test("accepts a regression-test ticket diff when tests, wiki/log.md, and Status change", async () => {
     const repo = createRegressionPolicyRepo();
     const res = await repo.evaluate(
       "ticket/demo-01",
@@ -1077,7 +1077,7 @@ describe("evaluatePathPolicy (ticket/* branches)", () => {
     );
   });
 
-  test("accepts a regression-test ticket with onlyStatusChanged forced true", async () => {
+  test("accepts a regression-test ticket body edit when the Status check is overridden as passing", async () => {
     const repo = createRegressionPolicyRepo();
     const res = await repo.evaluate(
       "ticket/demo-01",
@@ -1090,7 +1090,7 @@ describe("evaluatePathPolicy (ticket/* branches)", () => {
     expect(res.status, JSON.stringify(res.findings)).toBe("pass");
   });
 
-  test("refuses a regression-test ticket when onlyStatusChanged is forced false", async () => {
+  test("refuses a regression-test ticket Status edit when the Status check is overridden as failing", async () => {
     const repo = createRegressionPolicyRepo();
     const res = await repo.evaluate(
       "ticket/demo-01",
