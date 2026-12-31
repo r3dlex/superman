@@ -59,56 +59,61 @@ afterAll(() => {
 
 function buildPageTemplate(enableWikiGate: boolean, enableAffected: boolean): { dir: string; baseSha: string } {
   const built = createWikiRepo({ enableWikiGate, enableAffected });
-  built.write(
-    "wiki/target.md",
-    ["---", "type: concept", "---", "", "# Target Guide", "", "## Original Heading", "", "Details here.", ""].join(
-      "\n",
-    ),
-  );
-  built.write(
-    "wiki/consumer.md",
-    [
-      "---",
-      "type: architecture-note",
-      "defaults: &shared_provenance",
-      "  by: human:alice",
-      "  at: 2026-12-10T09:30:00Z",
-      "generated: *shared_provenance",
-      "verified:",
-      "  - *shared_provenance",
-      "custom_tag: !local-meta preserved",
-      "---",
-      "",
-      "# Consumer Page",
-      "",
-      "Read the [target section][target-ref] for details.",
-      "",
-      "[target-ref]: target.md#original-heading",
-      "",
-    ].join("\n"),
-  );
-  built.write(
-    "wiki/index.md",
-    [
-      "---",
-      'okf_version: "0.2"',
-      "---",
-      "",
-      "# Wiki Index",
-      "",
-      "* [Update Log](log.md)",
-      "* [Target Guide](target.md)",
-      "* [Consumer Page](consumer.md)",
-      "",
-    ].join("\n"),
-  );
-  built.write(
-    "wiki/log.md",
-    ["# Wiki Update Log", "", "## 2026-12-15", "", "- PR #10: initial target and consumer wiki pages", ""].join("\n"),
-  );
-  const baseSha = built.commit("add baseline wiki pages");
-  git(built.dir, "update-ref", "refs/remotes/origin/main", baseSha);
-  return { dir: built.dir, baseSha };
+  try {
+    built.write(
+      "wiki/target.md",
+      ["---", "type: concept", "---", "", "# Target Guide", "", "## Original Heading", "", "Details here.", ""].join(
+        "\n",
+      ),
+    );
+    built.write(
+      "wiki/consumer.md",
+      [
+        "---",
+        "type: architecture-note",
+        "defaults: &shared_provenance",
+        "  by: human:alice",
+        "  at: 2026-12-10T09:30:00Z",
+        "generated: *shared_provenance",
+        "verified:",
+        "  - *shared_provenance",
+        "custom_tag: !local-meta preserved",
+        "---",
+        "",
+        "# Consumer Page",
+        "",
+        "Read the [target section][target-ref] for details.",
+        "",
+        "[target-ref]: target.md#original-heading",
+        "",
+      ].join("\n"),
+    );
+    built.write(
+      "wiki/index.md",
+      [
+        "---",
+        'okf_version: "0.2"',
+        "---",
+        "",
+        "# Wiki Index",
+        "",
+        "* [Update Log](log.md)",
+        "* [Target Guide](target.md)",
+        "* [Consumer Page](consumer.md)",
+        "",
+      ].join("\n"),
+    );
+    built.write(
+      "wiki/log.md",
+      ["# Wiki Update Log", "", "## 2026-12-15", "", "- PR #10: initial target and consumer wiki pages", ""].join("\n"),
+    );
+    const baseSha = built.commit("add baseline wiki pages");
+    git(built.dir, "update-ref", "refs/remotes/origin/main", baseSha);
+    return { dir: built.dir, baseSha };
+  } catch (error) {
+    rmSync(built.dir, { recursive: true, force: true });
+    throw error;
+  }
 }
 
 function createRepoWithPages(options: { enableWikiGate?: boolean; enableAffected?: boolean } = {}) {

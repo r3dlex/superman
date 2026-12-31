@@ -38,7 +38,7 @@ const CARGO_GATES = {
   typecheck: ["cargo", "check", "--workspace", "--all-targets"],
 };
 
-const CARGO_VERSION_TEXT = "cargo 1.100.1 (3acc79c0c 2026-11-05) (Homebrew)";
+const CARGO_VERSION_TEXT = CARGO_VERSION.stdout.trim();
 
 const WORKSPACE_FILES = [
   "Cargo.lock",
@@ -1413,7 +1413,7 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
   test("Round-7 per-offset attr cache, raw-string segment tree, visited automaton, nested attrs, and precomputed crate scopes stay linear", async () => {
     const config = affectedTestConfig();
     const { host: nestedHost } = responderHost([
-      [(call) => call.args[0] === "--version", { stdout: `${CARGO_VERSION_TEXT}\n` }],
+      [(call) => call.args[0] === "--version", { stdout: CARGO_VERSION.stdout }],
       [() => true, { stdout: CORE_API_CLI_METADATA }],
     ]);
     const nestedModel = await evaluateChangeModel({
@@ -1484,7 +1484,7 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
       (_, i) => `use #[r${"#".repeat(i + 1)}" a "${"#".repeat(i + 1)}]`,
     ).join(" ")}${' "'.repeat(distinctRawQuotes)}`;
     const { host } = responderHost([
-      [(call) => call.args[0] === "--version", { stdout: `${CARGO_VERSION_TEXT}\n` }],
+      [(call) => call.args[0] === "--version", { stdout: CARGO_VERSION.stdout }],
       [() => true, { stdout: CORE_API_CLI_METADATA }],
     ]);
     const diff = workspaceDiff([{ path: "crates/core/src/lib.rs", status: "M" }], {
@@ -1573,7 +1573,7 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
       ...chainPkgs.flatMap((pkg) => [`crates/${pkg.name}/Cargo.toml`, `crates/${pkg.name}/src/lib.rs`]),
     ];
     const chainHost = responderHost([
-      [(call) => call.args[0] === "--version", { stdout: `${CARGO_VERSION_TEXT}\n` }],
+      [(call) => call.args[0] === "--version", { stdout: CARGO_VERSION.stdout }],
       [() => true, { stdout: chainMeta }],
     ]).host;
     const chainDiff = workspaceDiff([{ path: `crates/${lastCrate}/src/lib.rs`, status: "M" }], {
@@ -3251,7 +3251,7 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
       "crates/core/src/adv_r6_unclosed_cache.rs",
     ];
     const { host } = responderHost([
-      [(call) => call.args[0] === "--version", { stdout: `${CARGO_VERSION_TEXT}\n` }],
+      [(call) => call.args[0] === "--version", { stdout: CARGO_VERSION.stdout }],
       [() => true, { stdout: CORE_API_CLI_METADATA }],
     ]);
     const config = affectedTestConfig();
@@ -3976,7 +3976,7 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
       "crates/core/src/deep_cfg_doc.rs",
     ];
     const { host } = responderHost([
-      [(call) => call.args[0] === "--version", { stdout: `${CARGO_VERSION_TEXT}\n` }],
+      [(call) => call.args[0] === "--version", { stdout: CARGO_VERSION.stdout }],
       [() => true, { stdout: CORE_API_CLI_METADATA }],
     ]);
     const config = affectedTestConfig();
@@ -4401,7 +4401,7 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
     const fanIn = `${"/// // $\n".repeat(k)}/// () `;
     const config = affectedTestConfig();
     const { host } = responderHost([
-      [(call) => call.args[0] === "--version", { stdout: `${CARGO_VERSION_TEXT}\n` }],
+      [(call) => call.args[0] === "--version", { stdout: CARGO_VERSION.stdout }],
       [() => true, { stdout: CORE_API_CLI_METADATA }],
     ]);
     const diff = workspaceDiff([{ path: "crates/core/src/lib.rs", status: "M" }], {
@@ -4437,7 +4437,7 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
     const fanIn = `${"/// // $\n".repeat(r2k)}/// () `;
     const config = affectedTestConfig();
     const { host } = responderHost([
-      [(call) => call.args[0] === "--version", { stdout: `${CARGO_VERSION_TEXT}\n` }],
+      [(call) => call.args[0] === "--version", { stdout: CARGO_VERSION.stdout }],
       [() => true, { stdout: CORE_API_CLI_METADATA }],
     ]);
 
