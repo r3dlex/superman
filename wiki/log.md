@@ -2,6 +2,10 @@
 
 Record newest-first `YYYY-MM-DD` headings with one PR-number-keyed entry per PR before review.
 
+## 2026-12-31
+
+- PR #324: spec(superman-v0) - add the narrow regression-test ticket kind (ticket 184) with a test-only path boundary including `wiki/log.md`, G9 `n/a (regression-test ticket)` with PR-description mutation evidence, and unchanged G9 behavior/refactor/knowledge rules; no wiki content promoted
+
 ## 2026-12-30
 
 - PR #323: spec(identity) - add r3dlex/rib-bug-tracking to identity.agent.app.repos (transitional operator decision 2026-12-30); fail-closed check and ADR 0028 unchanged; no wiki content promoted
