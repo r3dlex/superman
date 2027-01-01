@@ -54,11 +54,6 @@ const REVIEWED_NODE_BUILTINS = new Set([
   "util",
   "zlib",
 ]);
-const NODE_BUILTIN_MODULE_NAMES = new Set(
-  process
-    .getBuiltinModule("module")
-    .builtinModules.map((name) => (name.startsWith("node:") ? name.slice(5) : name).split("/")[0]),
-);
 export const KNOWLEDGE_PATTERNS = ["wiki/**.md", ".superman/vault/candidates/**.md"] as const;
 
 export function isRegularFileMode(mode: string): boolean {
@@ -844,6 +839,13 @@ function manifestDependencyPin(manifest: Record<string, unknown>, packageName: s
   return value;
 }
 
+function isNodeBuiltinModuleName(packageName: string): boolean {
+  return process
+    .getBuiltinModule("module")
+    .builtinModules.map((name) => (name.startsWith("node:") ? name.slice(5) : name).split("/")[0])
+    .includes(packageName);
+}
+
 function packageNameFromImport(ref: string): string | undefined {
   if (ref.startsWith("@")) {
     const [scope, name] = ref.split("/");
@@ -918,7 +920,7 @@ async function isReviewedNestedVitestImport(
   }
   const packageName = packageNameFromImport(ref);
   if (!packageName) nestedRefusal("import specifier has no package name");
-  if (NODE_BUILTIN_MODULE_NAMES.has(packageName)) {
+  if (isNodeBuiltinModuleName(packageName)) {
     nestedRefusal("bare Node builtin import is not reviewed");
   }
   const pin = manifestDependencyPin(review.manifest, packageName);

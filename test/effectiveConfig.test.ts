@@ -924,12 +924,14 @@ describe("collectProtectedRevisions", () => {
     }
   });
 
-  test("reviews nested imports without dynamically loading Node builtins", async () => {
+  test("reviews nested imports without dynamically loading config-derived Node builtins", async () => {
     const cwd = mkdtempSync(join(tmpdir(), "superman-eff-nested-no-loader-"));
     directories.push(cwd);
     const manifest = { devDependencies: { vitest: "5.1.2", "@vitejs/plugin-vue": "5.2.4" } };
-    const loader = vi.spyOn(process, "getBuiltinModule").mockImplementation(() => {
-      throw new Error("dynamic builtin load");
+    const getBuiltinModule = process.getBuiltinModule.bind(process);
+    const loader = vi.spyOn(process, "getBuiltinModule").mockImplementation((name) => {
+      if (name !== "module") throw new Error("dynamic builtin load");
+      return getBuiltinModule(name);
     });
     try {
       const out = await collectProtectedRevisions(
@@ -939,7 +941,9 @@ describe("collectProtectedRevisions", () => {
         revHost({ base: nestedVariant({ manifest }) }).host,
       );
       expect(out.errors).toEqual([]);
-      expect(loader).not.toHaveBeenCalled();
+      expect(loader).toHaveBeenCalledWith("module");
+      expect(loader).not.toHaveBeenCalledWith("vitest");
+      expect(loader).not.toHaveBeenCalledWith("@vitejs/plugin-vue");
     } finally {
       loader.mockRestore();
     }
@@ -950,6 +954,24 @@ describe("collectProtectedRevisions", () => {
     });
     const out = await collectProtectedRevisions(cwd, ["base"], undefined, revHost({ base: bareBuiltin }).host);
     expect(out.errors.map((error) => error.message).join("\n")).toContain("bare Node builtin import is not reviewed");
+  });
+
+  test("accepts explicitly dot-relative local files with builtin-like names", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "superman-eff-dot-local-"));
+    directories.push(cwd);
+    const { host } = revHost({
+      base: {
+        "tsconfig.json": { text: '{"extends":"./fs"}' },
+        fs: { text: "{}" },
+        "nested/tsconfig.json": { text: '{"extends":"./module"}' },
+        "nested/module": { text: "{}" },
+        ".superman/runtime.json": { text: JSON.stringify({ inputs: ["./fs", "./#local"] }) },
+        "#local": { text: "{}" },
+      },
+    });
+    const out = await collectProtectedRevisions(cwd, ["base"], undefined, host);
+    expect(out.errors).toEqual([]);
+    expect(out.paths).toEqual(expect.arrayContaining(["fs", "nested/module", "#local"]));
   });
 
   test("fails closed on malformed workspace declarations and nested manifest or import defects", async () => {
@@ -1083,6 +1105,24 @@ describe("collectProtectedRevisions", () => {
           manifest: { devDependencies: { vitest: "5.1.2", "@vitejs/plugin-vue": "5.2.4", path: "0.0.0" } },
           configText:
             'import { defineConfig } from "vitest/config";\nimport vue from "@vitejs/plugin-vue";\nimport path from "path";\nexport default defineConfig({ plugins: [vue()], resolve: { alias: { "@": path.resolve("src") } } });\n',
+        }),
+        "bare Node builtin import is not reviewed",
+      ],
+      [
+        "bare node-prefixed builtin import",
+        nestedVariant({
+          manifest,
+          configText:
+            'import { defineConfig } from "vitest/config";\nimport vue from "@vitejs/plugin-vue";\nimport test from "test";\nexport default defineConfig({ plugins: [vue(), test] });\n',
+        }),
+        "bare Node builtin import is not reviewed",
+      ],
+      [
+        "bare node-prefixed builtin subpath import",
+        nestedVariant({
+          manifest,
+          configText:
+            'import { defineConfig } from "vitest/config";\nimport vue from "@vitejs/plugin-vue";\nimport reporters from "test/reporters";\nexport default defineConfig({ plugins: [vue(), reporters] });\n',
         }),
         "bare Node builtin import is not reviewed",
       ],
