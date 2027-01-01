@@ -5127,6 +5127,95 @@ describe("ratchet blob read-back, policy transitions, and PR whole-scope routing
       engines: [],
     });
     expect(directEvalCount).toBe(0);
+
+    const enabledNaRes = await executeMutationEngineSeam(
+      makeCtx(dir, {
+        stage: "ci",
+        baseFiles: ["src/a.ts"],
+        candidateFiles: ["src/a.ts"],
+        changedFiles: ["src/a.ts"],
+        mutationEnabled: true,
+        mutationEngines: [{ language: "ts", status: "n/a", reason: "Deno-only repo without active TS engine" }],
+        detectedLanguages: ["ts"],
+        adapters: [],
+        gateDeclarations: directDecls,
+      }),
+    );
+    expect(enabledNaRes.result).toMatchObject({
+      gate: "G6",
+      status: "n/a",
+      reason: "ts: Deno-only repo without active TS engine",
+      engines: [],
+    });
+
+    const enabledNaMissingLang = await executeMutationEngineSeam(
+      makeCtx(dir, {
+        stage: "ci",
+        baseFiles: ["src/a.ts", "Cargo.toml"],
+        candidateFiles: ["src/a.ts", "Cargo.toml"],
+        changedFiles: ["src/a.ts"],
+        mutationEnabled: true,
+        mutationEngines: [{ language: "ts", status: "n/a", reason: "no TS engine" }],
+        detectedLanguages: ["ts", "rust"],
+        adapters: [],
+        gateDeclarations: directDecls,
+      }),
+    );
+    expect(enabledNaMissingLang.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+    expect(enabledNaMissingLang.result.reason).toContain("rust");
+
+    const enabledEmptyRes = await executeMutationEngineSeam(
+      makeCtx(dir, {
+        stage: "ci",
+        baseFiles: [],
+        candidateFiles: [],
+        changedFiles: [],
+        mutationEnabled: true,
+        mutationEngines: [],
+        detectedLanguages: [],
+        adapters: [],
+        gateDeclarations: directDecls,
+      }),
+    );
+    expect(enabledEmptyRes.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+    expect(enabledEmptyRes.result.reason).toContain("/gates/mutation/engines");
+    expect(enabledEmptyRes.result.reason).toContain("requires at least one engine entry");
+
+    const disabledMixedRes = await executeMutationEngineSeam(
+      makeCtx(dir, {
+        stage: "ci",
+        baseFiles: ["src/a.ts"],
+        candidateFiles: ["src/a.ts"],
+        changedFiles: [],
+        mutationEnabled: false,
+        mutationEngines: [
+          { language: "python", status: "n/a", reason: "no python engine" },
+          { language: "ts", tool: "stryker", scope: ["src/**/*.ts"], options: [] },
+        ],
+        detectedLanguages: ["ts"],
+        adapters: [],
+        gateDeclarations: directDecls,
+      }),
+    );
+    expect(disabledMixedRes.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+    expect(disabledMixedRes.result.reason).toContain("active engine declarations are not allowed");
+
+    const enabledNaWithRatchet = await executeMutationEngineSeam(
+      makeCtx(dir, {
+        stage: "ci",
+        baseFiles: ["src/a.ts"],
+        candidateFiles: ["src/a.ts", "superman.ratchet.json"],
+        changedFiles: ["src/a.ts"],
+        mutationEnabled: true,
+        mutationEngines: [{ language: "ts", status: "n/a", reason: "no TS engine" }],
+        detectedLanguages: ["ts"],
+        adapters: [],
+        gateDeclarations: directDecls,
+        readGitBlob: async (_sha, path) => (path === "superman.ratchet.json" ? "{}" : undefined),
+      }),
+    );
+    expect(enabledNaWithRatchet.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+    expect(enabledNaWithRatchet.result.reason).toContain("forbids superman.ratchet.json");
   });
 
   test("ticket 153: mixed measured plus n/a aggregate evaluates n/a engine once and fails when undeclared", async () => {
