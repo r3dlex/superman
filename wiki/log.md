@@ -2,6 +2,10 @@
 
 Record newest-first `YYYY-MM-DD` headings with one PR-number-keyed entry per PR before review.
 
+## 2027-01-01
+
+- PR #335: spec(superman-v0) - resolve D9 (CI doctor requires no GitHub App private key per §8.5/§9.3; guard fork PRs off self-hosted runners in .github/workflows/ci.yml and generated templates) and bring ticket 185; no wiki content promoted
+
 ## 2026-12-31
 
 - PR #330: spec(superman-v0) - record normal-lane candidate Stryker internal initial-test-run decoupling under DRY_RUN_COUNT_MS, wallMs/dryRun receipt semantics, and WRK-033 event-timing workaround ADR; documentation-only spec follow-up; no wiki content promoted
