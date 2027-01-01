@@ -1403,6 +1403,7 @@ describe("directGates exhaustive branch and error-path coverage", () => {
     const invalidConfig = await runG7Skills(baseCtx(invalidConfigRoot, dummy));
     expect(invalidConfig).toMatchObject({ gate: "G7", status: "fail", kind: "policy-refusal" });
     expect(invalidConfig.reason).toContain("superman.config.json");
+    expect(invalidConfig.reason?.endsWith("\n")).toBe(false);
 
     const noLockRoot = makeRepo({ "superman.config.json": consumerConfigText(true) });
     const missingLockG7 = await runG7Skills(baseCtx(noLockRoot, dummy));

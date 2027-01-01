@@ -1,13 +1,24 @@
+import * as fs from "node:fs";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import { run } from "../src/cli.ts";
 import { readSchema, validateSchema } from "../src/schema.ts";
 import { lockTemplate } from "../src/templates/lock.ts";
 import { DENO_VERSION } from "../src/templates/runtime.ts";
 import { nodeHost } from "./support/execHost.ts";
 import { git, initRepo } from "./support/git.ts";
+
+const fsMock = vi.hoisted(() => ({
+  realLstatSync: undefined as unknown as typeof import("node:fs").lstatSync,
+}));
+
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  fsMock.realLstatSync = actual.lstatSync;
+  return { ...actual, lstatSync: vi.fn(actual.lstatSync) };
+});
 
 const directories: string[] = [];
 afterEach(() => {
@@ -100,6 +111,7 @@ test("a failed lock write leaves no new config behind", async () => {
   const result = await init(cwd, ["--force"]);
   expect(result).toEqual({ code: 2, stdout: "", stderr: "init: cannot write superman.lock.json\n" });
   expect(existsSync(join(cwd, "superman.config.json"))).toBe(false);
+  expect(existsSync(join(cwd, ".npmrc"))).toBe(true);
   expect(lstatSync(join(cwd, "superman.lock.json")).isDirectory()).toBe(true);
 });
 
@@ -140,6 +152,45 @@ test("a failed config write leaves no new lock behind", async () => {
   expect(result).toEqual({ code: 2, stdout: "", stderr: "init: cannot write superman.config.json\n" });
   expect(existsSync(join(cwd, "superman.lock.json"))).toBe(false);
   expect(lstatSync(join(cwd, "superman.config.json")).isDirectory()).toBe(true);
+});
+
+test("a non-ENOENT backup inspection error fails init before writing either pair file", async () => {
+  const cwd = fixture();
+  const configPath = join(cwd, "superman.config.json");
+  const lstatMock = vi.mocked(fs.lstatSync);
+  let configInspections = 0;
+  lstatMock.mockImplementation(((pathLike: fs.PathLike, options?: fs.StatOptions) => {
+    if (String(pathLike).endsWith("superman.config.json")) {
+      configInspections += 1;
+      if (configInspections === 2) {
+        throw Object.assign(new Error("permission denied"), { code: "EACCES" });
+      }
+    }
+    return fsMock.realLstatSync(pathLike, options);
+  }) as typeof fs.lstatSync);
+  try {
+    const result = await init(cwd, ["--force"]);
+    expect(result).toEqual({ code: 2, stdout: "", stderr: "init: cannot read superman.config.json\n" });
+    expect(existsSync(configPath)).toBe(false);
+    expect(existsSync(join(cwd, "superman.lock.json"))).toBe(false);
+  } finally {
+    lstatMock.mockImplementation(fsMock.realLstatSync);
+  }
+});
+
+test("a failed restore reports the unrestored config pair file", async () => {
+  const cwd = fixture();
+  const configPath = join(cwd, "superman.config.json");
+  writeFileSync(configPath, "{}\n");
+  chmodSync(configPath, 0o400);
+  const result = await init(cwd, ["--force"]);
+  chmodSync(configPath, 0o600);
+  expect(result).toEqual({
+    code: 2,
+    stdout: "",
+    stderr: "init: cannot write superman.config.json\ninit: cannot restore superman.config.json\n",
+  });
+  expect(readFileSync(configPath, "utf8")).toBe("{}\n");
 });
 
 test("a hand-edited generated file is refused unless --force restores it", async () => {
