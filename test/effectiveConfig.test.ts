@@ -736,11 +736,6 @@ describe("collectProtectedRevisions", () => {
         Object.assign(pins, group as Record<string, string>);
       }
     }
-    const versionFor = (name: string, pin: string) => {
-      if (name === "vitest") return `${pin}(vite@8.3.7)`;
-      if (name === "@vitejs/plugin-vue") return `${pin}(vite@8.3.7)(vue@3.5.0)`;
-      return pin;
-    };
     const lock =
       input.lockOverride ??
       [
@@ -753,7 +748,7 @@ describe("collectProtectedRevisions", () => {
         ...Object.entries(pins).flatMap(([name, pin]) => [
           `      ${name.includes("@") && !name.startsWith("@") ? name : name.startsWith("@") ? `'${name}'` : name}:`,
           `        specifier: ${pin}`,
-          `        version: ${versionFor(name, pin)}`,
+          `        version: ${pin}`,
         ]),
         "",
       ].join("\n");
@@ -866,30 +861,6 @@ describe("collectProtectedRevisions", () => {
         nestedVariant({
           configPath: "frontend/sub/vitest.config.ts",
           manifest: defaultManifest,
-        }),
-      ],
-      [
-        "multi peer suffix resolved version",
-        nestedVariant({
-          manifest: defaultManifest,
-          lockOverride:
-            "lockfileVersion: '9.0'\nimporters:\n  frontend:\n    devDependencies:\n      '@vitejs/plugin-vue':\n        specifier: 5.2.4\n        version: 5.2.4(vite@8.3.7)(vue@3.5.0)\n      vitest:\n        specifier: 5.1.2\n        version: 5.1.2(vite@8.3.7)(vue@3.5.0)\n",
-        }),
-      ],
-      [
-        "nested peer suffix resolved version",
-        nestedVariant({
-          manifest: defaultManifest,
-          lockOverride:
-            "lockfileVersion: '9.0'\nimporters:\n  frontend:\n    devDependencies:\n      '@vitejs/plugin-vue':\n        specifier: 5.2.4\n        version: 5.2.4(vite@8.3.7)\n      vitest:\n        specifier: 5.1.2\n        version: 5.1.2(@types/node@26.6.12)(@vitest/coverage-v8@5.1.2)(vite@8.3.7(@types/node@26.6.12)(jiti@2.7.0)(yaml@2.9.1))\n",
-        }),
-      ],
-      [
-        "deeply nested peer suffix with trailing group content",
-        nestedVariant({
-          manifest: defaultManifest,
-          lockOverride:
-            "lockfileVersion: '9.0'\nimporters:\n  frontend:\n    devDependencies:\n      '@vitejs/plugin-vue':\n        specifier: 5.2.4\n        version: 5.2.4(vite@8.3.7)\n      vitest:\n        specifier: 5.1.2\n        version: 5.1.2(vite@8.3.7(jiti@2.7.0(yaml@2.9.1))tail)\n",
         }),
       ],
       [
@@ -1166,6 +1137,15 @@ describe("collectProtectedRevisions", () => {
           manifest,
           lockOverride:
             "lockfileVersion: '9.0'\nimporters:\n  frontend:\n    devDependencies:\n      '@vitejs/plugin-vue':\n        specifier: 5.2.4\n        version: 5.2.4\n      vitest:\n        specifier: 5.1.2\n        version: 5.1.3\n",
+        }),
+        "lock importer version does not match the manifest pin",
+      ],
+      [
+        "lock version exact pin with peer suffix",
+        nestedVariant({
+          manifest,
+          lockOverride:
+            "lockfileVersion: '9.0'\nimporters:\n  frontend:\n    devDependencies:\n      '@vitejs/plugin-vue':\n        specifier: 5.2.4\n        version: 5.2.4\n      vitest:\n        specifier: 5.1.2\n        version: 5.1.2(vite@8.3.7)\n",
         }),
         "lock importer version does not match the manifest pin",
       ],
@@ -1492,7 +1472,9 @@ describe("collectProtectedRevisions", () => {
         "cfg/custom.lock": { text: "{}" },
         "deno.lock": { text: "{}" },
         ".deno-version": { text: "2.9.8\n" },
-        ".superman/runtime.json": { text: JSON.stringify({ config: ".superman/deno.json", inputs: ["cfg/rt.json"] }) },
+        ".superman/runtime.json": {
+          text: JSON.stringify({ config: ".superman/deno.json", inputs: ["cfg/rt.json", "cfg/nested/../rt.json"] }),
+        },
         ".superman/deno.json": { text: "{}" },
         "cfg/rt.json": { text: "{}" },
         ".superman/deno-bootstrap/runtime-declaration.json": {
@@ -2336,19 +2318,19 @@ describe("collectProtectedRevisions", () => {
       "    devDependencies:",
       "      vitest:",
       "        specifier: 5.1.2",
-      "        version: 5.1.2(vite@8.3.7)",
+      "        version: 5.1.2",
       "",
       "  frontend:",
       "    devDependencies:",
       "      '@vitejs/plugin-vue':",
       "        specifier: 5.2.4",
-      "        version: 5.2.4(vite@8.3.7)(vue@3.5.0)",
+      "        version: 5.2.4",
       "      c8:",
       "        specifier: 12.0.0",
       "        version: 12.0.0",
       "      vitest:",
       "        specifier: 5.1.2",
-      "        version: 5.1.2(vite@8.3.7)",
+      "        version: 5.1.2",
       "",
     ].join("\n");
     const files = (): Record<string, FileSpec> => ({
@@ -2483,10 +2465,10 @@ describe("collectProtectedRevisions", () => {
           "    devDependencies:",
           "      '@vitejs/plugin-vue':",
           "        specifier: 5.2.4",
-          "        version: 5.2.4(vite@8.3.7)(vue@3.5.0)",
+          "        version: 5.2.4",
           "      vitest:",
           "        specifier: 5.1.2",
-          "        version: 5.1.2(vite@8.3.7)",
+          "        version: 5.1.2",
           "",
         ].join("\n"),
       },
@@ -2582,7 +2564,7 @@ describe("collectProtectedRevisions", () => {
         "lock resolved version mismatch",
         mutate((f) => {
           f["pnpm-lock.yaml"] = {
-            text: (f["pnpm-lock.yaml"]?.text ?? "").replace("version: 5.1.2(vite@8.3.7)", "version: 5.1.3(vite@8.3.7)"),
+            text: (f["pnpm-lock.yaml"]?.text ?? "").replace("version: 5.1.2", "version: 5.1.3"),
           };
         }),
         /Package policy resolution/u,
@@ -2683,21 +2665,23 @@ describe("collectProtectedRevisions", () => {
     }
 
     const hr = {
-      ".superman/ci/bootstrap.json": {
-        text: JSON.stringify({
-          tools: { vitest: "5.1.2" },
-          policyInputs: ["frontend/vitest.config.ts", "frontend/package.json", "frontend/package-lock.json"],
-        }),
-      },
       "frontend/package.json": {
         text: JSON.stringify({
-          name: "frontend",
-          devDependencies: { vitest: "^5.1.2", "@vitejs/plugin-vue": "^5.2.4" },
+          name: "skillforge-frontend",
+          devDependencies: { vitest: "^1.3.1", "@vitejs/plugin-vue": "^5.0.4" },
         }),
       },
-      "frontend/package-lock.json": { text: "{}" },
+      "frontend/package-lock.json": {
+        text: JSON.stringify({ name: "skillforge-frontend", lockfileVersion: 3 }),
+      },
+      "docs/package.json": {
+        text: JSON.stringify({ name: "skillforge-docs", devDependencies: { vitepress: "^1.6.3" } }),
+      },
+      "docs/package-lock.json": {
+        text: JSON.stringify({ name: "hr-skillset-evaluator-docs", lockfileVersion: 3 }),
+      },
       "frontend/vitest.config.ts": {
-        text: 'import { defineConfig } from "vitest/config";\nimport vue from "@vitejs/plugin-vue";\nimport path from "path";\nexport default defineConfig({ plugins: [vue()], resolve: { alias: { "@": path.resolve("src") } } });\n',
+        text: 'import { defineConfig } from "vitest/config";\nimport vue from "@vitejs/plugin-vue";\nimport { resolve } from "path";\nexport default defineConfig({ plugins: [vue()], resolve: { alias: { "@": resolve(__dirname, "src") } } });\n',
       },
     };
     const hrOut = await collectProtectedRevisions(cwd, ["base"], undefined, revHost({ base: hr }).host);

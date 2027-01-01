@@ -902,23 +902,8 @@ function packageNameFromImport(ref: string): string | undefined {
   return ref.split("/")[0] || undefined;
 }
 
-function isPeerSuffix(tail: string): boolean {
-  const content: boolean[] = [];
-  for (const character of tail) {
-    if (character === "(") {
-      content.push(false);
-    } else if (character === ")") {
-      if (!content.pop()) return false;
-    } else {
-      if (content.length === 0) return false;
-      content[content.length - 1] = true;
-    }
-  }
-  return content.length === 0;
-}
-
 function lockVersionMatchesPin(version: string, pin: string): boolean {
-  return version.startsWith(pin) && isPeerSuffix(version.slice(pin.length));
+  return version === pin;
 }
 
 function isNestedVitestConfigPath(file: string): boolean {
@@ -1031,9 +1016,6 @@ function assertSafePolicyRef(ref: string, packageName: unknown): void {
   if (posix.isAbsolute(ref) || (ref.includes(":") && !ref.startsWith("node:"))) {
     throw new Error("Absolute/URL policy inputs require reviewed input modeling");
   }
-  if (!ref.startsWith(".") && ref.split("/").includes("..")) {
-    throw new Error("Escaped policy identities require reviewed input modeling");
-  }
   if (
     ref.startsWith("#") ||
     (typeof packageName === "string" &&
@@ -1097,6 +1079,9 @@ async function scanRevisionPolicy(
       for (const item of refs) {
         assertSafePolicyRef(item.ref, packageName);
         if (!item.fromRoot && !item.ref.startsWith(".")) {
+          if (item.ref.split("/").includes("..")) {
+            throw new Error("Escaped policy identities require reviewed input modeling");
+          }
           const reviewed =
             file === "vitest.config.ts" || file === "vitest.config.stryker.ts"
               ? await isReviewedVitestHelper(file, item.ref, tree, read)
