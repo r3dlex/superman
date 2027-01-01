@@ -54,61 +54,11 @@ const REVIEWED_NODE_BUILTINS = new Set([
   "util",
   "zlib",
 ]);
-const NODE_BUILTIN_MODULE_NAMES = new Set([
-  "_http_agent",
-  "_http_client",
-  "_http_common",
-  "_http_incoming",
-  "_http_outgoing",
-  "_http_server",
-  "_tls_common",
-  "_tls_wrap",
-  "assert",
-  "async_hooks",
-  "buffer",
-  "child_process",
-  "cluster",
-  "console",
-  "constants",
-  "crypto",
-  "dgram",
-  "diagnostics_channel",
-  "dns",
-  "domain",
-  "events",
-  "fs",
-  "http",
-  "http2",
-  "https",
-  "inspector",
-  "module",
-  "net",
-  "os",
-  "path",
-  "perf_hooks",
-  "process",
-  "punycode",
-  "querystring",
-  "readline",
-  "repl",
-  "sea",
-  "sqlite",
-  "stream",
-  "string_decoder",
-  "sys",
-  "test",
-  "timers",
-  "tls",
-  "trace_events",
-  "tty",
-  "url",
-  "util",
-  "v8",
-  "vm",
-  "wasi",
-  "worker_threads",
-  "zlib",
-]);
+const NODE_BUILTIN_MODULE_NAMES = new Set(
+  process
+    .getBuiltinModule("module")
+    .builtinModules.map((name) => (name.startsWith("node:") ? name.slice(5) : name).split("/")[0]),
+);
 export const KNOWLEDGE_PATTERNS = ["wiki/**.md", ".superman/vault/candidates/**.md"] as const;
 
 export function isRegularFileMode(mode: string): boolean {
@@ -990,11 +940,15 @@ function resolveStrictLocalRef(
   ref: string,
   tree: ReadonlyMap<string, TreeObjectEntry>,
   fromRoot: boolean,
+  packageName: unknown,
 ): string {
   const baseDir = fromRoot ? "." : posix.dirname(fromFile);
   const relative = posix.normalize(posix.join(baseDir, ref));
   if (relative === "." || relative === ".." || relative.startsWith("../") || posix.isAbsolute(relative)) {
     throw new Error("Policy input escapes the repository");
+  }
+  if (fromRoot && !ref.startsWith(".") && isLocalPackageAlias(relative, packageName)) {
+    throw new Error("Local package policy aliases require reviewed input modeling");
   }
   const resolved = resolutionCandidates(relative).find((candidate) => tree.has(candidate));
   if (!resolved) throw new Error(`Unresolved local policy input ${ref}`);
@@ -1003,6 +957,14 @@ function resolveStrictLocalRef(
 
 function isSafeRelativeInventoryPath(value: unknown): value is string {
   return typeof value === "string" && value.length > 0 && !value.startsWith("/") && !value.split("/").includes("..");
+}
+
+function isLocalPackageAlias(ref: string, packageName: unknown): boolean {
+  return (
+    typeof packageName === "string" &&
+    packageName.length > 0 &&
+    (ref === packageName || ref.startsWith(`${packageName}/`))
+  );
 }
 
 function assertSafePolicyRef(ref: string, packageName: unknown): void {
@@ -1016,12 +978,10 @@ function assertSafePolicyRef(ref: string, packageName: unknown): void {
   if (posix.isAbsolute(ref) || (ref.includes(":") && !ref.startsWith("node:"))) {
     throw new Error("Absolute/URL policy inputs require reviewed input modeling");
   }
-  if (
-    ref.startsWith("#") ||
-    (typeof packageName === "string" &&
-      packageName.length > 0 &&
-      (ref === packageName || ref.startsWith(`${packageName}/`)))
-  ) {
+  if (ref.startsWith("node:") && ref.split("/").includes("..")) {
+    throw new Error("Escaped policy identities require reviewed input modeling");
+  }
+  if (ref.startsWith("#") || isLocalPackageAlias(ref, packageName)) {
     throw new Error("Local package policy aliases require reviewed input modeling");
   }
 }
@@ -1089,7 +1049,7 @@ async function scanRevisionPolicy(
           if (reviewed) continue;
           throw new Error("Package policy resolution requires reviewed input modeling");
         }
-        const resolved = resolveStrictLocalRef(file, item.ref, tree, Boolean(item.fromRoot));
+        const resolved = resolveStrictLocalRef(file, item.ref, tree, Boolean(item.fromRoot), packageName);
         const childFromExecutable = /\.[cm]?[jt]sx?$/iu.test(file) || (fromExecutable && !/\.jsonc?$/iu.test(file));
         queue.set(resolved, { kind: item.kind, fromExecutable: childFromExecutable });
       }

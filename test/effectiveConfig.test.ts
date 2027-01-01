@@ -1561,6 +1561,28 @@ describe("collectProtectedRevisions", () => {
         /Policy input escapes the repository/u,
       ],
       [
+        "fromRoot runtime escape",
+        { ".superman/runtime.json": { text: JSON.stringify({ inputs: ["cfg/../../outside.json"] }) } },
+        /Policy input escapes the repository/u,
+      ],
+      [
+        "fromRoot normalized self-package alias",
+        {
+          "package.json": { text: JSON.stringify({ name: "my-app" }) },
+          ".superman/runtime.json": { text: JSON.stringify({ inputs: ["x/../my-app/cfg"] }) },
+          "my-app/cfg": { text: "{}" },
+        },
+        /Local package policy aliases/u,
+      ],
+      [
+        "fromRoot normalized node filesystem alias",
+        {
+          ".superman/runtime.json": { text: JSON.stringify({ inputs: ["node:fs/../cfg/rt.json"] }) },
+          "cfg/rt.json": { text: "{}" },
+        },
+        /Escaped policy identities|Filesystem policy loading/u,
+      ],
+      [
         "unresolved local input",
         { "tsconfig.json": { text: '{"extends":"./missing.json"}' } },
         /Unresolved local policy input/u,
@@ -2674,12 +2696,7 @@ describe("collectProtectedRevisions", () => {
       "frontend/package-lock.json": {
         text: JSON.stringify({ name: "skillforge-frontend", lockfileVersion: 3 }),
       },
-      "docs/package.json": {
-        text: JSON.stringify({ name: "skillforge-docs", devDependencies: { vitepress: "^1.6.3" } }),
-      },
-      "docs/package-lock.json": {
-        text: JSON.stringify({ name: "hr-skillset-evaluator-docs", lockfileVersion: 3 }),
-      },
+      "docs/package-lock.json": { text: "{}" },
       "frontend/vitest.config.ts": {
         text: 'import { defineConfig } from "vitest/config";\nimport vue from "@vitejs/plugin-vue";\nimport { resolve } from "path";\nexport default defineConfig({ plugins: [vue()], resolve: { alias: { "@": resolve(__dirname, "src") } } });\n',
       },
