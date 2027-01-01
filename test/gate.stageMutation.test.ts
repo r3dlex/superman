@@ -229,7 +229,8 @@ function writeStrykerDryRunEvent(
 ): void {
   const config = eventRecorderConfigFromCall(call);
   const baseDir = config.eventReporter?.baseDir;
-  if (typeof baseDir !== "string") throw new Error("missing event recorder baseDir");
+  expect(typeof baseDir, "missing event recorder baseDir").toBe("string");
+  if (typeof baseDir !== "string") return;
   mkdirSync(baseDir, { recursive: true });
   writeFileSync(
     join(baseDir, fileName),
