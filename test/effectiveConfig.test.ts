@@ -1583,6 +1583,30 @@ describe("collectProtectedRevisions", () => {
         /Escaped policy identities|Filesystem policy loading/u,
       ],
       [
+        "fromRoot normalized filesystem identity",
+        {
+          ".superman/runtime.json": { text: JSON.stringify({ inputs: ["x/../fs"] }) },
+          fs: { text: "{}" },
+        },
+        /Filesystem policy loading/u,
+      ],
+      [
+        "fromRoot normalized module identity",
+        {
+          ".superman/runtime.json": { text: JSON.stringify({ inputs: ["x/../module"] }) },
+          module: { text: "{}" },
+        },
+        /Module-loader policy inputs/u,
+      ],
+      [
+        "fromRoot normalized subpath alias",
+        {
+          ".superman/runtime.json": { text: JSON.stringify({ inputs: ["x/../#local"] }) },
+          "#local": { text: "{}" },
+        },
+        /Local package policy aliases/u,
+      ],
+      [
         "unresolved local input",
         { "tsconfig.json": { text: '{"extends":"./missing.json"}' } },
         /Unresolved local policy input/u,

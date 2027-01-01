@@ -947,8 +947,8 @@ function resolveStrictLocalRef(
   if (relative === "." || relative === ".." || relative.startsWith("../") || posix.isAbsolute(relative)) {
     throw new Error("Policy input escapes the repository");
   }
-  if (fromRoot && !ref.startsWith(".") && isLocalPackageAlias(relative, packageName)) {
-    throw new Error("Local package policy aliases require reviewed input modeling");
+  if (fromRoot && !ref.startsWith(".")) {
+    assertSafePolicyRef(relative, packageName);
   }
   const resolved = resolutionCandidates(relative).find((candidate) => tree.has(candidate));
   if (!resolved) throw new Error(`Unresolved local policy input ${ref}`);
