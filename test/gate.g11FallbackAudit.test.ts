@@ -859,4 +859,26 @@ describe("ticket 178: G11 Cargo.lock support, Deno fallback audit, and absence-o
     const plainPass = { gate: "G11", status: "pass", toolVersion: "0.77.0" };
     expect(accounting([baseReceipt(plainPass, "linux-x64"), delegatedMac], makeBootstrap())).toEqual([]);
   });
+
+  test("fails closed when a supported lockfile masks an unbacked manifest or a recognized lock has no audit", async () => {
+    const masked = makeCtx(makeRoot({ "package-lock.json": "{}", "Cargo.toml": "[package]\n" }), trivyResponders());
+    const maskedRes = await runG11Trivy(masked.ctx);
+    expect(maskedRes).toMatchObject({ status: "fail", kind: "policy-refusal" });
+    expect(maskedRes.reason).toContain("Cargo.toml");
+    expect(masked.calls).toEqual([]);
+
+    const unsupportedLock = makeCtx(makeRoot({ "Podfile.lock": "x\n" }), trivyResponders(), {
+      gateDeclarations: [{ gate: "G11", stage: "ci", leg: "linux-x64", status: "n/a", reason: "no deps" }],
+    });
+    const unsupportedRes = await runG11Trivy(unsupportedLock.ctx);
+    expect(unsupportedRes).toMatchObject({ status: "fail", kind: "policy-refusal" });
+    expect(unsupportedRes.reason).toContain("Podfile.lock");
+    expect(unsupportedLock.calls).toEqual([]);
+
+    const podfile = makeCtx(makeRoot({ Podfile: "source 'https://example.test/pods'\n" }), trivyResponders());
+    const podfileRes = await runG11Trivy(podfile.ctx);
+    expect(podfileRes).toMatchObject({ status: "fail", kind: "policy-refusal" });
+    expect(podfileRes.reason).toContain("Podfile");
+    expect(podfile.calls).toEqual([]);
+  });
 });

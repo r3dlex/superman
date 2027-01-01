@@ -688,7 +688,7 @@ function declaredG11AbsenceOnlyNa(
   if (!match || !reason) {
     return {
       ok: false,
-      reason: `G11: vulnerable-dependency scan n/a for ${ctx.stage}/${ctx.leg} requires a declared n/a reason when no dependency manifest or lock exists`,
+      reason: `G11: vulnerable-dependency scan n/a for ${ctx.stage}/${ctx.leg} requires a declared n/a reason when no recognized dependency manifest or lock exists`,
     };
   }
   return { ok: true, reason };
@@ -777,6 +777,13 @@ export async function runG11Trivy(ctx: DirectGateContext): Promise<ReceiptResult
       "G11",
       "policy-refusal",
       `G11: dependency manifest ${depMode.file} requires a Trivy-supported lockfile; vulnerable-dependency n/a is not allowed`,
+    );
+  }
+  if (depMode.mode === "unsupported-lockfile") {
+    return failResult(
+      "G11",
+      "policy-refusal",
+      `G11: dependency lock ${depMode.file} has no Trivy-supported audit; vulnerable-dependency n/a is not allowed`,
     );
   }
   const absenceDecl = depMode.mode === "absence-only" ? declaredG11AbsenceOnlyNa(ctx) : undefined;

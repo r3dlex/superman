@@ -89,7 +89,8 @@ describe("ticket 178: G11 dependency evidence classification and Deno audit pref
       file: "lib.fsproj",
     });
     expect(classifyG11DependencyEvidence(tempRepo({ "app.vbproj": "<Project />\n" }))).toEqual({
-      mode: "absence-only",
+      mode: "unbacked-manifest",
+      file: "app.vbproj",
     });
     expect(classifyG11DependencyEvidence(tempRepo({ "app.csproj.bak": "<Project />\n" }))).toEqual({
       mode: "absence-only",
@@ -126,7 +127,7 @@ describe("ticket 178: G11 dependency evidence classification and Deno audit pref
       classifyG11DependencyEvidence(
         tempRepo({ "real.lock": LOCK_NPM, "package-lock.json": { symlinkTo: "real.lock" } }),
       ),
-    ).toEqual({ mode: "absence-only" });
+    ).toEqual({ mode: "trivy-full" });
     expect(classifyG11DependencyEvidence(tempRepo({ "Cargo.toml": { fifo: true } }))).toEqual({
       mode: "absence-only",
     });
@@ -137,7 +138,7 @@ describe("ticket 178: G11 dependency evidence classification and Deno audit pref
       classifyG11DependencyEvidence(
         tempRepo({ "package-lock.json": "{}", "Cargo.toml": "[package]\n", "deno.json": MANIFEST_NPM }),
       ),
-    ).toEqual({ mode: "trivy-full" });
+    ).toEqual({ mode: "unbacked-manifest", file: "Cargo.toml" });
     expect(classifyG11DependencyEvidence(tempRepo({ "Cargo.toml": "[package]\n", "deno.json": MANIFEST_NPM }))).toEqual(
       { mode: "unbacked-manifest", file: "Cargo.toml" },
     );
@@ -294,7 +295,10 @@ describe("ticket 178: G11 dependency evidence classification and Deno audit pref
           }),
         }),
       ),
-    ).toEqual({ ok: true, auditedPackages: 1 });
+    ).toEqual({
+      ok: false,
+      reason: "G11: deno.lock contains unsupported non-npm dependencies (jsr)",
+    });
   });
 
   test("manifest freshness rejects import maps, irregular manifests, malformed JSON, and stale or unsupported targets", () => {
@@ -504,12 +508,198 @@ describe("ticket 178: G11 dependency evidence classification and Deno audit pref
       reason: "G11: deno audit reported zero audited packages",
     });
     expect(evaluateDenoAuditOutput("10 packages audited\nNo vulnerabilities found.", 0, 2)).toEqual({
-      ok: true,
-      auditedPackages: 2,
+      ok: false,
+      reason: "G11: deno audit reported 10 audited packages but preflight verified 2",
     });
     expect(evaluateDenoAuditOutput("Audited 1 package. No vulnerabilities found.", 0, 1)).toEqual({
       ok: true,
       auditedPackages: 1,
+    });
+  });
+
+  test("classifies recognized ecosystem manifests and locks with per-ecosystem backing and workspace roots", () => {
+    for (const manifest of [
+      "Podfile",
+      "deps.edn",
+      "project.clj",
+      "Project.toml",
+      "flake.nix",
+      "vcpkg.json",
+      "setup.py",
+      "setup.cfg",
+      "tox.ini",
+      "gems.rb",
+      "rebar.config",
+      "DESCRIPTION",
+      "packages.config",
+      "paket.dependencies",
+      "main.cabal",
+      "pkg.rockspec",
+    ]) {
+      expect(classifyG11DependencyEvidence(tempRepo({ [manifest]: "x\n" }))).toEqual({
+        mode: "unbacked-manifest",
+        file: manifest,
+      });
+    }
+    expect(classifyG11DependencyEvidence(tempRepo({ "Podfile.lock": "x\n" }))).toEqual({
+      mode: "unsupported-lockfile",
+      file: "Podfile.lock",
+    });
+    expect(classifyG11DependencyEvidence(tempRepo({ "Manifest.toml": "x\n" }))).toEqual({
+      mode: "unsupported-lockfile",
+      file: "Manifest.toml",
+    });
+    expect(classifyG11DependencyEvidence(tempRepo({ "Podfile.lock": "x\n", "deno.json": MANIFEST_NPM }))).toEqual({
+      mode: "unsupported-lockfile",
+      file: "Podfile.lock",
+    });
+    expect(classifyG11DependencyEvidence(tempRepo({ "package-lock.json": "{}", "Podfile.lock": "x\n" }))).toEqual({
+      mode: "trivy-full",
+    });
+    expect(
+      classifyG11DependencyEvidence(
+        tempRepo({ "package.json": "{}", "package-lock.json": "{}", "packages/a/package.json": "{}" }),
+      ),
+    ).toEqual({ mode: "trivy-full" });
+    expect(
+      classifyG11DependencyEvidence(
+        tempRepo({ "Cargo.toml": "[package]\n", "Cargo.lock": "version = 4\n", "crates/a/Cargo.toml": "[package]\n" }),
+      ),
+    ).toEqual({ mode: "trivy-full" });
+    expect(
+      classifyG11DependencyEvidence(tempRepo({ "sub/package-lock.json": "{}", "sub/Cargo.toml": "[package]\n" })),
+    ).toEqual({ mode: "unbacked-manifest", file: "sub/Cargo.toml" });
+    expect(
+      classifyG11DependencyEvidence(tempRepo({ "package-lock.json": "{}", "sub/Cargo.toml": "[package]\n" })),
+    ).toEqual({ mode: "trivy-full" });
+    expect(
+      classifyG11DependencyEvidence(tempRepo({ "app.vbproj": "<Project />\n", "packages.lock.json": "{}" })),
+    ).toEqual({ mode: "trivy-full" });
+  });
+
+  test("preflight inspects every lock section location and every discovered Deno manifest", () => {
+    expect(
+      preflightDenoAudit(
+        tempRepo({
+          "deno.lock": JSON.stringify({
+            version: "5",
+            specifiers: { "npm:zod@^3.24.0": "3.24.2" },
+            npm: { "zod@3.24.2": {} },
+            packages: { remote: { "https://example.test/mod.ts": "abc" } },
+          }),
+        }),
+      ),
+    ).toEqual({
+      ok: false,
+      reason: "G11: deno.lock contains unsupported non-npm dependencies (remote)",
+    });
+    expect(
+      preflightDenoAudit(
+        tempRepo({
+          "deno.lock": JSON.stringify({
+            version: "5",
+            specifiers: { "npm:zod@^3.24.0": "3.24.2" },
+            npm: { "zod@3.24.2": {} },
+            packages: { redirects: { "https://example.test/a": "https://example.test/b" } },
+          }),
+        }),
+      ),
+    ).toEqual({
+      ok: false,
+      reason: "G11: deno.lock contains unsupported non-npm dependencies (redirects)",
+    });
+    expect(
+      preflightDenoAudit(
+        tempRepo({
+          "deno.lock": JSON.stringify({
+            version: "5",
+            specifiers: {},
+            packages: { specifiers: { "jsr:@std/path@^1.0.0": "1.0.0" }, npm: { "zod@3.24.2": {} } },
+          }),
+        }),
+      ),
+    ).toEqual({
+      ok: false,
+      reason: "G11: deno.lock contains unsupported non-npm dependencies (specifier jsr:@std/path@^1.0.0)",
+    });
+    expect(
+      preflightDenoAudit(
+        tempRepo({
+          "deno.lock": JSON.stringify({
+            version: "5",
+            specifiers: { "npm:zod@^3.24.0": "3.24.2" },
+            npm: { "zod@3.24.2": {} },
+            packages: { specifiers: { "npm:chalk@^5.0.0": "5.0.0" }, npm: { "zod@3.24.2": {} } },
+          }),
+        }),
+      ),
+    ).toEqual({
+      ok: false,
+      reason: "G11: deno.lock has conflicting top-level and packages.specifiers sections",
+    });
+    expect(
+      preflightDenoAudit(
+        tempRepo({
+          "deno.lock": JSON.stringify({
+            version: "5",
+            specifiers: { "npm:zod@^3.24.0": "3.24.2" },
+            npm: {},
+            packages: { npm: { "zod@3.24.2": {} } },
+          }),
+        }),
+      ),
+    ).toEqual({
+      ok: false,
+      reason: "G11: deno.lock has conflicting top-level and packages.npm sections",
+    });
+    const lock = { "deno.lock": NESTED_LOCK_NPM };
+    expect(preflightDenoAudit(tempRepo({ ...lock, "nested/import_map.json": "{}" }))).toEqual({
+      ok: false,
+      reason: "G11: unsupported deno import map nested/import_map.json cannot be audited by deno audit",
+    });
+    expect(preflightDenoAudit(tempRepo({ ...lock, "nested/deno.lock": NESTED_LOCK_NPM }))).toEqual({
+      ok: false,
+      reason: "G11: nested deno.lock nested/deno.lock cannot be audited by deno audit --lock deno.lock",
+    });
+    expect(
+      preflightDenoAudit(
+        tempRepo({ ...lock, "nested/deno.json": JSON.stringify({ imports: { std: "https://deno.land/std" } }) }),
+      ),
+    ).toEqual({
+      ok: false,
+      reason: "G11: nested/deno.json contains unsupported non-npm dependency https://deno.land/std",
+    });
+    expect(
+      preflightDenoAudit(
+        tempRepo({ ...lock, "nested/deno.json": JSON.stringify({ imports: { chalk: "npm:chalk@^5.0.0" } }) }),
+      ),
+    ).toEqual({
+      ok: false,
+      reason: "G11: deno.lock is out of date with nested/deno.json (missing specifier npm:chalk@^5.0.0)",
+    });
+    expect(
+      preflightDenoAudit(
+        tempRepo({ ...lock, "nested/deno.json": JSON.stringify({ imports: { zod: "npm:zod@^3.24.0" } }) }),
+      ),
+    ).toEqual({ ok: true, auditedPackages: 1 });
+  });
+
+  test("evaluateDenoAuditOutput requires a reported count matching the preflight verified count", () => {
+    expect(evaluateDenoAuditOutput("No vulnerabilities found.\n", 0, 1)).toEqual({
+      ok: false,
+      reason: "G11: deno audit output does not report an audited package count",
+    });
+    expect(evaluateDenoAuditOutput("Audited 3 packages.\n", 0, 1)).toEqual({
+      ok: false,
+      reason: "G11: deno audit reported 3 audited packages but preflight verified 1",
+    });
+    expect(evaluateDenoAuditOutput("Audited 2 packages. 3 packages audited\n", 0, 2)).toEqual({
+      ok: false,
+      reason: "G11: deno audit output reports conflicting audited package counts",
+    });
+    expect(evaluateDenoAuditOutput("Audited 2 packages. No vulnerabilities found.\n", 0, 2)).toEqual({
+      ok: true,
+      auditedPackages: 2,
     });
   });
 });
