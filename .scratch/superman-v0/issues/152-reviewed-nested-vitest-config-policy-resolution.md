@@ -8,7 +8,7 @@
 
 External HR evidence and census: [runtime-repairs-amendment-decisions.md](../runtime-repairs-amendment-decisions.md#external-hr-evidence).
 
-**Scope boundary:** The product PR may change `src/gates/effectiveConfig.ts`, `src/gates/lockfileProjection.ts` only to export and reuse the existing importer parser as a reviewed evidence reader without changing projection behavior, `src/policy/defaults.ts` only if whole-file manifest evidence needs a static protected entry, focused effective-config/path-policy/lockfile-projection tests, and unprotected Node parity tests, plus this ticket file. It must not edit `.superman/ci/bootstrap.json`, `.superman/deno-bootstrap/**`, `src/gates/protectedFields.ts`, workflows, or other protected paths. The protected follow-up owns the live declaration, Deno twin, digest policy, and activation evidence.
+**Scope boundary:** The product PR may change `src/gates/effectiveConfig.ts`, `src/gates/lockfileProjection.ts` only to export and reuse the existing importer parser as a reviewed evidence reader without changing projection behavior, `src/policy/defaults.ts` only if whole-file manifest evidence needs a static protected entry, focused effective-config/path-policy/lockfile-projection tests, and unprotected Node parity tests, plus this ticket file and `wiki/log.md` only for the single PR #307 log entry required by G12. It must not edit `.superman/ci/bootstrap.json`, `.superman/deno-bootstrap/**`, `src/gates/protectedFields.ts`, workflows, or other protected paths. The protected follow-up owns the live declaration, Deno twin, digest policy, and activation evidence.
 
 **Blocked by:** none
 
