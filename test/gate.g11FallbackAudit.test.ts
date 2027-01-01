@@ -364,7 +364,7 @@ describe("ticket 178: G11 Cargo.lock support, Deno fallback audit, and absence-o
     });
   });
 
-  test("merge-ready quality accounting and shared predicates validate fallback audit pass and absence-only n/a", () => {
+  function mergeReadyFixture() {
     const fullGates = ["G1", "G2", "G3", "G4", "G5", "G6", "G7", "G8", "G9", "G10", "G11"];
     const baseStages = {
       "pre-commit": { feedback: "partial", scope: "staged", gates: ["G1", "G10"] },
@@ -433,7 +433,6 @@ describe("ticket 178: G11 Cargo.lock support, Deno fallback audit, and absence-o
         G11: { ci: { "macos-arm64": { delegatedTo: "linux-x64", reason: "delegated" } } },
       },
     });
-
     const fallbackEntry = {
       gate: "G11",
       status: "pass",
@@ -450,6 +449,27 @@ describe("ticket 178: G11 Cargo.lock support, Deno fallback audit, and absence-o
         },
       },
     };
+    const absenceReason = "no manifest or lock";
+    const absenceEntry = {
+      gate: "G11",
+      status: "n/a",
+      reason: absenceReason,
+      toolVersion: "0.77.0",
+      metrics: {
+        findings: 0,
+        scanners: ["secret", "misconfig"],
+        vulnerableDependency: {
+          status: "n/a",
+          reason: absenceReason,
+          basis: "no-dependency-manifest-or-lock",
+        },
+      },
+    };
+    return { baseReceipt, legPlatforms, makeBootstrap, fallbackEntry, absenceReason, absenceEntry };
+  }
+
+  test("merge-ready quality accounting validates fallback audit evidence", () => {
+    const { baseReceipt, legPlatforms, makeBootstrap, fallbackEntry } = mergeReadyFixture();
     expect(readG11FallbackAudit(fallbackEntry)).toEqual({
       ok: true,
       evidence: { tool: "deno", version: "2.9.9", auditedPackages: 1 },
@@ -490,26 +510,12 @@ describe("ticket 178: G11 Cargo.lock support, Deno fallback audit, and absence-o
       ],
     });
     expect(wrongVersion.some((r) => r.includes("fallback audit"))).toBe(true);
+  });
 
-    const absenceReason = "no manifest or lock";
-    const absenceEntry = {
-      gate: "G11",
-      status: "n/a",
-      reason: absenceReason,
-      toolVersion: "0.77.0",
-      metrics: {
-        findings: 0,
-        scanners: ["secret", "misconfig"],
-        vulnerableDependency: {
-          status: "n/a",
-          reason: absenceReason,
-          basis: "no-dependency-manifest-or-lock",
-        },
-      },
-    };
+  test("shared absence-only predicate recognizes declared absence-only G11 n/a entries", () => {
+    const { baseReceipt, legPlatforms, makeBootstrap, absenceReason, absenceEntry } = mergeReadyFixture();
     expect(isG11AbsenceOnlyNa(absenceEntry)).toBe(true);
     expect(isG11AbsenceOnlyNa({ ...absenceEntry, delegatedTo: "linux-x64" })).toBe(false);
-
     const okAbsence = evaluateQualityAccounting({
       bootstrap: makeBootstrap([{ gate: "G11", stage: "ci", leg: "linux-x64", status: "n/a", reason: absenceReason }]),
       coveragePolicy: { status: "absent" },
