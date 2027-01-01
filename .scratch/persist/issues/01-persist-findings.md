@@ -12,7 +12,7 @@
 
 This ticket is a findings record. `Kind: knowledge` keeps a later ticket PR from treating persist as product behavior. `Status: blocked` with the unsatisfied selector `spec/persist-gate1` keeps `superman next` and `superman claim` from starting persist work while the open decisions remain. `post-v0` is the wrong status: André decided persist need not wait for v0. `ready-for-agent` would let an agent pick the ticket up.
 
-Citations below were checked against `main` at `41be3224` on 2026-12-30, after this branch was merged with main; PR #321 then added §14 rows after line 1728 without moving any cited line, following PR #317's two-line shift after line 499 and PR #318's earlier two-line shift after line 391. The design review that this ticket records was written against `dbf5c26` on 2026-12-27. Drift is listed under *Citation check against current main*.
+Citations below were checked against `main` at `0f0e9a04` on 2027-01-01, after this branch was merged with main. PR #324 added the regression-test kind and one bullet in §5.4, moving every cited spec line after line 542 up by one. PR #325 then inserted three lines after line 327, two G11 fallback dependency-audit lines after the G11 delegation-source amendment, and two Deno replay lines before the behavior-replay paragraph, so cited spec lines after line 327 moved up by three and after line 542 by eight in total. PR #325 also added §14 ticket rows and the Deno-only fixture seams after every cited line; PR #323 changed only `superman.config.json` and `wiki/log.md`. Earlier PR #321 added §14 rows after line 1728 without moving any cited line, following PR #317's two-line shift after line 499 and PR #318's earlier two-line shift after line 391. The design review that this ticket records was written against `dbf5c26` on 2026-12-26. Drift is listed under *Citation check against current main*.
 
 ## What André decided
 
@@ -116,30 +116,30 @@ Under today's rules, a fully autonomous run that also follows every Superman rul
 | Conflict | Current rule | Status |
 | --- | --- | --- |
 | Grilling answers | `WORKFLOW.md:50` and `WORKFLOW.md:300`: André decides his grilling answers and confirms the shared understanding and the size. | Human act |
-| Test seams | `WORKFLOW.md:50` and `WORKFLOW.md:302`: André confirms `to-spec`'s test seams. Spec §6.3 (`:999`) calls the seam check a human-in-the-loop point. | Human act |
-| Ticket breakdown | `WORKFLOW.md:50` and `WORKFLOW.md:302`: André approves `to-tickets`' breakdown. A standing acceptance can already cover a breakdown the PR's list names (spec `:1293`). | Partly covered |
-| Brought-ticket approval | `WORKFLOW.md:195` and `WORKFLOW.md:301`: a bugfix or small change request that adds its own ticket waits for André's approval. The standing acceptance leaves this with André (spec `:1293`). | Human act |
-| Condition 6, André's named acts | Spec `:1287`–`:1291`: any act the spec or `WORKFLOW.md` gives André by name must be recorded, and every list of the agent's choices needs his dialog or approval. No tool checks this. | Human act |
-| Standing acceptance (AM22–AM24) | Spec `:1293`–`:1307`: covers the choices list and a named breakdown, but only for tickets, branches or PRs named one by one. Tickets a run creates later cannot be named in advance. It also covers weakened gates (`:1300`). Decisions AM22–AM24 are in `.scratch/superman-v0/agent-merge-decisions.md:50`–`:52`. | Too narrow |
-| Gate 1 spec PRs | Spec `:1281`: agent merge covers every PR kind, spec PRs included. What blocks an autonomous Gate 1 is condition 6, not the PR kind. | Allowed in kind |
-| Scheduled sessions | Spec `:1311` and `skills/ship/SKILL.md:82`: a scheduled session never acts as the review identity. A persist run that merges must be started by the user. | Constraint |
-| Three-failure stop | `skills/ship/SKILL.md:90` and spec `:959`: the same gate failing three times in a row stops the work. `WORKFLOW.md:443` says retrying until green is not a repair. | Constraint |
+| Test seams | `WORKFLOW.md:50` and `WORKFLOW.md:302`: André confirms `to-spec`'s test seams. Spec §6.3 (`:1007`) calls the seam check a human-in-the-loop point. | Human act |
+| Ticket breakdown | `WORKFLOW.md:50` and `WORKFLOW.md:302`: André approves `to-tickets`' breakdown. A standing acceptance can already cover a breakdown the PR's list names (spec `:1301`). | Partly covered |
+| Brought-ticket approval | `WORKFLOW.md:195` and `WORKFLOW.md:301`: a bugfix or small change request that adds its own ticket waits for André's approval. The standing acceptance leaves this with André (spec `:1301`). | Human act |
+| Condition 6, André's named acts | Spec `:1295`–`:1299`: any act the spec or `WORKFLOW.md` gives André by name must be recorded, and every list of the agent's choices needs his dialog or approval. No tool checks this. | Human act |
+| Standing acceptance (AM22–AM24) | Spec `:1301`–`:1315`: covers the choices list and a named breakdown, but only for tickets, branches or PRs named one by one. Tickets a run creates later cannot be named in advance. It also covers weakened gates (`:1308`). Decisions AM22–AM24 are in `.scratch/superman-v0/agent-merge-decisions.md:50`–`:52`. | Too narrow |
+| Gate 1 spec PRs | Spec `:1289`: agent merge covers every PR kind, spec PRs included. What blocks an autonomous Gate 1 is condition 6, not the PR kind. | Allowed in kind |
+| Scheduled sessions | Spec `:1319` and `skills/ship/SKILL.md:82`: a scheduled session never acts as the review identity. A persist run that merges must be started by the user. | Constraint |
+| Three-failure stop | `skills/ship/SKILL.md:90` and spec `:967`: the same gate failing three times in a row stops the work. `WORKFLOW.md:443` says retrying until green is not a repair. | Constraint |
 | Rule conflicts | `skills/ship/SKILL.md:37` and `:91`: a conflicting rule is recorded under Rule conflict for a separate spec PR, and gates are never waived or lowered. | Constraint |
 | Unmanaged persistent processes | Spec `:46` and `:76` exclude unmanaged persistent processes such as ralph loops. A bounded, user-started session is closer to the allowed session-scoped work, but the spec should say so. | Clarify |
-| `implement-spec` ban | Spec `:667`, `WORKFLOW.md:33` and `src/skills-policy.ts:18`. One ticket stays one PR, so persist keeps this ban. | Kept |
-| Human comments on a PR | Spec `:1291` and `:1303`: any review or comment from André's account on a PR sends it to a dialog. Guidance left on a PR would stall that PR. | Conflict |
+| `implement-spec` ban | Spec `:675`, `WORKFLOW.md:33` and `src/skills-policy.ts:18`. One ticket stays one PR, so persist keeps this ban. | Kept |
+| Human comments on a PR | Spec `:1299` and `:1311`: any review or comment from André's account on a PR sends it to a dialog. Guidance left on a PR would stall that PR. | Conflict |
 | Opening a spec PR | `superman pr open` only accepts ticket branches (`src/pr.ts:272`–`:287`). No CLI command opens a spec PR as the agent identity. | Gap |
-| Overlay budget | ADR 0007, SUP-004, spec `:13`, `:670` and `src/release-tree.ts:30` allow five overlay names and 470 lines. A sixth needs an observed unmet failure and Gate 1. | Gate 1 |
-| Landing a new skill name | Spec `:677`: spec PRs cannot edit `skills/**`, and ticket PRs cannot register a skill in `superman.config.json`. | Gate 1 |
-| Self-approval threat | Spec §9.1 (`:1229`) names an agent approving its own work as the first threat. ADR 0001 records the remaining identity split. | Risk |
+| Overlay budget | ADR 0007, SUP-004, spec `:13`, `:678` and `src/release-tree.ts:30` allow five overlay names and 470 lines. A sixth needs an observed unmet failure and Gate 1. | Gate 1 |
+| Landing a new skill name | Spec `:685`: spec PRs cannot edit `skills/**`, and ticket PRs cannot register a skill in `superman.config.json`. | Gate 1 |
+| Self-approval threat | Spec §9.1 (`:1237`) names an agent approving its own work as the first threat. ADR 0001 records the remaining identity split. | Risk |
 | Review identity fence | Spec `:72`: the review identity's fence is a rule an agent follows; no identity enforces it. | Risk |
-| G4 protected paths | Spec `:474` and `superman.config.json` `paths.protected` cover `.archgate/**`, `docs/adr/**`, CI workflows and gate configs. Ticket PRs are refused those paths (`src/gates/pathPolicy.ts:475`). `AGENTS.md`, `WORKFLOW.md` and `docs/agents/**` are not in that protected list. | Risk |
+| G4 protected paths | Spec `:477` and `superman.config.json` `paths.protected` cover `.archgate/**`, `docs/adr/**`, CI workflows and gate configs. Ticket PRs are refused those paths (`src/gates/pathPolicy.ts:475`). `AGENTS.md`, `WORKFLOW.md` and `docs/agents/**` are not in that protected list. | Risk |
 
 A persist run that follows every current rule cannot decide grilling answers, test seams, ticket breakdown or brought-ticket approval. Condition 6 then blocks an agent merge of those PRs. The standing acceptance is too narrow to cover tickets a run creates later.
 
 ## Rule changes a later Gate 1 amendment would need
 
-These are proposed changes. They are not made by this PR. Because they would narrow acts reserved for André, that later spec PR itself needs his dialog or approval (spec `:1301`).
+These are proposed changes. They are not made by this PR. Because they would narrow acts reserved for André, that later spec PR itself needs his dialog or approval (spec `:1309`).
 
 1. Spec §9.3 condition 6: add the persist mandate as a way to record André's acts for grilling answers, test seams, ticket breakdown, brought-ticket approval and the agent's choices, scoped to one spec slug with caps and an end. All five are delegated by default, and André can keep any of them at launch. His recorded act on a kept decision must not by itself send a mandate-covered PR to a dialog.
 2. Spec §9.3: add the outer boundary for mandate-covered PRs, including no weakened gates.
@@ -169,17 +169,17 @@ The review also left these as proposed rather than decided: the 80-line persist 
 
 ## Citation check against current main
 
-Checked on 2026-12-30 against `main` at `41be3224`, after this branch was merged with main. An earlier check used `8474d7bd`; before that `60e2e384`, `d39443c`, and the first recording used `eb4bb27`. PRs #289 and #296 then moved spec line numbers and the installation-coverage rule; PR #318 then inserted two lines after line 391, so every spec line reference after 391 moved up by two (reflected in the `60e2e384` check); PR #317 then inserted two lines after line 499, so every spec line reference after 499 moved up by two more (reflected in the `8474d7bd` check); PR #321 then added §14 rows after line 1728, after every cited line, so the current `41be3224` line numbers are unchanged. These drifted or went stale after the review's `dbf5c26` snapshot:
+Checked on 2027-01-01 against `main` at `0f0e9a04`, after this branch was merged with main. An earlier check used `41be3224`; before that `8474d7bd`, `60e2e384`, `d39443c`, and the first recording used `eb4bb27`. PRs #289 and #296 moved spec line numbers and the installation-coverage rule; PR #318 inserted two lines after line 391, moving every spec line reference after 391 up by two; PR #317 inserted two lines after line 499, moving every spec line reference after 499 up by two more; PR #321 added §14 rows after line 1728, after every cited line. PR #324 added the regression-test kind and inserted one bullet in §5.4, moving every cited spec line after line 542 up by one; PR #325 inserted three lines after line 327 (moving the G4 row from `:474` to `:477`) and four more lines in §5.4 before the behavior-replay paragraph, moving every cited spec line after line 542 up by eight in total; its §14 rows and Deno-only seams follow every cited line. These drifted or went stale after the review's `dbf5c26` snapshot:
 
 | Review citation | Current main |
 | --- | --- |
-| Spec `:1324` for the PR #197 dialog record | Spec `:1334`. |
-| Spec line 1466 for §12.1 harness plugins | Spec `:1476` is the §12.1 heading. |
-| Spec `:468`, `:647`, `:659`, `:662`, `:669`, `:951`, `:991`, `:1221`, `:1253`, `:1273`, `:1275`, `:1279`–`:1285`, `:1292`, `:1293`, `:1295`, `:1303`, `:1317` | Those review lines moved. Current lines are `:474`, `:655`, `:667`, `:670`, `:677`, `:959`, `:999`, `:1229`, `:1261`, `:1281`, `:1283`, `:1287`–`:1293`, `:1300`, `:1301`, `:1303`, `:1311`, `:1325`. |
-| `src/gates/pathPolicy.ts` line 421 for G4 protected paths | That line is blank on current main. Ticket-PR protected-path refusal is `:475`. Spec G4 row is `:474`. The protected glob list is `superman.config.json` `paths.protected`. |
+| Spec `:1324` for the PR #197 dialog record | Spec `:1342`. |
+| Spec line 1466 for §12.1 harness plugins | Spec `:1484` is the §12.1 heading. |
+| Spec `:468`, `:647`, `:659`, `:662`, `:669`, `:951`, `:991`, `:1221`, `:1253`, `:1273`, `:1275`, `:1279`–`:1285`, `:1292`, `:1293`, `:1295`, `:1303`, `:1317` | Those review lines moved. Current lines are `:477`, `:663`, `:675`, `:678`, `:685`, `:967`, `:1007`, `:1237`, `:1269`, `:1289`, `:1291`, `:1295`–`:1301`, `:1308`, `:1309`, `:1311`, `:1319`, `:1333`. |
+| `src/gates/pathPolicy.ts` line 421 for G4 protected paths | That line is blank on current main. Ticket-PR protected-path refusal is `:475`. Spec G4 row is `:477`. The protected glob list is `superman.config.json` `paths.protected`. |
 | `src/gates/stageQuality.ts` line 501 for uncommitted-tree / evaluated commit | That line is now `src/gates/stageQuality.ts:507` (`captureStatusSnapshot`). The review's claim that tests on an uncommitted tree prove nothing about HEAD remains a design note; this ticket does not re-cite that drifted line as evidence. |
-| PR #288: `doctor`, `claim` and `pr open` refuse because the App installation covers 12 repositories | PR #288 merged as `974bd16` and declared the twelve-repository list. PR #296 then superseded that declaration: spec `:1325` now requires only that the installation covers `forge.repo`, and says `identity.agent.app` has no repository list. `superman.config.json` on this main still carries the twelve-repository `repos` array; ticket 165 is the follow-up that removes legacy `repos` schema acceptance. The review's refusal is no longer current. PR #292, which declared `actions: write`, closed without merging. |
-| Review snapshot of open PRs #288, #279, #290, #289, #262 | #288, #289, #290, #291, #295 and #296 have merged. #292 closed without merging. Still open at this check, besides this PR: #262, #279, #294, #298, #306, #307, #319, #320, #322. |
+| PR #288: `doctor`, `claim` and `pr open` refuse because the App installation covers 12 repositories | PR #288 merged as `974bd16` and declared the twelve-repository list. PR #296 then superseded that declaration: spec `:1333` now requires only that the installation covers `forge.repo`, and says `identity.agent.app` has no repository list. `superman.config.json` on this main still carries the thirteen-repository `repos` array after PR #323 added its thirteenth entry; ticket 165 is the follow-up that removes legacy `repos` schema acceptance. The review's refusal is no longer current. PR #292, which declared `actions: write`, closed without merging. |
+| Review snapshot of open PRs #288, #279, #290, #289, #262 | #288, #289, #290, #291, #295 and #296 have merged. #292 closed without merging. Still open at this check, besides this PR: #262, #279, #294, #298, #306, #307, #319, #320, #322, #326, #327, #328, #329, #330. |
 
 Unchanged citations used above include `WORKFLOW.md:33`, `:50`, `:195`, `:300`–`:302`, `:443`; spec `:13`, `:46`, `:72`, `:76`; `skills/ship/SKILL.md:37`, `:82`, `:90`, `:91`; `src/pr.ts:272`–`:287`; `src/skills-policy.ts:18`; `src/release-tree.ts:30`; ADR 0007; SUP-004.
 
