@@ -11,6 +11,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterAll, describe, expect, test, vi } from "vitest";
+import { configPairPendingMessage } from "../src/configPair.ts";
 import {
   type DirectGateContext,
   runG1Archgate,
@@ -1369,6 +1370,29 @@ describe("directGates exhaustive branch and error-path coverage", () => {
       const res = await runG3Knip(baseCtx(root, h, { sourceFiles: ["src/main.ts"] }));
       expect(res.status).toBe(expectedStatus);
       if (expectedKind) expect(res.kind).toBe(expectedKind);
+    }
+  });
+
+  test("runG7Skills refuses a pending config/lock pair before arming or taking a declared n/a", async () => {
+    const dummy = responderHost([], tmpdir()).host;
+    const reason = `superman.config.json: ${configPairPendingMessage("superman.lock.json.tmp")}`;
+    for (const [label, withSkills] of [
+      ["skills configured", true],
+      ["stub lock without skills", false],
+    ] as const) {
+      const root = makeRepo({
+        "knip.json": VALID_KNIP,
+        "superman.config.json": consumerConfigText(withSkills),
+        "superman.lock.json": "{}",
+        "superman.lock.json.tmp": "{}",
+        "src/main.ts": "export const x = 1;\n",
+      });
+      expect(await runG7Skills(baseCtx(root, dummy)), label).toEqual({
+        gate: "G7",
+        status: "fail",
+        kind: "policy-refusal",
+        reason,
+      });
     }
   });
 

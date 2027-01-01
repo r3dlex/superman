@@ -7,8 +7,8 @@ Record newest-first `YYYY-MM-DD` headings with one PR-number-keyed entry per PR 
 - PR #338: ticket 185 - skip GitHub App private key, gh auth status, and push-remote/credential checks as n/a in runDoctor under GITHUB_ACTIONS=true while failing closed if SUPERMAN_APP_KEY_PATH is present (spec §8.5/§9.3), and add same-repository fork-PR guards on generated gates and g6-slow-<slug> self-hosted jobs (D9); no wiki content promoted
 - PR #336: spec(superman-v0) - record the 2027-01-01 shared-main-checkout `pnpm install` incident (during PR #307 / ticket 152 work) and propose ticket 186: dependency-mutating commands only in the agent's own per-task worktree, frozen lockfiles per package manager (pnpm, cargo, uv, pip), and a pre-command guard or agent rule refusing them in a shared main checkout; adds tracker ticket 186 plus the .scratch/superman-v0/spec.md section 14 ticket-map row for it (Blocked by: None, matching the ticket), Kind behavior / Status ready-for-agent, recommending a CLI pre-command guard supplemented by an agent rule, with canonical absolute git-dir vs git-common-dir detection; no wiki content promoted
 - PR #335: spec(superman-v0) - resolve D9 (CI doctor requires no GitHub App private key per §8.5/§9.3; guard fork PRs off self-hosted runners in .github/workflows/ci.yml and generated templates) and bring ticket 185; no wiki content promoted
-- PR #332: 176 - G3 honors `gates.knip.enabled: false` in full stages as a declared `n/a` (patch 0.1.1); no wiki content promoted
 - PR #334: 181 - arm G7 on skills-config presence (allowing top-level product skills/ folders without skills config) and write init config/lock pair atomically (patch 0.1.2); no wiki content promoted
+- PR #332: 176 - G3 honors `gates.knip.enabled: false` in full stages as a declared `n/a` (patch 0.1.1); no wiki content promoted
 
 ## 2026-12-31
 
