@@ -105,6 +105,16 @@ test("init is byte-stable and doctor accepts the generated config", async () => 
   expect(git(cwd, "status", "--porcelain")).toBe("");
 });
 
+test("a failed non-atomic write fails before writing either config pair file", async () => {
+  const cwd = fixture();
+  mkdirSync(join(cwd, ".npmrc"));
+  const result = await init(cwd, ["--force"]);
+  expect(result).toEqual({ code: 2, stdout: "", stderr: "init: cannot write .npmrc\n" });
+  expect(existsSync(join(cwd, "superman.config.json"))).toBe(false);
+  expect(existsSync(join(cwd, "superman.lock.json"))).toBe(false);
+  expect(lstatSync(join(cwd, ".npmrc")).isDirectory()).toBe(true);
+});
+
 test("a failed lock write leaves no new config behind", async () => {
   const cwd = fixture();
   mkdirSync(join(cwd, "superman.lock.json"));

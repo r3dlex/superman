@@ -519,7 +519,7 @@ function conflictReport(root: string, files: Generated[]): string | undefined {
 
 const ATOMIC_CONFIG_PAIR = new Set(["superman.config.json", "superman.lock.json"]);
 
-type FileBackup = { state: "missing" } | { state: "file"; bytes: Buffer; mode: number } | { state: "other" };
+type FileBackup = { state: "missing" } | { state: "file"; bytes: Buffer } | { state: "other" };
 
 type PlannedWrite = { generated: Generated; path: string; text: string };
 
@@ -538,32 +538,31 @@ function backupFile(path: string): FileBackup | undefined {
   } catch {
     return undefined;
   }
-  return { state: "file", bytes, mode: info.mode };
+  return { state: "file", bytes };
 }
 
-function restoreFile(path: string, backup: FileBackup): string | undefined {
-  if (backup.state === "other") return undefined;
+function restoreFile(path: string, backup: FileBackup): boolean {
+  if (backup.state === "other") return true;
   try {
     if (backup.state === "missing") {
       rmSync(path, { force: true });
-      return undefined;
+      return true;
     }
     writeFileSync(path, backup.bytes);
-    chmodSync(path, backup.mode);
-    return undefined;
-  } catch (error) {
-    return (error as Error).message || "restore failed";
+    return true;
+  } catch {
+    return false;
   }
 }
 
-function writePlannedFile(entry: PlannedWrite): string | undefined {
+function writePlannedFile(entry: PlannedWrite): boolean {
   try {
     mkdirSync(dirname(entry.path), { recursive: true });
     writeFileSync(entry.path, entry.text, "utf8");
     if (entry.generated.mode !== undefined) chmodSync(entry.path, entry.generated.mode);
-    return undefined;
-  } catch (error) {
-    return (error as Error).message || "write failed";
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -586,12 +585,12 @@ function writeFiles(root: string, files: Generated[], force: boolean): string | 
   }
   for (const entry of planned) {
     if (ATOMIC_CONFIG_PAIR.has(entry.generated.file)) continue;
-    if (writePlannedFile(entry) !== undefined) return `init: cannot write ${entry.generated.file}\n`;
+    if (writePlannedFile(entry) === false) return `init: cannot write ${entry.generated.file}\n`;
   }
   for (const target of snapshots) {
-    if (writePlannedFile(target.entry) === undefined) continue;
+    if (writePlannedFile(target.entry) === true) continue;
     const unrestored = snapshots
-      .filter((snapshot) => restoreFile(snapshot.entry.path, snapshot.backup) !== undefined)
+      .filter((snapshot) => restoreFile(snapshot.entry.path, snapshot.backup) === false)
       .map((snapshot) => snapshot.entry.generated.file);
     const writeError = `init: cannot write ${target.entry.generated.file}\n`;
     return unrestored.length ? `${writeError}init: cannot restore ${unrestored.join(", ")}\n` : writeError;
