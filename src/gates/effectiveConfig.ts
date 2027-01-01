@@ -864,23 +864,22 @@ function isPeerEntry(label: string): boolean {
 
 function isPeerSuffix(tail: string): boolean {
   let index = 0;
-  const readGroup = (): boolean => {
-    if (tail[index] !== "(") return false;
-    index += 1;
-    const start = index;
-    while (tail[index] && tail[index] !== "(" && tail[index] !== ")") index += 1;
-    if (!isPeerEntry(tail.slice(start, index))) return false;
-    while (tail[index] === "(") {
-      if (!readGroup()) return false;
-    }
-    if (tail[index] !== ")") return false;
-    index += 1;
-    return true;
-  };
+  let depth = 0;
   while (tail[index]) {
-    if (!readGroup()) return false;
+    if (tail[index] === "(") {
+      index += 1;
+      const start = index;
+      while (tail[index] && tail[index] !== "(" && tail[index] !== ")") index += 1;
+      if (!isPeerEntry(tail.slice(start, index))) return false;
+      depth += 1;
+    } else if (tail[index] === ")" && depth) {
+      index += 1;
+      depth -= 1;
+    } else {
+      return false;
+    }
   }
-  return true;
+  return !depth;
 }
 
 function lockVersionMatchesPin(version: string, pin: string): boolean {
