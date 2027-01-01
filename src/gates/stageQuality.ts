@@ -1380,6 +1380,9 @@ async function runStageG1(d: GateDispatchContext): Promise<ReceiptResultInput> {
 }
 
 async function runStageG3(d: GateDispatchContext): Promise<ReceiptResultInput> {
+  if (d.options.config?.gates.knip?.enabled === false) {
+    return enforceDeclaredOutcome({ gate: "G3", status: "n/a", reason: "gates.knip.enabled is false" }, d);
+  }
   const direct = buildDirectCtx(d, true);
   const executeFresh = () => runG3Knip(direct);
   if (d.stageCache.active) {
