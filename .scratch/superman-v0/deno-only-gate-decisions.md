@@ -1,7 +1,7 @@
 # Deno-only repository gate decisions — to-spec input
 
 **Date:** 2026-12-26. **Source:** the r3dlex/ai-tool-workspace adoption (umbrella spec decision 9, ADR 0006, ticket 06) and its executed full-stage receipt at umbrella head 80c691d (simulated merge a305f2a). Walked with André on 2026-12-26; his round-1 answers are recorded inline. Fact base re-verified at superman 079f322.
-**Status:** decisions, not implementation. On current main 41be322, D1 is carried by ticket 176, D2 by ticket 177, D4 by ticket 178 and the G9 Deno replay need by ticket 179; D3 is carried by follow-up ticket 181 and D6 by ticket 182. D5, D7, D8 and D9 remain recorded decisions without tickets here; the original draft numbers 143-150 are not free on current main and are not used here.
+**Status:** decisions, not implementation. Against the recorded 41be322 decisions snapshot, D1 is carried by ticket 176, D2 by ticket 177, D4 by ticket 178 and the G9 Deno replay need by ticket 179; D3 is carried by follow-up ticket 181 and D6 by ticket 182. D5, D7, D8 and D9 remain recorded decisions without tickets here; the original draft numbers 143-150 are not free on current main and are not used here.
 
 ## Evidence
 
@@ -58,13 +58,13 @@ Extend "superman init --repo-kind ts|polyglot" (src/commands/init.ts:58) with a 
 
 The umbrella ADR 0004 (App key available to PR jobs for the doctor step) conflicts with spec §8.5/§9.3 (no secrets in PR jobs; the App key lives only in agents environments). The CI doctor step itself is already fixed upstream and out of scope; the identity-design conflict is recorded here for a separate design discussion.
 
-## Rebased ticket breakdown (current main 41be322)
+## Rebased ticket breakdown (recorded 41be322 decisions snapshot)
 
 The original draft reserved numbers 143-150, which are occupied or stale on current main. This spec PR carries the independent Deno-only gate work under fresh numbers; follow-up ticket 181 carries D3 and ticket 182 carries D6, while D5, D7, D8 and D9 remain recorded decisions without tickets here:
 
 - 176 — G3 honors gates.knip.enabled in every stage that runs G3, as a declared n/a (D1, Kind: behavior).
 - 177 — G5 corpus from protected gates.jscpd.corpus config (D2, Kind: behavior).
-- 178 — G11 fallback dependency audit with absence-only reviewed n/a for unsupported lockfiles (amended D4, Kind: behavior).
+- 178 — G11 fallback dependency audit for repositories without a Trivy-supported lockfile (amended D4, Kind: behavior).
 - 179 — G9 approved-base behavior replay for a Deno test runner (Deno replay need from the r3dlex/ai-tool-workspace adoption ticket 07, Kind: behavior).
 - 181 — G7 arms on skills-config presence; init writes config and lock atomically (D3, Kind: behavior).
 - 182 — init output without prose comments (D6, Kind: behavior; protected hook asset follow-up `spec/superman-v0-init-comment-free-hook`).
