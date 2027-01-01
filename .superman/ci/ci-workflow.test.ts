@@ -126,7 +126,8 @@ function expression(body: string): string {
   return `\${{ ${body} }}`;
 }
 
-const G6_SLOW_FAN_IN_IF = expression("!cancelled() && github.event_name == 'pull_request'");
+const SAME_REPO_PR_GUARD = "github.event.pull_request.head.repo.full_name == github.repository";
+const G6_SLOW_FAN_IN_IF = expression(`!cancelled() && github.event_name == 'pull_request' && ${SAME_REPO_PR_GUARD}`);
 const G6_SLOW_SINGLE_IF = "needs.g6-slow-plan.result == 'success' && needs.g6-slow-plan.outputs.mode == 'single'";
 const G6_SLOW_SHARDED_IF =
   "needs.g6-slow-plan.result == 'success' && needs.g6-slow-plan.outputs.mode == 'sharded-refresh'";
@@ -1500,7 +1501,8 @@ test("ci.yml enforces D25 nightly four-wave K=12 corpus sharding, main-only guar
 test("ci.yml enforces D26 PR g6-slow-plan, K=8 g6-slow-shard matrix, pre-download cleanup, run-unique shard staging, and fail-closed g6-slow fan-in", () => {
   const ci = readCi();
 
-  assert.equal(ci.g6SlowPlan.if, "github.event_name == 'pull_request'");
+  assert.equal(ci.bootstrap.if, `github.event_name != 'pull_request' || ${SAME_REPO_PR_GUARD}`);
+  assert.equal(ci.g6SlowPlan.if, `github.event_name == 'pull_request' && ${SAME_REPO_PR_GUARD}`);
   assert.deepEqual(ci.g6SlowPlan.needs, []);
   assert.equal(ci.g6SlowPlan.outputs.mode, expression("steps.plan.outputs.mode"));
   assert.deepEqual(denoOnlyFindings(ci.g6SlowPlan), []);
@@ -1511,7 +1513,7 @@ test("ci.yml enforces D26 PR g6-slow-plan, K=8 g6-slow-shard matrix, pre-downloa
   assert.deepEqual(ci.g6SlowShard.needs, ["g6-slow-plan"]);
   assert.equal(
     ci.g6SlowShard.if,
-    "github.event_name == 'pull_request' && needs.g6-slow-plan.result == 'success' && needs.g6-slow-plan.outputs.mode == 'sharded-refresh'",
+    `github.event_name == 'pull_request' && ${SAME_REPO_PR_GUARD} && needs.g6-slow-plan.result == 'success' && needs.g6-slow-plan.outputs.mode == 'sharded-refresh'`,
   );
   assert.equal(ci.g6SlowShard.failFast, "false");
   assert.equal(ci.g6SlowShard.maxParallel, String(PR_SLOW_SHARD_MAX_PARALLEL));
