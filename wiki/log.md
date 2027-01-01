@@ -4,7 +4,7 @@ Record newest-first `YYYY-MM-DD` headings with one PR-number-keyed entry per PR 
 
 ## 2026-12-29
 
-- PR #322: ticket 174 - isolate G9 refactor replay runtime per commit so earlier replayed commits cannot leak HOME/TMPDIR state into a later merge commit; full commit range and suite replay unchanged; ticket 174 brought resolved; no wiki content promoted
+- PR #322: ticket 174 - isolate G9 refactor replay runtime per commit so earlier replayed commits cannot leak HOME/TMPDIR state into a later merge commit; full commit range and suite replay unchanged; ticket 174 brought resolved; no wiki content promoted. The branch was subsequently updated by r3dlex-superman-bot[bot] without changing its implementation.
 - PR #318: cap PR g6-slow-shard at max-parallel 2 so one refresh cannot occupy every observed live r3dlex-org Linux x64 runner; mutation budgets unchanged; GCP overflow remains inactive; no wiki content promoted
 - PR #316: cap PR g6-slow-shard at max-parallel 2 so one refresh cannot occupy every observed live r3dlex-org Linux x64 runner; mutation budgets unchanged; GCP overflow remains inactive; no wiki content promoted
 - PR #317: spec(superman-v0) - authorize G11 delegations from mutation-delegations.json - permits G11 per-leg delegation declarations in `.superman/ci/mutation-delegations.json` under a top-level `delegations` key (array or map) alongside `bootstrap.json`, merges both sources with cycle checks over the merged list, and brings ticket 166; no wiki content promoted
