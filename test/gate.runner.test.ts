@@ -2439,8 +2439,15 @@ describe("runStageGate — unit branch coverage via responderHost", () => {
     "runStageGate full stage keeps the $kind G9 n/a reason through a bootstrap declaration",
     async ({ kind, gateReason, changedPath, candidateContent }) => {
       const boot = makePolicyStagesBootstrap(
-        ["G4", "G9"],
+        ["G4", "G5", "G9"],
         [
+          {
+            gate: "G5",
+            stage: "pre-pr",
+            leg: "linux-x64",
+            status: "n/a",
+            reason: "empty duplication corpus",
+          },
           {
             gate: "G9",
             stage: "pre-pr",
@@ -2457,7 +2464,6 @@ describe("runStageGate — unit branch coverage via responderHost", () => {
           path: ticketPath,
           content: `# 01: Feature\n\n**Blocked by:** None\n\n**Status:** ready-for-agent\n\n**Kind:** ${kind}\n`,
         },
-        { path: "src/feature.ts", content: "export const v = 1;\n" },
         { path: "test/feature.test.ts", content: "export const t = 1;\n" },
         { path: "wiki/topic.md", content: "# Topic\n" },
         { path: ".superman/ci/bootstrap.json", content: boot },
@@ -2488,8 +2494,16 @@ describe("runStageGate — unit branch coverage via responderHost", () => {
       const receipt = JSON.parse(readFileSync(res.receipt as string, "utf8"));
       expect(receipt.results).toEqual([
         { gate: "G4", status: "pass" },
+        { gate: "G5", status: "n/a", reason: "empty duplication corpus" },
         { gate: "G9", status: "n/a", reason: gateReason },
       ]);
+      expect(receipt.declarations).toContainEqual({
+        gate: "G5",
+        stage: "pre-pr",
+        leg: "linux-x64",
+        status: "n/a",
+        reason: "empty duplication corpus",
+      });
       expect(receipt.declarations).toContainEqual({
         gate: "G9",
         stage: "pre-pr",
@@ -2500,51 +2514,118 @@ describe("runStageGate — unit branch coverage via responderHost", () => {
     },
   );
 
-  test("withBaseOnlyTicketG9Reason returns the original outcome for non-base-only ticket kinds", async () => {
-    const module = await import("../src/gates/gateRunner.ts");
-    expect(module.withBaseOnlyTicketG9Reason).toBeTypeOf("function");
-    const withBaseOnlyTicketG9Reason = module.withBaseOnlyTicketG9Reason;
-    if (typeof withBaseOnlyTicketG9Reason !== "function") return;
-    const outcome = {
-      results: [{ gate: "G9", status: "n/a", reason: "declared" }],
-      declarations: [{ gate: "G9", status: "n/a", reason: "declared" }],
-    } as unknown as Parameters<typeof withBaseOnlyTicketG9Reason>[0];
-    for (const kind of [undefined, "behavior", "refactor"] as const) {
-      expect(withBaseOnlyTicketG9Reason(outcome, kind)).toBe(outcome);
-    }
+  test("runStageGate full stage keeps the declared G9 n/a reason for a non-base-only PR kind", async () => {
+    const boot = makePolicyStagesBootstrap(
+      ["G4", "G5", "G9"],
+      [
+        {
+          gate: "G5",
+          stage: "pre-pr",
+          leg: "linux-x64",
+          status: "n/a",
+          reason: "empty duplication corpus",
+        },
+        {
+          gate: "G9",
+          stage: "pre-pr",
+          leg: "linux-x64",
+          status: "n/a",
+          reason: "non-code PR kind (spec/chore or knowledge-only ticket); no code replay applies",
+        },
+      ],
+    );
+    const baseEntries: VirtualTreeEntry[] = [
+      { path: "wiki/topic.md", content: "# Topic\n" },
+      { path: ".superman/ci/bootstrap.json", content: boot },
+    ];
+    const candidateEntries = baseEntries.map((entry) =>
+      entry.path === "wiki/topic.md" ? { ...entry, content: "# Topic\n\nUpdated.\n" } : entry,
+    );
+    const repo = setupVirtualRunner({
+      branch: "chore/wiki-demo",
+      diskFiles: { ".superman/ci/bootstrap.json": boot },
+      baseEntries,
+      candidateEntries,
+      diffFiles: ["wiki/topic.md"],
+    });
+    const res = await runStageGate({
+      cwd: repo.cwd,
+      stage: "pre-pr",
+      host: repo.host,
+      env: { SUPERMAN_LEG: "linux-x64" },
+      now: FIXED_NOW,
+    });
+    expect(res.code, res.stderr).toBe(0);
+    const receipt = JSON.parse(readFileSync(res.receipt as string, "utf8"));
+    expect(receipt.results).toEqual([
+      { gate: "G4", status: "pass" },
+      { gate: "G5", status: "n/a", reason: "empty duplication corpus" },
+      {
+        gate: "G9",
+        status: "n/a",
+        reason: "non-code PR kind (spec/chore or knowledge-only ticket); no code replay applies",
+      },
+    ]);
+    expect(receipt.declarations).toContainEqual({
+      gate: "G9",
+      stage: "pre-pr",
+      leg: "linux-x64",
+      status: "n/a",
+      reason: "non-code PR kind (spec/chore or knowledge-only ticket); no code replay applies",
+    });
   });
 
-  test.each([
-    { kind: "knowledge" as const, reason: "knowledge-only ticket" },
-    { kind: "regression-test" as const, reason: "regression-test ticket" },
-  ])("withBaseOnlyTicketG9Reason rewrites only $kind G9 n/a entries", async ({ kind, reason }) => {
-    const module = await import("../src/gates/gateRunner.ts");
-    expect(module.withBaseOnlyTicketG9Reason).toBeTypeOf("function");
-    const withBaseOnlyTicketG9Reason = module.withBaseOnlyTicketG9Reason;
-    if (typeof withBaseOnlyTicketG9Reason !== "function") return;
-    const outcome = {
-      results: [
-        { gate: "G9", status: "n/a", reason: "declared" },
-        { gate: "G9", status: "pass" },
-        { gate: "G8", status: "n/a", reason: "declared g8" },
-        { gate: "G4", status: "pass" },
+  test("runStageGate full stage leaves an undeclared G9 failure reason unrewritten for regression-test tickets", async () => {
+    const boot = makePolicyStagesBootstrap(
+      ["G4", "G5", "G9"],
+      [
+        {
+          gate: "G5",
+          stage: "pre-pr",
+          leg: "linux-x64",
+          status: "n/a",
+          reason: "empty duplication corpus",
+        },
       ],
-      declarations: [
-        { gate: "G9", status: "n/a", reason: "declared" },
-        { gate: "G6", status: "n/a", reason: "declared g6" },
-      ],
-    } as unknown as Parameters<typeof withBaseOnlyTicketG9Reason>[0];
-    const result = withBaseOnlyTicketG9Reason(outcome, kind);
-    expect(result.results).toEqual([
-      { gate: "G9", status: "n/a", reason },
-      { gate: "G9", status: "pass" },
-      { gate: "G8", status: "n/a", reason: "declared g8" },
-      { gate: "G4", status: "pass" },
-    ]);
-    expect(result.declarations).toEqual([
-      { gate: "G9", status: "n/a", reason },
-      { gate: "G6", status: "n/a", reason: "declared g6" },
-    ]);
+    );
+    const ticketPath = ".scratch/demo/issues/01-feature.md";
+    const baseEntries: VirtualTreeEntry[] = [
+      { path: ".scratch/demo/spec.md", content: "# Demo spec\n" },
+      {
+        path: ticketPath,
+        content: "# 01: Feature\n\n**Blocked by:** None\n\n**Status:** ready-for-agent\n\n**Kind:** regression-test\n",
+      },
+      { path: "test/feature.test.ts", content: "export const t = 1;\n" },
+      { path: ".superman/ci/bootstrap.json", content: boot },
+    ];
+    const candidateEntries = baseEntries.map((entry) => {
+      if (entry.path === ticketPath) {
+        return {
+          ...entry,
+          content: "# 01: Feature\n\n**Blocked by:** None\n\n**Status:** resolved\n\n**Kind:** regression-test\n",
+        };
+      }
+      return entry.path === "test/feature.test.ts" ? { ...entry, content: "export const t = 2;\n" } : entry;
+    });
+    const repo = setupVirtualRunner({
+      diskFiles: { ".superman/ci/bootstrap.json": boot },
+      baseEntries,
+      candidateEntries,
+      diffFiles: [ticketPath, "test/feature.test.ts"],
+    });
+    const res = await runStageGate({
+      cwd: repo.cwd,
+      stage: "pre-pr",
+      host: repo.host,
+      env: { SUPERMAN_LEG: "linux-x64" },
+      now: FIXED_NOW,
+    });
+    expect(res.code).toBe(1);
+    const receipt = JSON.parse(readFileSync(res.receipt as string, "utf8"));
+    const g9 = receipt.results.find((entry: { gate: string }) => entry.gate === "G9");
+    expect(g9).toMatchObject({ gate: "G9", status: "fail" });
+    expect(g9.reason).toContain("undeclared n/a");
+    expect(g9.reason).not.toBe("regression-test ticket");
   });
 
   test("runStageGate resolves GITHUB_HEAD_REF, emits deno in tools, and marks scoped G4 receipts", async () => {

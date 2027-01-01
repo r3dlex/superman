@@ -344,7 +344,7 @@ function withG9NaReason<T extends { gate?: unknown; status?: unknown }>(entry: T
   return entry.gate === "G9" && entry.status === "n/a" ? { ...entry, reason } : entry;
 }
 
-export function withBaseOnlyTicketG9Reason(
+function withBaseOnlyTicketG9Reason(
   outcome: StageQualityOutcome,
   ticketKind: TicketKind | undefined,
 ): StageQualityOutcome {
