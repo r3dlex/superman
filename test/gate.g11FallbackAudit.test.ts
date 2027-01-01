@@ -290,10 +290,265 @@ describe("ticket 178: G11 Cargo.lock support, Deno fallback audit, and absence-o
     });
     expect((await runG11Trivy(wrongLeg.ctx)).status).toBe("fail");
 
+    for (const declaration of [
+      { gate: "G6", stage: "ci" as const, leg: "linux-x64", status: "n/a" as const, reason },
+      { gate: "G11", stage: "pre-pr" as const, leg: "linux-x64", status: "n/a" as const, reason },
+      { gate: "G11", stage: "ci" as const, leg: "linux-x64", status: "n/a" as const, reason: "   " },
+    ]) {
+      const invalid = makeCtx(emptyRepo, trivyResponders(), {
+        gateDeclarations: [declaration],
+      });
+      const res = await runG11Trivy(invalid.ctx);
+      expect(res).toMatchObject({ status: "fail", kind: "policy-refusal" });
+      expect(res.reason).toContain("requires a declared n/a reason");
+    }
+
+    const normalizedLeg = makeCtx(emptyRepo, trivyResponders(), {
+      stage: "pre-pr",
+      leg: "darwin-arm64",
+      gateDeclarations: [{ gate: "G11", stage: "pre-pr", leg: "macos-arm64", status: "n/a", reason }],
+    });
+    expect(await runG11Trivy(normalizedLeg.ctx)).toMatchObject({ gate: "G11", status: "n/a", reason });
+
     const secretFail = makeCtx(emptyRepo, trivyResponders(HIGH_SECRET_REPORT, 1), {
       gateDeclarations: [{ gate: "G11", stage: "ci", leg: "linux-x64", status: "n/a", reason }],
     });
     expect((await runG11Trivy(secretFail.ctx)).status).toBe("fail");
+  });
+
+  test("runG11Trivy enforces Deno pin/runtime/audit failures, custom deno paths, and Trivy full-scan failures", async () => {
+    const root = makeRoot({ "deno.lock": DENO_LOCK_NPM, "deno.json": DENO_JSON_NPM });
+
+    const pinnedCtx = makeCtx(root, trivyResponders(), { tools: { trivy: "0.77.0" } });
+    expect(await runG11Trivy(pinnedCtx.ctx)).toMatchObject({
+      status: "fail",
+      kind: "policy-refusal",
+      reason: "G11: deno fallback audit requires a pinned deno version",
+    });
+
+    const versionStatus = makeCtx(root, [
+      ...trivyResponders(),
+      [(call) => call.program === "deno" && call.args[0] === "--version", { stdout: "deno 2.9.9\n", status: 1 }],
+    ]);
+    expect(await runG11Trivy(versionStatus.ctx)).toMatchObject({
+      status: "fail",
+      kind: "failed-command",
+      reason: "G11: deno --version failed",
+    });
+    expect(versionStatus.calls.some((call) => call.program === "deno" && call.args[0] === "audit")).toBe(false);
+
+    const prefixedVersion = makeCtx(root, [
+      ...trivyResponders(),
+      [(call) => call.program === "deno" && call.args[0] === "--version", { stdout: "prefix deno 2.9.9\n" }],
+      [(call) => call.program === "deno" && call.args[0] === "audit", { stdout: "Audited 1 package.\n" }],
+    ]);
+    const prefixedRes = await runG11Trivy(prefixedVersion.ctx);
+    expect(prefixedRes).toMatchObject({ status: "fail", kind: "policy-refusal" });
+    expect(prefixedRes.reason).toContain("actual undefined");
+
+    const spacedVersion = makeCtx(root, []);
+    const spacedHost = responderHost(
+      [
+        ...trivyResponders(),
+        [(call) => call.program === "deno" && call.args[0] === "--version", { stdout: "deno  2.9.9\n" }],
+        [(call) => call.program === "deno" && call.args[0] === "audit", { stdout: "Audited 1 package.\n" }],
+      ],
+      root,
+    );
+    expect(await runG11Trivy({ ...spacedVersion.ctx, host: spacedHost.host })).toMatchObject({
+      gate: "G11",
+      status: "pass",
+    });
+
+    const customBin = "/custom/bin/deno";
+    const customRoot = makeRoot({ "deno.lock": DENO_LOCK_NPM, "deno.json": DENO_JSON_NPM });
+    const customHost = responderHost(
+      [
+        ...trivyResponders(),
+        [(call) => call.program === customBin && call.args[0] === "--version", { stdout: "deno 2.9.9\n" }],
+        [(call) => call.program === customBin && call.args[0] === "audit", { stdout: "Audited 1 package.\n" }],
+        [(call) => call.program !== customBin, { status: 1 }],
+      ],
+      customRoot,
+    );
+    const customRes = await runG11Trivy(
+      makeCtx(customRoot, [], {
+        host: customHost.host,
+        env: { PATH: "/usr/bin:/bin", SUPERMAN_DENO_BIN: customBin },
+      }).ctx,
+    );
+    expect(customRes).toMatchObject({ gate: "G11", status: "pass" });
+    expect(customHost.calls.some((call) => call.program === customBin && call.args[0] === "audit")).toBe(true);
+
+    const hugeAudit = makeCtx(root, [...trivyResponders(), ...denoResponders("x".repeat(17 * 1024 * 1024))]);
+    expect(await runG11Trivy(hugeAudit.ctx)).toMatchObject({
+      status: "fail",
+      kind: "failed-command",
+    });
+
+    const fullFailure = makeRoot({ "Cargo.toml": "[package]\n", "Cargo.lock": "version = 4\n" });
+    const fullFailureRes = await runG11Trivy(makeCtx(fullFailure, trivyResponders(HIGH_SECRET_REPORT, 1)).ctx);
+    expect(fullFailureRes).toMatchObject({ status: "fail", kind: "failed-command" });
+    expect(fullFailureRes.reason).toContain("HIGH/CRITICAL");
+  });
+
+  test("shared fallback and absence validators reject every malformed evidence field", () => {
+    const baseFallback = {
+      gate: "G11",
+      status: "pass",
+      toolVersion: "0.77.0",
+      metrics: {
+        findings: 0,
+        scanners: ["secret", "misconfig"],
+        fallbackAudit: {
+          tool: "deno",
+          version: "2.9.9",
+          command: ["deno", "audit", "--level=high", "--lock", "deno.lock"],
+          lockfile: "deno.lock",
+          auditedPackages: 1,
+        },
+      },
+    };
+    expect(readG11FallbackAudit({ gate: "G11", status: "pass", toolVersion: "0.77.0" })).toBeUndefined();
+    expect(
+      readG11FallbackAudit({ gate: "G11", status: "pass", metrics: { scanners: ["secret", "misconfig"] } }),
+    ).toEqual({
+      ok: false,
+      reason: "G11 fallback audit is missing Trivy toolVersion",
+    });
+    expect(
+      readG11FallbackAudit({
+        ...baseFallback,
+        metrics: { ...baseFallback.metrics, scanners: ["misconfig", "secret"] },
+      }),
+    ).toEqual({
+      ok: false,
+      reason: "G11 fallback audit must record mandatory secret and misconfig scanners",
+    });
+    expect(
+      readG11FallbackAudit({
+        ...baseFallback,
+        metrics: { findings: 0, scanners: ["secret", "misconfig"] },
+      }),
+    ).toEqual({
+      ok: false,
+      reason: "G11 split-scanner pass is missing fallbackAudit evidence",
+    });
+    expect(
+      readG11FallbackAudit({
+        ...baseFallback,
+        metrics: {
+          ...baseFallback.metrics,
+          fallbackAudit: { ...baseFallback.metrics.fallbackAudit, tool: "trivy" },
+        },
+      }),
+    ).toEqual({
+      ok: false,
+      reason: "G11 fallback audit tool trivy is not deno",
+    });
+    expect(
+      readG11FallbackAudit({
+        ...baseFallback,
+        metrics: {
+          ...baseFallback.metrics,
+          fallbackAudit: { ...baseFallback.metrics.fallbackAudit, version: "" },
+        },
+      }),
+    ).toEqual({
+      ok: false,
+      reason: "G11 fallback audit is missing pinned deno version",
+    });
+    expect(
+      readG11FallbackAudit({
+        ...baseFallback,
+        metrics: {
+          ...baseFallback.metrics,
+          fallbackAudit: { ...baseFallback.metrics.fallbackAudit, lockfile: "package-lock.json" },
+        },
+      }),
+    ).toEqual({
+      ok: false,
+      reason: "G11 fallback audit must use deno.lock",
+    });
+    for (const command of ["deno audit", ["deno", "audit"], ["deno", "audit", "--level=low", "--lock", "deno.lock"]]) {
+      expect(
+        readG11FallbackAudit({
+          ...baseFallback,
+          metrics: {
+            ...baseFallback.metrics,
+            fallbackAudit: { ...baseFallback.metrics.fallbackAudit, command },
+          },
+        }),
+      ).toEqual({
+        ok: false,
+        reason: "G11 fallback audit command must be deno audit --level=high --lock deno.lock",
+      });
+    }
+    for (const auditedPackages of ["1", 1.5, 0, -1]) {
+      expect(
+        readG11FallbackAudit({
+          ...baseFallback,
+          metrics: {
+            ...baseFallback.metrics,
+            fallbackAudit: { ...baseFallback.metrics.fallbackAudit, auditedPackages },
+          },
+        }),
+      ).toEqual({
+        ok: false,
+        reason: "G11 fallback audit must record a positive auditedPackages count",
+      });
+    }
+
+    const baseAbsence = {
+      gate: "G11",
+      status: "n/a",
+      reason: "no manifest or lock",
+      toolVersion: "0.77.0",
+      metrics: {
+        findings: 0,
+        scanners: ["secret", "misconfig"],
+        vulnerableDependency: {
+          status: "n/a",
+          reason: "no manifest or lock",
+          basis: "no-dependency-manifest-or-lock",
+        },
+      },
+    };
+    expect(isG11AbsenceOnlyNa(baseAbsence)).toBe(true);
+    for (const invalid of [
+      { ...baseAbsence, gate: "G6" },
+      { ...baseAbsence, status: "pass" },
+      { ...baseAbsence, delegatedTo: "linux-x64" },
+      { ...baseAbsence, reason: " " },
+      { ...baseAbsence, toolVersion: "" },
+      { ...baseAbsence, metrics: undefined },
+      { ...baseAbsence, metrics: { scanners: ["secret"] } },
+      { ...baseAbsence, metrics: { scanners: ["secret", "misconfig", "vuln"] } },
+      { ...baseAbsence, metrics: { scanners: ["secret", "misconfig"], vulnerableDependency: undefined } },
+      {
+        ...baseAbsence,
+        metrics: {
+          ...baseAbsence.metrics,
+          vulnerableDependency: { ...baseAbsence.metrics.vulnerableDependency, status: "pass" },
+        },
+      },
+      {
+        ...baseAbsence,
+        metrics: {
+          ...baseAbsence.metrics,
+          vulnerableDependency: { ...baseAbsence.metrics.vulnerableDependency, reason: "different" },
+        },
+      },
+      {
+        ...baseAbsence,
+        metrics: {
+          ...baseAbsence.metrics,
+          vulnerableDependency: { ...baseAbsence.metrics.vulnerableDependency, basis: "other" },
+        },
+      },
+    ]) {
+      expect(isG11AbsenceOnlyNa(invalid)).toBe(false);
+    }
   });
 
   test("Deno-only CLI fixture runs gate pre-pr and ci --gate G11 with fallback audit evidence in receipt", async () => {
@@ -526,5 +781,55 @@ describe("ticket 178: G11 Cargo.lock support, Deno fallback audit, and absence-o
       ],
     });
     expect(okAbsence).toEqual([]);
+  });
+
+  test("merge-ready quality accounting fails closed on invalid absence evidence, declarations, and fallback pins", () => {
+    const { baseReceipt, legPlatforms, makeBootstrap, fallbackEntry, absenceReason, absenceEntry } =
+      mergeReadyFixture();
+    const delegatedMac = baseReceipt(
+      { gate: "G11", status: "n/a", delegatedTo: "linux-x64", reason: "delegated" },
+      "macos-arm64",
+    );
+    const accounting = (
+      paired: PairedJobReceipt[],
+      bootstrap: Parameters<typeof evaluateQualityAccounting>[0]["bootstrap"],
+    ) => evaluateQualityAccounting({ bootstrap, coveragePolicy: { status: "absent" }, legPlatforms, paired });
+    const absenceDeclaration = { gate: "G11", stage: "ci", leg: "linux-x64", status: "n/a", reason: absenceReason };
+
+    const malformedAbsence = {
+      ...absenceEntry,
+      metrics: { ...absenceEntry.metrics, vulnerableDependency: undefined },
+    };
+    expect(
+      accounting([baseReceipt(malformedAbsence, "linux-x64"), delegatedMac], makeBootstrap([absenceDeclaration])).some(
+        (r) => r.includes("cannot mark G11 n/a on linux-x64"),
+      ),
+    ).toBe(true);
+
+    expect(
+      accounting([baseReceipt(absenceEntry, "linux-x64"), delegatedMac], makeBootstrap()).some(
+        (r) => r.includes("G11: undeclared n/a for ci/linux-x64") || r.includes("G11 failed"),
+      ),
+    ).toBe(true);
+
+    expect(
+      accounting(
+        [baseReceipt(absenceEntry, "linux-x64"), delegatedMac],
+        makeBootstrap([{ ...absenceDeclaration, reason: "different declared reason" }]),
+      ).some((r) => r.includes("G11 absence-only n/a reason disagrees with its declaration")),
+    ).toBe(true);
+
+    const malformedFallback = { ...fallbackEntry, toolVersion: "" };
+    expect(
+      accounting([baseReceipt(malformedFallback, "linux-x64"), delegatedMac], makeBootstrap()).some((r) =>
+        r.includes("G11 fallback audit is missing Trivy toolVersion"),
+      ),
+    ).toBe(true);
+
+    const noDenoPinBootstrap = { ...makeBootstrap(), tools: { trivy: "0.77.0" } };
+    expect(accounting([baseReceipt(fallbackEntry, "linux-x64"), delegatedMac], noDenoPinBootstrap)).toEqual([]);
+
+    const plainPass = { gate: "G11", status: "pass", toolVersion: "0.77.0" };
+    expect(accounting([baseReceipt(plainPass, "linux-x64"), delegatedMac], makeBootstrap())).toEqual([]);
   });
 });

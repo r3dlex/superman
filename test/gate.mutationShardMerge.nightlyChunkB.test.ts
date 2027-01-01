@@ -795,6 +795,93 @@ describe("ticket 99 chunk2 mutation survivors", () => {
     }, "G6: nightly corpus merge incomplete: shard 1 missing runtimeIdentity");
   });
 
+  test("validates G11 absence-only n/a coverage and fallback audit evidence in shard receipts", async () => {
+    const fixture = setupFixture({ k: 3 });
+    const bootstrap = readJsonRecord(fixture, BOOTSTRAP);
+    const expectShardFailure = async (
+      mutate: (receipt: Record<string, unknown>) => void,
+      message: string,
+      options?: PolicyHostOptions,
+    ): Promise<void> => {
+      writeShardOneMutation(fixture, mutate);
+      expectExactFailure(await runPolicy(fixture, options), message);
+    };
+    const trivyBootstrap = structuredClone(bootstrap);
+    setNested(recordAt(trivyBootstrap, "tools"), "trivy", "0.50.0");
+    const trivyOptions = { blobs: { [BOOTSTRAP]: JSON.stringify(trivyBootstrap) } };
+    const denoBootstrap = structuredClone(bootstrap);
+    setNested(recordAt(denoBootstrap, "tools"), "deno", "2.9.9");
+    const denoOptions = { blobs: { [BOOTSTRAP]: JSON.stringify(denoBootstrap) } };
+    const absenceEntry = {
+      gate: "G11",
+      status: "n/a",
+      reason: "no dependency manifest or lock",
+      toolVersion: "0.50.0",
+      metrics: {
+        findings: 0,
+        scanners: ["secret", "misconfig"],
+        vulnerableDependency: {
+          status: "n/a",
+          reason: "no dependency manifest or lock",
+          basis: "no-dependency-manifest-or-lock",
+        },
+      },
+    };
+    await expectShardFailure(
+      (receipt) => {
+        (receipt.results as Array<Record<string, unknown>>).push(absenceEntry);
+      },
+      "G6: nightly corpus merge incomplete: shard 1 missing pinned tool trivy",
+      trivyOptions,
+    );
+
+    const fallbackEntry = {
+      gate: "G11",
+      status: "pass",
+      toolVersion: "0.76.1",
+      metrics: {
+        findings: 0,
+        scanners: ["secret", "misconfig"],
+        fallbackAudit: {
+          tool: "deno",
+          version: "2.9.8",
+          command: ["deno", "audit", "--level=high", "--lock", "deno.lock"],
+          lockfile: "deno.lock",
+          auditedPackages: 1,
+        },
+      },
+    };
+    await expectShardFailure((receipt) => {
+      (receipt.results as Array<Record<string, unknown>>).push({
+        ...fallbackEntry,
+        metrics: {
+          ...fallbackEntry.metrics,
+          fallbackAudit: { ...fallbackEntry.metrics.fallbackAudit, tool: "trivy" },
+        },
+      });
+    }, "G6: nightly corpus merge incomplete: shard 1: G11 fallback audit tool trivy is not deno");
+    await expectShardFailure(
+      (receipt) => {
+        (receipt.results as Array<Record<string, unknown>>).push(fallbackEntry);
+      },
+      "G6: nightly corpus merge incomplete: shard 1 G11 fallback audit deno 2.9.8 disagrees with pinned 2.9.9",
+      denoOptions,
+    );
+    await expectShardFailure((receipt) => {
+      (receipt.results as Array<Record<string, unknown>>).push(fallbackEntry);
+    }, "G6: nightly corpus merge incomplete: shard 1 G11 fallback audit deno 2.9.8 disagrees with pinned 2.9.9");
+    writeShardOneMutation(fixture, (receipt) => {
+      (receipt.results as Array<Record<string, unknown>>).push({
+        ...fallbackEntry,
+        metrics: {
+          ...fallbackEntry.metrics,
+          fallbackAudit: { ...fallbackEntry.metrics.fallbackAudit, version: "2.9.9" },
+        },
+      });
+    });
+    expectExactSuccess(await runPolicy(fixture, denoOptions));
+  });
+
   test("validates shard quality report algorithm, shardCount, and sorted unique string lists", async () => {
     const fixture = setupFixture({ k: 3 });
     const expectShardFailure = async (

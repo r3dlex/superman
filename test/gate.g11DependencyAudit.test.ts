@@ -1,0 +1,422 @@
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, describe, expect, test } from "vitest";
+import {
+  classifyG11DependencyEvidence,
+  evaluateDenoAuditOutput,
+  preflightDenoAudit,
+} from "../src/gates/g11DependencyAudit.ts";
+
+const tempDirs: string[] = [];
+afterAll(() => {
+  for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+function tempRepo(entries: Record<string, string | { symlinkTo: string } | { dir: true }>): string {
+  const root = mkdtempSync(join(tmpdir(), "superman-g11-dependency-"));
+  tempDirs.push(root);
+  for (const [rel, value] of Object.entries(entries)) {
+    const full = join(root, rel);
+    const parent = full.slice(0, full.lastIndexOf("/"));
+    if (parent) mkdirSync(parent, { recursive: true });
+    if (typeof value === "string") {
+      writeFileSync(full, value, "utf8");
+    } else if ("symlinkTo" in value) {
+      symlinkSync(value.symlinkTo, full);
+    } else {
+      mkdirSync(full, { recursive: true });
+    }
+  }
+  return root;
+}
+
+const LOCK_NPM = JSON.stringify({
+  version: "5",
+  specifiers: { "npm:zod@^3.24.0": "3.24.2" },
+  npm: { "zod@3.24.2": { integrity: "sha512-abc" } },
+});
+const NESTED_LOCK_NPM = JSON.stringify({
+  version: "5",
+  packages: {
+    specifiers: { "npm:zod@^3.24.0": "3.24.2" },
+    npm: { "zod@3.24.2": { integrity: "sha512-abc" } },
+  },
+});
+const MANIFEST_NPM = JSON.stringify({ imports: { zod: "npm:zod@^3.24.0" } });
+
+describe("ticket 178: G11 dependency evidence classification and Deno audit preflight", () => {
+  test("classifies missing, absent, supported, manifest, and Deno evidence with nested traversal", () => {
+    const missing = join(tmpdir(), `superman-g11-missing-${process.pid}-${Date.now()}`);
+    expect(classifyG11DependencyEvidence(missing)).toEqual({ mode: "absence-only" });
+    expect(classifyG11DependencyEvidence(tempRepo({ "README.md": "# docs\n" }))).toEqual({ mode: "absence-only" });
+
+    for (const lock of [
+      "pnpm-lock.yaml",
+      "package-lock.json",
+      "Cargo.lock",
+      "pom.xml",
+      "requirements.txt",
+      "requirements-dev.txt",
+      "requirements_prod.txt",
+      "requirements.strict.txt",
+    ]) {
+      expect(classifyG11DependencyEvidence(tempRepo({ [lock]: "locked\n" }))).toEqual({ mode: "trivy-full" });
+    }
+    expect(classifyG11DependencyEvidence(tempRepo({ "requirementsfoo.txt": "x\n" }))).toEqual({
+      mode: "absence-only",
+    });
+
+    expect(classifyG11DependencyEvidence(tempRepo({ "Cargo.toml": "[package]\n" }))).toEqual({
+      mode: "unbacked-manifest",
+      file: "Cargo.toml",
+    });
+    expect(classifyG11DependencyEvidence(tempRepo({ "app.csproj": "<Project />\n" }))).toEqual({
+      mode: "unbacked-manifest",
+      file: "app.csproj",
+    });
+    expect(classifyG11DependencyEvidence(tempRepo({ "lib.fsproj": "<Project />\n" }))).toEqual({
+      mode: "unbacked-manifest",
+      file: "lib.fsproj",
+    });
+    expect(classifyG11DependencyEvidence(tempRepo({ "app.vbproj": "<Project />\n" }))).toEqual({
+      mode: "absence-only",
+    });
+    expect(classifyG11DependencyEvidence(tempRepo({ "nested/deeper/pyproject.toml": "[project]\n" }))).toEqual({
+      mode: "unbacked-manifest",
+      file: "nested/deeper/pyproject.toml",
+    });
+    expect(classifyG11DependencyEvidence(tempRepo({ "deno.json": MANIFEST_NPM }))).toEqual({
+      mode: "deno-fallback",
+    });
+    expect(classifyG11DependencyEvidence(tempRepo({ "nested/import_map.json": "{}" }))).toEqual({
+      mode: "deno-fallback",
+    });
+    expect(classifyG11DependencyEvidence(tempRepo({ "node_modules/Cargo.toml": "[package]\n" }))).toEqual({
+      mode: "absence-only",
+    });
+    expect(classifyG11DependencyEvidence(tempRepo({ ".git/package.json": "{}\n" }))).toEqual({
+      mode: "absence-only",
+    });
+    expect(classifyG11DependencyEvidence(tempRepo({ "Cargo.toml": { dir: true } }))).toEqual({
+      mode: "absence-only",
+    });
+    expect(
+      classifyG11DependencyEvidence(tempRepo({ "real.toml": "[package]\n", "Cargo.toml": { symlinkTo: "real.toml" } })),
+    ).toEqual({ mode: "unbacked-manifest", file: "Cargo.toml" });
+    expect(
+      classifyG11DependencyEvidence(tempRepo({ "real.lock": LOCK_NPM, "deno.lock": { symlinkTo: "real.lock" } })),
+    ).toEqual({ mode: "deno-fallback" });
+    expect(
+      classifyG11DependencyEvidence(
+        tempRepo({ "package-lock.json": "{}", "Cargo.toml": "[package]\n", "deno.json": MANIFEST_NPM }),
+      ),
+    ).toEqual({ mode: "trivy-full" });
+    expect(classifyG11DependencyEvidence(tempRepo({ "Cargo.toml": "[package]\n", "deno.json": MANIFEST_NPM }))).toEqual(
+      { mode: "unbacked-manifest", file: "Cargo.toml" },
+    );
+  });
+
+  test("preflight rejects irregular, unreadable, non-object, unsupported, and zero-package Deno locks", () => {
+    expect(preflightDenoAudit(tempRepo({ "deno.json": MANIFEST_NPM }))).toEqual({
+      ok: false,
+      reason: "G11: deno fallback dependency audit requires a regular non-empty deno.lock",
+    });
+    expect(preflightDenoAudit(tempRepo({ "deno.lock": { dir: true } }))).toEqual({
+      ok: false,
+      reason: "G11: deno.lock must be a regular non-empty file",
+    });
+    expect(preflightDenoAudit(tempRepo({ "deno.lock": "" }))).toEqual({
+      ok: false,
+      reason: "G11: deno.lock must be a regular non-empty file",
+    });
+    expect(preflightDenoAudit(tempRepo({ "deno.lock": "{ broken" }))).toEqual({
+      ok: false,
+      reason: "G11: deno.lock is not valid JSON",
+    });
+    expect(preflightDenoAudit(tempRepo({ "deno.lock": "[]" }))).toEqual({
+      ok: false,
+      reason: "G11: deno.lock must be a JSON object",
+    });
+    const symlinkRoot = tempRepo({ "real.lock": LOCK_NPM });
+    symlinkSync(join(symlinkRoot, "real.lock"), join(symlinkRoot, "deno.lock"));
+    expect(preflightDenoAudit(symlinkRoot)).toEqual({
+      ok: false,
+      reason: "G11: deno.lock must be a regular non-empty file",
+    });
+
+    expect(
+      preflightDenoAudit(
+        tempRepo({
+          "deno.lock": JSON.stringify({
+            version: "5",
+            specifiers: { "npm:zod@^3.24.0": "3.24.2" },
+            npm: { "zod@3.24.2": {} },
+            jsr: { "@std/path@1.0.0": {} },
+          }),
+        }),
+      ),
+    ).toEqual({
+      ok: false,
+      reason: "G11: deno.lock contains unsupported non-npm dependencies (jsr)",
+    });
+    expect(
+      preflightDenoAudit(
+        tempRepo({
+          "deno.lock": JSON.stringify({
+            version: "5",
+            packages: {
+              specifiers: { "npm:zod@^3.24.0": "3.24.2" },
+              npm: { "zod@3.24.2": {} },
+              jsr: { "@std/path@1.0.0": {} },
+            },
+          }),
+        }),
+      ),
+    ).toEqual({
+      ok: false,
+      reason: "G11: deno.lock contains unsupported non-npm dependencies (jsr)",
+    });
+    expect(
+      preflightDenoAudit(
+        tempRepo({
+          "deno.lock": JSON.stringify({
+            version: "5",
+            specifiers: { "npm:zod@^3.24.0": "3.24.2" },
+            npm: { "zod@3.24.2": {} },
+            redirects: { "https://example.test/a": "https://example.test/b" },
+          }),
+        }),
+      ),
+    ).toEqual({
+      ok: false,
+      reason: "G11: deno.lock contains unsupported non-npm dependencies (redirects)",
+    });
+    expect(
+      preflightDenoAudit(
+        tempRepo({
+          "deno.lock": JSON.stringify({
+            version: "5",
+            specifiers: { "npm:zod@^3.24.0": "3.24.2", "jsr:@std/path@^1.0.0": "1.0.0" },
+            npm: { "zod@3.24.2": {} },
+          }),
+        }),
+      ),
+    ).toEqual({
+      ok: false,
+      reason: "G11: deno.lock contains unsupported non-npm dependencies (specifier jsr:@std/path@^1.0.0)",
+    });
+    expect(
+      preflightDenoAudit(
+        tempRepo({
+          "deno.lock": JSON.stringify({
+            version: "5",
+            specifiers: { "npm:zod@^3.24.0": "3.24.2" },
+            npm: { "zod@3.24.2": {} },
+            jsr: {},
+            remote: {},
+            redirects: {},
+          }),
+        }),
+      ),
+    ).toEqual({ ok: true, auditedPackages: 1 });
+    expect(
+      preflightDenoAudit(
+        tempRepo({
+          "deno.lock": JSON.stringify({
+            version: "5",
+            specifiers: { "npm:zod@^3.24.0": "3.24.2" },
+            npm: {},
+          }),
+        }),
+      ),
+    ).toEqual({ ok: false, reason: "G11: deno.lock contains zero audited npm packages" });
+    expect(preflightDenoAudit(tempRepo({ "deno.lock": JSON.stringify({ version: "5" }) }))).toEqual({
+      ok: false,
+      reason: "G11: deno.lock contains zero audited npm packages",
+    });
+    expect(
+      preflightDenoAudit(
+        tempRepo({
+          "deno.lock": NESTED_LOCK_NPM,
+          "deno.json": MANIFEST_NPM,
+        }),
+      ),
+    ).toEqual({ ok: true, auditedPackages: 1 });
+    expect(
+      preflightDenoAudit(
+        tempRepo({
+          "deno.lock": JSON.stringify({
+            version: "5",
+            packages: {
+              specifiers: { "npm:zod@^3.24.0": "3.24.2" },
+              npm: { "zod@3.24.2": {}, "react@19.0.0": {} },
+            },
+          }),
+        }),
+      ),
+    ).toEqual({ ok: true, auditedPackages: 2 });
+    expect(
+      preflightDenoAudit(
+        tempRepo({
+          "deno.lock": JSON.stringify({
+            version: "5",
+            specifiers: { "npm:zod@^3.24.0": "3.24.2" },
+            npm: { "zod@3.24.2": {} },
+            jsr: {},
+            packages: { jsr: { "@std/path@1.0.0": {} } },
+          }),
+        }),
+      ),
+    ).toEqual({ ok: true, auditedPackages: 1 });
+  });
+
+  test("manifest freshness rejects import maps, irregular manifests, malformed JSON, and stale or unsupported targets", () => {
+    const lock = { "deno.lock": NESTED_LOCK_NPM };
+    expect(preflightDenoAudit(tempRepo({ ...lock, "import_map.json": "{}" }))).toEqual({
+      ok: false,
+      reason: "G11: unsupported deno import map import_map.json cannot be audited by deno audit",
+    });
+    expect(preflightDenoAudit(tempRepo({ ...lock, "import-map.json": "{}" }))).toEqual({
+      ok: false,
+      reason: "G11: unsupported deno import map import-map.json cannot be audited by deno audit",
+    });
+
+    const manifestSymlinkRoot = tempRepo({ ...lock, "real.json": MANIFEST_NPM });
+    symlinkSync(join(manifestSymlinkRoot, "real.json"), join(manifestSymlinkRoot, "deno.json"));
+    expect(preflightDenoAudit(manifestSymlinkRoot)).toEqual({
+      ok: false,
+      reason: "G11: deno.json must be a regular file",
+    });
+    expect(preflightDenoAudit(tempRepo({ ...lock, "deno.json": { dir: true } }))).toEqual({
+      ok: false,
+      reason: "G11: deno.json must be a regular file",
+    });
+    expect(preflightDenoAudit(tempRepo({ ...lock, "deno.json": "{ broken" }))).toEqual({
+      ok: false,
+      reason: "G11: deno.json is not valid JSON",
+    });
+    expect(preflightDenoAudit(tempRepo({ ...lock, "deno.json": "[]" }))).toEqual({
+      ok: false,
+      reason: "G11: deno.json must be a JSON object",
+    });
+    expect(preflightDenoAudit(tempRepo({ ...lock, "deno.json": JSON.stringify({ importMap: "x" }) }))).toEqual({
+      ok: false,
+      reason: "G11: deno.json importMap cannot be audited by deno audit",
+    });
+    expect(
+      preflightDenoAudit(
+        tempRepo({ ...lock, "deno.json": JSON.stringify({ imports: { std: "https://deno.land/std" } }) }),
+      ),
+    ).toEqual({
+      ok: false,
+      reason: "G11: deno.json contains unsupported non-npm dependency https://deno.land/std",
+    });
+    expect(
+      preflightDenoAudit(tempRepo({ ...lock, "deno.json": JSON.stringify({ imports: { zod: "npm:zod@^4.0.0" } }) })),
+    ).toEqual({
+      ok: false,
+      reason: "G11: deno.lock is out of date with deno.json (missing specifier npm:zod@^4.0.0)",
+    });
+    expect(
+      preflightDenoAudit(
+        tempRepo({
+          ...lock,
+          "deno.json": JSON.stringify({
+            imports: { empty: "", number: 1 },
+            scopes: {
+              "": { zod: "npm:zod@^3.24.0", ignored: null },
+              irregular: "not-an-object",
+            },
+          }),
+        }),
+      ),
+    ).toEqual({ ok: true, auditedPackages: 1 });
+    expect(
+      preflightDenoAudit(
+        tempRepo({
+          ...lock,
+          "deno.json": JSON.stringify({ scopes: { nested: { slack: "https://example.test/slack" } } }),
+        }),
+      ),
+    ).toEqual({
+      ok: false,
+      reason: "G11: deno.json contains unsupported non-npm dependency https://example.test/slack",
+    });
+
+    expect(
+      preflightDenoAudit(
+        tempRepo({
+          ...lock,
+          "deno.jsonc": `{
+            // line comment
+            "imports": { "zod": "npm:zod@^3.24.0", },
+            /* block comment */
+            "scopes": { "": { "zod": "npm:zod@^3.24.0", }, },
+            "note": "http://example.test/a//b/*c*/ \\" // still a string",
+            "lock": ["ts",],
+          }`,
+        }),
+      ),
+    ).toEqual({ ok: true, auditedPackages: 1 });
+    expect(
+      preflightDenoAudit(
+        tempRepo({
+          ...lock,
+          "deno.jsonc": `${MANIFEST_NPM}// trailing comment without newline`,
+        }),
+      ),
+    ).toEqual({ ok: true, auditedPackages: 1 });
+    expect(
+      preflightDenoAudit(
+        tempRepo({
+          ...lock,
+          "deno.jsonc": `${MANIFEST_NPM}/* trailing block comment */`,
+        }),
+      ),
+    ).toEqual({ ok: true, auditedPackages: 1 });
+    expect(
+      preflightDenoAudit(
+        tempRepo({
+          ...lock,
+          "deno.json": JSON.stringify({ imports: { zod: "npm:zod@^3.24.0" } }),
+        }),
+      ),
+    ).toEqual({ ok: true, auditedPackages: 1 });
+  });
+
+  test("evaluateDenoAuditOutput reports nonzero, empty, zero-audited, and positive evidence", () => {
+    expect(evaluateDenoAuditOutput("\n  first problem  \nsecond\n", 1, 2)).toEqual({
+      ok: false,
+      reason: "G11: deno audit exited 1: first problem  ",
+    });
+    expect(evaluateDenoAuditOutput("   \n", 2, 2)).toEqual({
+      ok: false,
+      reason: "G11: deno audit exited 2: nonzero exit",
+    });
+    expect(evaluateDenoAuditOutput("   \n", null, 2)).toEqual({
+      ok: false,
+      reason: "G11: deno audit exited null: nonzero exit",
+    });
+    expect(evaluateDenoAuditOutput("  \n\t", 0, 2)).toEqual({
+      ok: false,
+      reason: "G11: deno audit produced no audit evidence",
+    });
+    expect(evaluateDenoAuditOutput("0 packages audited\n", 0, 2)).toEqual({
+      ok: false,
+      reason: "G11: deno audit reported zero audited packages",
+    });
+    expect(evaluateDenoAuditOutput("0 Dependencies\tAudited", 0, 2)).toEqual({
+      ok: false,
+      reason: "G11: deno audit reported zero audited packages",
+    });
+    expect(evaluateDenoAuditOutput("10 packages audited\nNo vulnerabilities found.", 0, 2)).toEqual({
+      ok: true,
+      auditedPackages: 2,
+    });
+    expect(evaluateDenoAuditOutput("Audited 1 package. No vulnerabilities found.", 0, 1)).toEqual({
+      ok: true,
+      auditedPackages: 1,
+    });
+  });
+});
