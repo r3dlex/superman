@@ -434,7 +434,10 @@ export function loadBootstrapPolicy(
       stageMap,
       gateDeclarations: [...declRes.list, ...mutDeclRes.list],
       ruleDeclarations: ruleRes.list,
-      g11Delegations: parseDelegationsMap(raw?.delegations),
+      g11Delegations: [
+        ...parseDelegationsMap(raw?.delegations),
+        ...parseDelegationsMap(mutDelegRes.value?.delegations),
+      ],
       duplication: {
         corpus: typeof dup?.corpus === "string" ? dup.corpus : "src/**/*.ts",
         ...parseCloneFloors(raw),

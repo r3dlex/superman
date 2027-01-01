@@ -1710,6 +1710,52 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
     });
   });
 
+  test("evaluateFullStageQuality accepts a G11 delegation from mutation-delegations.json when bootstrap.json has none", async () => {
+    const mutDelRepo = setupVirtualStage({
+      files: {
+        ".superman/ci/bootstrap.json": JSON.stringify({
+          stages: {
+            "pre-commit": { feedback: "partial", scope: "staged", gates: [] },
+            "pre-pr": { feedback: "partial", scope: "staged", gates: ["G10"] },
+            ci: { feedback: "partial", scope: "staged", gates: ["G10"] },
+            nightly: {
+              feedback: "full",
+              scope: "full",
+              gates: ["G1", "G2", "G3", "G4", "G5", "G6", "G7", "G8", "G9", "G10", "G11"],
+            },
+          },
+        }),
+        ".superman/ci/mutation-delegations.json": JSON.stringify({
+          delegations: {
+            G11: {
+              ci: {
+                "darwin-arm64": { delegatedTo: "linux-x64", reason: "canon ci via mutation-delegations" },
+              },
+            },
+          },
+        }),
+      },
+    });
+    const mutDelG11 = await evaluateFullStageQuality({
+      root: mutDelRepo.root,
+      stage: "ci",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "main",
+      leg: "darwin-arm64",
+      gate: "G11",
+      host: mutDelRepo.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    expect(mutDelG11.results[0]).toMatchObject({
+      gate: "G11",
+      status: "n/a",
+      delegatedTo: "linux-x64",
+      reason: "canon ci via mutation-delegations",
+    });
+  });
+
   test("evaluateFullStageQuality allows a missing tool-assets.json on pre-pr, refuses it on ci, and refuses malformed or schema-invalid tool-assets.json", async () => {
     const noAssets = setupVirtualStage({
       candidateFiles: ["src/feature.ts", "test/feature.test.ts", "biome.json"],
