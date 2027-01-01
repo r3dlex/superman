@@ -1,5 +1,6 @@
 import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { canonicalJson } from "../canonicalJson.ts";
 import { asObject, nonEmptyText } from "../core/json.ts";
 
 const TRIVY_LOCK_ECOSYSTEMS = new Map<string, string>([
@@ -141,22 +142,16 @@ function isStrictAncestorDir(ancestor: string, dir: string): boolean {
 export function classifyG11DependencyEvidence(scanRoot: string): G11DependencyClassification {
   const scan = collectDependencyFiles(scanRoot);
   const unbacked = scan.manifests
-    .slice()
-    .sort((a, b) => a.rel.localeCompare(b.rel))
-    .find((manifest) => {
+    .filter((manifest) => {
       const backed = scan.locks.some(
         (lock) => lock.ecosystem === manifest.ecosystem && isSameOrAncestorDir(lock.dir, manifest.dir),
       );
       if (backed) return false;
-      const underLockedWorkspaceRoot = scan.locks.some((lock) => isStrictAncestorDir(lock.dir, manifest.dir));
-      return (
-        scan.locks.length === 0 ||
-        manifest.dir === "" ||
-        scan.locks.some((lock) => lock.dir === manifest.dir) ||
-        !underLockedWorkspaceRoot
-      );
-    });
-  if (unbacked) return { mode: "unbacked-manifest", file: unbacked.rel };
+      return !scan.locks.some((lock) => isStrictAncestorDir(lock.dir, manifest.dir));
+    })
+    .map((manifest) => manifest.rel)
+    .sort();
+  if (unbacked.length > 0) return { mode: "unbacked-manifest", file: unbacked[0] as string };
   if (scan.locks.length > 0) return { mode: "trivy-full" };
   const unsupportedLock = scan.unsupportedLocks[0];
   if (unsupportedLock) return { mode: "unsupported-lockfile", file: unsupportedLock.rel };
@@ -243,26 +238,7 @@ function collectManifestTargets(obj: Record<string, unknown>, out: string[]): vo
 }
 
 function sameJson(a: unknown, b: unknown): boolean {
-  if (a === b) return true;
-  if (typeof a !== typeof b || a === null || b === null || typeof a !== "object") return false;
-  if (Array.isArray(a) || Array.isArray(b)) {
-    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
-    for (let index = 0; index < a.length; index += 1) {
-      if (!sameJson(a[index], b[index])) return false;
-    }
-    return true;
-  }
-  const aRecord = a as Record<string, unknown>;
-  const bRecord = b as Record<string, unknown>;
-  const aKeys = Object.keys(aRecord).sort();
-  const bKeys = Object.keys(bRecord).sort();
-  if (aKeys.length !== bKeys.length) return false;
-  for (let index = 0; index < aKeys.length; index += 1) {
-    const key = aKeys[index] as string;
-    if (key !== bKeys[index]) return false;
-    if (!sameJson(aRecord[key], bRecord[key])) return false;
-  }
-  return true;
+  return canonicalJson(a) === canonicalJson(b);
 }
 
 type LockSection = { value: Record<string, unknown> | undefined; conflict: boolean; malformed: boolean };
@@ -279,8 +255,8 @@ function lockSectionEvidence(
 ): LockSectionEvidence {
   const topRaw = parsed[key];
   const nestedRaw = packages?.[key];
-  const top = topRaw === undefined ? undefined : asObject(topRaw);
-  const nested = nestedRaw === undefined ? undefined : asObject(nestedRaw);
+  const top = asObject(topRaw);
+  const nested = asObject(nestedRaw);
   return {
     top,
     nested,
@@ -327,7 +303,6 @@ function validateDenoManifest(
   rel: string,
   lockSpecifiers: Record<string, unknown>,
 ): { ok: true } | { ok: false; reason: string } {
-  if (!existsSync(manifestPath)) return { ok: false, reason: `G11: ${rel} must be a regular file` };
   const stat = lstatSync(manifestPath);
   if (stat.isSymbolicLink() || !stat.isFile()) {
     return { ok: false, reason: `G11: ${rel} must be a regular file` };
