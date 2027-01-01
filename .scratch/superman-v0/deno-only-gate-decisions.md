@@ -1,7 +1,7 @@
 # Deno-only repository gate decisions — to-spec input
 
 **Date:** 2026-12-26. **Source:** the r3dlex/ai-tool-workspace adoption (umbrella spec decision 9, ADR 0006, ticket 06) and its executed full-stage receipt at umbrella head 80c691d (simulated merge a305f2a). Walked with André on 2026-12-26; his round-1 answers are recorded inline. Fact base re-verified at superman 079f322.
-**Status:** decisions, not implementation. Against the recorded 41be322 decisions snapshot, D1 is carried by ticket 176, D2 by ticket 177, D4 by ticket 178 and the G9 Deno replay need by ticket 179; D3 is carried by follow-up ticket 181 and D6 by ticket 182. D5, D7, D8 and D9 remain recorded decisions without tickets here; the original draft numbers 143-150 are not free on current main and are not used here.
+**Status:** decisions, not implementation. Against the recorded 41be322 decisions snapshot, D1 is carried by ticket 176, D2 by ticket 177, D4 by ticket 178 and the G9 Deno replay need by ticket 179; D3 is carried by follow-up ticket 181, D6 by ticket 182, and D9 by ticket 185 (with Superman's own `.github/workflows/ci.yml` fork guard adopted in `spec/superman-v0-d9-ci-doctor-no-app-key`). D5, D7 and D8 remain recorded decisions without tickets here; the original draft numbers 143-150 are not free on current main and are not used here.
 
 ## Evidence
 
@@ -54,9 +54,9 @@ Add the official trivy_0.77.0_Linux-ARM64.tar.gz asset (sha256 fd74c0251b136a685
 
 Extend "superman init --repo-kind ts|polyglot" (src/commands/init.ts:58) with a deno kind that renders the reviewed Deno gate shape — deno typecheck/lint/test commands, knip disabled, the jscpd corpus declared, mutation engines declared n/a with a reason — and user-owned gates like polyglot (:208-215 mergeAdoptedJson; src/templates/config.ts:75-89). The umbrella hand-adapted config becomes the template, so adopting Deno repositories stop hand-editing protected config.
 
-### D9 — runner App-key conflict recorded, not resolved here
+### D9 — CI doctor requires no GitHub App private key and fork PRs never run on self-hosted runners
 
-The umbrella ADR 0004 (App key available to PR jobs for the doctor step) conflicts with spec §8.5/§9.3 (no secrets in PR jobs; the App key lives only in agents environments). The CI doctor step itself is already fixed upstream and out of scope; the identity-design conflict is recorded here for a separate design discussion.
+Resolved by operator decision (2027-01-01): spec §8.5 and §9.3 win over the umbrella ADR 0004 conflict. CI PR jobs need no secrets; the GitHub App private key (`SUPERMAN_APP_KEY_PATH`) lives exclusively in agents' environments. In GitHub Actions CI (`GITHUB_ACTIONS=true`), `superman doctor` does not require `SUPERMAN_APP_KEY_PATH`, `gh auth status`, or push credentials — recording those agent-only checks as `n/a` for CI while still enforcing all CI-applicable doctor checks (config, `TSRS_FAST`, `ARCHGATE_TELEMETRY`, lock, pins, mutation engines, Trivy, runtime, affected/cache safety) — and fails closed if `SUPERMAN_APP_KEY_PATH` is present in CI. In addition, fork PRs must never run on self-hosted runners: every `pull_request`-eligible self-hosted job in both Superman's own `.github/workflows/ci.yml` (updated in `spec/superman-v0-d9-ci-doctor-no-app-key`) and generated `.github/workflows/superman.yml` (`src/templates/ci.ts`, ticket 185) guards execution with `github.event.pull_request.head.repo.full_name == github.repository`.
 
 ## Rebased ticket breakdown (recorded 41be322 decisions snapshot)
 
@@ -68,6 +68,7 @@ The original draft reserved numbers 143-150, which are occupied or stale on curr
 - 179 — G9 approved-base behavior replay for a Deno test runner (Deno replay need from the r3dlex/ai-tool-workspace adoption ticket 07, Kind: behavior).
 - 181 — G7 arms on skills-config presence; init writes config and lock atomically (D3, Kind: behavior).
 - 182 — init output without prose comments (D6, Kind: behavior; protected hook asset follow-up `spec/superman-v0-init-comment-free-hook`).
+- 185 — CI doctor requires no GitHub App private key and CI templates guard fork PRs off self-hosted runners (D9, Kind: behavior).
 
 ### G9 — approved-base behavior replay for a Deno test runner (recorded need)
 
