@@ -854,8 +854,24 @@ function packageNameFromImport(ref: string): string | undefined {
   return ref.split("/")[0] || undefined;
 }
 
+function isPeerSuffix(tail: string): boolean {
+  const content: boolean[] = [];
+  for (const character of tail) {
+    if (character === "(") {
+      content.push(false);
+    } else if (character === ")") {
+      if (!content.pop()) return false;
+    } else if (/\s/u.test(character) || !content.length) {
+      return false;
+    } else {
+      content[content.length - 1] = true;
+    }
+  }
+  return !content.length;
+}
+
 function lockVersionMatchesPin(version: string, pin: string): boolean {
-  return version === pin;
+  return version.startsWith(pin) && isPeerSuffix(version.slice(pin.length));
 }
 
 function isNestedVitestConfigPath(file: string): boolean {

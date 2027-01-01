@@ -1181,15 +1181,6 @@ describe("collectProtectedRevisions", () => {
         "lock importer version does not match the manifest pin",
       ],
       [
-        "lock version exact pin with peer suffix",
-        nestedVariant({
-          manifest,
-          lockOverride:
-            "lockfileVersion: '9.0'\nimporters:\n  frontend:\n    devDependencies:\n      '@vitejs/plugin-vue':\n        specifier: 5.2.4\n        version: 5.2.4\n      vitest:\n        specifier: 5.1.2\n        version: 5.1.2(vite@8.3.7)\n",
-        }),
-        "lock importer version does not match the manifest pin",
-      ],
-      [
         "lock version different pin with peer suffix",
         nestedVariant({
           manifest,
@@ -1278,6 +1269,87 @@ describe("collectProtectedRevisions", () => {
             "lockfileVersion: '9.0'\nimporters:\n  frontend:\n    devDependencies:\n      '@vitejs/plugin-vue':\n        specifier: 5.2.4\n        version: 5.2.4\n      vitest:\n        specifier: 5.1.2\n        version: 5.1.2(vite@8.3.7(jiti@2.7.0))extra\n",
         }),
         "lock importer version does not match the manifest pin",
+      ],
+      [
+        "lock version longer base with peer suffix",
+        nestedVariant({
+          manifest,
+          lockOverride:
+            "lockfileVersion: '9.0'\nimporters:\n  frontend:\n    devDependencies:\n      '@vitejs/plugin-vue':\n        specifier: 5.2.4\n        version: 5.2.4\n      vitest:\n        specifier: 5.1.2\n        version: 5.1.20(vite@8.3.7)\n",
+        }),
+        "lock importer version does not match the manifest pin",
+      ],
+      [
+        "lock version prerelease base with peer suffix against release pin",
+        nestedVariant({
+          manifest,
+          lockOverride:
+            "lockfileVersion: '9.0'\nimporters:\n  frontend:\n    devDependencies:\n      '@vitejs/plugin-vue':\n        specifier: 5.2.4\n        version: 5.2.4\n      vitest:\n        specifier: 5.1.2\n        version: 5.1.2-beta.1(vite@8.3.7)\n",
+        }),
+        "lock importer version does not match the manifest pin",
+      ],
+      [
+        "lock version empty outer peer group wrapping nested group",
+        nestedVariant({
+          manifest,
+          lockOverride:
+            "lockfileVersion: '9.0'\nimporters:\n  frontend:\n    devDependencies:\n      '@vitejs/plugin-vue':\n        specifier: 5.2.4\n        version: 5.2.4\n      vitest:\n        specifier: 5.1.2\n        version: 5.1.2((vite@8.3.7))\n",
+        }),
+        "lock importer version does not match the manifest pin",
+      ],
+      [
+        "lock version whitespace-only peer group",
+        nestedVariant({
+          manifest,
+          lockOverride:
+            "lockfileVersion: '9.0'\nimporters:\n  frontend:\n    devDependencies:\n      '@vitejs/plugin-vue':\n        specifier: 5.2.4\n        version: 5.2.4\n      vitest:\n        specifier: 5.1.2\n        version: '5.1.2( )'\n",
+        }),
+        "lock importer version does not match the manifest pin",
+      ],
+      [
+        "lock version whitespace inside peer suffix",
+        nestedVariant({
+          manifest,
+          lockOverride:
+            "lockfileVersion: '9.0'\nimporters:\n  frontend:\n    devDependencies:\n      '@vitejs/plugin-vue':\n        specifier: 5.2.4\n        version: 5.2.4\n      vitest:\n        specifier: 5.1.2\n        version: '5.1.2(vite @8.3.7)'\n",
+        }),
+        "lock importer version does not match the manifest pin",
+      ],
+      [
+        "lock version stray leading closing paren",
+        nestedVariant({
+          manifest,
+          lockOverride:
+            "lockfileVersion: '9.0'\nimporters:\n  frontend:\n    devDependencies:\n      '@vitejs/plugin-vue':\n        specifier: 5.2.4\n        version: 5.2.4\n      vitest:\n        specifier: 5.1.2\n        version: '5.1.2)'\n",
+        }),
+        "lock importer version does not match the manifest pin",
+      ],
+      [
+        "non-exact tilde pin with matching peer-suffixed lock version",
+        nestedVariant({
+          manifest: { devDependencies: { vitest: "~5.1.2", "@vitejs/plugin-vue": "5.2.4" } },
+          lockOverride:
+            "lockfileVersion: '9.0'\nimporters:\n  frontend:\n    devDependencies:\n      '@vitejs/plugin-vue':\n        specifier: 5.2.4\n        version: 5.2.4\n      vitest:\n        specifier: ~5.1.2\n        version: 5.1.2(vite@8.3.7)\n",
+        }),
+        "workspace manifest vitest pin is not exact",
+      ],
+      [
+        "non-exact wildcard pin with matching peer-suffixed lock version",
+        nestedVariant({
+          manifest: { devDependencies: { vitest: "*", "@vitejs/plugin-vue": "5.2.4" } },
+          lockOverride:
+            "lockfileVersion: '9.0'\nimporters:\n  frontend:\n    devDependencies:\n      '@vitejs/plugin-vue':\n        specifier: 5.2.4\n        version: 5.2.4\n      vitest:\n        specifier: '*'\n        version: 5.1.2(vite@8.3.7)\n",
+        }),
+        "workspace manifest vitest pin is not exact",
+      ],
+      [
+        "non-exact lock specifier with exact manifest pin and peer-suffixed lock version",
+        nestedVariant({
+          manifest,
+          lockOverride:
+            "lockfileVersion: '9.0'\nimporters:\n  frontend:\n    devDependencies:\n      '@vitejs/plugin-vue':\n        specifier: 5.2.4\n        version: 5.2.4\n      vitest:\n        specifier: ^5.1.2\n        version: 5.1.2(vite@8.3.7)\n",
+        }),
+        "lock importer specifier does not match the manifest pin",
       ],
       [
         "missing lock importer",
@@ -2449,6 +2521,96 @@ describe("collectProtectedRevisions", () => {
     const complete = await collectProtectedRevisions(cwd, ["base"], undefined, revHost({ base: files() }).host);
     expect(complete.errors).toEqual([]);
     expect(complete.paths).toEqual(expect.arrayContaining([...required, "unrelated.json"]));
+
+    const peerCases: Array<[string, Record<string, FileSpec>]> = [
+      [
+        "single and multiple peer suffixes",
+        {
+          ...files(),
+          "pnpm-lock.yaml": {
+            text: [
+              "lockfileVersion: '9.0'",
+              "",
+              "importers:",
+              "",
+              "  frontend:",
+              "    devDependencies:",
+              "      '@vitejs/plugin-vue':",
+              "        specifier: 5.2.4",
+              "        version: 5.2.4(vite@8.3.7)(vue@3.5.0)",
+              "      vitest:",
+              "        specifier: 5.1.2",
+              "        version: 5.1.2(vite@8.3.7)",
+              "",
+            ].join("\n"),
+          },
+        },
+      ],
+      [
+        "nested peer suffix",
+        {
+          ...files(),
+          "pnpm-lock.yaml": {
+            text: [
+              "lockfileVersion: '9.0'",
+              "",
+              "importers:",
+              "",
+              "  frontend:",
+              "    devDependencies:",
+              "      '@vitejs/plugin-vue':",
+              "        specifier: 5.2.4",
+              "        version: 5.2.4(vite@8.3.7(@types/node@22.10.0))",
+              "      vitest:",
+              "        specifier: 5.1.2",
+              "        version: 5.1.2(vite@8.3.7(@types/node@22.10.0)(jiti@2.7.0))",
+              "",
+            ].join("\n"),
+          },
+        },
+      ],
+      [
+        "exact prerelease pin with matching peer suffix",
+        {
+          ...files(),
+          ".superman/ci/bootstrap.json": {
+            text: JSON.stringify({
+              version: 1,
+              tools: { vitest: "5.1.2-rc.1", c8: "12.0.0" },
+              policyInputs: [...required, "unrelated.json"],
+            }),
+          },
+          "frontend/package.json": {
+            text: JSON.stringify({
+              name: "frontend",
+              devDependencies: { vitest: "5.1.2-rc.1", "@vitejs/plugin-vue": "5.2.4", c8: "12.0.0" },
+            }),
+          },
+          "pnpm-lock.yaml": {
+            text: [
+              "lockfileVersion: '9.0'",
+              "",
+              "importers:",
+              "",
+              "  frontend:",
+              "    devDependencies:",
+              "      '@vitejs/plugin-vue':",
+              "        specifier: 5.2.4",
+              "        version: 5.2.4",
+              "      vitest:",
+              "        specifier: 5.1.2-rc.1",
+              "        version: 5.1.2-rc.1(vite@8.3.7)",
+              "",
+            ].join("\n"),
+          },
+        },
+      ],
+    ];
+    for (const [label, fixture] of peerCases) {
+      const peerOut = await collectProtectedRevisions(cwd, ["base"], undefined, revHost({ base: fixture }).host);
+      expect(peerOut.errors, label).toEqual([]);
+      expect(peerOut.paths, label).toEqual(expect.arrayContaining(required));
+    }
 
     const withFilteredImporter = files();
     withFilteredImporter["frontend/vitest.config.ts"] = {
