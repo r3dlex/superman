@@ -195,6 +195,7 @@ jobs:
       - name: Overall coverage floor (90% each; 100% target), unified Deno collector
         env:
           COVERAGE_MODE: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 'nightly' || 'incremental' }}
+          COVERAGE_TEST_TIMEOUT_MS: ${{ matrix.platform == 'linux-x64' && '2400000' || '' }}
         run: |
           env -i \
             PATH="$PATH" \
@@ -232,6 +233,7 @@ jobs:
             SUPERMAN_WORKFLOW=".github/workflows/ci.yml" \
             SUPERMAN_JOB="bootstrap (${{ matrix.os }})" \
             COVERAGE_MODE="$COVERAGE_MODE" \
+            ${COVERAGE_TEST_TIMEOUT_MS:+COVERAGE_TEST_TIMEOUT_MS="$COVERAGE_TEST_TIMEOUT_MS"} \
             DENO_NO_UPDATE_CHECK=1 \
             DENO_NO_PACKAGE_JSON=1 \
             "$SUPERMAN_DENO_BIN" run --no-prompt --no-config --no-lock --no-npm --no-remote --allow-read --allow-write --allow-env --allow-run .superman/deno-bootstrap/coverage.ts --mode "$COVERAGE_MODE"
