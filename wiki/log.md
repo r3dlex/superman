@@ -4,7 +4,7 @@ Record newest-first `YYYY-MM-DD` headings with one PR-number-keyed entry per PR 
 
 ## 2027-01-01
 
-- PR #336: spec(superman-v0) - record the 2027-01-01 shared-main-checkout `pnpm install` incident (during PR #307 / ticket 152 work) and propose ticket 186: dependency-mutating commands only in the agent's own per-task worktree, frozen lockfiles per package manager (pnpm, cargo, uv, pip), and a pre-command guard or agent rule refusing them in a shared main checkout; tracker ticket only, Kind behavior / Status ready-for-agent, recommending a CLI pre-command guard supplemented by an agent rule; no wiki content promoted
+- PR #336: spec(superman-v0) - record the 2027-01-01 shared-main-checkout `pnpm install` incident (during PR #307 / ticket 152 work) and propose ticket 186: dependency-mutating commands only in the agent's own per-task worktree, frozen lockfiles per package manager (pnpm, cargo, uv, pip), and a pre-command guard or agent rule refusing them in a shared main checkout; adds tracker ticket 186 plus the .scratch/superman-v0/spec.md section 14 ticket-map row for it (Blocked by: None, matching the ticket), Kind behavior / Status ready-for-agent, recommending a CLI pre-command guard supplemented by an agent rule, with canonical absolute git-dir vs git-common-dir detection; no wiki content promoted
 
 ## 2026-12-31
 
