@@ -4,6 +4,7 @@ Record newest-first `YYYY-MM-DD` headings with one PR-number-keyed entry per PR 
 
 ## 2027-01-01
 
+- PR #338: ticket 185 - skip GitHub App private key, gh auth status, and push-remote/credential checks as n/a in runDoctor under GITHUB_ACTIONS=true while failing closed if SUPERMAN_APP_KEY_PATH is present (spec §8.5/§9.3), and add same-repository fork-PR guards on generated gates and g6-slow-<slug> self-hosted jobs (D9); no wiki content promoted
 - PR #335: spec(superman-v0) - resolve D9 (CI doctor requires no GitHub App private key per §8.5/§9.3; guard fork PRs off self-hosted runners in .github/workflows/ci.yml and generated templates) and bring ticket 185; no wiki content promoted
 
 ## 2026-12-31
