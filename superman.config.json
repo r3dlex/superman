@@ -218,6 +218,7 @@
     "ticket": "ticket/{slug}-{nn}"
   },
   "gates": {
+    "env": ["COVERAGE_TEST_TIMEOUT_MS"],
     "typecheck": ["pnpm", "exec", "tsrs", "--noEmit"],
     "lint": ["pnpm", "exec", "biome", "ci"],
     "lintStaged": ["pnpm", "exec", "biome", "check", "--staged", "--no-errors-on-unmatched"],

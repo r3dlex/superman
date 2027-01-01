@@ -2076,6 +2076,8 @@ André subsequently selected this session to finish the combined reconciliation 
   ```
 - **Scope.** Documentation only: no `src/`, `test/`, schema, configuration, workflow or baseline change.
 
+**Coverage child-timeout amendment (2027-01-01; `spec/superman-v0-coverage-child-timeout`):** Coordinator decision for GitHub issue #339 authorizes the protected current-collector fix first, without waiting for or folding into PR #279. `.superman/deno-bootstrap/coverage.ts` reads `COVERAGE_TEST_TIMEOUT_MS` as a positive safe-integer millisecond budget for both Deno and Node coverage test processes, with the name declared in `gates.env` so ticket 115's closed tool environments pass it to `gate coverage` and repository commands; unset keeps the existing 20-minute default, and invalid values fail closed before measurement with tool-error exit 2. An `ETIMEDOUT` result from either configurable test process is reported as `Coverage test-process timeout` with command exit 2 (tool error), distinct from coverage-floor failure exit 1 and its receipt; no coverage floor, inventory, target, or other child budget changes. The process seam is `.superman/deno-bootstrap/tests/coverage-collector.test.ts`: a short configured budget proves the timeout path and invalid-configuration rejection, while existing unset-env cases preserve default behavior. This PR touches protected `.superman/**` and will conflict with PR #279; PR #279's author carries the change forward when rebasing. No src collector, workflow, runner, host, or other PR change is made.
+
 ## Appendix: corrections to the inputs
 
 - **Gemini chat 1** is treated as idea input only:
