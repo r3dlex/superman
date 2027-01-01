@@ -363,6 +363,21 @@ test("doctor skips mutation engine checks when gates.mutation is omitted", async
   expect(receipt.results.some((r) => r.gate === "mutation-engines")).toBe(false);
 });
 
+test("doctor accepts gates.mutation.enabled true with only N/A engine entries without requiring Stryker", async () => {
+  const { root, denoBin, env, http } = makeDoctorRepo({
+    emptyPackageJson: true,
+    engines: [{ language: "ts", status: "n/a", reason: "Deno-only repository without an active TS mutation engine" }],
+  });
+  const res = await runDoctor({ cwd: root, host: makeDoctorHost(denoBin), env, http, now: () => 1_700_000_000_000 });
+  expect(res.code).toBe(0);
+  expect(res.stdout).not.toContain("declared unmeasured");
+  expect(typeof res.receipt).toBe("string");
+  const receipt = JSON.parse(readFileSync(res.receipt as string, "utf8")) as {
+    results: { gate: string; status: string }[];
+  };
+  expect(receipt.results.some((r) => r.gate === "mutation-engines")).toBe(false);
+});
+
 test("doctor ignores language n/a entries while checking declared active engines", async () => {
   const { root, denoBin, env, http } = makeDoctorRepo({
     strykerPkgPin: "10.1.1",
