@@ -4,6 +4,7 @@ Record newest-first `YYYY-MM-DD` headings with one PR-number-keyed entry per PR 
 
 ## 2027-01-01
 
+- PR #338: ticket 185 - skip GitHub App private key, gh auth status, and push-remote/credential checks as n/a in runDoctor under GITHUB_ACTIONS=true while failing closed if SUPERMAN_APP_KEY_PATH is present (spec §8.5/§9.3), and add same-repository fork-PR guards on generated gates and g6-slow-<slug> self-hosted jobs (D9); no wiki content promoted
 - PR #336: spec(superman-v0) - record the 2027-01-01 shared-main-checkout `pnpm install` incident (during PR #307 / ticket 152 work) and propose ticket 186: dependency-mutating commands only in the agent's own per-task worktree, frozen lockfiles per package manager (pnpm, cargo, uv, pip), and a pre-command guard or agent rule refusing them in a shared main checkout; adds tracker ticket 186 plus the .scratch/superman-v0/spec.md section 14 ticket-map row for it (Blocked by: None, matching the ticket), Kind behavior / Status ready-for-agent, recommending a CLI pre-command guard supplemented by an agent rule, with canonical absolute git-dir vs git-common-dir detection; no wiki content promoted
 - PR #335: spec(superman-v0) - resolve D9 (CI doctor requires no GitHub App private key per §8.5/§9.3; guard fork PRs off self-hosted runners in .github/workflows/ci.yml and generated templates) and bring ticket 185; no wiki content promoted
 - PR #332: 176 - G3 honors `gates.knip.enabled: false` in full stages as a declared `n/a` (patch 0.1.1); no wiki content promoted
@@ -41,6 +42,7 @@ Record newest-first `YYYY-MM-DD` headings with one PR-number-keyed entry per PR 
 ## 2026-12-28
 
 - PR #295: track the opencode-agy-rust-agent rename in identity.agent.app.repos (ticket 163) - identity config data correction and brought ticket 163 only; no wiki content promoted
+- PR #293: record persist-mode findings for a later Gate 1 amendment - adds the minimum `.scratch/persist/spec.md` and ticket 01; no wiki content promoted
 - PR #291: wire the nightly G12 execution step (ticket 160) - adds the Nightly G12 scoped step mirroring G13 between the G11 and G13 steps, adds G12 to NIGHTLY_BOOTSTRAP_GATES and the :1473 allowlist regex, and removes the 2026-12-27 deferral amendment from spec.md
 - PR #296: portable deployments - replace the installation-coverage contract and specify repo-neutral `superman init` - supersedes the #288 installation-coverage declaration with target-membership coverage, adds ADR 0028and glossary terms, amends ADR 0005, documents any-repository init and adds behavior tickets 164 and 165
 - PR #299: ticket 167 - raise Stryker dry-run count budget and PR slow-shard internal deadline - DRY_RUN_COUNT_MS 660_000 -> 960_000, SLOW_SHARD_STRYKER_MS 2_700_000 -> 3_300_000, SLOW_SHARD_JOB_CAP_MS 3_600_000 unchanged; protected follow-up spec/superman-v0-mutation-budget-retune
