@@ -75,7 +75,7 @@ afterAll(() => {
   for (const repo of repositories.splice(0)) repo.dispose();
 });
 
-function denoOnlyConfig(knipEnabled: boolean): SupermanConfig {
+function denoOnlyConfig(knipEnabled: boolean | undefined): SupermanConfig {
   const config = JSON.parse(
     configTemplate({
       repoKind: "polyglot",
@@ -90,7 +90,11 @@ function denoOnlyConfig(knipEnabled: boolean): SupermanConfig {
   config.gates.lint = ["deno", "lint", "src"];
   config.gates.test = DENO_TEST;
   config.gates.testRelated = DENO_TEST;
-  config.gates.knip = { enabled: knipEnabled };
+  if (knipEnabled === undefined) {
+    Reflect.deleteProperty(config.gates, "knip");
+  } else {
+    config.gates.knip = { enabled: knipEnabled };
+  }
   config.gates.jscpd = { enabled: false };
   return config;
 }
@@ -104,7 +108,7 @@ function g3Declarations(stages: readonly string[], leg?: string): Record<string,
 }
 
 function denoOnlyRepo(options: {
-  knipEnabled: boolean;
+  knipEnabled?: boolean;
   declarations: Record<string, unknown>;
   tools?: Record<string, string | undefined>;
   files?: Record<string, string>;
@@ -240,5 +244,16 @@ describe("G3 honors gates.knip.enabled in every full stage that runs G3", () => 
       reason: expect.stringContaining("G3: knip exited 1"),
     });
     expect(knipSpawns(failingRun).filter((argv) => argv.startsWith("pnpm exec knip")).length).toBeGreaterThan(0);
+  });
+
+  test("with gates.knip omitted from config, G3 remains enabled and fails closed without knip.json", async () => {
+    const repo = denoOnlyRepo({ declarations: g3Declarations(FULL_STAGES_WITH_G3) });
+    const run = await runGate(repo, ["pre-pr", "--gate", "G3"]);
+    expect(run.code).toBe(1);
+    expect(g3Result(run)).toMatchObject({
+      status: "fail",
+      kind: "policy-refusal",
+      reason: "G3: missing knip.json",
+    });
   });
 });

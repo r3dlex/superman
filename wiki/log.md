@@ -2,6 +2,10 @@
 
 Record newest-first `YYYY-MM-DD` headings with one PR-number-keyed entry per PR before review.
 
+## 2027-01-01
+
+- PR #332: 176 - G3 honors `gates.knip.enabled: false` in full stages as a declared `n/a` (patch 0.1.1); no wiki content promoted
+
 ## 2026-12-31
 
 - PR #329: spec(superman-v0) - align §5.3 mutation enablement semantics with schema/config.v1.json and the operator decision allowing enabled: true with non-empty N/A-only engines; prose-only spec follow-up; no wiki content promoted
