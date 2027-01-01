@@ -12,7 +12,7 @@
 
 This ticket is a findings record. `Kind: knowledge` keeps a later ticket PR from treating persist as product behavior. `Status: blocked` with the unsatisfied selector `spec/persist-gate1` keeps `superman next` and `superman claim` from starting persist work while the open decisions remain. `post-v0` is the wrong status: André decided persist need not wait for v0. `ready-for-agent` would let an agent pick the ticket up.
 
-Citations below were checked against `main` at `0f0e9a04` on 2027-01-01, after this branch was merged with main. PR #324 added the regression-test kind and one bullet in §5.4, moving every cited spec line after line 542 up by one. PR #325 then inserted three lines after line 327, two G11 fallback dependency-audit lines after the G11 delegation-source amendment, and two Deno replay lines before the behavior-replay paragraph, so cited spec lines after line 327 moved up by three and after line 542 by eight in total. PR #325 also added §14 ticket rows and the Deno-only fixture seams after every cited line; PR #323 changed only `superman.config.json` and `wiki/log.md`. Earlier PR #321 added §14 rows after line 1728 without moving any cited line, following PR #317's two-line shift after line 499 and PR #318's earlier two-line shift after line 391. The design review that this ticket records was written against `dbf5c26` on 2026-12-26. Drift is listed under *Citation check against current main*.
+Citations below were checked against `main` at `0f0e9a04` on 2027-01-01, after this branch was merged with main. PR #324 added the regression-test kind and one bullet in §5.4, moving every cited spec line after line 542 up by one. PR #325 then inserted three lines after line 327, two G11 fallback dependency-audit lines after the G11 delegation-source amendment, and two Deno replay lines before the behavior-replay paragraph, so cited spec lines after line 327 moved up by three and after line 542 by eight in total. PR #325 also added §14 ticket rows and the Deno-only fixture seams after every cited line; PR #323 changed only `superman.config.json` and `wiki/log.md`. Earlier PR #321 added §14 rows after line 1728 without moving any cited line, following PR #317's two-line shift after line 499 and PR #318's earlier two-line shift after line 391. The design review that this ticket records was written against `dbf5c26` on 2026-12-27. Drift is listed under *Citation check against current main*.
 
 ## What André decided
 
@@ -111,7 +111,7 @@ A run could start at ship for tickets that already passed Gate 1, or at approve 
 
 ## Conflicts with current Superman rules
 
-Under today's rules, a fully autonomous run that also follows every Superman rule is impossible once planning is involved. The citations are current `main` at `41be3224`.
+Under today's rules, a fully autonomous run that also follows every Superman rule is impossible once planning is involved. The citations are current `main` at `0f0e9a04`.
 
 | Conflict | Current rule | Status |
 | --- | --- | --- |
