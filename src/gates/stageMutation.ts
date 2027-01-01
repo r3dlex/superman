@@ -1389,18 +1389,65 @@ function strykerCommand(ctx: StageMutationContext, strykerEnv: Record<string, st
   };
 }
 
-function strykerInternalDryRunMs(stdout: string, totalRunMs: number): number {
-  const matches = [
-    ...stdout.matchAll(
-      /(?:^|\n)\d{1,2}:\d{2}:\d{2} \(\d+\) INFO DryRunExecutor Initial test run succeeded\.[^\n]*?\(net (\d+) ms, overhead (\d+) ms\)\./gu,
-    ),
-  ];
-  const last = matches.at(-1);
-  if (!last) return 0;
-  const net = Number(last[1]);
-  const overhead = Number(last[2]);
-  if (!Number.isSafeInteger(net) || !Number.isSafeInteger(overhead)) return 0;
-  return Math.min(totalRunMs, DRY_RUN_COUNT_MS, net + overhead);
+type StrykerEventRecorderConfig = {
+  configPath: string;
+  eventDir: string;
+  tempDir: string;
+};
+
+const DEFAULT_STRYKER_REPORTERS = ["clear-text", "progress", "html"] as const;
+
+function prepareStrykerEventRecorderConfig(snapshotDir: string): StrykerEventRecorderConfig | undefined {
+  let tempDir: string | undefined;
+  try {
+    const rawRes = readJsonStrict(join(snapshotDir, "stryker.config.json"));
+    if (!rawRes.ok || !rawRes.value) return undefined;
+    const raw = rawRes.value;
+    const rawReporters = raw.reporters;
+    let reporters: string[];
+    if (rawReporters === undefined) {
+      reporters = [...DEFAULT_STRYKER_REPORTERS];
+    } else if (
+      Array.isArray(rawReporters) &&
+      rawReporters.every((item) => typeof item === "string" && item.length > 0)
+    ) {
+      reporters = [...(rawReporters as string[])];
+    } else {
+      return undefined;
+    }
+    if (raw.eventReporter !== undefined && !asObject(raw.eventReporter)) return undefined;
+    if (!reporters.includes("event-recorder")) reporters.push("event-recorder");
+    tempDir = mkdtempSync(join(tmpdir(), "superman-stryker-events-"));
+    const eventDir = join(tempDir, "events");
+    const configPath = join(tempDir, "stryker.config.json");
+    writeFileSync(
+      configPath,
+      `${JSON.stringify({ ...raw, reporters, eventReporter: { ...(asObject(raw.eventReporter) ?? {}), baseDir: eventDir } }, null, 2)}\n`,
+    );
+    return { configPath, eventDir, tempDir };
+  } catch {
+    if (tempDir) rmSync(tempDir, { recursive: true, force: true });
+    return undefined;
+  }
+}
+
+function strykerEventDryRunMs(eventDir: string, totalRunMs: number): number {
+  try {
+    const events = readdirSync(eventDir).filter((name) => /^\d+-onDryRunCompleted\.json$/u.test(name));
+    const eventFile = events[0];
+    if (events.length !== 1 || !eventFile) return 0;
+    const parsed = asObject(JSON.parse(readFileSync(join(eventDir, eventFile), "utf8")));
+    const timing = asObject(parsed?.timing);
+    const net = timing?.net;
+    const overhead = timing?.overhead;
+    if (typeof net !== "number" || typeof overhead !== "number") return 0;
+    if (!Number.isFinite(net) || !Number.isFinite(overhead) || net < 0 || overhead < 0) return 0;
+    const total = Math.floor(net + overhead);
+    if (!Number.isSafeInteger(total) || total <= 0 || total >= totalRunMs || total > DRY_RUN_COUNT_MS) return 0;
+    return total;
+  } catch {
+    return 0;
+  }
 }
 
 function isOriginalIntact(full: string, original: string): boolean {
@@ -1889,45 +1936,57 @@ async function runSingleStrykerMeasurement(
   const budgetRem = requireRemainingBudget(ctx, params.budget);
   if (!budgetRem.ok) return budgetRem;
   const decoupledNormalDryRun = params.phase === "candidateRun" && params.budget.lane === "normal";
+  const eventConfig = decoupledNormalDryRun ? prepareStrykerEventRecorderConfig(params.snapshotDir) : undefined;
   const runTimeoutMs =
     params.timeoutCapMs === undefined ? budgetRem.remainingMs : Math.min(params.timeoutCapMs, budgetRem.remainingMs);
   const spawnTimeoutMs = runTimeoutMs + (decoupledNormalDryRun ? DRY_RUN_COUNT_MS : 0);
-  const cleanBegan = ctx.now().getTime();
-  rmSync(join(params.snapshotDir, ".superman-ci", "mutation.json"), { force: true });
-  params.budget.recordPhase("cleanup", ctx.now().getTime() - cleanBegan);
-  const args = buildStrykerArgs({
-    selectors: params.selectors,
-    concurrency: params.concurrency ?? ctx.mutationPolicy.concurrency ?? 3,
-    allowRangeSelectors: true,
-    ...(params.testFiles?.length ? { testFiles: params.testFiles } : {}),
-    disableBail: params.disableBail,
-    ...(params.incremental ? { incremental: true } : {}),
-    ...(ctx.declaredStrykerOptions?.length ? { declaredOptions: ctx.declaredStrykerOptions } : {}),
-  });
-  const preexisting = capturePreexistingSetupFiles(params.snapshotDir);
-  const began = ctx.now().getTime();
-  let outcome:
-    | { ok: true; measurement: MutationMeasurement; controls: MutationControls }
-    | { ok: false; result: ReceiptResultInput };
   try {
-    const run = await runTool(
-      params.snapshotDir,
-      ["pnpm", "exec", ...args],
-      strykerCommand(ctx, params.strykerEnv),
-      spawnTimeoutMs,
-      STRYKER_MAX_BYTES,
-    );
-    if (params.phase) {
-      const totalRunMs = ctx.now().getTime() - began;
-      const internalDryRunMs = decoupledNormalDryRun ? strykerInternalDryRunMs(run.stdout, totalRunMs) : 0;
-      params.budget.recordPhase("dryRun", internalDryRunMs, { decoupled: true });
-      params.budget.recordPhase(params.phase, totalRunMs - internalDryRunMs);
+    const cleanBegan = ctx.now().getTime();
+    rmSync(join(params.snapshotDir, ".superman-ci", "mutation.json"), { force: true });
+    params.budget.recordPhase("cleanup", ctx.now().getTime() - cleanBegan);
+    const args = buildStrykerArgs({
+      selectors: params.selectors,
+      ...(eventConfig ? { configFile: eventConfig.configPath } : {}),
+      concurrency: params.concurrency ?? ctx.mutationPolicy.concurrency ?? 3,
+      allowRangeSelectors: true,
+      ...(params.testFiles?.length ? { testFiles: params.testFiles } : {}),
+      disableBail: params.disableBail,
+      ...(params.incremental ? { incremental: true } : {}),
+      ...(ctx.declaredStrykerOptions?.length ? { declaredOptions: ctx.declaredStrykerOptions } : {}),
+    });
+    const preexisting = capturePreexistingSetupFiles(params.snapshotDir);
+    const began = ctx.now().getTime();
+    let outcome:
+      | { ok: true; measurement: MutationMeasurement; controls: MutationControls }
+      | { ok: false; result: ReceiptResultInput };
+    try {
+      const run = await runTool(
+        params.snapshotDir,
+        ["pnpm", "exec", ...args],
+        strykerCommand(ctx, params.strykerEnv),
+        spawnTimeoutMs,
+        STRYKER_MAX_BYTES,
+      );
+      if (params.phase) {
+        const totalRunMs = ctx.now().getTime() - began;
+        const internalDryRunMs = eventConfig ? strykerEventDryRunMs(eventConfig.eventDir, totalRunMs) : 0;
+        params.budget.recordPhase("dryRun", internalDryRunMs, { decoupled: true });
+        params.budget.recordPhase(params.phase, totalRunMs - internalDryRunMs);
+      }
+      outcome =
+        run.error || run.status !== 0
+          ? { ok: false, result: buildStrykerFailureResult(ctx, "run", run) }
+          : readAndValidateStrykerReport(ctx, { ...params, originals });
+    } catch (error) {
+      const cleanupFailure = restoreOriginalsAndCleanTemp(
+        params.snapshotDir,
+        originals,
+        preexisting.files,
+        preexisting.failure,
+      );
+      if (cleanupFailure) return { ok: false, result: cleanupFailureResult(ctx, cleanupFailure) };
+      throw error;
     }
-    outcome =
-      run.error || run.status !== 0
-        ? { ok: false, result: buildStrykerFailureResult(ctx, "run", run) }
-        : readAndValidateStrykerReport(ctx, { ...params, originals });
-  } catch (error) {
     const cleanupFailure = restoreOriginalsAndCleanTemp(
       params.snapshotDir,
       originals,
@@ -1935,16 +1994,10 @@ async function runSingleStrykerMeasurement(
       preexisting.failure,
     );
     if (cleanupFailure) return { ok: false, result: cleanupFailureResult(ctx, cleanupFailure) };
-    throw error;
+    return outcome;
+  } finally {
+    if (eventConfig) rmSync(eventConfig.tempDir, { recursive: true, force: true });
   }
-  const cleanupFailure = restoreOriginalsAndCleanTemp(
-    params.snapshotDir,
-    originals,
-    preexisting.files,
-    preexisting.failure,
-  );
-  if (cleanupFailure) return { ok: false, result: cleanupFailureResult(ctx, cleanupFailure) };
-  return outcome;
 }
 
 type TimeoutConfirmParams = {
