@@ -3,6 +3,7 @@ import { asObject, nonEmptyText } from "../core/json.ts";
 import { type ReviewedSelfHostedProfile, validateSelfHostedRouting } from "../gates/ciAccounting.ts";
 import type { ShardMergeMetadata } from "../gates/mutationShard.ts";
 import type { TicketKind } from "../gates/pathPolicy.ts";
+import { isG11AbsenceOnlyNa, readG11FallbackAudit } from "../gates/qualityPolicy.ts";
 import { assertToolAssetAllowed, validateToolAssets } from "../gates/toolAssets.ts";
 import { isHostedRunnerName, sameLabelSet } from "../runnerRouting.ts";
 import type { CoverageRetirementDecision } from "./coverageRetirement.ts";
@@ -318,7 +319,22 @@ function validateToolsAndAssets(
 ): void {
   const assetPlatform = toAssetPlatform(profile.platform);
   const results = Array.isArray(item.receipt.results) ? item.receipt.results.map(asObject) : [];
-  const g11Local = results.some((r) => r?.gate === "G11" && r.status === "pass");
+  const g11Local = results.some((r) => r?.gate === "G11" && (r.status === "pass" || isG11AbsenceOnlyNa(r)));
+  for (const r of results) {
+    if (r?.gate !== "G11" || r.status !== "pass") continue;
+    const fallback = readG11FallbackAudit(r);
+    if (!fallback) continue;
+    if (!fallback.ok) {
+      reasons.push(`execution identity: job ${item.job.name}: ${fallback.reason}`);
+      continue;
+    }
+    const observedDeno = nonEmptyText(asObject(item.receipt.tools)?.deno);
+    if (observedDeno && fallback.evidence.version !== observedDeno) {
+      reasons.push(
+        `execution identity: job ${item.job.name} G11 fallback audit deno ${fallback.evidence.version} disagrees with receipt tools.deno ${observedDeno}`,
+      );
+    }
+  }
   if (toolAssets) {
     for (const tool of g11Local ? ["deno", "archgate", "trivy"] : ["deno", "archgate"]) {
       const admission = assertToolAssetAllowed(toolAssets, tool, assetPlatform, { legKind: "required" });

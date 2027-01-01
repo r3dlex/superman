@@ -30,6 +30,7 @@ import {
   SLOW_SHARD_JOB_CAP_MS,
 } from "./mutationShard.ts";
 import { classifyBranch } from "./pathPolicy.ts";
+import { isG11AbsenceOnlyNa, readG11FallbackAudit } from "./qualityPolicy.ts";
 import { lookupEngineQualityProfile, type QualityProfileRecord, readQualityRecord } from "./qualityRecord.ts";
 import { evaluateBaselineRefresh, inspectStrykerSlowLane } from "./stageMutation.ts";
 import {
@@ -1006,11 +1007,28 @@ function validateShardBasic(
   const tools = asObject(receipt.tools);
   if (!tools) return { ok: false, failure: incomplete(`shard ${String(index)} missing tools identity`) };
   const toolPins = validateShardToolPins(tools, policy, {
-    includeTrivy: results.some((entry) => entry.gate === "G11" && entry.status === "pass"),
+    includeTrivy: results.some(
+      (entry) => entry.gate === "G11" && (entry.status === "pass" || isG11AbsenceOnlyNa(entry)),
+    ),
     label: `shard ${String(index)}`,
     failure: incomplete,
   });
   if (!toolPins.ok) return toolPins;
+  for (const entry of results) {
+    if (entry.gate !== "G11" || entry.status !== "pass") continue;
+    const fallback = readG11FallbackAudit(entry);
+    if (!fallback) continue;
+    if (!fallback.ok) return { ok: false, failure: incomplete(`shard ${String(index)}: ${fallback.reason}`) };
+    const pinnedDeno = nonEmptyText(policy.pins.deno) ?? nonEmptyText(tools.deno);
+    if (pinnedDeno && fallback.evidence.version !== pinnedDeno) {
+      return {
+        ok: false,
+        failure: incomplete(
+          `shard ${String(index)} G11 fallback audit deno ${fallback.evidence.version} disagrees with pinned ${pinnedDeno}`,
+        ),
+      };
+    }
+  }
 
   const executionIdentity = asObject(receipt.executionIdentity) as Record<string, unknown>;
   const runtimeIdentity = asObject(receipt.runtimeIdentity);

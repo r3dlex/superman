@@ -16,7 +16,9 @@ import {
   type GateObservation,
   type GateStatusDeclaration,
   gatesArmedByConfig,
+  isG11AbsenceOnlyNa,
   type RuleUnarmedDeclaration,
+  readG11FallbackAudit,
   resolveG11Delegation,
   type StageInventoryMap,
   validateRuleUnarmed,
@@ -696,7 +698,7 @@ type AccountingContext = {
 };
 
 type LegAccountingTrack = {
-  g11PassedPlatforms: Set<string>;
+  g11CoveredPlatforms: Set<string>;
   g11DelegationsNeeded: { job: string; target: string }[];
   deferredG6Jobs: { job: string; headSha: unknown; baseSha: unknown; testedMergeSha: unknown }[];
   g6SlowReceipts: Record<string, unknown>[];
@@ -727,7 +729,24 @@ function validateGateEntry(
       return;
     }
     if (resolution.mode === "run-local") {
-      reasons.push(`execution identity: job ${jobName} cannot mark G11 n/a on ${leg}`);
+      if (!isG11AbsenceOnlyNa(entry)) {
+        reasons.push(`execution identity: job ${jobName} cannot mark G11 n/a on ${leg}`);
+        return;
+      }
+      const allDecls = [...ctx.declarations, ...buildDynamicDeclarations(ctx.prKind, ctx.ticketKind, leg)];
+      const verdict = evaluateGateStatus({ gate: "G11", status: "n/a", reason: entry.reason as string }, allDecls, {
+        stage: "ci",
+        leg,
+      });
+      if (!verdict.ok) {
+        reasons.push(`execution identity: job ${jobName}: ${verdict.reason ?? "G11 failed"}`);
+        return;
+      }
+      if (verdict.reason !== entry.reason) {
+        reasons.push(`execution identity: job ${jobName} G11 absence-only n/a reason disagrees with its declaration`);
+        return;
+      }
+      track.g11CoveredPlatforms.add(leg);
       return;
     }
     if (entry.delegatedTo !== resolution.delegatedTo) {
@@ -739,7 +758,23 @@ function validateGateEntry(
     track.g11DelegationsNeeded.push({ job: jobName, target: resolution.delegatedTo });
     return;
   }
-  if (gate === "G11" && status === "pass") track.g11PassedPlatforms.add(leg);
+  if (gate === "G11" && status === "pass") {
+    const fallback = readG11FallbackAudit(entry);
+    if (fallback) {
+      if (!fallback.ok) {
+        reasons.push(`execution identity: job ${jobName}: ${fallback.reason}`);
+        return;
+      }
+      const pinnedDeno = nonEmptyText(asObject(ctx.bootstrap.tools)?.deno);
+      if (pinnedDeno && fallback.evidence.version !== pinnedDeno) {
+        reasons.push(
+          `execution identity: job ${jobName} G11 fallback audit deno ${fallback.evidence.version} disagrees with pinned ${pinnedDeno}`,
+        );
+        return;
+      }
+    }
+    track.g11CoveredPlatforms.add(leg);
+  }
   if (status === "unarmed" && ctx.armedGates.includes(gate)) {
     reasons.push(
       `execution identity: job ${jobName}: ${gate}: superman.config.json arms this gate, so an unarmed result is refused`,
@@ -919,7 +954,7 @@ export function evaluateQualityAccounting(input: QualityAccountingContext): stri
     tree: input.tree,
   };
   const track: LegAccountingTrack = {
-    g11PassedPlatforms: new Set(),
+    g11CoveredPlatforms: new Set(),
     g11DelegationsNeeded: [],
     deferredG6Jobs: [],
     g6SlowReceipts: [],
@@ -932,7 +967,7 @@ export function evaluateQualityAccounting(input: QualityAccountingContext): stri
   }
 
   for (const needed of track.g11DelegationsNeeded) {
-    if (!track.g11PassedPlatforms.has(needed.target)) {
+    if (!track.g11CoveredPlatforms.has(needed.target)) {
       reasons.push(
         `execution identity: job ${needed.job} delegated G11 to ${needed.target}, but no required ${needed.target} leg passed G11`,
       );
