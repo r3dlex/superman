@@ -22,7 +22,13 @@ import {
 } from "../codegraph.ts";
 import type { AffectedProviderName } from "../config.ts";
 import { validateAffectedIgnore } from "../config.ts";
-import { CONFIG_PAIR_FILES, CONFIG_PAIR_TEMP_SUFFIX, configPairTemp } from "../configPair.ts";
+import {
+  CONFIG_PAIR_BACKUP_FILE,
+  CONFIG_PAIR_FILES,
+  CONFIG_PAIR_TEMP_FILES,
+  CONFIG_PAIR_TEMP_SUFFIX,
+  configPairTemp,
+} from "../configPair.ts";
 import { findSymlinkSegment } from "../core/fsSafe.ts";
 import { hasDangerousKeys } from "../core/json.ts";
 import { unifiedDiff } from "../diff.ts";
@@ -530,9 +536,11 @@ function conflictReport(root: string, files: Generated[]): string | undefined {
 }
 
 const [CONFIG_FILE, LOCK_FILE] = CONFIG_PAIR_FILES;
-const CONFIG_PAIR_TEMP_FILES = CONFIG_PAIR_FILES.map(configPairTemp);
+const CONFIG_TEMP = configPairTemp(CONFIG_FILE);
+const LOCK_TEMP = configPairTemp(LOCK_FILE);
 const CONFIG_PAIR_PENDING_ERROR = "init: cannot clear the pending config/lock pair\n";
 const LOCK_PAIR_PENDING_ERROR = "init: cannot complete the pending superman.lock.json\n";
+const CONFIG_PAIR_RESTORE_ERROR = "init: cannot restore superman.config.json\n";
 
 type FileBackup = { state: "missing" } | { state: "file"; bytes: Buffer; mode: number };
 
@@ -562,23 +570,17 @@ function backupFile(path: string): FileBackup | "other" | undefined {
   return { state: "file", bytes, mode: info.mode & 0o777 };
 }
 
-function restoreFile(path: string, backup: FileBackup): boolean {
+function clearConfigPairTemps(root: string): boolean {
   try {
-    if (backup.state === "missing") rmSync(path, { force: true });
-    else writeFileSync(path, backup.bytes);
+    for (const temp of [...CONFIG_PAIR_TEMP_FILES].reverse()) rmSync(join(root, temp), { force: true });
     return true;
   } catch {
     return false;
   }
 }
 
-function clearConfigPairTemps(root: string): boolean {
-  try {
-    for (const temp of CONFIG_PAIR_TEMP_FILES) rmSync(join(root, temp), { force: true });
-    return true;
-  } catch {
-    return false;
-  }
+function clearedOrPending(root: string, error: string): string {
+  return clearConfigPairTemps(root) ? error : `${error}${CONFIG_PAIR_PENDING_ERROR}`;
 }
 
 function renameFile(from: string, to: string): boolean {
@@ -593,18 +595,23 @@ function renameFile(from: string, to: string): boolean {
 
 type PairRecovery = { code: 1 | 2; error: string };
 
+function lockTempCommitsConfig(pending: readonly string[]): boolean {
+  return !pending.includes(CONFIG_TEMP) && pending.includes(LOCK_TEMP) && pending.includes(CONFIG_PAIR_BACKUP_FILE);
+}
+
 function recoverConfigPair(root: string): PairRecovery | undefined {
   const tempLink = symlinkConflict(root, CONFIG_PAIR_TEMP_FILES);
   if (tempLink) return { code: 1, error: tempLink };
-  if (existsSync(join(root, configPairTemp(CONFIG_FILE)))) {
-    return clearConfigPairTemps(root) ? undefined : { code: 2, error: CONFIG_PAIR_PENDING_ERROR };
+  const pending = CONFIG_PAIR_TEMP_FILES.filter((temp) => lstatSync(join(root, temp), { throwIfNoEntry: false }));
+  if (lockTempCommitsConfig(pending)) {
+    const lockLink = symlinkConflict(root, [LOCK_FILE]);
+    if (lockLink) return { code: 1, error: lockLink };
+    const lockTemp = join(root, LOCK_TEMP);
+    const completed =
+      lstatSync(lockTemp, { throwIfNoEntry: false })?.isFile() === true && renameFile(lockTemp, join(root, LOCK_FILE));
+    if (!completed) return { code: 2, error: LOCK_PAIR_PENDING_ERROR };
   }
-  const lockTemp = join(root, configPairTemp(LOCK_FILE));
-  if (!existsSync(lockTemp)) return undefined;
-  const lockLink = symlinkConflict(root, [LOCK_FILE]);
-  if (lockLink) return { code: 1, error: lockLink };
-  if (!lstatSync(lockTemp, { throwIfNoEntry: false })?.isFile()) return { code: 2, error: LOCK_PAIR_PENDING_ERROR };
-  return renameFile(lockTemp, join(root, LOCK_FILE)) ? undefined : { code: 2, error: LOCK_PAIR_PENDING_ERROR };
+  return clearConfigPairTemps(root) ? undefined : { code: 2, error: CONFIG_PAIR_PENDING_ERROR };
 }
 
 function writePlannedFile(entry: PlannedWrite): boolean {
@@ -619,10 +626,10 @@ function writePlannedFile(entry: PlannedWrite): boolean {
   }
 }
 
-function writeTempFile(path: string, text: string, backup: FileBackup): boolean {
+function writeExclusiveFile(path: string, data: string | Buffer, mode: number | undefined): boolean {
   try {
-    writeFileSync(path, text, { encoding: "utf8", flag: "wx" });
-    if (backup.state === "file") chmodSync(path, backup.mode);
+    writeFileSync(path, data, { flag: "wx" });
+    if (mode !== undefined) chmodSync(path, mode);
     return true;
   } catch (error) {
     if (error instanceof Error && error.name === "AbortError") throw error;
@@ -630,30 +637,54 @@ function writeTempFile(path: string, text: string, backup: FileBackup): boolean 
   }
 }
 
-function writeConfigPair(root: string, pair: readonly PlannedWrite[]): string | undefined {
+function writePairBackup(path: string, backup: FileBackup): boolean {
+  return backup.state === "file"
+    ? writeExclusiveFile(path, backup.bytes, backup.mode)
+    : writeExclusiveFile(path, "", undefined);
+}
+
+function restoreFile(config: StagedPairFile, backupPath: string): boolean {
+  return config.backup.state === "file"
+    ? renameFile(backupPath, config.entry.path)
+    : renameFile(config.entry.path, config.temp);
+}
+
+function rollbackConfigPair(root: string, config: StagedPairFile): string {
+  if (!restoreFile(config, join(root, CONFIG_PAIR_BACKUP_FILE))) return CONFIG_PAIR_RESTORE_ERROR;
+  return clearConfigPairTemps(root) ? "" : CONFIG_PAIR_PENDING_ERROR;
+}
+
+function stagePairFiles(pair: readonly PlannedWrite[]): { staged: StagedPairFile[]; error?: string } {
   const staged: StagedPairFile[] = [];
   for (const entry of pair) {
     const backup = backupFile(entry.path);
-    if (backup === "other") return `init: cannot write ${entry.generated.file}\n`;
-    if (backup === undefined) return `init: cannot read ${entry.generated.file}\n`;
+    if (backup === "other") return { staged, error: `init: cannot write ${entry.generated.file}\n` };
+    if (backup === undefined) return { staged, error: `init: cannot read ${entry.generated.file}\n` };
     staged.push({ entry, temp: `${entry.path}${CONFIG_PAIR_TEMP_SUFFIX}`, backup });
   }
+  return { staged };
+}
+
+function writeConfigPair(root: string, pair: readonly PlannedWrite[]): string | undefined {
+  const { staged, error } = stagePairFiles(pair);
+  if (error) return error;
   for (const { entry, temp, backup } of staged) {
-    if (writeTempFile(temp, entry.text, backup)) continue;
-    const cleared = clearConfigPairTemps(root);
-    return `init: cannot write ${entry.generated.file}\n${cleared ? "" : CONFIG_PAIR_PENDING_ERROR}`;
+    if (writeExclusiveFile(temp, entry.text, backup.state === "file" ? backup.mode : undefined)) continue;
+    return clearedOrPending(root, `init: cannot write ${entry.generated.file}\n`);
   }
-  for (const [index, { entry, temp }] of staged.entries()) {
+  const config = staged.find(({ entry }) => entry.generated.file === CONFIG_FILE);
+  const lock = staged.find(({ entry }) => entry.generated.file === LOCK_FILE);
+  if (config && lock && !writePairBackup(join(root, CONFIG_PAIR_BACKUP_FILE), config.backup)) {
+    return clearedOrPending(root, `init: cannot write ${CONFIG_FILE}\n`);
+  }
+  for (const { entry, temp } of staged) {
     if (renameFile(temp, entry.path)) continue;
     const writeError = `init: cannot write ${entry.generated.file}\n`;
-    const unrestored = staged
-      .slice(0, index)
-      .filter((candidate) => !restoreFile(candidate.entry.path, candidate.backup))
-      .map((candidate) => candidate.entry.generated.file);
-    if (unrestored.length > 0) return `${writeError}init: cannot restore ${unrestored.join(", ")}\n`;
-    return clearConfigPairTemps(root) ? writeError : `${writeError}${CONFIG_PAIR_PENDING_ERROR}`;
+    return entry.generated.file === LOCK_FILE && config
+      ? `${writeError}${rollbackConfigPair(root, config)}`
+      : clearedOrPending(root, writeError);
   }
-  return undefined;
+  return clearConfigPairTemps(root) ? undefined : CONFIG_PAIR_PENDING_ERROR;
 }
 
 function writeFiles(root: string, files: Generated[], force: boolean): string | undefined {

@@ -61,6 +61,10 @@ function throwsAt(error: Error, ...names: string[]): FsFault {
   return (path) => (names.includes(basename(path)) ? error : undefined);
 }
 
+function throwsAtExisting(error: Error, ...names: string[]): FsFault {
+  return (path) => (names.includes(basename(path)) && existsSync(path) ? error : undefined);
+}
+
 function faultInWriteFileSync(fault: FsFault): void {
   vi.mocked(fs.writeFileSync).mockImplementation(((
     pathLike: fs.PathOrFileDescriptor,
@@ -162,7 +166,26 @@ async function init(cwd: string, args: string[] = [], direct = false) {
 function pairPaths(cwd: string) {
   const config = join(cwd, "superman.config.json");
   const lock = join(cwd, "superman.lock.json");
-  return { config, lock, configTemp: `${config}.tmp`, lockTemp: `${lock}.tmp` };
+  return {
+    config,
+    lock,
+    configTemp: `${config}.tmp`,
+    lockTemp: `${lock}.tmp`,
+    backup: `${config}.bak`,
+  };
+}
+
+function expectPairTempsCleared(cwd: string): void {
+  const { configTemp, lockTemp, backup } = pairPaths(cwd);
+  for (const temp of [configTemp, lockTemp, backup]) {
+    expect(lstatSync(temp, { throwIfNoEntry: false }), temp).toBeUndefined();
+  }
+}
+
+const EARLY_EXIT = { code: 1 as const, stdout: "", stderr: "init: conflicting hook manager: .husky\n" };
+
+function stopAfterRecovery(cwd: string): void {
+  mkdirSync(join(cwd, ".husky"));
 }
 
 function pendingFailure(temp: string, file: "superman.config.json" | "superman.lock.json") {
@@ -300,9 +323,9 @@ test("a failed lock temp write writes neither pair file and clears the pending t
   expect(existsSync(lockTemp)).toBe(false);
 });
 
-test("a failed lock rename removes the freshly renamed config and clears the pending temp", async () => {
+test("a failed lock rename on a first init leaves no pair file behind and clears every pair temp", async () => {
   const cwd = fixture();
-  const { config, lock, configTemp, lockTemp } = pairPaths(cwd);
+  const { config, lock } = pairPaths(cwd);
   faultInRenameSync(throwsAt(IO_ERROR, "superman.lock.json"));
   try {
     expect(await init(cwd)).toEqual({ code: 2, stdout: "", stderr: "init: cannot write superman.lock.json\n" });
@@ -311,14 +334,13 @@ test("a failed lock rename removes the freshly renamed config and clears the pen
   }
   expect(existsSync(config)).toBe(false);
   expect(existsSync(lock)).toBe(false);
-  expect(existsSync(configTemp)).toBe(false);
-  expect(existsSync(lockTemp)).toBe(false);
+  expectPairTempsCleared(cwd);
 });
 
 test("a failed lock rename restores a pre-existing config byte-for-byte with its mode and clears the pending temp", async () => {
   const cwd = fixture();
   expect((await init(cwd)).code).toBe(0);
-  const { config, lock, configTemp, lockTemp } = pairPaths(cwd);
+  const { config, lock } = pairPaths(cwd);
   const edited = readFileSync(config, "utf8").replace('"whyAdrs": "docs/adr"', '"whyAdrs": "docs/decisions"');
   writeFileSync(config, edited);
   chmodSync(config, 0o600);
@@ -336,18 +358,27 @@ test("a failed lock rename restores a pre-existing config byte-for-byte with its
   expect(readFileSync(config, "utf8")).toBe(edited);
   expect(lstatSync(config).mode & 0o777).toBe(0o600);
   expect(existsSync(lock)).toBe(false);
-  expect(existsSync(configTemp)).toBe(false);
-  expect(existsSync(lockTemp)).toBe(false);
+  expectPairTempsCleared(cwd);
+  expect((await loadConfigOrFail(cwd)).ok).toBe(true);
 });
 
-test("a failed lock rename whose config restore fails keeps the pending temp so readers keep refusing", async () => {
+test("a failed lock rename whose config restore fails keeps the pair pending so readers keep refusing, and the next init rolls it forward", async () => {
   const cwd = fixture();
   expect((await init(cwd)).code).toBe(0);
-  const { config, lock, lockTemp } = pairPaths(cwd);
-  writeFileSync(config, readFileSync(config, "utf8").replace('"whyAdrs": "docs/adr"', '"whyAdrs": "docs/decisions"'));
+  const { config, lock, lockTemp, backup } = pairPaths(cwd);
+  const generatedConfig = readFileSync(config, "utf8");
+  const generatedLock = readFileSync(lock, "utf8");
+  writeFileSync(config, generatedConfig.replace('"whyAdrs": "docs/adr"', '"whyAdrs": "docs/decisions"'));
   rmSync(lock);
-  faultInRenameSync(throwsAt(IO_ERROR, "superman.lock.json"));
-  faultInWriteFileSync(throwsAt(IO_ERROR, "superman.config.json"));
+  vi.mocked(fs.renameSync).mockImplementation(((oldPath: fs.PathLike, newPath: fs.PathLike) => {
+    if (
+      basename(String(newPath)) === "superman.lock.json" ||
+      basename(String(oldPath)) === "superman.config.json.bak"
+    ) {
+      throw IO_ERROR;
+    }
+    return fsMock.realRenameSync(oldPath, newPath);
+  }) as typeof fs.renameSync);
   try {
     expect(await init(cwd, ["--force"])).toEqual({
       code: 2,
@@ -357,18 +388,26 @@ test("a failed lock rename whose config restore fails keeps the pending temp so 
   } finally {
     restoreFsMocks();
   }
-  expect(existsSync(lockTemp)).toBe(true);
+  expect(readFileSync(config, "utf8")).toBe(generatedConfig);
+  expect(existsSync(lock)).toBe(false);
+  expect(lstatSync(lockTemp).isFile()).toBe(true);
+  expect(lstatSync(backup).isFile()).toBe(true);
   expect(loadConfigOrFail(cwd)).toEqual({
     ok: false,
     failure: pendingFailure("superman.lock.json.tmp", "superman.config.json"),
   });
+  expect(await init(cwd)).toEqual({ code: 0, stdout: "init: ok\n", stderr: "" });
+  expect(readFileSync(config, "utf8")).toBe(generatedConfig);
+  expect(readFileSync(lock, "utf8")).toBe(generatedLock);
+  expectPairTempsCleared(cwd);
+  expect(loadLock(cwd).errors).toEqual([]);
 });
 
-test("a failed lock rename whose pending temp cannot be cleared reports it and leaves readers refusing", async () => {
+test("a failed lock rename whose staged pair cannot be cleared reports it and leaves readers refusing until the next init discards it before an early exit", async () => {
   const cwd = fixture();
-  const { config, lockTemp } = pairPaths(cwd);
+  const { config, lock, configTemp, lockTemp, backup } = pairPaths(cwd);
   faultInRenameSync(throwsAt(IO_ERROR, "superman.lock.json"));
-  faultInRmSync(throwsAt(IO_ERROR, "superman.lock.json.tmp"));
+  faultInRmSync(throwsAtExisting(IO_ERROR, "superman.lock.json.tmp"));
   try {
     expect(await init(cwd)).toEqual({
       code: 2,
@@ -379,20 +418,34 @@ test("a failed lock rename whose pending temp cannot be cleared reports it and l
     restoreFsMocks();
   }
   expect(existsSync(config)).toBe(false);
-  expect(existsSync(lockTemp)).toBe(true);
+  expect(existsSync(lock)).toBe(false);
+  expect(lstatSync(configTemp).isFile()).toBe(true);
+  expect(lstatSync(lockTemp).isFile()).toBe(true);
+  expect(existsSync(backup)).toBe(false);
   expect(loadConfigOrFail(cwd)).toEqual({
     ok: false,
-    failure: pendingFailure("superman.lock.json.tmp", "superman.config.json"),
+    failure: pendingFailure("superman.config.json.tmp", "superman.config.json"),
   });
+  stopAfterRecovery(cwd);
+  expect(await init(cwd)).toEqual(EARLY_EXIT);
+  expect(existsSync(config)).toBe(false);
+  expect(existsSync(lock)).toBe(false);
+  expectPairTempsCleared(cwd);
+  expect(loadConfigOrFail(cwd)).toEqual({
+    ok: false,
+    failure: { code: 2, stdout: "", stderr: "superman.config.json: not found\n" },
+  });
+  expect(loadLock(cwd)).toEqual({ errors: [{ pointer: "", message: "not found" }] });
 });
 
 test("an interrupted lock rename leaves a pending pair that readers refuse until the next init completes it", async () => {
   const cwd = fixture();
-  const { config, lock, lockTemp } = pairPaths(cwd);
+  const { config, lock, lockTemp, backup } = pairPaths(cwd);
   await interruptBetweenPairRenames(cwd);
   expect(existsSync(config)).toBe(true);
   expect(existsSync(lock)).toBe(false);
-  expect(existsSync(lockTemp)).toBe(true);
+  expect(lstatSync(lockTemp).isFile()).toBe(true);
+  expect(lstatSync(backup).isFile()).toBe(true);
   const pending = pendingFailure("superman.lock.json.tmp", "superman.config.json");
   expect(loadConfigOrFail(cwd)).toEqual({ ok: false, failure: pending });
   expect(loadLock(cwd)).toEqual({
@@ -400,8 +453,82 @@ test("an interrupted lock rename leaves a pending pair that readers refuse until
   });
   expect(await run(["doctor"], { cwd })).toEqual(pending);
   expect(await init(cwd)).toEqual({ code: 0, stdout: "init: ok\n", stderr: "" });
-  expect(existsSync(lockTemp)).toBe(false);
+  expectPairTempsCleared(cwd);
   expect(await run(["doctor"], { cwd })).toEqual({ code: 0, stdout: "doctor: ok\n", stderr: "" });
+});
+
+test("an interrupted pair with its backup is rolled forward to a consistent pair before an init that then exits early", async () => {
+  const cwd = fixture();
+  const reference = fixture();
+  expect((await init(reference)).code).toBe(0);
+  const { config, lock } = pairPaths(cwd);
+  await interruptBetweenPairRenames(cwd);
+  stopAfterRecovery(cwd);
+  expect(await init(cwd)).toEqual(EARLY_EXIT);
+  expect(readFileSync(config, "utf8")).toBe(readFileSync(join(reference, "superman.config.json"), "utf8"));
+  expect(readFileSync(lock, "utf8")).toBe(readFileSync(join(reference, "superman.lock.json"), "utf8"));
+  expectPairTempsCleared(cwd);
+  expect((await loadConfigOrFail(cwd)).ok).toBe(true);
+  expect(loadLock(cwd).errors).toEqual([]);
+});
+
+test("a lone lock temp beside the previous pair is discarded, never promoted, and the pair stays consistent when init then exits early", async () => {
+  const cwd = fixture();
+  expect((await init(cwd)).code).toBe(0);
+  const { config, lock, lockTemp } = pairPaths(cwd);
+  const previousConfig = readFileSync(config, "utf8").replace('"whyAdrs": "docs/adr"', '"whyAdrs": "docs/decisions"');
+  const previousLock = readFileSync(lock, "utf8");
+  writeFileSync(config, previousConfig);
+  writeFileSync(lockTemp, "{}");
+  expect(loadConfigOrFail(cwd)).toEqual({
+    ok: false,
+    failure: pendingFailure("superman.lock.json.tmp", "superman.config.json"),
+  });
+  stopAfterRecovery(cwd);
+  expect(await init(cwd)).toEqual(EARLY_EXIT);
+  expect(readFileSync(config, "utf8")).toBe(previousConfig);
+  expect(readFileSync(lock, "utf8")).toBe(previousLock);
+  expectPairTempsCleared(cwd);
+  expect((await loadConfigOrFail(cwd)).ok).toBe(true);
+  expect(loadLock(cwd).errors).toEqual([]);
+});
+
+test("a staged pair with its backup is discarded as uncommitted before an init that then exits early", async () => {
+  const cwd = fixture();
+  const { config, lock, configTemp, lockTemp, backup } = pairPaths(cwd);
+  writeFileSync(configTemp, "{}");
+  writeFileSync(lockTemp, "{}");
+  writeFileSync(backup, "");
+  stopAfterRecovery(cwd);
+  expect(await init(cwd)).toEqual(EARLY_EXIT);
+  expect(existsSync(config)).toBe(false);
+  expect(existsSync(lock)).toBe(false);
+  expectPairTempsCleared(cwd);
+  expect(loadConfigOrFail(cwd)).toEqual({
+    ok: false,
+    failure: { code: 2, stdout: "", stderr: "superman.config.json: not found\n" },
+  });
+  expect(loadLock(cwd)).toEqual({ errors: [{ pointer: "", message: "not found" }] });
+});
+
+test("a lone backup left after both renames is cleared and the committed pair stays readable when init then exits early", async () => {
+  const cwd = fixture();
+  expect((await init(cwd)).code).toBe(0);
+  const { config, lock, backup } = pairPaths(cwd);
+  const committedConfig = readFileSync(config, "utf8");
+  const committedLock = readFileSync(lock, "utf8");
+  writeFileSync(backup, "");
+  expect(loadConfigOrFail(cwd)).toEqual({
+    ok: false,
+    failure: pendingFailure("superman.config.json.bak", "superman.config.json"),
+  });
+  stopAfterRecovery(cwd);
+  expect(await init(cwd)).toEqual(EARLY_EXIT);
+  expect(readFileSync(config, "utf8")).toBe(committedConfig);
+  expect(readFileSync(lock, "utf8")).toBe(committedLock);
+  expectPairTempsCleared(cwd);
+  expect((await loadConfigOrFail(cwd)).ok).toBe(true);
+  expect(loadLock(cwd).errors).toEqual([]);
 });
 
 test("an interrupted lock temp write leaves the pair unwritten, refused by readers, and cleared by the next init", async () => {
@@ -426,30 +553,37 @@ test("an interrupted lock temp write leaves the pair unwritten, refused by reade
   expect(existsSync(lock)).toBe(true);
 });
 
-test("init refuses a symlinked pair temp without following it", async () => {
-  const cwd = fixture();
-  const { configTemp, lockTemp } = pairPaths(cwd);
-  const target = join(cwd, "elsewhere.json");
-  symlinkSync(target, configTemp);
-  expect(await init(cwd)).toEqual({
-    code: 1,
-    stdout: "",
-    stderr: "init: superman.config.json.tmp is a symlink; refusing to follow it\n",
-  });
-  expect(lstatSync(configTemp).isSymbolicLink()).toBe(true);
-  expect(existsSync(target)).toBe(false);
-  expect(existsSync(lockTemp)).toBe(false);
+test("init and the loaders refuse a symlinked pair temp without following it", async () => {
+  for (const temp of ["superman.config.json.tmp", "superman.lock.json.tmp", "superman.config.json.bak"] as const) {
+    const cwd = fixture();
+    const link = join(cwd, temp);
+    const { configTemp, lockTemp, backup } = pairPaths(cwd);
+    const target = join(cwd, "elsewhere.json");
+    symlinkSync(target, link);
+    expect(await init(cwd), temp).toEqual({
+      code: 1,
+      stdout: "",
+      stderr: `init: ${temp} is a symlink; refusing to follow it\n`,
+    });
+    expect(lstatSync(link).isSymbolicLink()).toBe(true);
+    expect(existsSync(target)).toBe(false);
+    for (const other of [configTemp, lockTemp, backup].filter((path) => path !== link)) {
+      expect(lstatSync(other, { throwIfNoEntry: false }), other).toBeUndefined();
+    }
+    const pending = configPairPendingMessage(temp);
+    expect(loadConfigOrFail(cwd), temp).toEqual({
+      ok: false,
+      failure: { code: 2, stdout: "", stderr: `superman.config.json: ${pending}\n` },
+    });
+    expect(loadLock(cwd), temp).toEqual({ errors: [{ pointer: "", message: pending }] });
+  }
 });
 
-test("init refuses a directory staged as the pending lock instead of renaming it into place", async () => {
+test("init fails closed when a stale pending lock temp cannot be cleared", async () => {
   const cwd = fixture();
   const { config, lock, lockTemp } = pairPaths(cwd);
   mkdirSync(lockTemp);
-  expect(await init(cwd)).toEqual({
-    code: 2,
-    stdout: "",
-    stderr: "init: cannot complete the pending superman.lock.json\n",
-  });
+  expect(await init(cwd)).toEqual({ code: 2, stdout: "", stderr: "init: cannot clear the pending config/lock pair\n" });
   expect(lstatSync(lockTemp).isDirectory()).toBe(true);
   expect(existsSync(config)).toBe(false);
   expect(existsSync(lock)).toBe(false);
@@ -491,6 +625,97 @@ test("init fails closed when a pending lock cannot be renamed onto a directory",
   });
   expect(lstatSync(lock).isDirectory()).toBe(true);
   expect(existsSync(lockTemp)).toBe(true);
+});
+
+test("init fails closed when a pending lock temp beside a backup is a directory instead of renaming it into place", async () => {
+  const cwd = fixture();
+  const { config, lock, lockTemp, backup } = pairPaths(cwd);
+  mkdirSync(lockTemp);
+  writeFileSync(backup, "");
+  expect(await init(cwd)).toEqual({
+    code: 2,
+    stdout: "",
+    stderr: "init: cannot complete the pending superman.lock.json\n",
+  });
+  expect(lstatSync(lockTemp).isDirectory()).toBe(true);
+  expect(lstatSync(backup).isFile()).toBe(true);
+  expect(existsSync(config)).toBe(false);
+  expect(existsSync(lock)).toBe(false);
+  expect(loadConfigOrFail(cwd)).toEqual({
+    ok: false,
+    failure: pendingFailure("superman.lock.json.tmp", "superman.config.json"),
+  });
+});
+
+test("a committed pair whose backup cannot be removed fails init closed and stays refused until the next init clears it", async () => {
+  const cwd = fixture();
+  const { config, lock, backup } = pairPaths(cwd);
+  faultInRmSync(throwsAtExisting(IO_ERROR, "superman.config.json.bak"));
+  try {
+    expect(await init(cwd)).toEqual({
+      code: 2,
+      stdout: "",
+      stderr: "init: cannot clear the pending config/lock pair\n",
+    });
+  } finally {
+    restoreFsMocks();
+  }
+  expect(existsSync(config)).toBe(true);
+  expect(validateSchema(JSON.parse(readFileSync(lock, "utf8")), readSchema("lock"))).toEqual([]);
+  expect(lstatSync(backup).isFile()).toBe(true);
+  expect(loadConfigOrFail(cwd)).toEqual({
+    ok: false,
+    failure: pendingFailure("superman.config.json.bak", "superman.config.json"),
+  });
+  expect(await init(cwd)).toEqual({ code: 0, stdout: "init: ok\n", stderr: "" });
+  expectPairTempsCleared(cwd);
+  expect((await loadConfigOrFail(cwd)).ok).toBe(true);
+});
+
+test("a failed config rename whose temps cannot be cleared reports it and leaves readers refusing until the next init discards them", async () => {
+  const cwd = fixture();
+  const { config, lock, configTemp, lockTemp, backup } = pairPaths(cwd);
+  faultInRenameSync(throwsAt(IO_ERROR, "superman.config.json"));
+  faultInRmSync(throwsAtExisting(IO_ERROR, "superman.lock.json.tmp"));
+  try {
+    expect(await init(cwd)).toEqual({
+      code: 2,
+      stdout: "",
+      stderr: "init: cannot write superman.config.json\ninit: cannot clear the pending config/lock pair\n",
+    });
+  } finally {
+    restoreFsMocks();
+  }
+  expect(existsSync(config)).toBe(false);
+  expect(existsSync(lock)).toBe(false);
+  expect(lstatSync(configTemp).isFile()).toBe(true);
+  expect(lstatSync(lockTemp).isFile()).toBe(true);
+  expect(existsSync(backup)).toBe(false);
+  expect(loadConfigOrFail(cwd)).toEqual({
+    ok: false,
+    failure: pendingFailure("superman.config.json.tmp", "superman.config.json"),
+  });
+  expect(await init(cwd)).toEqual({ code: 0, stdout: "init: ok\n", stderr: "" });
+  expectPairTempsCleared(cwd);
+  expect((await loadConfigOrFail(cwd)).ok).toBe(true);
+});
+
+test("a failed backup write clears the staged pair and writes neither pair file", async () => {
+  const cwd = fixture();
+  const { config, lock } = pairPaths(cwd);
+  faultInWriteFileSync(throwsAt(IO_ERROR, "superman.config.json.bak"));
+  try {
+    expect(await init(cwd)).toEqual({ code: 2, stdout: "", stderr: "init: cannot write superman.config.json\n" });
+  } finally {
+    restoreFsMocks();
+  }
+  expect(existsSync(config)).toBe(false);
+  expect(existsSync(lock)).toBe(false);
+  expectPairTempsCleared(cwd);
+  expect(loadConfigOrFail(cwd)).toEqual({
+    ok: false,
+    failure: { code: 2, stdout: "", stderr: "superman.config.json: not found\n" },
+  });
 });
 
 test("a rewritten config keeps its existing file mode and leaves no temp behind", async () => {
