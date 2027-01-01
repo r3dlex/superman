@@ -2,6 +2,10 @@
 
 Record newest-first `YYYY-MM-DD` headings with one PR-number-keyed entry per PR before review.
 
+## 2027-01-01
+
+- PR #334: 181 - arm G7 on skills-config presence (allowing top-level product skills/ folders without skills config) and write init config/lock pair atomically (patch 0.1.1); no wiki content promoted
+
 ## 2026-12-31
 
 - PR #330: spec(superman-v0) - record normal-lane candidate Stryker internal initial-test-run decoupling under DRY_RUN_COUNT_MS, wallMs/dryRun receipt semantics, and WRK-033 event-timing workaround ADR; documentation-only spec follow-up; no wiki content promoted
