@@ -4,6 +4,7 @@ Record newest-first `YYYY-MM-DD` headings with one PR-number-keyed entry per PR 
 
 ## 2026-12-31
 
+- PR #331: spec(superman-v0) - allow the single G12-required PR #307 wiki log entry in ticket 152; tracker scope only; no wiki content promoted
 - PR #327: ticket 180 - allow `gates.mutation.enabled=true` with non-empty N/A-only `gates.mutation.engines` in `validateMutationConfig` (`src/gates/mutationEngine.ts`), keeping empty-array and runtime fail-closed guards intact; decouple Stryker's internal initial test run from the normal-lane candidate 300-second mutation deadline under `DRY_RUN_COUNT_MS`; adds regression tests; no wiki content promoted
 - PR #330: spec(superman-v0) - record normal-lane candidate Stryker internal initial-test-run decoupling under DRY_RUN_COUNT_MS, wallMs/dryRun receipt semantics, and WRK-033 event-timing workaround ADR; documentation-only spec follow-up; no wiki content promoted
 - PR #329: spec(superman-v0) - align §5.3 mutation enablement semantics with schema/config.v1.json and the operator decision allowing enabled: true with non-empty N/A-only engines; prose-only spec follow-up; no wiki content promoted
