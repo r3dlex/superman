@@ -1538,4 +1538,102 @@ describe("base ratchet read-back", () => {
     });
     expect(unverifiedLookups).toBe(1);
   });
+
+  test("ticket 180: runStageG6Wrapper enforces GC01 declared n/a for enabled: true with only N/A engine entries", async () => {
+    const makeEnabledNaRepo = (includeGateDecl: boolean) => {
+      const root = initRepo("superman-g6enabledna-");
+      tempDirs.push(root);
+      const cfg = JSON.parse(
+        configTemplate({
+          repo: "acme/deno-app",
+          approver: "alice",
+          appId: 123456,
+          appSlug: "acme-bot",
+          repoKind: "ts",
+          requiredChecks: [{ workflow: ".github/workflows/ci.yml", job: "gates", app: "github-actions" }],
+        }),
+      ) as { gates: Record<string, unknown> };
+      cfg.gates.mutation = {
+        enabled: true,
+        engines: [{ language: "ts", status: "n/a", reason: "Deno-only repo without an active TS mutation engine" }],
+      };
+      writeText(root, "superman.config.json", JSON.stringify(cfg, null, 2));
+      writeText(root, "src/app.ts", "export const x = 1;\n");
+      writeText(
+        root,
+        ".superman/ci/bootstrap.json",
+        JSON.stringify({
+          version: 1,
+          tools: {},
+          declarations: includeGateDecl
+            ? [{ gate: "G6", stage: "ci", leg: "linux-x64", status: "n/a", reason: "no active TS mutation engine" }]
+            : [],
+        }),
+      );
+      writeText(
+        root,
+        ".superman/ci/tool-assets.json",
+        JSON.stringify({
+          deno: {
+            version: "2.9.8",
+            "linux-x64": {
+              url: "https://github.com/denoland/deno/releases/download/v2.9.8/deno-x86_64-unknown-linux-gnu.zip",
+              sha256: SHA_HASH,
+              status: "accepted",
+              approval: "gate1.md#1",
+            },
+          },
+        }),
+      );
+      git(root, "add", "-A");
+      git(root, "commit", "-qm", "base");
+      const baseSha = git(root, "rev-parse", "HEAD");
+      writeText(root, "src/app.ts", "export const x = 2;\n");
+      git(root, "add", "-A");
+      git(root, "commit", "-qm", "head");
+      const headSha = git(root, "rev-parse", "HEAD");
+      return { root, baseSha, headSha, config: loadConfig(root).config };
+    };
+
+    const undecl = makeEnabledNaRepo(false);
+    expect(undecl.config).toBeDefined();
+    const undeclRes = await evaluateFullStageQuality({
+      root: undecl.root,
+      stage: "ci",
+      gate: "G6",
+      baseSha: undecl.baseSha,
+      evaluatedSha: undecl.headSha,
+      branch: "ticket/sample-03",
+      leg: "linux-x64",
+      config: undecl.config,
+      host: nodeHost(),
+      env: {},
+      now: () => new Date("2026-12-31T00:00:00Z"),
+    });
+    expect(undeclRes.code).toBe(1);
+    expect(undeclRes.results[0]).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+    expect(undeclRes.results[0]?.reason).toContain("undeclared n/a");
+
+    const decl = makeEnabledNaRepo(true);
+    expect(decl.config).toBeDefined();
+    const declRes = await evaluateFullStageQuality({
+      root: decl.root,
+      stage: "ci",
+      gate: "G6",
+      baseSha: decl.baseSha,
+      evaluatedSha: decl.headSha,
+      branch: "ticket/sample-03",
+      leg: "linux-x64",
+      config: decl.config,
+      host: nodeHost(),
+      env: {},
+      now: () => new Date("2026-12-31T00:00:00Z"),
+    });
+    expect(declRes.code, declRes.stderr).toBe(0);
+    expect(declRes.results[0]).toMatchObject({
+      gate: "G6",
+      status: "n/a",
+      reason: "no active TS mutation engine",
+    });
+  });
 });
