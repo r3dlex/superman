@@ -20,8 +20,9 @@ function entryExists(path: string): boolean {
   try {
     lstatSync(path);
     return true;
-  } catch {
-    return false;
+  } catch (error) {
+    if ((error as { code?: string }).code === "ENOENT") return false;
+    return true;
   }
 }
 

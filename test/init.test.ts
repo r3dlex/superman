@@ -803,3 +803,167 @@ test("a hand-edited generated file is refused unless --force restores it", async
   expect(readFileSync(path, "utf8")).toBe(bytes);
   expect(git(cwd, "status", "--porcelain")).toBe("");
 });
+
+test("pending pair detection treats a non-ENOENT lstat failure as pending", () => {
+  const cwd = fixture();
+  const lstatMock = vi.mocked(fs.lstatSync);
+  lstatMock.mockImplementation(((pathLike: fs.PathLike, options?: fs.StatOptions) => {
+    if (basename(String(pathLike)) === "superman.lock.json.tmp") {
+      throw Object.assign(new Error("permission denied"), { code: "EACCES" });
+    }
+    return fsMock.realLstatSync(pathLike, options);
+  }) as typeof fs.lstatSync);
+  try {
+    expect(loadConfigOrFail(cwd)).toEqual({
+      ok: false,
+      failure: pendingFailure("superman.lock.json.tmp", "superman.config.json"),
+    });
+    expect(loadLock(cwd)).toEqual({
+      errors: [{ pointer: "", message: pendingMessage("superman.lock.json.tmp") }],
+    });
+  } finally {
+    restoreFsMocks();
+  }
+});
+
+test("a lock temp that vanishes during recovery fails closed instead of throwing", async () => {
+  const cwd = fixture();
+  await interruptBetweenPairRenames(cwd);
+  const { lockTemp } = pairPaths(cwd);
+  const lstatMock = vi.mocked(fs.lstatSync);
+  let lockTempChecks = 0;
+  lstatMock.mockImplementation(((pathLike: fs.PathLike, options?: fs.StatOptions) => {
+    if (basename(String(pathLike)) === basename(lockTemp)) {
+      lockTempChecks += 1;
+      if (lockTempChecks >= 3) {
+        if ((options as fs.StatOptions | undefined)?.throwIfNoEntry === false) return undefined;
+        throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+      }
+    }
+    return fsMock.realLstatSync(pathLike, options);
+  }) as typeof fs.lstatSync);
+  try {
+    expect(await init(cwd)).toEqual({
+      code: 2,
+      stdout: "",
+      stderr: "init: cannot complete the pending superman.lock.json\n",
+    });
+  } finally {
+    restoreFsMocks();
+  }
+});
+
+test("an AbortError while writing a non-pair file is rethrown", async () => {
+  const cwd = fixture();
+  faultInWriteFileSync(throwsAt(INTERRUPTION, ".npmrc"));
+  try {
+    const error = await init(cwd, [], true).catch((caught: unknown) => caught);
+    expect(error).toBe(INTERRUPTION);
+  } finally {
+    restoreFsMocks();
+  }
+  expect(existsSync(join(cwd, ".npmrc"))).toBe(false);
+  expect(existsSync(join(cwd, "superman.config.json"))).toBe(false);
+});
+
+test("a non-Error write failure is reported as a write error", async () => {
+  const cwd = fixture();
+  const writeMock = vi.mocked(fs.writeFileSync);
+  writeMock.mockImplementation(((
+    pathLike: fs.PathOrFileDescriptor,
+    data: string | NodeJS.ArrayBufferView,
+    options?: fs.WriteFileOptions,
+  ) => {
+    if (String(pathLike).endsWith(".npmrc")) throw "not an error object";
+    return fsMock.realWriteFileSync(pathLike, data, options);
+  }) as typeof fs.writeFileSync);
+  try {
+    expect(await init(cwd)).toEqual({ code: 2, stdout: "", stderr: "init: cannot write .npmrc\n" });
+  } finally {
+    restoreFsMocks();
+  }
+});
+
+test("a plain object named AbortError is reported as a write error", async () => {
+  const cwd = fixture();
+  const writeMock = vi.mocked(fs.writeFileSync);
+  writeMock.mockImplementation(((
+    pathLike: fs.PathOrFileDescriptor,
+    data: string | NodeJS.ArrayBufferView,
+    options?: fs.WriteFileOptions,
+  ) => {
+    if (String(pathLike).endsWith(".npmrc")) throw { name: "AbortError" };
+    return fsMock.realWriteFileSync(pathLike, data, options);
+  }) as typeof fs.writeFileSync);
+  try {
+    expect(await init(cwd)).toEqual({ code: 2, stdout: "", stderr: "init: cannot write .npmrc\n" });
+  } finally {
+    restoreFsMocks();
+  }
+});
+
+test("a rewrite that stages only the config does not write a pair backup", async () => {
+  const cwd = fixture();
+  expect((await init(cwd)).code).toBe(0);
+  const { config, lock } = pairPaths(cwd);
+  const originalConfig = readFileSync(config, "utf8");
+  const originalLock = readFileSync(lock, "utf8");
+  writeFileSync(config, originalConfig.replace('"whyAdrs": "docs/adr"', '"whyAdrs": "docs/decisions"'));
+  faultInWriteFileSync(throwsAt(IO_ERROR, "superman.config.json.bak"));
+  try {
+    expect(await init(cwd, ["--force"])).toEqual({ code: 0, stdout: "init: ok\n", stderr: "" });
+  } finally {
+    restoreFsMocks();
+  }
+  expect(readFileSync(config, "utf8")).toBe(originalConfig);
+  expect(readFileSync(lock, "utf8")).toBe(originalLock);
+  expectPairTempsCleared(cwd);
+});
+
+test("a failed lock rename with only the lock staged reports the write and clears temps", async () => {
+  const cwd = fixture();
+  expect((await init(cwd)).code).toBe(0);
+  const { config, lock } = pairPaths(cwd);
+  const originalConfig = readFileSync(config, "utf8");
+  rmSync(lock);
+  faultInRenameSync(throwsAt(IO_ERROR, "superman.lock.json"));
+  try {
+    expect(await init(cwd)).toEqual({
+      code: 2,
+      stdout: "",
+      stderr: "init: cannot write superman.lock.json\n",
+    });
+  } finally {
+    restoreFsMocks();
+  }
+  expect(readFileSync(config, "utf8")).toBe(originalConfig);
+  expect(existsSync(lock)).toBe(false);
+  expectPairTempsCleared(cwd);
+});
+
+test("a failed lock rename after a config rewrite reports both write and clear failures", async () => {
+  const cwd = fixture();
+  expect((await init(cwd)).code).toBe(0);
+  const { config, lock, lockTemp, backup } = pairPaths(cwd);
+  const edited = readFileSync(config, "utf8").replace('"whyAdrs": "docs/adr"', '"whyAdrs": "docs/decisions"');
+  writeFileSync(config, edited);
+  rmSync(lock);
+  faultInRenameSync(throwsAt(IO_ERROR, "superman.lock.json"));
+  faultInRmSync(throwsAtExisting(IO_ERROR, "superman.lock.json.tmp"));
+  try {
+    expect(await init(cwd, ["--force"])).toEqual({
+      code: 2,
+      stdout: "",
+      stderr: "init: cannot write superman.lock.json\ninit: cannot clear the pending config/lock pair\n",
+    });
+  } finally {
+    restoreFsMocks();
+  }
+  expect(readFileSync(config, "utf8")).toBe(edited);
+  expect(lstatSync(lockTemp).isFile()).toBe(true);
+  expect(existsSync(backup)).toBe(false);
+  expect(loadConfigOrFail(cwd)).toEqual({
+    ok: false,
+    failure: pendingFailure("superman.lock.json.tmp", "superman.config.json"),
+  });
+});
