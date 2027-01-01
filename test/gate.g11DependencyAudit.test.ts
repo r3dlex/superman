@@ -423,7 +423,7 @@ describe("ticket 178: G11 dependency evidence classification and Deno audit pref
       preflightDenoAudit(
         tempRepo({
           ...lock,
-          "deno.jsonc": '{"\\"quoted": 1}',
+          "deno.jsonc": '{"\\"quoted": 1 // tail\n}',
         }),
       ),
     ).toEqual({ ok: true, auditedPackages: 1 });
@@ -449,6 +449,14 @@ describe("ticket 178: G11 dependency evidence classification and Deno audit pref
         tempRepo({
           ...lock,
           "deno.jsonc": '{"imports": {"zod": "npm:zod@^3.24.0"}/}',
+        }),
+      ),
+    ).toEqual({ ok: false, reason: "G11: deno.jsonc is not valid JSON" });
+    expect(
+      preflightDenoAudit(
+        tempRepo({
+          ...lock,
+          "deno.jsonc": '{"imports": {"zod": "npm:zod@^3.24.0"}} /}',
         }),
       ),
     ).toEqual({ ok: false, reason: "G11: deno.jsonc is not valid JSON" });

@@ -7004,7 +7004,9 @@ describe("merge-ready G11 fallback audit and absence-only identity validation", 
     };
 
     expect((await evaluate([])).some((r) => r.includes("missing tool trivy"))).toBe(false);
-    expect((await evaluate([absenceEntry])).some((r) => r.includes("missing tool trivy"))).toBe(true);
+    const absenceReasons = await evaluate([absenceEntry]);
+    expect(absenceReasons.some((r) => r.includes("missing tool trivy"))).toBe(true);
+    expect(absenceReasons.some((r) => r.includes("fallback audit"))).toBe(false);
     expect((await evaluate([fallbackEntry])).some((r) => r.includes("missing tool trivy"))).toBe(true);
 
     const validFallback = await evaluate([fallbackEntry], { deno: "2.9.8" });
