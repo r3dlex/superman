@@ -650,12 +650,35 @@ class CoverageInfrastructureError extends Error {}
 function childFailure(
   label: string,
   result: { status: number | null; signal: string | null; error?: { code?: string } },
-  timeoutLabel?: string,
 ): Error {
   const code = result.error?.code ?? null;
-  const message = `${label} (status=${String(result.status)}, signal=${String(result.signal)}, error.code=${String(code)})`;
-  if (code === "ETIMEDOUT" && timeoutLabel) return new CoverageInfrastructureError(`${timeoutLabel}: ${message}`);
-  return new Error(message);
+  return new Error(
+    `${label} (status=${String(result.status)}, signal=${String(result.signal)}, error.code=${String(code)})`,
+  );
+}
+
+async function runCoverageTestProcess(
+  root: string,
+  args: string[],
+  env: Record<string, string | undefined>,
+  timeoutMs: number,
+  failureLabel: string,
+): Promise<void> {
+  const result = await runOwned("node", args, {
+    cwd: root,
+    env,
+    encoding: "utf8",
+    shell: false,
+    timeout: timeoutMs,
+    maxBuffer: 32 * 1024 * 1024,
+  });
+  writeStreams(result);
+  if (result.error || result.signal || result.status !== 0) {
+    const failure = childFailure(failureLabel, result);
+    if (result.error?.code === "ETIMEDOUT")
+      throw new CoverageInfrastructureError(`Coverage test-process timeout: ${failure.message}`);
+    throw failure;
+  }
 }
 
 async function main() {
@@ -1064,21 +1087,13 @@ async function main() {
       writeStreams(emitted);
       if (emitted.error || emitted.signal || emitted.status !== 0)
         throw childFailure("Coverage Deno emit failed", emitted);
-      const denoTestResult = await runOwned(
-        "node",
+      await runCoverageTestProcess(
+        root,
         ["--test", `--test-concurrency=${testConcurrency}`, "--test-reporter=tap", ...denoTests],
-        {
-          cwd: root,
-          env: { ...emitEnv, DENO_COVERAGE_DIR: denoRaw },
-          encoding: "utf8",
-          shell: false,
-          timeout: testTimeoutMs,
-          maxBuffer: 32 * 1024 * 1024,
-        },
+        { ...emitEnv, DENO_COVERAGE_DIR: denoRaw },
+        testTimeoutMs,
+        "Coverage process tests failed",
       );
-      writeStreams(denoTestResult);
-      if (denoTestResult.error || denoTestResult.signal || denoTestResult.status !== 0)
-        throw childFailure("Coverage process tests failed", denoTestResult, "Coverage test-process timeout");
       assertClean();
     }
 
@@ -1087,21 +1102,13 @@ async function main() {
       const nodeChildEnv: Record<string, string | undefined> = { ...baseChildEnv, NODE_V8_COVERAGE: nodeRaw };
       const uniqueNodeTests = [...new Set([...rulesTests, ...nodeTests])];
       if (uniqueNodeTests.length) {
-        const nodeTestResult = await runOwned(
-          "node",
+        await runCoverageTestProcess(
+          root,
           ["--test", `--test-concurrency=${testConcurrency}`, "--test-reporter=tap", ...uniqueNodeTests],
-          {
-            cwd: root,
-            env: nodeChildEnv,
-            encoding: "utf8",
-            shell: false,
-            timeout: testTimeoutMs,
-            maxBuffer: 32 * 1024 * 1024,
-          },
+          nodeChildEnv,
+          testTimeoutMs,
+          "Coverage Node process tests failed",
         );
-        writeStreams(nodeTestResult);
-        if (nodeTestResult.error || nodeTestResult.signal || nodeTestResult.status !== 0)
-          throw childFailure("Coverage Node process tests failed", nodeTestResult, "Coverage test-process timeout");
       }
       if (runCandidate && candidateScope) {
         candidateMeasurement = await runCandidateSuites(root, candidateScope.suites, workDir, nodeChildEnv);
