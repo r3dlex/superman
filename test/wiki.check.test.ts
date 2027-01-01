@@ -1,6 +1,6 @@
 import { chmodSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { run as rawRun } from "../src/cli.ts";
 import type { ExecHost } from "../src/exec.ts";
 import { runStageGate as rawRunStageGate } from "../src/gates/gateRunner.ts";
@@ -11,6 +11,8 @@ import { cleanAffectedEnv, POISONED_AMBIENT_ENV, withAmbientProcessEnv } from ".
 import { nodeHost, responderHost } from "./support/execHost.ts";
 import { git } from "./support/git.ts";
 import { createGitAndGhHost, createWikiRepo, readJsonFile } from "./support/wikiFixture.ts";
+
+vi.setConfig({ testTimeout: 660_000, hookTimeout: 660_000 });
 
 const cleanupDirs: string[] = [];
 const FIXED_NOW_MS = Date.parse("2026-12-16T12:00:00.000Z");

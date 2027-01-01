@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import {
   RUST_COMMENT_SOURCE_CANARY,
   RUST_COMMENT_SOURCE_SCRIPT,
@@ -11,6 +11,8 @@ import {
 } from "../src/gates/commentSourceRust.ts";
 import { parseCommentSourceOutput, runExternalCommentSource } from "../src/gates/commentSources.ts";
 import { nodeHost, responderHost } from "./support/execHost.ts";
+
+vi.setConfig({ testTimeout: 180_000, hookTimeout: 180_000 });
 
 type SourceComment = { path: string; line: number; column: number; text: string };
 

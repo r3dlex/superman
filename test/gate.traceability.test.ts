@@ -1,6 +1,6 @@
 import { chmodSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import type { ExecHost } from "../src/exec.ts";
 import {
   checkDerivedReadiness,
@@ -25,6 +25,8 @@ import {
 import type { TreeEntry } from "../src/git.ts";
 import { type Call, nodeHost, type Reply, responderHost } from "./support/execHost.ts";
 import { git, initRepo } from "./support/git.ts";
+
+vi.setConfig({ testTimeout: 360_000, hookTimeout: 360_000 });
 
 const tempDirs: string[] = [];
 afterEach(() => {

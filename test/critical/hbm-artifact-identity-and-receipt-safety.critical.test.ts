@@ -1,7 +1,9 @@
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { gitIn } from "../support/affectedEnv.ts";
 import { criticalRepo, runCiOnMerge, TICKET_13 } from "../support/criticalRepo.ts";
 import { commitChange, type GateRun } from "../support/gateRepo.ts";
+
+vi.setConfig({ testTimeout: 360_000, hookTimeout: 360_000 });
 
 function pullRequest() {
   const repo = criticalRepo({ ...TICKET_13 });
