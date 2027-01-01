@@ -854,20 +854,33 @@ function packageNameFromImport(ref: string): string | undefined {
   return ref.split("/")[0] || undefined;
 }
 
+const PEER_PACKAGE = /^(?:@[a-z0-9._-]+\/[a-z0-9._-]+|[a-z0-9._-]+)$/u;
+
+function isPeerEntry(label: string): boolean {
+  const at = label.lastIndexOf("@");
+  if (at === -1) return false;
+  return PEER_PACKAGE.test(label.slice(0, at)) && EXACT_PIN.test(label.slice(at + 1));
+}
+
 function isPeerSuffix(tail: string): boolean {
-  const content: boolean[] = [];
-  for (const character of tail) {
-    if (character === "(") {
-      content.push(false);
-    } else if (character === ")") {
-      if (!content.pop()) return false;
-    } else if (/\s/u.test(character) || !content.length) {
-      return false;
-    } else {
-      content[content.length - 1] = true;
+  let index = 0;
+  const readGroup = (): boolean => {
+    if (tail[index] !== "(") return false;
+    index += 1;
+    const start = index;
+    while (tail[index] && tail[index] !== "(" && tail[index] !== ")") index += 1;
+    if (!isPeerEntry(tail.slice(start, index))) return false;
+    while (tail[index] === "(") {
+      if (!readGroup()) return false;
     }
+    if (tail[index] !== ")") return false;
+    index += 1;
+    return true;
+  };
+  while (tail[index]) {
+    if (!readGroup()) return false;
   }
-  return !content.length;
+  return true;
 }
 
 function lockVersionMatchesPin(version: string, pin: string): boolean {
