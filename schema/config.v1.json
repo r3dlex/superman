@@ -365,6 +365,11 @@
         "lintStaged": {
           "$ref": "#/$defs/argv"
         },
+        "lintFileArguments": {
+          "description": "How gate pre-commit passes the staged paths to the lint command (lintStaged, else lint): append (default) adds them after --; none runs the configured argv unchanged.",
+          "type": "string",
+          "enum": ["append", "none"]
+        },
         "trivy": {
           "$ref": "#/$defs/argv"
         },

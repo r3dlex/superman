@@ -215,6 +215,7 @@ type VirtualStagedOptions = {
   omitBranches?: boolean;
   customBranches?: { spec: string; ticket: string };
   protectedFields?: Array<{ file: string; pointers: string[] }>;
+  gates?: Record<string, unknown>;
 };
 
 const V_BASE = "1".repeat(40);
@@ -255,6 +256,12 @@ function setupVirtualPreCommit(opts: VirtualStagedOptions = {}) {
   gates.testRelated = ["vitest", "related", "--run"];
   gates.knip = { enabled: false };
   gates.jscpd = { enabled: false };
+  if (opts.gates) {
+    for (const [key, value] of Object.entries(opts.gates)) {
+      if (value === undefined) delete gates[key];
+      else gates[key] = value;
+    }
+  }
   if (opts.omitBranches) delete config.branches;
   if (opts.customBranches) config.branches = opts.customBranches;
   if (opts.protectedFields) (config.paths as Record<string, unknown>).protectedFields = opts.protectedFields;
@@ -344,7 +351,15 @@ function setupVirtualPreCommit(opts: VirtualStagedOptions = {}) {
       ({ program, args }) => program === "git" && args.includes("superman/receipts"),
       { stdout: ".git/superman/receipts\n" },
     ],
-    [({ program }) => program === "archgate" || program === "tsrs" || program === "biome" || program === "vitest", {}],
+    [
+      ({ program }) =>
+        program === "archgate" ||
+        program === "tsrs" ||
+        program === "biome" ||
+        program === "vitest" ||
+        program === "cargo",
+      {},
+    ],
   ];
   const { host, calls } = responderHost(rows, cwd);
   const readLatestReceipt = () => {
@@ -569,5 +584,67 @@ describe("preCommit — stagedSnapshotPreflight unit branches via responderHost"
     expect(badBranch.readLatestReceipt().results.find((r) => r.gate === "G1")?.reason).toBe(
       "not run after a G4 policy failure",
     );
+  });
+});
+
+describe("preCommit — G10 staged lint file arguments", () => {
+  const CLIPPY = ["cargo", "clippy", "--workspace", "--all-targets", "--", "-D", "warnings"];
+
+  test("runs a lintStaged command that accepts no file arguments unchanged when lintFileArguments is none", async () => {
+    const { cwd, host, calls, readLatestReceipt } = setupVirtualPreCommit({
+      gates: { lintStaged: CLIPPY, lintFileArguments: "none" },
+    });
+    const res = await preCommit(cwd, { host, env: { PATH: "/bin" }, now: FIXED_NOW });
+    expect(res.code, res.stderr).toBe(0);
+    const lint = calls.find((call) => call.program === "cargo");
+    expect(lint?.args).toEqual(CLIPPY.slice(1));
+    expect(readLatestReceipt().results.find((r) => r.gate === "G10")?.status).toBe("pass");
+  });
+
+  test("runs the gates.lint fallback unchanged when lintStaged is absent and lintFileArguments is none", async () => {
+    const { cwd, host, calls, readLatestReceipt } = setupVirtualPreCommit({
+      gates: { lintStaged: undefined, lint: CLIPPY, lintFileArguments: "none" },
+    });
+    const res = await preCommit(cwd, { host, env: { PATH: "/bin" }, now: FIXED_NOW });
+    expect(res.code, res.stderr).toBe(0);
+    const lint = calls.find((call) => call.program === "cargo");
+    expect(lint?.args).toEqual(CLIPPY.slice(1));
+    expect(readLatestReceipt().results.find((r) => r.gate === "G10")?.status).toBe("pass");
+  });
+
+  test("appends the staged paths after -- to a file-accepting lint command by default", async () => {
+    const { cwd, host, calls, readLatestReceipt } = setupVirtualPreCommit();
+    const res = await preCommit(cwd, { host, env: { PATH: "/bin" }, now: FIXED_NOW });
+    expect(res.code, res.stderr).toBe(0);
+    const lint = calls.find((call) => call.program === "biome" && call.args[0] === "check");
+    expect(lint?.args).toEqual(["check", "--", "src/a.ts"]);
+    expect(readLatestReceipt().results.find((r) => r.gate === "G10")?.status).toBe("pass");
+  });
+
+  test("passes an empty staged set with G10 skipped, with and without lintFileArguments none", async () => {
+    const emptyStaged = {
+      staged: "",
+      diffFiles: [] as string[],
+      snapFiles: {
+        ".scratch/demo/spec.md": "# Demo\n",
+        ".scratch/demo/issues/01-feature.md":
+          "# 01: Feature\n\n**Blocked by:** None\n\n**Status:** ready-for-agent\n\n**Kind:** behavior\n",
+        "src/a.ts": "export const a = 1;\n",
+      },
+    };
+    for (const gates of [undefined, { lintStaged: CLIPPY, lintFileArguments: "none" }]) {
+      const { cwd, host, calls, readLatestReceipt } = setupVirtualPreCommit({ ...emptyStaged, gates });
+      const res = await preCommit(cwd, { host, env: { PATH: "/bin" }, now: FIXED_NOW });
+      expect(res.code, res.stderr).toBe(0);
+      const lintCalls = calls.filter(
+        (call) => call.program === "cargo" || (call.program === "biome" && call.args[0] === "check"),
+      );
+      expect(lintCalls).toEqual([]);
+      expect(readLatestReceipt().results.find((r) => r.gate === "G10")).toEqual({
+        gate: "G10",
+        status: "n/a",
+        reason: "no staged paths",
+      });
+    }
   });
 });

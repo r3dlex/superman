@@ -1,6 +1,6 @@
 {
   "name": "superman",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Superman overlay skills for human-in-the-loop agent guardrails.",
   "author": {
     "name": "r3dlex"
