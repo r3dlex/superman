@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { canonicalJson } from "../canonicalJson.ts";
 import {
@@ -517,11 +517,16 @@ function conflictReport(root: string, files: Generated[]): string | undefined {
   return conflicts.length ? `${conflicts.join("")}${diffs.join("")}` : undefined;
 }
 
-const ATOMIC_CONFIG_PAIR = new Set(["superman.config.json", "superman.lock.json"]);
+const CONFIG_PAIR_FILES = ["superman.config.json", "superman.lock.json"] as const;
+const ATOMIC_CONFIG_PAIR = new Set<string>(CONFIG_PAIR_FILES);
+const CONFIG_PAIR_JOURNAL = ".superman-init-pair.json";
+const CONFIG_PAIR_JOURNAL_TEMP = `${CONFIG_PAIR_JOURNAL}.tmp`;
 
 type FileBackup = { state: "missing" } | { state: "file"; bytes: Buffer } | { state: "other" };
 
 type PlannedWrite = { generated: Generated; path: string; text: string };
+type PairSnapshot = { entry: PlannedWrite; backup: FileBackup; after: Buffer };
+type ConfigPairJournalEntry = { file: string; before: FileBackup; after: Buffer };
 
 function backupFile(path: string): FileBackup | undefined {
   let info: ReturnType<typeof lstatSync>;
@@ -561,9 +566,143 @@ function writePlannedFile(entry: PlannedWrite): boolean {
     writeFileSync(entry.path, entry.text, "utf8");
     if (entry.generated.mode !== undefined) chmodSync(entry.path, entry.generated.mode);
     return true;
+  } catch (error) {
+    if (error instanceof Error && error.name === "AbortError") throw error;
+    return false;
+  }
+}
+
+function decodeJournalBytes(value: unknown): Buffer | undefined {
+  if (typeof value !== "string" || value.length % 4 !== 0) return undefined;
+  const bytes = Buffer.from(value, "base64");
+  return bytes.toString("base64") === value ? bytes : undefined;
+}
+
+function parseJournalBackup(value: unknown): FileBackup | undefined {
+  if (!isRecord(value)) return undefined;
+  if (value.state === "missing") return { state: "missing" };
+  if (value.state === "other") return { state: "other" };
+  if (value.state !== "file") return undefined;
+  const bytes = decodeJournalBytes(value.bytes);
+  return bytes === undefined ? undefined : { state: "file", bytes };
+}
+
+function parseConfigPairJournal(text: string): ConfigPairJournalEntry[] | undefined {
+  try {
+    const value: unknown = JSON.parse(text);
+    if (
+      !isRecord(value) ||
+      value.version !== 1 ||
+      !Array.isArray(value.files) ||
+      value.files.length !== CONFIG_PAIR_FILES.length
+    ) {
+      return undefined;
+    }
+    const entries: ConfigPairJournalEntry[] = [];
+    for (const raw of value.files) {
+      if (!isRecord(raw) || typeof raw.file !== "string" || !ATOMIC_CONFIG_PAIR.has(raw.file)) return undefined;
+      if (entries.some((entry) => entry.file === raw.file)) return undefined;
+      const before = parseJournalBackup(raw.before);
+      const after = decodeJournalBytes(raw.after);
+      if (before === undefined || after === undefined) return undefined;
+      entries.push({ file: raw.file, before, after });
+    }
+    const ordered: ConfigPairJournalEntry[] = [];
+    for (const file of CONFIG_PAIR_FILES) {
+      const entry = entries.find((candidate) => candidate.file === file);
+      if (entry === undefined) return undefined;
+      ordered.push(entry);
+    }
+    return ordered;
+  } catch {
+    return undefined;
+  }
+}
+
+function configPairJournalText(snapshots: readonly PairSnapshot[]): string {
+  return `${JSON.stringify(
+    {
+      version: 1,
+      files: snapshots.map((snapshot) => ({
+        file: snapshot.entry.generated.file,
+        before:
+          snapshot.backup.state === "file"
+            ? { state: "file", bytes: snapshot.backup.bytes.toString("base64") }
+            : { state: snapshot.backup.state },
+        after: snapshot.after.toString("base64"),
+      })),
+    },
+    null,
+    2,
+  )}\n`;
+}
+
+function clearConfigPairJournal(root: string): boolean {
+  try {
+    rmSync(join(root, CONFIG_PAIR_JOURNAL), { force: true });
+    rmSync(join(root, CONFIG_PAIR_JOURNAL_TEMP), { force: true });
+    return true;
   } catch {
     return false;
   }
+}
+
+function writeConfigPairJournal(root: string, snapshots: readonly PairSnapshot[]): boolean {
+  const path = join(root, CONFIG_PAIR_JOURNAL);
+  const temp = join(root, CONFIG_PAIR_JOURNAL_TEMP);
+  try {
+    rmSync(temp, { force: true });
+    writeFileSync(temp, configPairJournalText(snapshots), { encoding: "utf8", flag: "wx", mode: 0o600 });
+    renameSync(temp, path);
+    return true;
+  } catch {
+    try {
+      rmSync(temp, { force: true });
+    } catch {}
+    return false;
+  }
+}
+
+function writeRecoveryFile(path: string, bytes: Buffer | undefined): boolean {
+  try {
+    if (bytes === undefined) {
+      rmSync(path, { force: true });
+      return true;
+    }
+    try {
+      if (readFileSync(path).equals(bytes)) return true;
+    } catch (error) {
+      if ((error as { code?: string }).code !== "ENOENT") return false;
+    }
+    writeFileSync(path, bytes);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function recoverConfigPair(root: string): string | undefined {
+  const journalLink = symlinkConflict(root, [CONFIG_PAIR_JOURNAL, CONFIG_PAIR_JOURNAL_TEMP]);
+  if (journalLink) return journalLink;
+  let text: string;
+  try {
+    text = readFileSync(join(root, CONFIG_PAIR_JOURNAL), "utf8");
+  } catch (error) {
+    if ((error as { code?: string }).code !== "ENOENT") return "init: cannot read config/lock recovery journal\n";
+    return clearConfigPairJournal(root) ? undefined : "init: cannot clear config/lock recovery journal\n";
+  }
+  const pairLink = symlinkConflict(root, CONFIG_PAIR_FILES);
+  if (pairLink) return pairLink;
+  const entries = parseConfigPairJournal(text);
+  if (entries === undefined) return "init: cannot parse config/lock recovery journal\n";
+  const restoreBefore =
+    entries.every((entry) => entry.before.state === "missing") ||
+    entries.every((entry) => entry.before.state === "file");
+  for (const entry of entries) {
+    const bytes = restoreBefore ? (entry.before.state === "file" ? entry.before.bytes : undefined) : entry.after;
+    if (!writeRecoveryFile(join(root, entry.file), bytes)) return `init: cannot recover ${entry.file}\n`;
+  }
+  return clearConfigPairJournal(root) ? undefined : "init: cannot clear config/lock recovery journal\n";
 }
 
 function writeFiles(root: string, files: Generated[], force: boolean): string | undefined {
@@ -576,16 +715,33 @@ function writeFiles(root: string, files: Generated[], force: boolean): string | 
     if (existing === text) continue;
     planned.push({ generated, path, text });
   }
-  const snapshots: { entry: PlannedWrite; backup: FileBackup }[] = [];
-  for (const entry of planned) {
-    if (!ATOMIC_CONFIG_PAIR.has(entry.generated.file)) continue;
-    const backup = backupFile(entry.path);
-    if (!backup) return `init: cannot read ${entry.generated.file}\n`;
-    snapshots.push({ entry, backup });
+  const pairPlanned = planned.filter((entry) => ATOMIC_CONFIG_PAIR.has(entry.generated.file));
+  const pairSnapshots: PairSnapshot[] = [];
+  if (pairPlanned.length > 0) {
+    for (const file of CONFIG_PAIR_FILES) {
+      const generated = files.find((candidate) => candidate.file === file);
+      if (generated === undefined) return `init: cannot read ${file}\n`;
+      const path = join(root, file);
+      const entry = pairPlanned.find((candidate) => candidate.generated.file === file);
+      const backup = backupFile(path);
+      if (!backup) return `init: cannot read ${file}\n`;
+      if (entry !== undefined) {
+        pairSnapshots.push({ entry, backup, after: Buffer.from(entry.text, "utf8") });
+        continue;
+      }
+      if (backup.state !== "file") return `init: cannot read ${file}\n`;
+      const existing = read(path);
+      if (existing === undefined) return `init: cannot read ${file}\n`;
+      pairSnapshots.push({ entry: { generated, path, text: existing }, backup, after: backup.bytes });
+    }
   }
+  const snapshots = pairSnapshots.filter((snapshot) => pairPlanned.includes(snapshot.entry));
   for (const entry of planned) {
     if (ATOMIC_CONFIG_PAIR.has(entry.generated.file)) continue;
     if (writePlannedFile(entry) === false) return `init: cannot write ${entry.generated.file}\n`;
+  }
+  if (pairSnapshots.length > 0 && !writeConfigPairJournal(root, pairSnapshots)) {
+    return "init: cannot write config/lock recovery journal\n";
   }
   for (const target of snapshots) {
     if (writePlannedFile(target.entry) === true) continue;
@@ -593,7 +749,13 @@ function writeFiles(root: string, files: Generated[], force: boolean): string | 
       .filter((snapshot) => restoreFile(snapshot.entry.path, snapshot.backup) === false)
       .map((snapshot) => snapshot.entry.generated.file);
     const writeError = `init: cannot write ${target.entry.generated.file}\n`;
+    if (unrestored.length === 0 && !clearConfigPairJournal(root)) {
+      return `${writeError}init: cannot clear config/lock recovery journal\n`;
+    }
     return unrestored.length ? `${writeError}init: cannot restore ${unrestored.join(", ")}\n` : writeError;
+  }
+  if (pairSnapshots.length > 0 && !clearConfigPairJournal(root)) {
+    return "init: cannot clear config/lock recovery journal\n";
   }
   return undefined;
 }
@@ -614,6 +776,8 @@ export async function init(cwd: string, args: readonly string[], options: InitOp
   if (!root || /[\r\n]/u.test(root)) {
     return { code: 2, stdout: "", stderr: "init: the repository root is empty or contains a line break\n" };
   }
+  const recoveryError = recoverConfigPair(root);
+  if (recoveryError) return { code: 2, stdout: "", stderr: recoveryError };
 
   const earlyLink = symlinkConflict(root, [".npmrc", "AGENTS.md"]);
   if (earlyLink) return { code: 1, stdout: "", stderr: earlyLink };

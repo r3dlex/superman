@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
 import { run } from "../src/cli.ts";
+import { init as initCommand } from "../src/commands/init.ts";
 import { readSchema, validateSchema } from "../src/schema.ts";
 import { lockTemplate } from "../src/templates/lock.ts";
 import { DENO_VERSION } from "../src/templates/runtime.ts";
@@ -12,12 +13,14 @@ import { git, initRepo } from "./support/git.ts";
 
 const fsMock = vi.hoisted(() => ({
   realLstatSync: undefined as unknown as typeof import("node:fs").lstatSync,
+  realWriteFileSync: undefined as unknown as typeof import("node:fs").writeFileSync,
 }));
 
 vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs")>();
   fsMock.realLstatSync = actual.lstatSync;
-  return { ...actual, lstatSync: vi.fn(actual.lstatSync) };
+  fsMock.realWriteFileSync = actual.writeFileSync;
+  return { ...actual, lstatSync: vi.fn(actual.lstatSync), writeFileSync: vi.fn(actual.writeFileSync) };
 });
 
 const directories: string[] = [];
@@ -67,7 +70,7 @@ function writeExternalCiProfilePath(): string {
   return path;
 }
 
-async function init(cwd: string, args: string[] = []) {
+async function init(cwd: string, args: string[] = [], direct = false) {
   const previous = process.env.SUPERMAN_APP_ID;
   process.env.SUPERMAN_APP_ID = "123456";
   const inputs = [
@@ -78,8 +81,10 @@ async function init(cwd: string, args: string[] = []) {
     "--app-slug",
     "acme-agent",
   ];
+  const initArgs = [...args, ...inputs];
   try {
-    return await run(["init", ...args, ...inputs], { cwd, host: nodeHost() });
+    if (direct) return await initCommand(cwd, initArgs, { host: nodeHost(), env: process.env });
+    return await run(["init", ...initArgs], { cwd, host: nodeHost() });
   } finally {
     if (previous === undefined) delete process.env.SUPERMAN_APP_ID;
     else process.env.SUPERMAN_APP_ID = previous;
@@ -162,6 +167,41 @@ test("a failed config write leaves no new lock behind", async () => {
   expect(result).toEqual({ code: 2, stdout: "", stderr: "init: cannot write superman.config.json\n" });
   expect(existsSync(join(cwd, "superman.lock.json"))).toBe(false);
   expect(lstatSync(join(cwd, "superman.config.json")).isDirectory()).toBe(true);
+});
+
+test("an interrupted pair write recovers on the next init", async () => {
+  const cwd = fixture();
+  const configPath = join(cwd, "superman.config.json");
+  const lockPath = join(cwd, "superman.lock.json");
+  const journalPath = join(cwd, ".superman-init-pair.json");
+  const writeMock = vi.mocked(fs.writeFileSync);
+  const interruption = new Error("simulated process interruption");
+  interruption.name = "AbortError";
+  writeMock.mockImplementation(((
+    pathLike: fs.PathOrFileDescriptor,
+    data: string | NodeJS.ArrayBufferView,
+    options?: fs.WriteFileOptions,
+  ) => {
+    if (String(pathLike).endsWith("superman.lock.json")) throw interruption;
+    return fsMock.realWriteFileSync(pathLike, data, options);
+  }) as typeof fs.writeFileSync);
+  try {
+    await expect(init(cwd, ["--force"], true)).rejects.toBe(interruption);
+    expect(existsSync(configPath)).toBe(true);
+    expect(existsSync(lockPath)).toBe(false);
+    expect(existsSync(journalPath)).toBe(true);
+  } finally {
+    writeMock.mockImplementation(fsMock.realWriteFileSync);
+  }
+  mkdirSync(join(cwd, ".husky"));
+  expect(await init(cwd, ["--force"])).toEqual({
+    code: 1,
+    stdout: "",
+    stderr: "init: conflicting hook manager: .husky\n",
+  });
+  expect(existsSync(configPath)).toBe(false);
+  expect(existsSync(lockPath)).toBe(false);
+  expect(existsSync(journalPath)).toBe(false);
 });
 
 test("a non-ENOENT backup inspection error fails init before writing either pair file", async () => {
