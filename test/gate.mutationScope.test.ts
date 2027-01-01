@@ -289,6 +289,10 @@ describe("buildStrykerArgs and validateStrykerConfig", () => {
     expect(incremental).toContain("--incremental");
     expect(incremental[incremental.indexOf("--incrementalFile") + 1]).toBe(".stryker-tmp/incremental.json");
 
+    const customConfig = buildStrykerArgs({ selectors: ["src/a.ts"], configFile: "/tmp/stryker.config.json" });
+    expect(customConfig.slice(0, 4)).toEqual(["stryker", "run", "/tmp/stryker.config.json", "--inPlace"]);
+    expect(() => buildStrykerArgs({ selectors: ["src/a.ts"], configFile: "--evil" })).toThrow(/config file/i);
+
     expect(() =>
       buildStrykerArgs({
         selectors: ["src/a.ts"],

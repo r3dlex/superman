@@ -294,6 +294,7 @@ export function resolveEnclosingSelectors(
 
 export type StrykerArgOptions = {
   selectors: string[];
+  configFile?: string;
   concurrency?: number;
   dryRunOnly?: boolean;
   since?: string;
@@ -340,10 +341,12 @@ export function buildStrykerArgs(options: StrykerArgOptions): string[] {
     throw new Error(`G6: invalid Stryker concurrency: ${String(concurrency)}`);
   }
   const testFiles = [...new Set((options.testFiles ?? []).filter(isUsableStrykerTestFile))].sort();
+  const configFile = options.configFile ?? "stryker.config.json";
+  if (!configFile || configFile.startsWith("-")) throw new Error("G6: invalid Stryker config file");
   const args = [
     "stryker",
     "run",
-    "stryker.config.json",
+    configFile,
     ...(options.declaredOptions ?? []),
     "--inPlace",
     "--force",
