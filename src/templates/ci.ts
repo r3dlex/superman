@@ -1065,6 +1065,8 @@ function singlePlatformRunsOn(platform: Pick<CiPlatform, "runnerGroup" | "runsOn
     : [`    runs-on: ${JSON.stringify(platform.runsOn)}`];
 }
 
+const SAME_REPO_PR_GUARD = "github.event.pull_request.head.repo.full_name == github.repository";
+
 function slowMutationEngineJobs(
   profile: CiProfile,
   engines: readonly MutationEngineConfigEntry[] | undefined,
@@ -1080,7 +1082,7 @@ function slowMutationEngineJobs(
     lines.push(
       `  g6-slow-${slug}:`,
       `    name: g6-slow (${singleLine(engine.tool)})`,
-      "    if: github.event_name == 'pull_request'",
+      `    if: github.event_name == 'pull_request' && ${SAME_REPO_PR_GUARD}`,
       "    timeout-minutes: 60",
       "    env:",
       `      HEAD_REF: ${ghaExpr("github.head_ref || github.ref_name")}`,
@@ -1301,7 +1303,7 @@ function gatesAndNightlyJobs(params: {
   return [
     "  gates:",
     `    name: ${ghaExpr("matrix.check")}`,
-    "    if: github.event_name != 'schedule'",
+    `    if: github.event_name != 'schedule' && (github.event_name != 'pull_request' || ${SAME_REPO_PR_GUARD})`,
     "    timeout-minutes: 30",
     ...jobEnvLines(profile.coverage, false),
     "    strategy:",
