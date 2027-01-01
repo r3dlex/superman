@@ -1,5 +1,5 @@
 ---
-id: WRK-033
+id: WRK-035
 title: G6 refuses a static named fault because Stryker with --testFiles switches a static mutant on only after the import
 domain: workaround
 rules: false
