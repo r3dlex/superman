@@ -17,7 +17,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { afterAll, describe, expect, test, vi } from "vitest";
 import { sha256Hex } from "../src/core/hash.ts";
 import { mutantIdentity, sourceShape } from "../src/gates/mutationScope.ts";
@@ -27,6 +27,28 @@ import { executeStageG6, inspectQualityRatchet, type StageMutationContext } from
 import { evaluateFullStageQuality } from "../src/gates/stageQuality.ts";
 import { configTemplate } from "../src/templates/config.ts";
 import { type Call, nodeHost, type Row, responderHost } from "./support/execHost.ts";
+
+const fsControl = vi.hoisted(() => ({ failWrite: false, failMkdtemp: false }));
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  return {
+    ...actual,
+    mkdtempSync: (...args: Parameters<typeof actual.mkdtempSync>) => {
+      if (fsControl.failMkdtemp && String(args[0]).includes("superman-stryker-events-")) {
+        fsControl.failMkdtemp = false;
+        throw new Error("simulated event recorder temp directory failure");
+      }
+      return actual.mkdtempSync(...args);
+    },
+    writeFileSync: (...args: Parameters<typeof actual.writeFileSync>) => {
+      if (fsControl.failWrite && String(args[0]).includes("superman-stryker-events-")) {
+        fsControl.failWrite = false;
+        throw new Error("simulated event recorder config write failure");
+      }
+      return actual.writeFileSync(...args);
+    },
+  };
+});
 
 vi.setConfig({ testTimeout: 7_260_000, hookTimeout: 7_260_000 });
 
@@ -206,6 +228,39 @@ function parseSelectors(args: string[]): { selectors: string[]; files: string[] 
   const selectors = idx >= 0 ? args[idx + 1].split(",") : ["src/a.ts"];
   const files = [...new Set(selectors.map((s) => s.split(":")[0]))];
   return { selectors, files };
+}
+
+type EventRecorderConfig = {
+  reporters?: unknown;
+  eventReporter?: { baseDir?: unknown; [key: string]: unknown };
+};
+
+function eventRecorderConfigFromCall(call: Call): EventRecorderConfig {
+  const runIdx = call.args.indexOf("run");
+  const configArg = runIdx >= 0 ? call.args[runIdx + 1] : undefined;
+  if (!configArg) throw new Error("missing stryker config argument");
+  const configPath = isAbsolute(configArg) ? configArg : join(call.cwd ?? ".", configArg);
+  return JSON.parse(readFileSync(configPath, "utf8")) as EventRecorderConfig;
+}
+
+function eventRecorderBaseDir(call: Call): string {
+  const baseDir = eventRecorderConfigFromCall(call).eventReporter?.baseDir;
+  expect(typeof baseDir, "missing event recorder baseDir").toBe("string");
+  return baseDir as string;
+}
+
+function writeStrykerDryRunEvent(
+  call: Call,
+  timing: unknown,
+  fileName = "00000-onDryRunCompleted.json",
+  rawContent?: string,
+): void {
+  const baseDir = eventRecorderBaseDir(call);
+  mkdirSync(baseDir, { recursive: true });
+  writeFileSync(
+    join(baseDir, fileName),
+    rawContent ?? JSON.stringify({ timing, result: { tests: [] }, capabilities: {} }),
+  );
 }
 
 type RunHookResult = {
@@ -1751,7 +1806,7 @@ async function recordTimeoutDelays(run: (delays: readonly number[]) => Promise<v
   }
 }
 
-test("executeStageG6 runs normal-lane dry-run under the decoupled 1260s timeout and grants measurement a fresh 300s cap while emitting wallMs and phase timings", async () => {
+test("executeStageG6 runs normal-lane dry-run under the decoupled 1260s timeout and grants measurement a fresh 300s mutation cap plus the bounded internal dry-run allowance", async () => {
   const dir = setupRepo();
   await recordTimeoutDelays(async (delays) => {
     let clockMs = 0;
@@ -1768,7 +1823,7 @@ test("executeStageG6 runs normal-lane dry-run under the decoupled 1260s timeout 
     const res = await executeStageG6(makeCtx(dir, timedHost.host, { now: () => new Date(clockMs) }));
     expect(res.result.status).toBe("pass");
     expect(delays).toContain(1_260_000);
-    expect(delays).toContain(300_000);
+    expect(delays).toContain(1_560_000);
     expect(res.quality?.wallMs).toBe(5_000);
     expect(res.quality?.phases).toMatchObject({
       startup: 0,
@@ -1781,6 +1836,512 @@ test("executeStageG6 runs normal-lane dry-run under the decoupled 1260s timeout 
       cleanup: 0,
     });
   });
+});
+
+test("executeStageG6 decouples Stryker's internal initial test run from the normal-lane 300s mutation deadline when mutation work fits", async () => {
+  const dir = setupRepo();
+  writeFile(
+    dir,
+    "stryker.config.json",
+    JSON.stringify({
+      testRunner: "vitest",
+      incremental: false,
+      mutator: { excludedMutations: ["StringLiteral"] },
+      reporters: ["clear-text", "json"],
+    }),
+  );
+  let observed: EventRecorderConfig | undefined;
+  await recordTimeoutDelays(async (delays) => {
+    let clock = 0;
+    const host = makeHost(dir, {
+      onDryRun: () => {
+        clock += 10_000;
+        return { stdout: "Instrumented 1 source file(s) with 1 mutant(s)\n" };
+      },
+      onRun: (call) => {
+        clock += 420_000;
+        observed = eventRecorderConfigFromCall(call);
+        writeStrykerDryRunEvent(call, { net: 399000.4, overhead: 999.7 });
+        return {
+          stdout:
+            "13:27:00 (42) INFO DryRunExecutor Initial test run succeeded. Ran 10 tests in 6 minutes 40 seconds (net 999999 ms, overhead 0 ms).\n",
+        };
+      },
+    });
+    const passed = await executeStageG6(makeCtx(dir, host.host, { now: () => new Date(clock) }));
+    expect(passed.result.status, passed.result.reason).toBe("pass");
+    expect(delays).toContain(1_560_000);
+    expect(passed.quality?.wallMs).toBe(20_000);
+    expect(passed.quality?.phases).toMatchObject({ dryRun: 410_000, candidateRun: 20_000 });
+  });
+  expect(observed?.reporters).toEqual(["clear-text", "json", "event-recorder"]);
+  expect(typeof observed?.eventReporter?.baseDir).toBe("string");
+  expect(existsSync(dirname(observed?.eventReporter?.baseDir as string))).toBe(false);
+});
+
+test("executeStageG6 preserves existing eventRecorder reporters and eventReporter options", async () => {
+  const dir = setupRepo();
+  writeFile(
+    dir,
+    "stryker.config.json",
+    JSON.stringify({
+      testRunner: "vitest",
+      incremental: false,
+      mutator: { excludedMutations: ["StringLiteral"] },
+      reporters: ["clear-text", "event-recorder"],
+      eventReporter: { foo: "bar" },
+    }),
+  );
+  let observed: EventRecorderConfig | undefined;
+  let clock = 0;
+  const host = makeHost(dir, {
+    onDryRun: () => {
+      clock += 10_000;
+      return { stdout: "Instrumented 1 source file(s) with 1 mutant(s)\n" };
+    },
+    onRun: (call) => {
+      clock += 420_000;
+      observed = eventRecorderConfigFromCall(call);
+      writeStrykerDryRunEvent(call, { net: 399000.4, overhead: 999.7 });
+      return {};
+    },
+  });
+  const result = await executeStageG6(makeCtx(dir, host.host, { now: () => new Date(clock) }));
+  expect(result.result.status, result.result.reason).toBe("pass");
+  expect(observed?.reporters).toEqual(["clear-text", "event-recorder"]);
+  expect(observed?.eventReporter).toMatchObject({ foo: "bar" });
+  expect(typeof observed?.eventReporter?.baseDir).toBe("string");
+});
+
+test("executeStageG6 still fails normal-lane mutation work that exceeds 300s after a decoupled internal initial test run", async () => {
+  const dir = setupRepo();
+  let clock = 0;
+  const host = makeHost(dir, {
+    onDryRun: () => {
+      clock += 10_000;
+      return { stdout: "Instrumented 1 source file(s) with 1 mutant(s)\n" };
+    },
+    onRun: (call) => {
+      clock += 720_000;
+      writeStrykerDryRunEvent(call, { net: 399000.4, overhead: 999.7 });
+      return {};
+    },
+  });
+  const over = await executeStageG6(makeCtx(dir, host.host, { now: () => new Date(clock) }));
+  expect(over.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
+  expect(over.result.reason).toContain("exceeded aggregate mutation deadline");
+  expect(over.quality?.phases).toMatchObject({ dryRun: 410_000, candidateRun: 320_000 });
+});
+
+test("executeStageG6 bounds and validates structured Stryker dry-run event timing", async () => {
+  const fakeLine =
+    "13:27:00 (42) INFO DryRunExecutor Initial test run succeeded. Ran 10 tests in 6 minutes 40 seconds (net 400000 ms, overhead 0 ms).\n";
+  const cases: Array<{
+    name: string;
+    writeEvent?: (call: Call) => void;
+    stdout?: string;
+    stepMs: number;
+    status: "pass" | "fail";
+    wallMs?: number;
+    dryRun: number;
+    candidateRun: number;
+  }> = [
+    {
+      name: "missing event charges the whole run",
+      stdout: fakeLine,
+      stepMs: 120_000,
+      status: "pass",
+      wallMs: 120_000,
+      dryRun: 10_000,
+      candidateRun: 120_000,
+    },
+    {
+      name: "malformed event JSON charges the whole run",
+      writeEvent: (call) => writeStrykerDryRunEvent(call, undefined, undefined, "{broken"),
+      stepMs: 20_000,
+      status: "pass",
+      wallMs: 20_000,
+      dryRun: 10_000,
+      candidateRun: 20_000,
+    },
+    {
+      name: "non-numeric timing charges the whole run",
+      writeEvent: (call) => writeStrykerDryRunEvent(call, { net: "399000", overhead: 1000 }),
+      stepMs: 20_000,
+      status: "pass",
+      wallMs: 20_000,
+      dryRun: 10_000,
+      candidateRun: 20_000,
+    },
+    {
+      name: "negative timing charges the whole run",
+      writeEvent: (call) => writeStrykerDryRunEvent(call, { net: -1, overhead: 1000 }),
+      stepMs: 20_000,
+      status: "pass",
+      wallMs: 20_000,
+      dryRun: 10_000,
+      candidateRun: 20_000,
+    },
+    {
+      name: "duplicate dry-run events charge the whole run",
+      writeEvent: (call) => {
+        writeStrykerDryRunEvent(call, { net: 100_000, overhead: 0 }, "00000-onDryRunCompleted.json");
+        writeStrykerDryRunEvent(call, { net: 100_000, overhead: 0 }, "00001-onDryRunCompleted.json");
+      },
+      stepMs: 120_000,
+      status: "pass",
+      wallMs: 120_000,
+      dryRun: 10_000,
+      candidateRun: 120_000,
+    },
+    {
+      name: "fractional millisecond timing is accepted",
+      writeEvent: (call) => writeStrykerDryRunEvent(call, { net: 399000.4, overhead: 999.7 }),
+      stepMs: 420_000,
+      status: "pass",
+      wallMs: 20_000,
+      dryRun: 410_000,
+      candidateRun: 20_000,
+    },
+    {
+      name: "exactly DRY_RUN_COUNT_MS is accepted",
+      writeEvent: (call) => writeStrykerDryRunEvent(call, { net: 1_260_000, overhead: 0 }),
+      stepMs: 1_400_000,
+      status: "pass",
+      wallMs: 140_000,
+      dryRun: 1_270_000,
+      candidateRun: 140_000,
+    },
+    {
+      name: "above DRY_RUN_COUNT_MS fails closed",
+      writeEvent: (call) => writeStrykerDryRunEvent(call, { net: 1_260_001, overhead: 0 }),
+      stepMs: 1_400_000,
+      status: "fail",
+      dryRun: 10_000,
+      candidateRun: 1_400_000,
+    },
+    {
+      name: "timing at or above total run time fails closed",
+      writeEvent: (call) => writeStrykerDryRunEvent(call, { net: 500_000, overhead: 0 }),
+      stepMs: 420_000,
+      status: "fail",
+      dryRun: 10_000,
+      candidateRun: 420_000,
+    },
+    {
+      name: "timing exactly at total run time fails closed",
+      writeEvent: (call) => writeStrykerDryRunEvent(call, { net: 420_000, overhead: 0 }),
+      stepMs: 420_000,
+      status: "fail",
+      dryRun: 10_000,
+      candidateRun: 420_000,
+    },
+    {
+      name: "empty event directory charges the whole run",
+      writeEvent: (call) => mkdirSync(eventRecorderBaseDir(call), { recursive: true }),
+      stepMs: 120_000,
+      status: "pass",
+      wallMs: 120_000,
+      dryRun: 10_000,
+      candidateRun: 120_000,
+    },
+    {
+      name: "non-event files beside one event keep its timing",
+      writeEvent: (call) => {
+        writeStrykerDryRunEvent(call, { net: 399000.4, overhead: 999.7 });
+        writeFileSync(join(eventRecorderBaseDir(call), "notes.txt"), "ignored");
+      },
+      stepMs: 420_000,
+      status: "pass",
+      wallMs: 20_000,
+      dryRun: 410_000,
+      candidateRun: 20_000,
+    },
+    {
+      name: "event filename with a prefix is ignored",
+      writeEvent: (call) =>
+        writeStrykerDryRunEvent(call, { net: 60000, overhead: 10000 }, "x00000-onDryRunCompleted.json"),
+      stepMs: 120_000,
+      status: "pass",
+      wallMs: 120_000,
+      dryRun: 10_000,
+      candidateRun: 120_000,
+    },
+    {
+      name: "event filename with a suffix is ignored",
+      writeEvent: (call) =>
+        writeStrykerDryRunEvent(call, { net: 60000, overhead: 10000 }, "00000-onDryRunCompleted.json.bak"),
+      stepMs: 120_000,
+      status: "pass",
+      wallMs: 120_000,
+      dryRun: 10_000,
+      candidateRun: 120_000,
+    },
+    {
+      name: "dangling event file symlink charges the whole run",
+      writeEvent: (call) => {
+        const baseDir = eventRecorderBaseDir(call);
+        mkdirSync(baseDir, { recursive: true });
+        symlinkSync(join(baseDir, "missing-target.json"), join(baseDir, "00000-onDryRunCompleted.json"));
+      },
+      stepMs: 120_000,
+      status: "pass",
+      wallMs: 120_000,
+      dryRun: 10_000,
+      candidateRun: 120_000,
+    },
+    {
+      name: "event without timing charges the whole run",
+      writeEvent: (call) => writeStrykerDryRunEvent(call, undefined),
+      stepMs: 20_000,
+      status: "pass",
+      wallMs: 20_000,
+      dryRun: 10_000,
+      candidateRun: 20_000,
+    },
+    {
+      name: "event with null timing charges the whole run",
+      writeEvent: (call) => writeStrykerDryRunEvent(call, undefined, undefined, '{"timing":null}'),
+      stepMs: 20_000,
+      status: "pass",
+      wallMs: 20_000,
+      dryRun: 10_000,
+      candidateRun: 20_000,
+    },
+    {
+      name: "non-numeric net timing charges the whole run",
+      writeEvent: (call) => writeStrykerDryRunEvent(call, { net: "5", overhead: 0 }),
+      stepMs: 120_000,
+      status: "pass",
+      wallMs: 120_000,
+      dryRun: 10_000,
+      candidateRun: 120_000,
+    },
+    {
+      name: "non-numeric overhead timing charges the whole run",
+      writeEvent: (call) => writeStrykerDryRunEvent(call, { net: 5, overhead: "0" }),
+      stepMs: 120_000,
+      status: "pass",
+      wallMs: 120_000,
+      dryRun: 10_000,
+      candidateRun: 120_000,
+    },
+    {
+      name: "negative overhead timing charges the whole run",
+      writeEvent: (call) => writeStrykerDryRunEvent(call, { net: 5, overhead: -1 }),
+      stepMs: 120_000,
+      status: "pass",
+      wallMs: 120_000,
+      dryRun: 10_000,
+      candidateRun: 120_000,
+    },
+    {
+      name: "zero net with positive overhead is accepted",
+      writeEvent: (call) => writeStrykerDryRunEvent(call, { net: 0, overhead: 5000 }),
+      stepMs: 120_000,
+      status: "pass",
+      wallMs: 115_000,
+      dryRun: 15_000,
+      candidateRun: 115_000,
+    },
+  ];
+  for (const item of cases) {
+    const dir = setupRepo();
+    let clock = 0;
+    const host = makeHost(dir, {
+      onDryRun: () => {
+        clock += 10_000;
+        return { stdout: "Instrumented 1 source file(s) with 1 mutant(s)\n" };
+      },
+      onRun: (call) => {
+        clock += item.stepMs;
+        item.writeEvent?.(call);
+        return { stdout: item.stdout ?? "" };
+      },
+    });
+    const result = await executeStageG6(makeCtx(dir, host.host, { now: () => new Date(clock) }));
+    expect(result.result.status, `${item.name}: ${result.result.reason}`).toBe(item.status);
+    if (item.status === "fail") {
+      expect(result.result.reason, item.name).toMatch(/exceeded (aggregate mutation deadline|job cap)/u);
+    } else {
+      expect(result.quality?.wallMs, item.name).toBe(item.wallMs);
+    }
+    expect(result.quality?.phases, item.name).toMatchObject({
+      dryRun: item.dryRun,
+      candidateRun: item.candidateRun,
+    });
+  }
+});
+
+test("executeStageG6 falls back to charging the whole run when Stryker config cannot carry the event recorder", async () => {
+  const baseConfig = {
+    testRunner: "vitest",
+    incremental: false,
+    mutator: { excludedMutations: ["StringLiteral"] },
+  };
+  const cases: Array<{
+    name: string;
+    config?: Record<string, unknown>;
+    onDryRun?: (dir: string) => void;
+  }> = [
+    { name: "reporters string", config: { ...baseConfig, reporters: "clear-text" } },
+    { name: "reporters empty array", config: { ...baseConfig, reporters: [] } },
+    { name: "reporter empty string", config: { ...baseConfig, reporters: [""] } },
+    { name: "reporter non-string", config: { ...baseConfig, reporters: ["clear-text", 42] } },
+    { name: "reporter array entry", config: { ...baseConfig, reporters: ["clear-text", ["nested"]] } },
+    { name: "eventReporter string", config: { ...baseConfig, eventReporter: "reports" } },
+    { name: "eventReporter null", config: { ...baseConfig, eventReporter: null } },
+    {
+      name: "config removed after preflight",
+      onDryRun: (dir) => rmSync(join(dir, "stryker.config.json")),
+    },
+    {
+      name: "config malformed after preflight",
+      onDryRun: (dir) => writeFileSync(join(dir, "stryker.config.json"), "{broken"),
+    },
+    {
+      name: "config non-object after preflight",
+      onDryRun: (dir) => writeFileSync(join(dir, "stryker.config.json"), "[]"),
+    },
+  ];
+  for (const item of cases) {
+    const dir = setupRepo();
+    if (item.config) writeFile(dir, "stryker.config.json", JSON.stringify(item.config));
+    let clock = 0;
+    const { host, calls } = makeHost(dir, {
+      onDryRun: () => {
+        clock += 10_000;
+        item.onDryRun?.(dir);
+        return { stdout: "Instrumented 1 source file(s) with 1 mutant(s)\n" };
+      },
+      onRun: () => {
+        clock += 420_000;
+        return {};
+      },
+    });
+    const result = await executeStageG6(makeCtx(dir, host, { now: () => new Date(clock) }));
+    expect(result.result, item.name).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
+    expect(result.result.reason, item.name).toContain("exceeded aggregate mutation deadline");
+    expect(result.quality?.phases, item.name).toMatchObject({ dryRun: 10_000, candidateRun: 420_000 });
+    const runCall = calls.find(
+      (call) => call.args.includes("stryker") && call.args.includes("run") && !call.args.includes("--dryRunOnly"),
+    );
+    expect(runCall, item.name).toBeDefined();
+    const runIdx = runCall?.args.indexOf("run") ?? -1;
+    expect(runCall?.args[runIdx + 1], item.name).toBe("stryker.config.json");
+  }
+});
+
+test("executeStageG6 charges the whole run when the event recorder temp directory cannot be created", async () => {
+  const dir = setupRepo();
+  let clock = 0;
+  const { host } = makeHost(dir, {
+    onDryRun: () => {
+      clock += 10_000;
+      return { stdout: "Instrumented 1 source file(s) with 1 mutant(s)\n" };
+    },
+    onRun: () => {
+      clock += 420_000;
+      return {};
+    },
+  });
+  fsControl.failMkdtemp = true;
+  try {
+    const result = await executeStageG6(makeCtx(dir, host, { now: () => new Date(clock) }));
+    expect(fsControl.failMkdtemp).toBe(false);
+    expect(result.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
+    expect(result.result.reason).toContain("exceeded aggregate mutation deadline");
+    expect(result.quality?.phases).toMatchObject({ dryRun: 10_000, candidateRun: 420_000 });
+  } finally {
+    fsControl.failMkdtemp = false;
+  }
+});
+
+test("executeStageG6 removes the event recorder temp directory when the config write fails", async () => {
+  const dir = setupRepo();
+  const cleanupDir = makeDir("superman-g6-tmp-");
+  const previousTmpdir = process.env.TMPDIR;
+  process.env.TMPDIR = cleanupDir;
+  try {
+    let clock = 0;
+    const { host } = makeHost(dir, {
+      onDryRun: () => {
+        clock += 10_000;
+        return { stdout: "Instrumented 1 source file(s) with 1 mutant(s)\n" };
+      },
+      onRun: () => {
+        clock += 420_000;
+        return {};
+      },
+    });
+    fsControl.failWrite = true;
+    const result = await executeStageG6(makeCtx(dir, host, { now: () => new Date(clock) }));
+    expect(fsControl.failWrite).toBe(false);
+    expect(result.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
+    expect(result.result.reason).toContain("exceeded aggregate mutation deadline");
+    expect(result.quality?.phases).toMatchObject({ dryRun: 10_000, candidateRun: 420_000 });
+    expect(readdirSync(cleanupDir)).toEqual([]);
+  } finally {
+    fsControl.failWrite = false;
+    if (previousTmpdir === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = previousTmpdir;
+    rmSync(cleanupDir, { recursive: true, force: true });
+  }
+});
+
+test("executeStageG6 does not decouple internal initial test runs on normal-lane baseRun or slow-lane measurements", async () => {
+  const internalDryRunLine =
+    "13:27:00 (42) INFO DryRunExecutor Initial test run succeeded. Ran 10 tests in 6 minutes 40 seconds (net 399000 ms, overhead 1000 ms).\n";
+  const dir = setupRepo();
+  const baseDir = setupRepo();
+  let normalClock = 0;
+  const normalHost = makeHost(dir, {
+    onDryRun: () => {
+      normalClock += 10_000;
+      return { stdout: "Instrumented 1 source file(s) with 1 mutant(s)\n" };
+    },
+    onRun: (call) => {
+      normalClock += 420_000;
+      const runIdx = call.args.indexOf("run");
+      const configArg = runIdx >= 0 ? call.args[runIdx + 1] : undefined;
+      if (configArg && isAbsolute(configArg)) {
+        writeStrykerDryRunEvent(call, { net: 399000.4, overhead: 999.7 });
+      }
+      return { stdout: internalDryRunLine };
+    },
+  });
+  const baseRun = await executeStageG6(
+    makeCtx(dir, normalHost.host, {
+      now: () => new Date(normalClock),
+      materializeBaseSnapshot: async () => baseDir,
+    }),
+  );
+  expect(baseRun.result).toMatchObject({ gate: "G6", status: "fail", kind: "incomplete-report" });
+  expect(baseRun.result.reason).toContain("exceeded aggregate mutation deadline");
+  expect(baseRun.quality?.phases).toMatchObject({ dryRun: 410_000, candidateRun: 20_000, baseRun: 420_000 });
+
+  let slowClock = 0;
+  const slowHost = makeHost(dir, {
+    onDryRun: () => {
+      slowClock += 10_000;
+      return { stdout: "Instrumented 1 source file(s) with 1 mutant(s)\n" };
+    },
+    onRun: () => {
+      slowClock += 420_000;
+      return { stdout: internalDryRunLine };
+    },
+  });
+  const slow = await executeStageG6(
+    makeCtx(dir, slowHost.host, {
+      mutationLane: "slow",
+      now: () => new Date(slowClock),
+      env: { SUPERMAN_SLOW_REASON: "normal lane budget exceeded" },
+      mutationPolicy: { scope: ["src/**/*.ts"], budget: 300, critical: [] },
+    }),
+  );
+  expect(slow.result.status, slow.result.reason).toBe("pass");
+  expect(slow.quality?.wallMs).toBe(430_000);
+  expect(slow.quality?.phases).toMatchObject({ dryRun: 10_000, candidateRun: 420_000 });
 });
 
 test("executeStageG6 fails closed before spawning dry-run when the slow-lane budget is already exhausted", async () => {

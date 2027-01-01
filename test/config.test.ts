@@ -385,6 +385,14 @@ test("gates.mutation enablement truth table is enforced identically by schema an
   (schemaDisabledActive.gates as Record<string, unknown>).mutation = { enabled: false, engines: [activeTs] };
   expect(validateSchema(schemaDisabledActive, schema).length).toBeGreaterThan(0);
 
+  const disabledWithMixed = fixture((config) => {
+    (config.gates as Record<string, unknown>).mutation = { enabled: false, engines: [activeTs, naPython] };
+  });
+  expect((await doctor(disabledWithMixed)).code).toBe(2);
+  const schemaDisabledMixed = parseValid();
+  (schemaDisabledMixed.gates as Record<string, unknown>).mutation = { enabled: false, engines: [activeTs, naPython] };
+  expect(validateSchema(schemaDisabledMixed, schema).length).toBeGreaterThan(0);
+
   const disabledWithTool = fixture((config) => {
     (config.gates as Record<string, unknown>).mutation = { enabled: false, tool: "stryker" };
   });
@@ -393,14 +401,17 @@ test("gates.mutation enablement truth table is enforced identically by schema an
   const enabledNaOnly = fixture((config) => {
     (config.gates as Record<string, unknown>).mutation = { enabled: true, engines: [naTs] };
   });
-  const enabledNaOnlyRes = await doctor(enabledNaOnly);
-  expect(enabledNaOnlyRes.code).toBe(2);
-  expect(enabledNaOnlyRes.stderr).toContain("/gates/mutation/engines");
+  expect(await doctor(enabledNaOnly)).toEqual({ code: 0, stdout: "doctor: ok\n", stderr: "" });
+  const schemaEnabledNaOnly = parseValid();
+  (schemaEnabledNaOnly.gates as Record<string, unknown>).mutation = { enabled: true, engines: [naTs] };
+  expect(validateSchema(schemaEnabledNaOnly, schema)).toEqual([]);
 
   const enabledEmpty = fixture((config) => {
     (config.gates as Record<string, unknown>).mutation = { enabled: true, engines: [] };
   });
-  expect((await doctor(enabledEmpty)).code).toBe(2);
+  const enabledEmptyRes = await doctor(enabledEmpty);
+  expect(enabledEmptyRes.code).toBe(2);
+  expect(enabledEmptyRes.stderr).toContain("/gates/mutation/engines");
   const schemaEnabledEmpty = parseValid();
   (schemaEnabledEmpty.gates as Record<string, unknown>).mutation = { enabled: true, engines: [] };
   expect(validateSchema(schemaEnabledEmpty, schema).length).toBeGreaterThan(0);
@@ -411,7 +422,7 @@ test("gates.mutation enablement truth table is enforced identically by schema an
   const dupRes = await doctor(duplicateLanguage);
   expect(dupRes.code).toBe(2);
   expect(dupRes.stderr).toContain("duplicate declaration for language");
-  expect(dupRes.stderr).not.toContain("requires at least one active engine declaration");
+  expect(dupRes.stderr).not.toContain("requires at least one engine entry");
 
   for (const topKey of ["mutationActiveEngine", "mutationNaEngine"] as const) {
     const unknownTop = fixture((config) => {
