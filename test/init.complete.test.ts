@@ -594,7 +594,9 @@ test("a resolved profile renders the reviewed self-hosted workflow and preserves
   expect((await init(cwd, ["--ci-profile", "profile.json"])).code).toBe(0);
   const path = join(cwd, ".github", "workflows", "superman.yml");
   const workflow = readFileSync(path, "utf8");
-  expect(workflow).toContain("    if: github.event_name != 'schedule'\n");
+  expect(workflow).toContain(
+    "    if: github.event_name != 'schedule' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)\n",
+  );
   expect(workflow).toContain(
     "    runs-on:\n      group: ${{ matrix.runnerGroup }}\n      labels: ${{ matrix.runsOn }}\n",
   );
