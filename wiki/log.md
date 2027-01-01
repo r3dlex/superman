@@ -4,6 +4,7 @@ Record newest-first `YYYY-MM-DD` headings with one PR-number-keyed entry per PR 
 
 ## 2027-01-01
 
+- PR #335: spec(superman-v0) - resolve D9 (CI doctor requires no GitHub App private key per §8.5/§9.3; guard fork PRs off self-hosted runners in .github/workflows/ci.yml and generated templates) and bring ticket 185; no wiki content promoted
 - PR #333: 178 - support Cargo.lock in G11 Trivy, add pinned Deno fallback dependency audit with strict preflight, and allow declared absence-only G11 n/a (minor 0.2.0); no wiki content promoted
 
 ## 2026-12-31
