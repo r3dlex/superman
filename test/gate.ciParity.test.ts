@@ -1615,13 +1615,13 @@ describe("CI, nightly, and g6-slow stage parity", () => {
     });
   });
 
-  test("executeStageG6 grants an in-budget fast-lane measurement a fresh 300s cap after decoupled critical and dry-run steps", async () => {
+  test("executeStageG6 grants an in-budget fast-lane measurement a fresh 300s mutation cap plus the decoupled internal dry-run allowance after decoupled critical and dry-run steps", async () => {
     const { makeCtx } = createDecoupledTimeoutG6Fixture({ dryCount: 1 });
     await withCapturedTimeouts(async (delays) => {
       const fastPass = await executeStageG6(makeCtx());
       expect(fastPass.result.status, fastPass.result.reason).toBe("pass");
       expect(delays).toContain(1_260_000);
-      expect(delays).toContain(300_000);
+      expect(delays).toContain(1_560_000);
     });
   });
 
