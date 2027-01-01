@@ -1743,6 +1743,7 @@ Milestone labels are thematic. §8.6 restructuring coexistence governs the merge
 | 182 | M7 | init output without prose comments | None | `spec/superman-v0-init-comment-free-hook`: regenerate the protected committed `.superman/hooks/pre-commit` asset to match the comment-free hook template |
 | 184 | M6 | Add the narrow regression-test ticket kind | None | None |
 | 185 | M7 | CI doctor skips GitHub App key and CI templates guard fork PRs off self-hosted runners (D9) | None | None |
+| 186 | M7 | Refuse dependency-mutating commands in a shared main checkout | None | `spec/superman-v0-shared-checkout-guard-docs`: agent rule in WORKFLOW.md and AGENTS.md (root documents, spec-kind PR) |
 
 The **Blocked by** column is the machine-readable value from each ticket's own `**Blocked by:**` line; readiness is derived from that grammar, not declared here. Ticket 11's `**Blocked by:**` line includes tickets 80–85 and their five named protected follow-ups (`spec/superman-v0-release-version-rule`, `spec/superman-v0-apm-g14`, `spec/superman-v0-waza-g15`, `spec/superman-v0-copilot-catalog`, `spec/superman-v0-npm-package-adopt`); `spec/superman-v0-release` is named in ticket 11's `**Follow-up:**` line as its later activation follow-up, not as a separate blocker.
 
