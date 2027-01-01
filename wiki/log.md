@@ -2,6 +2,10 @@
 
 Record newest-first `YYYY-MM-DD` headings with one PR-number-keyed entry per PR before review.
 
+## 2027-01-01
+
+- PR #336: spec(superman-v0) - record the 2027-01-01 shared-main-checkout `pnpm install` incident (during PR #307 / ticket 152 work) and propose ticket 186: dependency-mutating commands only in the agent's own per-task worktree, frozen lockfiles per package manager (pnpm, cargo, uv, pip), and a pre-command guard or agent rule refusing them in a shared main checkout; tracker proposal only, Kind knowledge / Status blocked pending the owner's guard-shape decision; no wiki content promoted
+
 ## 2026-12-31
 
 - PR #331: spec(superman-v0) - allow the single G12-required PR #307 wiki log entry in ticket 152; tracker scope only; no wiki content promoted
