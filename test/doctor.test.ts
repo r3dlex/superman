@@ -2173,3 +2173,80 @@ test("outside GitHub Actions CI, doctor still requires SUPERMAN_APP_KEY_PATH, gh
     expect(badCred.stderr).toBe("doctor: push remote origin uses credential helper osxkeychain\n");
   }
 });
+
+test("local app-mode doctor records auth-status pass, exits 2 when gh is missing, checks key before token, and rethrows unexpected errors", async () => {
+  const data = fixture();
+  const appOk = await doctor(data);
+  const appReceipt = JSON.parse(assertAndReadReceipt(appOk.receipt ?? "")) as {
+    results: { gate: string; status: string }[];
+  };
+  expect(appReceipt.results).toContainEqual({ gate: "auth-status", status: "pass" });
+
+  const missingGh = await doctor(data, baseRoutes([{ program: "gh", args: ["auth", "status"], missing: true }]));
+  expect(missingGh.code).toBe(2);
+  expect(missingGh.stderr).toBe("doctor: gh is not installed\n");
+
+  const approverNoKey = fixture();
+  const cfg = JSON.parse(readFileSync(join(approverNoKey.root, "superman.config.json"), "utf8")) as {
+    identity: { approvers: string[] };
+  };
+  cfg.identity.approvers.push("r3dlex-superman-bot[bot]");
+  writeFileSync(join(approverNoKey.root, "superman.config.json"), JSON.stringify(cfg));
+  const keyFirst = await doctor(
+    approverNoKey,
+    baseRoutes([{ program: "gh", args: ["auth", "status"], stdout: "not logged in\n", code: 1 }]),
+    environment(approverNoKey, { SUPERMAN_APP_KEY_PATH: undefined }),
+  );
+  expect(keyFirst.code).toBe(1);
+  expect(keyFirst.stderr).toBe("doctor: SUPERMAN_APP_KEY_PATH is not set\n");
+
+  const explodingHttp: Http = async () => ({
+    status: 200,
+    text: async () => {
+      throw new Error("unexpected stream error");
+    },
+  });
+  const exploded = await doctor(data, baseRoutes(), environment(data), { http: explodingHttp, calls: [] });
+  expect(exploded).toEqual({ code: 2, stdout: "", stderr: "doctor: tool failure\n" });
+});
+
+test("local machine-user doctor records identity and scopes passes, refuses nonzero /user with valid body, and requires both repo and workflow scopes", async () => {
+  const machine = fixture(machineAgent);
+  const machineOk = await doctor(machine, machineRoutes(), machineEnvironment(machine), fakeHttp({}));
+  const machineReceipt = JSON.parse(assertAndReadReceipt(machineOk.receipt ?? "")) as {
+    results: { gate: string; status: string }[];
+  };
+  expect(machineReceipt.results).toEqual(
+    expect.arrayContaining([
+      { gate: "identity", status: "pass" },
+      { gate: "scopes", status: "pass" },
+      { gate: "permission", status: "pass" },
+    ]),
+  );
+
+  const nonZeroWithBody = await doctor(
+    machine,
+    machineRoutes([{ program: "gh", args: ["api", "/user"], stdout: '{"login":"r3dlex-bot"}\n', code: 1 }]),
+    machineEnvironment(machine),
+    fakeHttp({}),
+  );
+  expect(nonZeroWithBody.code).toBe(2);
+  expect(nonZeroWithBody.stderr).toBe("doctor: identity check failed\n");
+
+  for (const singleScope of ["repo", "workflow"]) {
+    const partial = await doctor(
+      machine,
+      machineRoutes([
+        {
+          program: "gh",
+          args: ["auth", "status"],
+          stdout: `github.com\n  ✓ Logged in to github.com account r3dlex-bot\n  - Token scopes: '${singleScope}'\n`,
+        },
+      ]),
+      machineEnvironment(machine),
+      fakeHttp({}),
+    );
+    expect(partial.code).toBe(1);
+    expect(partial.stderr).toBe(`doctor: machine-user token lacks the repo/workflow scopes: ${singleScope}\n`);
+  }
+});
