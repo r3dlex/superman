@@ -160,7 +160,7 @@ function validateDenoManifestFreshness(
 ): { ok: true } | { ok: false; reason: string } {
   for (const mapName of ["import_map.json", "import-map.json"]) {
     if (existsSync(join(scanRoot, mapName))) {
-      return { ok: false, reason: `G11: unsupported Deno import map ${mapName} cannot be audited by deno audit` };
+      return { ok: false, reason: `G11: unsupported deno import map ${mapName} cannot be audited by deno audit` };
     }
   }
   for (const name of ["deno.json", "deno.jsonc"]) {
@@ -217,7 +217,7 @@ export function preflightDenoAudit(
 ): { ok: true; auditedPackages: number } | { ok: false; reason: string } {
   const lockPath = join(scanRoot, "deno.lock");
   if (!existsSync(lockPath)) {
-    return { ok: false, reason: "G11: Deno fallback dependency audit requires a regular non-empty deno.lock" };
+    return { ok: false, reason: "G11: deno fallback dependency audit requires a regular non-empty deno.lock" };
   }
   const stat = lstatSync(lockPath);
   if (stat.isSymbolicLink() || !stat.isFile() || stat.size === 0) {

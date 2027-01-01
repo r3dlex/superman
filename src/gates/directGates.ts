@@ -703,7 +703,7 @@ async function runDenoFallbackAudit(
   if (!preflight.ok) return failResult("G11", "policy-refusal", preflight.reason, trivyVersion);
   const denoPin = resolveDenoPin(ctx);
   if (!denoPin) {
-    return failResult("G11", "policy-refusal", "G11: Deno fallback audit requires a pinned deno version", trivyVersion);
+    return failResult("G11", "policy-refusal", "G11: deno fallback audit requires a pinned deno version", trivyVersion);
   }
   const denoBin = resolveDenoBin(ctx, denoPin) ?? "deno";
   const ver = await runTool(ctx.scanRoot, [denoBin, "--version"], { host: ctx.host, env: ctx.env }, DEFAULT_TIMEOUT_MS);
