@@ -529,6 +529,24 @@ function checkAssetPins(lock: Lock, assetVersions: Record<string, string>): { ch
   return { checked, failures };
 }
 
+const CI_AGENT_PREFLIGHT_NA_REASON = "agent-only preflight check skipped in GitHub Actions CI (spec §8.5/§9.3)";
+const CI_FORBIDDEN_APP_KEY_REASON = "GitHub App private key must not be present in CI jobs (spec §8.5/§9.3)";
+
+function recordCiAgentPreflightChecks(
+  env: Record<string, string | undefined>,
+  results: ReceiptInput["results"],
+  fail: (gate: string, reason: string, tool?: boolean) => void,
+): void {
+  for (const gate of ["auth-status", "push-remote", "push-credential"] as const) {
+    results.push({ gate, status: "n/a", reason: CI_AGENT_PREFLIGHT_NA_REASON });
+  }
+  if (env.SUPERMAN_APP_KEY_PATH) {
+    fail("identity", CI_FORBIDDEN_APP_KEY_REASON);
+  } else {
+    results.push({ gate: "identity", status: "n/a", reason: CI_AGENT_PREFLIGHT_NA_REASON });
+  }
+}
+
 export async function runDoctor(options: DoctorOptions): Promise<DoctorResult> {
   const loaded = loadConfigOrFail(options.cwd);
   if (!loaded.ok) return loaded.failure;
@@ -567,96 +585,100 @@ export async function runDoctor(options: DoctorOptions): Promise<DoctorResult> {
     fail("archgate", `ARCHGATE_TELEMETRY is ${value}; expected "0"`);
   } else pass("archgate");
 
-  const auth = await exec(["gh", "auth", "status"], { cwd, env, timeoutMs: TOOL_TIMEOUT_MS }, host);
-  const authOutput = `${auth.stdout}\n${auth.stderr}`;
-  if (auth.error?.code === "ENOENT") fail("auth-status", "gh is not installed", true);
-  else if (auth.error) fail("auth-status", "gh auth status failed", true);
-  else {
-    const approver = approverIn(authOutput, typed.identity.approvers);
-    if (approver) fail("auth-status", `gh auth status names an approver: ${approver}`);
-    else pass("auth-status");
-  }
-
-  const identity = createIdentity(typed, {
-    cwd,
-    env,
-    http: options.http ?? defaultHttp,
-    now,
-  });
-
-  const remote = identity.pushRemote();
-  const push = await exec(
-    ["git", "remote", "get-url", "--push", "--all", remote.name],
-    { cwd, env, timeoutMs: TOOL_TIMEOUT_MS },
-    host,
-  );
-  if (push.error || push.status !== 0) {
-    fail("push-remote", `push remote ${remote.name} is not configured`, Boolean(push.error));
-  } else if (normalizeRemote(push.stdout) !== remote.repo.toLowerCase()) {
-    fail("push-remote", `push remote ${remote.name} is ${normalizeRemote(push.stdout)}, expected ${remote.repo}`);
+  if (env.GITHUB_ACTIONS === "true") {
+    recordCiAgentPreflightChecks(env, results, fail);
   } else {
-    pass("push-remote");
-    const credential = await checkPushCredential({
-      remoteName: remote.name,
-      remoteUrl: push.stdout,
+    const auth = await exec(["gh", "auth", "status"], { cwd, env, timeoutMs: TOOL_TIMEOUT_MS }, host);
+    const authOutput = `${auth.stdout}\n${auth.stderr}`;
+    if (auth.error?.code === "ENOENT") fail("auth-status", "gh is not installed", true);
+    else if (auth.error) fail("auth-status", "gh auth status failed", true);
+    else {
+      const approver = approverIn(authOutput, typed.identity.approvers);
+      if (approver) fail("auth-status", `gh auth status names an approver: ${approver}`);
+      else pass("auth-status");
+    }
+
+    const identity = createIdentity(typed, {
       cwd,
       env,
-      host,
+      http: options.http ?? defaultHttp,
+      now,
     });
-    if (credential.status === "pass") pass("push-credential");
-    else fail("push-credential", credential.reason, credential.tool);
-  }
 
-  let machineLogin: string | undefined;
-  if (typed.identity.agent.mode === "app") {
-    const suppliedKey = env.GH_TOKEN ? "GH_TOKEN" : env.GITHUB_TOKEN ? "GITHUB_TOKEN" : undefined;
-    if (suppliedKey) fail("identity", `independently supplied ${suppliedKey} cannot be verified as the agent`);
-    else {
-      const keyProblem = appKeyProblem(env);
-      if (keyProblem) fail("identity", keyProblem);
+    const remote = identity.pushRemote();
+    const push = await exec(
+      ["git", "remote", "get-url", "--push", "--all", remote.name],
+      { cwd, env, timeoutMs: TOOL_TIMEOUT_MS },
+      host,
+    );
+    if (push.error || push.status !== 0) {
+      fail("push-remote", `push remote ${remote.name} is not configured`, Boolean(push.error));
+    } else if (normalizeRemote(push.stdout) !== remote.repo.toLowerCase()) {
+      fail("push-remote", `push remote ${remote.name} is ${normalizeRemote(push.stdout)}, expected ${remote.repo}`);
+    } else {
+      pass("push-remote");
+      const credential = await checkPushCredential({
+        remoteName: remote.name,
+        remoteUrl: push.stdout,
+        cwd,
+        env,
+        host,
+      });
+      if (credential.status === "pass") pass("push-credential");
+      else fail("push-credential", credential.reason, credential.tool);
+    }
+
+    let machineLogin: string | undefined;
+    if (typed.identity.agent.mode === "app") {
+      const suppliedKey = env.GH_TOKEN ? "GH_TOKEN" : env.GITHUB_TOKEN ? "GITHUB_TOKEN" : undefined;
+      if (suppliedKey) fail("identity", `independently supplied ${suppliedKey} cannot be verified as the agent`);
       else {
-        try {
-          await identity.token();
-          pass("identity");
-        } catch (error) {
-          if (!(error instanceof IdentityError)) throw error;
-          fail("identity", error.message, error.tool);
+        const keyProblem = appKeyProblem(env);
+        if (keyProblem) fail("identity", keyProblem);
+        else {
+          try {
+            await identity.token();
+            pass("identity");
+          } catch (error) {
+            if (!(error instanceof IdentityError)) throw error;
+            fail("identity", error.message, error.tool);
+          }
         }
       }
-    }
-  } else {
-    const user = await exec(["gh", "api", "/user"], { cwd, env, timeoutMs: TOOL_TIMEOUT_MS }, host);
-    if (user.error || user.status !== 0) fail("identity", "identity check failed", true);
-    else {
-      const login = parseJsonObject(user.stdout)?.login;
-      if (typeof login !== "string") fail("identity", "identity check failed", true);
-      else if (typed.identity.approvers.includes(login)) fail("identity", `agent identity is an approver: ${login}`);
-      else if (login !== identity.expectedAuthor()) {
-        fail("identity", `agent login is ${login}, expected ${identity.expectedAuthor()}`);
-      } else {
-        machineLogin = login;
-        pass("identity");
+    } else {
+      const user = await exec(["gh", "api", "/user"], { cwd, env, timeoutMs: TOOL_TIMEOUT_MS }, host);
+      if (user.error || user.status !== 0) fail("identity", "identity check failed", true);
+      else {
+        const login = parseJsonObject(user.stdout)?.login;
+        if (typeof login !== "string") fail("identity", "identity check failed", true);
+        else if (typed.identity.approvers.includes(login)) fail("identity", `agent identity is an approver: ${login}`);
+        else if (login !== identity.expectedAuthor()) {
+          fail("identity", `agent login is ${login}, expected ${identity.expectedAuthor()}`);
+        } else {
+          machineLogin = login;
+          pass("identity");
+        }
       }
-    }
-    const scopes = tokenScopes(authOutput);
-    if (!scopes) unarmed("scopes", "machine-user token scopes are not reported by gh auth status");
-    else if (!scopes.includes("repo") || !scopes.includes("workflow")) {
-      fail("scopes", `machine-user token lacks the repo/workflow scopes: ${scopes.join(", ")}`);
-    } else pass("scopes");
-    if (machineLogin) {
-      const permission = await exec(
-        ["gh", "api", `repos/${typed.forge.repo}/collaborators/${machineLogin}/permission`],
-        { cwd, env, timeoutMs: TOOL_TIMEOUT_MS },
-        host,
-      );
-      if (permission.error || permission.status !== 0) {
-        fail("permission", "cannot read the machine-user collaborator permission", true);
-      } else {
-        const value = parseJsonObject(permission.stdout)?.permission;
-        if (typeof value !== "string") {
+      const scopes = tokenScopes(authOutput);
+      if (!scopes) unarmed("scopes", "machine-user token scopes are not reported by gh auth status");
+      else if (!scopes.includes("repo") || !scopes.includes("workflow")) {
+        fail("scopes", `machine-user token lacks the repo/workflow scopes: ${scopes.join(", ")}`);
+      } else pass("scopes");
+      if (machineLogin) {
+        const permission = await exec(
+          ["gh", "api", `repos/${typed.forge.repo}/collaborators/${machineLogin}/permission`],
+          { cwd, env, timeoutMs: TOOL_TIMEOUT_MS },
+          host,
+        );
+        if (permission.error || permission.status !== 0) {
           fail("permission", "cannot read the machine-user collaborator permission", true);
-        } else if (value !== "read") fail("permission", `machine-user permission is ${value}, expected read`);
-        else pass("permission");
+        } else {
+          const value = parseJsonObject(permission.stdout)?.permission;
+          if (typeof value !== "string") {
+            fail("permission", "cannot read the machine-user collaborator permission", true);
+          } else if (value !== "read") fail("permission", `machine-user permission is ${value}, expected read`);
+          else pass("permission");
+        }
       }
     }
   }
