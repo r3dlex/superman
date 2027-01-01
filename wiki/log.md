@@ -2,6 +2,10 @@
 
 Record newest-first `YYYY-MM-DD` headings with one PR-number-keyed entry per PR before review.
 
+## 2027-01-01
+
+- PR #333: 178 - support Cargo.lock in G11 Trivy, add pinned Deno fallback dependency audit with strict preflight, and allow declared absence-only G11 n/a (minor 0.2.0); no wiki content promoted
+
 ## 2026-12-31
 
 - PR #330: spec(superman-v0) - record normal-lane candidate Stryker internal initial-test-run decoupling under DRY_RUN_COUNT_MS, wallMs/dryRun receipt semantics, and WRK-033 event-timing workaround ADR; documentation-only spec follow-up; no wiki content promoted
