@@ -16,7 +16,6 @@ import { afterEach, expect, test, vi } from "vitest";
 import { run } from "../src/cli.ts";
 import { init as initCommand } from "../src/commands/init.ts";
 import { loadConfigOrFail } from "../src/config.ts";
-import { configPairPendingMessage } from "../src/configPair.ts";
 import { loadLock } from "../src/lock.ts";
 import { readSchema, validateSchema } from "../src/schema.ts";
 import { lockTemplate } from "../src/templates/lock.ts";
@@ -188,14 +187,19 @@ function stopAfterRecovery(cwd: string): void {
   mkdirSync(join(cwd, ".husky"));
 }
 
+function pendingMessage(temp: string): string {
+  return `${temp} is pending from an interrupted init, so the config/lock pair is refused until a full, valid superman init completes it; do not commit the untracked temp`;
+}
+
 function pendingFailure(temp: string, file: "superman.config.json" | "superman.lock.json") {
-  return { code: 2, stdout: "", stderr: `${file}: ${configPairPendingMessage(temp)}\n` };
+  return { code: 2, stdout: "", stderr: `${file}: ${pendingMessage(temp)}\n` };
 }
 
 async function interruptBetweenPairRenames(cwd: string): Promise<void> {
   faultInRenameSync(throwsAt(INTERRUPTION, "superman.lock.json"));
   try {
-    await expect(init(cwd, [], true)).rejects.toBe(INTERRUPTION);
+    const error = await init(cwd, [], true).catch((caught: unknown) => caught);
+    expect(error).toBe(INTERRUPTION);
   } finally {
     restoreFsMocks();
   }
@@ -449,7 +453,7 @@ test("an interrupted lock rename leaves a pending pair that readers refuse until
   const pending = pendingFailure("superman.lock.json.tmp", "superman.config.json");
   expect(loadConfigOrFail(cwd)).toEqual({ ok: false, failure: pending });
   expect(loadLock(cwd)).toEqual({
-    errors: [{ pointer: "", message: configPairPendingMessage("superman.lock.json.tmp") }],
+    errors: [{ pointer: "", message: pendingMessage("superman.lock.json.tmp") }],
   });
   expect(await run(["doctor"], { cwd })).toEqual(pending);
   expect(await init(cwd)).toEqual({ code: 0, stdout: "init: ok\n", stderr: "" });
@@ -536,7 +540,8 @@ test("an interrupted lock temp write leaves the pair unwritten, refused by reade
   const { config, lock, configTemp, lockTemp } = pairPaths(cwd);
   faultInWriteFileSync(throwsAt(INTERRUPTION, "superman.lock.json.tmp"));
   try {
-    await expect(init(cwd, [], true)).rejects.toBe(INTERRUPTION);
+    const error = await init(cwd, [], true).catch((caught: unknown) => caught);
+    expect(error).toBe(INTERRUPTION);
   } finally {
     restoreFsMocks();
   }
@@ -570,7 +575,7 @@ test("init and the loaders refuse a symlinked pair temp without following it", a
     for (const other of [configTemp, lockTemp, backup].filter((path) => path !== link)) {
       expect(lstatSync(other, { throwIfNoEntry: false }), other).toBeUndefined();
     }
-    const pending = configPairPendingMessage(temp);
+    const pending = pendingMessage(temp);
     expect(loadConfigOrFail(cwd), temp).toEqual({
       ok: false,
       failure: { code: 2, stdout: "", stderr: `superman.config.json: ${pending}\n` },
@@ -741,7 +746,7 @@ test("loaders refuse a pair with a pending temp and accept the same pair once th
     failure: pendingFailure("superman.lock.json.tmp", "superman.config.json"),
   });
   expect(loadLock(cwd)).toEqual({
-    errors: [{ pointer: "", message: configPairPendingMessage("superman.lock.json.tmp") }],
+    errors: [{ pointer: "", message: pendingMessage("superman.lock.json.tmp") }],
   });
   rmSync(lockTemp);
   expect(loadConfigOrFail(cwd).ok).toBe(true);
