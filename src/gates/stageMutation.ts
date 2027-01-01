@@ -1397,57 +1397,57 @@ type StrykerEventRecorderConfig = {
 
 const DEFAULT_STRYKER_REPORTERS = ["clear-text", "progress", "html"] as const;
 
+function strykerReporters(rawReporters: unknown): string[] | undefined {
+  if (rawReporters === undefined) return [...DEFAULT_STRYKER_REPORTERS];
+  if (!Array.isArray(rawReporters) || rawReporters.length === 0) return undefined;
+  if (!rawReporters.every((item) => typeof item === "string" && item.length > 0)) return undefined;
+  return [...(rawReporters as string[])];
+}
+
+function validStrykerTimingNumber(value: unknown): value is number {
+  return typeof value === "number" && value >= 0;
+}
+
 function prepareStrykerEventRecorderConfig(snapshotDir: string): StrykerEventRecorderConfig | undefined {
-  let tempDir: string | undefined;
+  const rawRes = readJsonStrict(join(snapshotDir, "stryker.config.json"));
+  if (!rawRes.ok || !rawRes.value) return undefined;
+  const raw = rawRes.value;
+  const reporters = strykerReporters(raw.reporters);
+  if (!reporters) return undefined;
+  if (raw.eventReporter !== undefined && !asObject(raw.eventReporter)) return undefined;
+  if (!reporters.includes("event-recorder")) reporters.push("event-recorder");
+  let tempDir: string;
   try {
-    const rawRes = readJsonStrict(join(snapshotDir, "stryker.config.json"));
-    if (!rawRes.ok || !rawRes.value) return undefined;
-    const raw = rawRes.value;
-    const rawReporters = raw.reporters;
-    let reporters: string[];
-    if (rawReporters === undefined) {
-      reporters = [...DEFAULT_STRYKER_REPORTERS];
-    } else if (
-      Array.isArray(rawReporters) &&
-      rawReporters.every((item) => typeof item === "string" && item.length > 0)
-    ) {
-      reporters = [...(rawReporters as string[])];
-    } else {
-      return undefined;
-    }
-    if (raw.eventReporter !== undefined && !asObject(raw.eventReporter)) return undefined;
-    if (!reporters.includes("event-recorder")) reporters.push("event-recorder");
     tempDir = mkdtempSync(join(tmpdir(), "superman-stryker-events-"));
-    const eventDir = join(tempDir, "events");
-    const configPath = join(tempDir, "stryker.config.json");
+  } catch {
+    return undefined;
+  }
+  const eventDir = join(tempDir, "events");
+  const configPath = join(tempDir, "stryker.config.json");
+  try {
     writeFileSync(
       configPath,
       `${JSON.stringify({ ...raw, reporters, eventReporter: { ...(asObject(raw.eventReporter) ?? {}), baseDir: eventDir } }, null, 2)}\n`,
     );
     return { configPath, eventDir, tempDir };
   } catch {
-    if (tempDir) rmSync(tempDir, { recursive: true, force: true });
+    rmSync(tempDir, { recursive: true });
     return undefined;
   }
 }
 
 function strykerEventDryRunMs(eventDir: string, totalRunMs: number): number {
-  try {
-    const events = readdirSync(eventDir).filter((name) => /^\d+-onDryRunCompleted\.json$/u.test(name));
-    const eventFile = events[0];
-    if (events.length !== 1 || !eventFile) return 0;
-    const parsed = asObject(JSON.parse(readFileSync(join(eventDir, eventFile), "utf8")));
-    const timing = asObject(parsed?.timing);
-    const net = timing?.net;
-    const overhead = timing?.overhead;
-    if (typeof net !== "number" || typeof overhead !== "number") return 0;
-    if (!Number.isFinite(net) || !Number.isFinite(overhead) || net < 0 || overhead < 0) return 0;
-    const total = Math.floor(net + overhead);
-    if (!Number.isSafeInteger(total) || total <= 0 || total >= totalRunMs || total > DRY_RUN_COUNT_MS) return 0;
-    return total;
-  } catch {
-    return 0;
-  }
+  if (!existsSync(eventDir)) return 0;
+  const events = readdirSync(eventDir).filter((name) => /^\d+-onDryRunCompleted\.json$/u.test(name));
+  if (events.length !== 1) return 0;
+  const eventRes = readJsonStrict(join(eventDir, events[0] as string));
+  const timing = asObject(asObject((eventRes as { value?: unknown }).value)?.timing);
+  const net = timing?.net;
+  const overhead = timing?.overhead;
+  if (!validStrykerTimingNumber(net) || !validStrykerTimingNumber(overhead)) return 0;
+  const total = Math.floor(net + overhead);
+  if (total >= totalRunMs || total > DRY_RUN_COUNT_MS) return 0;
+  return total;
 }
 
 function isOriginalIntact(full: string, original: string): boolean {
@@ -1996,7 +1996,7 @@ async function runSingleStrykerMeasurement(
     if (cleanupFailure) return { ok: false, result: cleanupFailureResult(ctx, cleanupFailure) };
     return outcome;
   } finally {
-    if (eventConfig) rmSync(eventConfig.tempDir, { recursive: true, force: true });
+    if (eventConfig) rmSync(eventConfig.tempDir, { recursive: true });
   }
 }
 
