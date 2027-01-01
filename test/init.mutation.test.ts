@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
@@ -444,31 +444,35 @@ test("an unwritable generated file path fails closed with exit 2", async () => {
   expect(result).toEqual({ code: 2, stdout: "", stderr: "init: cannot write .npmrc\n" });
 });
 
-test("re-init preserves enabled: false with only N/A engine entries byte-stably in ts and polyglot configs", async () => {
-  for (const repoKind of ["ts", "polyglot"] as const) {
-    const cwd = fixture();
-    const args = repoKind === "polyglot" ? ["--repo-kind", "polyglot"] : [];
-    expect((await init(cwd, args)).code, repoKind).toBe(0);
-    const configPath = join(cwd, "superman.config.json");
-    const parsed = JSON.parse(readFileSync(configPath, "utf8")) as { gates: Record<string, unknown> };
-    if (repoKind === "polyglot") {
-      parsed.gates.typecheck = ["pytest"];
-      parsed.gates.lint = ["ruff", "check"];
-      parsed.gates.test = ["pytest"];
+test("re-init preserves enabled: false or enabled: true with only N/A engine entries byte-stably in ts and polyglot configs", async () => {
+  for (const enabled of [false, true] as const) {
+    for (const repoKind of ["ts", "polyglot"] as const) {
+      const label = `enabled=${String(enabled)}/${repoKind}`;
+      const cwd = fixture();
+      const args = repoKind === "polyglot" ? ["--repo-kind", "polyglot"] : [];
+      expect((await init(cwd, args)).code, label).toBe(0);
+      const configPath = join(cwd, "superman.config.json");
+      const parsed = JSON.parse(readFileSync(configPath, "utf8")) as { gates: Record<string, unknown> };
+      if (repoKind === "polyglot") {
+        parsed.gates.typecheck = ["pytest"];
+        parsed.gates.lint = ["ruff", "check"];
+        parsed.gates.test = ["pytest"];
+      }
+      parsed.gates.mutation = {
+        enabled,
+        engines: [{ language: repoKind === "ts" ? "ts" : "python", status: "n/a", reason: "declared unmeasured" }],
+      };
+      const before = `${JSON.stringify(parsed, null, 2)}\n`;
+      writeFileSync(configPath, before);
+      const rerun = await init(cwd, args);
+      expect(rerun, label).toEqual({ code: 0, stdout: "init: ok\n", stderr: "" });
+      expect(readFileSync(configPath, "utf8"), label).toBe(before);
+      expect(existsSync(join(cwd, ".superman", "ci", "mutation-delegations.json")), label).toBe(false);
     }
-    parsed.gates.mutation = {
-      enabled: false,
-      engines: [{ language: repoKind === "ts" ? "ts" : "python", status: "n/a", reason: "declared unmeasured" }],
-    };
-    const before = `${JSON.stringify(parsed, null, 2)}\n`;
-    writeFileSync(configPath, before);
-    const rerun = await init(cwd, args);
-    expect(rerun, repoKind).toEqual({ code: 0, stdout: "init: ok\n", stderr: "" });
-    expect(readFileSync(configPath, "utf8"), repoKind).toBe(before);
   }
 });
 
-test("re-init refuses enabled: false with an active engine or enabled: true with only N/A engine entries", async () => {
+test("re-init refuses enabled: false with an active engine or empty engines and enabled: true with empty engines", async () => {
   const cases = [
     {
       label: "enabled false with active engine",
@@ -485,10 +489,10 @@ test("re-init refuses enabled: false with an active engine or enabled: true with
       },
     },
     {
-      label: "enabled true with only n/a entries",
+      label: "enabled true with empty engines",
       mutation: {
         enabled: true,
-        engines: [{ language: "ts", status: "n/a", reason: "no tests" }],
+        engines: [],
       },
     },
   ];
