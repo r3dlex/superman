@@ -6988,11 +6988,12 @@ describe("merge-ready G11 fallback audit and absence-only identity validation", 
       delete assets.trivy;
       return assets;
     };
-    const evaluate = async (results: Json[], receiptTools: Json = {}): Promise<string[]> => {
+    const evaluate = async (results: Json[], receiptTools: Json = {}, omitTools = false): Promise<string[]> => {
       const paired = identityPairedItem({
         receiptMutate(receipt) {
           receipt.results = [{ gate: "G6", status: "pass" }, ...results];
           Object.assign(receipt.tools as Json, receiptTools);
+          if (omitTools) delete receipt.tools;
         },
       });
       const input = identityInputForTests({ paired: [paired] });
@@ -7022,5 +7023,20 @@ describe("merge-ready G11 fallback audit and absence-only identity validation", 
     expect(
       (await evaluate([{ gate: "G11", status: "fail", reason: "bad" }])).some((r) => r.includes("fallback audit")),
     ).toBe(false);
+    expect(
+      (
+        await evaluate([
+          {
+            gate: "G7",
+            status: "pass",
+            toolVersion: "0.76.1",
+            metrics: { scanners: ["secret", "misconfig"] },
+          },
+        ])
+      ).some((r) => r.includes("fallback audit")),
+    ).toBe(false);
+    const noTools = await evaluate([fallbackEntry], {}, true);
+    expect(noTools.some((r) => r.includes("fallback audit"))).toBe(false);
+    expect(noTools).toContain("execution identity: job g6-slow receipt is missing required tools versions");
   });
 });

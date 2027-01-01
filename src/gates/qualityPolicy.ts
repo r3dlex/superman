@@ -326,7 +326,7 @@ export function isG11AbsenceOnlyNa(entry: Record<string, unknown>): boolean {
   if (!reason || !nonEmptyText(entry.toolVersion)) return false;
   const metrics = asObject(entry.metrics);
   if (!hasSecretMisconfigScanners(metrics)) return false;
-  const vulnDep = asObject(metrics?.vulnerableDependency);
+  const vulnDep = asObject((metrics as Record<string, unknown>).vulnerableDependency);
   return vulnDep?.status === "n/a" && vulnDep.reason === reason && vulnDep.basis === G11_ABSENCE_ONLY_BASIS;
 }
 
@@ -358,12 +358,12 @@ export function readG11FallbackAudit(
     G11_FALLBACK_AUDIT_COMMAND.every((part, idx) => cmd[idx] === part);
   if (!cmdMatches)
     return { ok: false, reason: "G11 fallback audit command must be deno audit --level=high --lock deno.lock" };
-  if (
-    typeof audit.auditedPackages !== "number" ||
-    !Number.isInteger(audit.auditedPackages) ||
-    audit.auditedPackages <= 0
-  ) {
+  if (!Number.isInteger(audit.auditedPackages)) {
     return { ok: false, reason: "G11 fallback audit must record a positive auditedPackages count" };
   }
-  return { ok: true, evidence: { tool: "deno", version, auditedPackages: audit.auditedPackages } };
+  const auditedPackages = audit.auditedPackages as number;
+  if (auditedPackages <= 0) {
+    return { ok: false, reason: "G11 fallback audit must record a positive auditedPackages count" };
+  }
+  return { ok: true, evidence: { tool: "deno", version, auditedPackages } };
 }

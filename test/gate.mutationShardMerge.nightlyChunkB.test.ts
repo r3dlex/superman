@@ -880,6 +880,34 @@ describe("ticket 99 chunk2 mutation survivors", () => {
       });
     });
     expectExactSuccess(await runPolicy(fixture, denoOptions));
+
+    writeShardOneMutation(fixture, (receipt) => {
+      (receipt.results as Array<Record<string, unknown>>).push({
+        ...fallbackEntry,
+        metrics: {
+          ...fallbackEntry.metrics,
+          fallbackAudit: { ...fallbackEntry.metrics.fallbackAudit, version: "2.9.9" },
+        },
+      });
+    });
+    expectExactSuccess(await runPolicy(fixture));
+    writeShardOneMutation(fixture, (receipt) => {
+      (receipt.results as Array<Record<string, unknown>>).push(absenceEntry);
+    });
+    expectExactSuccess(await runPolicy(fixture));
+    writeShardOneMutation(fixture, (receipt) => {
+      (receipt.results as Array<Record<string, unknown>>).push({ gate: "G11", status: "pass" });
+    });
+    expectExactSuccess(await runPolicy(fixture));
+    writeShardOneMutation(fixture, (receipt) => {
+      (receipt.results as Array<Record<string, unknown>>).push({
+        gate: "G7",
+        status: "pass",
+        toolVersion: "0.76.1",
+        metrics: { scanners: ["secret", "misconfig"] },
+      });
+    });
+    expectExactSuccess(await runPolicy(fixture));
   });
 
   test("validates shard quality report algorithm, shardCount, and sorted unique string lists", async () => {

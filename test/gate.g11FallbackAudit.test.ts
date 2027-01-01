@@ -294,6 +294,7 @@ describe("ticket 178: G11 Cargo.lock support, Deno fallback audit, and absence-o
       { gate: "G6", stage: "ci" as const, leg: "linux-x64", status: "n/a" as const, reason },
       { gate: "G11", stage: "pre-pr" as const, leg: "linux-x64", status: "n/a" as const, reason },
       { gate: "G11", stage: "ci" as const, leg: "linux-x64", status: "n/a" as const, reason: "   " },
+      { gate: "G11", stage: "ci" as const, leg: "linux-x64", status: "unarmed" as const, reason },
     ]) {
       const invalid = makeCtx(emptyRepo, trivyResponders(), {
         gateDeclarations: [declaration],
@@ -381,9 +382,11 @@ describe("ticket 178: G11 Cargo.lock support, Deno fallback audit, and absence-o
     expect(customHost.calls.some((call) => call.program === customBin && call.args[0] === "audit")).toBe(true);
 
     const hugeAudit = makeCtx(root, [...trivyResponders(), ...denoResponders("x".repeat(17 * 1024 * 1024))]);
-    expect(await runG11Trivy(hugeAudit.ctx)).toMatchObject({
+    const hugeAuditRes = await runG11Trivy(hugeAudit.ctx);
+    expect(hugeAuditRes).toMatchObject({
       status: "fail",
       kind: "failed-command",
+      reason: expect.stringContaining("G11: deno audit failed:"),
     });
 
     const fullFailure = makeRoot({ "Cargo.toml": "[package]\n", "Cargo.lock": "version = 4\n" });
@@ -438,6 +441,17 @@ describe("ticket 178: G11 Cargo.lock support, Deno fallback audit, and absence-o
       readG11FallbackAudit({
         ...baseFallback,
         metrics: {
+          fallbackAudit: baseFallback.metrics.fallbackAudit,
+        },
+      }),
+    ).toEqual({
+      ok: false,
+      reason: "G11 fallback audit must record mandatory secret and misconfig scanners",
+    });
+    expect(
+      readG11FallbackAudit({
+        ...baseFallback,
+        metrics: {
           ...baseFallback.metrics,
           fallbackAudit: { ...baseFallback.metrics.fallbackAudit, tool: "trivy" },
         },
@@ -470,7 +484,13 @@ describe("ticket 178: G11 Cargo.lock support, Deno fallback audit, and absence-o
       ok: false,
       reason: "G11 fallback audit must use deno.lock",
     });
-    for (const command of ["deno audit", ["deno", "audit"], ["deno", "audit", "--level=low", "--lock", "deno.lock"]]) {
+    for (const command of [
+      "deno audit",
+      ["deno", "audit"],
+      ["deno", "audit", "--level=low", "--lock", "deno.lock"],
+      ["deno", "audit", "--level=high", "--lock", "deno.lock", "--extra"],
+      { 0: "deno", 1: "audit", 2: "--level=high", 3: "--lock", 4: "deno.lock", length: 5 },
+    ]) {
       expect(
         readG11FallbackAudit({
           ...baseFallback,
@@ -522,8 +542,11 @@ describe("ticket 178: G11 Cargo.lock support, Deno fallback audit, and absence-o
       { ...baseAbsence, reason: " " },
       { ...baseAbsence, toolVersion: "" },
       { ...baseAbsence, metrics: undefined },
-      { ...baseAbsence, metrics: { scanners: ["secret"] } },
-      { ...baseAbsence, metrics: { scanners: ["secret", "misconfig", "vuln"] } },
+      { ...baseAbsence, metrics: { ...baseAbsence.metrics, scanners: ["secret"] } },
+      { ...baseAbsence, metrics: { ...baseAbsence.metrics, scanners: ["secret", "misconfig", "vuln"] } },
+      { ...baseAbsence, metrics: { ...baseAbsence.metrics, scanners: ["secret", "other"] } },
+      { ...baseAbsence, metrics: { ...baseAbsence.metrics, scanners: ["other", "misconfig"] } },
+      { ...baseAbsence, metrics: { ...baseAbsence.metrics, scanners: "secret,misconfig" } },
       { ...baseAbsence, metrics: { scanners: ["secret", "misconfig"], vulnerableDependency: undefined } },
       {
         ...baseAbsence,
@@ -807,8 +830,8 @@ describe("ticket 178: G11 Cargo.lock support, Deno fallback audit, and absence-o
     ).toBe(true);
 
     expect(
-      accounting([baseReceipt(absenceEntry, "linux-x64"), delegatedMac], makeBootstrap()).some(
-        (r) => r.includes("G11: undeclared n/a for ci/linux-x64") || r.includes("G11 failed"),
+      accounting([baseReceipt(absenceEntry, "linux-x64"), delegatedMac], makeBootstrap()).some((r) =>
+        r.includes("G11: undeclared n/a for ci/linux-x64"),
       ),
     ).toBe(true);
 
@@ -828,6 +851,10 @@ describe("ticket 178: G11 Cargo.lock support, Deno fallback audit, and absence-o
 
     const noDenoPinBootstrap = { ...makeBootstrap(), tools: { trivy: "0.77.0" } };
     expect(accounting([baseReceipt(fallbackEntry, "linux-x64"), delegatedMac], noDenoPinBootstrap)).toEqual([]);
+
+    const noToolsBootstrap = { ...makeBootstrap() };
+    delete (noToolsBootstrap as { tools?: unknown }).tools;
+    expect(accounting([baseReceipt(fallbackEntry, "linux-x64"), delegatedMac], noToolsBootstrap)).toEqual([]);
 
     const plainPass = { gate: "G11", status: "pass", toolVersion: "0.77.0" };
     expect(accounting([baseReceipt(plainPass, "linux-x64"), delegatedMac], makeBootstrap())).toEqual([]);

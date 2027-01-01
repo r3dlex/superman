@@ -105,30 +105,55 @@ function stripJsonc(text: string): string {
   let out = "";
   let inString = false;
   let escaped = false;
-  for (let i = 0; i < text.length; i += 1) {
-    const ch = text[i] as string;
-    const next = text[i + 1];
+  let inLineComment = false;
+  let inBlockComment = false;
+  let previous = "";
+  for (const ch of text) {
+    if (inLineComment) {
+      if (ch === "\n") {
+        inLineComment = false;
+        out += ch;
+      }
+      previous = "";
+      continue;
+    }
+    if (inBlockComment) {
+      if (previous === "*" && ch === "/") {
+        inBlockComment = false;
+        previous = "";
+        continue;
+      }
+      previous = ch;
+      continue;
+    }
     if (inString) {
       out += ch;
       if (escaped) escaped = false;
       else if (ch === "\\") escaped = true;
       else if (ch === '"') inString = false;
+      previous = "";
       continue;
     }
     if (ch === '"') {
       inString = true;
       out += ch;
-    } else if (ch === "/" && next === "/") {
-      i += 2;
-      while (i < text.length && text[i] !== "\n") i += 1;
-      if (i < text.length) out += "\n";
-    } else if (ch === "/" && next === "*") {
-      i += 2;
-      while (i + 1 < text.length && !(text[i] === "*" && text[i + 1] === "/")) i += 1;
-      i += 1;
-    } else {
-      out += ch;
+      previous = "";
+      continue;
     }
+    if (previous === "/" && ch === "/") {
+      inLineComment = true;
+      out = out.slice(0, -1);
+      previous = "";
+      continue;
+    }
+    if (previous === "/" && ch === "*") {
+      inBlockComment = true;
+      out = out.slice(0, -1);
+      previous = "";
+      continue;
+    }
+    out += ch;
+    previous = ch;
   }
   return out.replace(/,\s*([}\]])/gu, "$1");
 }
@@ -253,7 +278,10 @@ export function evaluateDenoAuditOutput(
 ): { ok: true; auditedPackages: number } | { ok: false; reason: string } {
   const trimmed = combinedOutput.trim();
   if (exitStatus !== 0) {
-    const firstLine = trimmed.split(/\r?\n/u).find((line) => line.trim().length > 0) ?? "nonzero exit";
+    if (!trimmed) {
+      return { ok: false, reason: `G11: deno audit exited ${String(exitStatus)}: nonzero exit` };
+    }
+    const firstLine = trimmed.split(/\r?\n/u)[0] as string;
     return { ok: false, reason: `G11: deno audit exited ${String(exitStatus)}: ${firstLine}` };
   }
   if (!trimmed) {

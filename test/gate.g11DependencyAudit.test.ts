@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,7 +14,7 @@ afterAll(() => {
   for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-function tempRepo(entries: Record<string, string | { symlinkTo: string } | { dir: true }>): string {
+function tempRepo(entries: Record<string, string | { symlinkTo: string } | { dir: true } | { fifo: true }>): string {
   const root = mkdtempSync(join(tmpdir(), "superman-g11-dependency-"));
   tempDirs.push(root);
   for (const [rel, value] of Object.entries(entries)) {
@@ -24,6 +25,8 @@ function tempRepo(entries: Record<string, string | { symlinkTo: string } | { dir
       writeFileSync(full, value, "utf8");
     } else if ("symlinkTo" in value) {
       symlinkSync(value.symlinkTo, full);
+    } else if ("fifo" in value) {
+      execFileSync("mkfifo", [full]);
     } else {
       mkdirSync(full, { recursive: true });
     }
@@ -66,6 +69,12 @@ describe("ticket 178: G11 dependency evidence classification and Deno audit pref
     expect(classifyG11DependencyEvidence(tempRepo({ "requirementsfoo.txt": "x\n" }))).toEqual({
       mode: "absence-only",
     });
+    expect(classifyG11DependencyEvidence(tempRepo({ "myrequirements.txt": "x\n" }))).toEqual({
+      mode: "absence-only",
+    });
+    expect(classifyG11DependencyEvidence(tempRepo({ "requirements.txt.bak": "x\n" }))).toEqual({
+      mode: "absence-only",
+    });
 
     expect(classifyG11DependencyEvidence(tempRepo({ "Cargo.toml": "[package]\n" }))).toEqual({
       mode: "unbacked-manifest",
@@ -80,6 +89,12 @@ describe("ticket 178: G11 dependency evidence classification and Deno audit pref
       file: "lib.fsproj",
     });
     expect(classifyG11DependencyEvidence(tempRepo({ "app.vbproj": "<Project />\n" }))).toEqual({
+      mode: "absence-only",
+    });
+    expect(classifyG11DependencyEvidence(tempRepo({ "app.csproj.bak": "<Project />\n" }))).toEqual({
+      mode: "absence-only",
+    });
+    expect(classifyG11DependencyEvidence(tempRepo({ "app.fsproj.bak": "<Project />\n" }))).toEqual({
       mode: "absence-only",
     });
     expect(classifyG11DependencyEvidence(tempRepo({ "nested/deeper/pyproject.toml": "[project]\n" }))).toEqual({
@@ -107,6 +122,17 @@ describe("ticket 178: G11 dependency evidence classification and Deno audit pref
     expect(
       classifyG11DependencyEvidence(tempRepo({ "real.lock": LOCK_NPM, "deno.lock": { symlinkTo: "real.lock" } })),
     ).toEqual({ mode: "deno-fallback" });
+    expect(
+      classifyG11DependencyEvidence(
+        tempRepo({ "real.lock": LOCK_NPM, "package-lock.json": { symlinkTo: "real.lock" } }),
+      ),
+    ).toEqual({ mode: "absence-only" });
+    expect(classifyG11DependencyEvidence(tempRepo({ "Cargo.toml": { fifo: true } }))).toEqual({
+      mode: "absence-only",
+    });
+    expect(classifyG11DependencyEvidence(tempRepo({ "deno.json": { fifo: true } }))).toEqual({
+      mode: "absence-only",
+    });
     expect(
       classifyG11DependencyEvidence(
         tempRepo({ "package-lock.json": "{}", "Cargo.toml": "[package]\n", "deno.json": MANIFEST_NPM }),
@@ -379,7 +405,58 @@ describe("ticket 178: G11 dependency evidence classification and Deno audit pref
       preflightDenoAudit(
         tempRepo({
           ...lock,
+          "deno.jsonc": `{"imports": {"zod": "npm:zod@^3.24.0"},/* ** / path */"scopes": {"": {"zod": "npm:zod@^3.24.0"}},// tail
+"lock": []}`,
+        }),
+      ),
+    ).toEqual({ ok: true, auditedPackages: 1 });
+    expect(
+      preflightDenoAudit(
+        tempRepo({
+          ...lock,
+          "deno.jsonc": `{"imports": {"zod": "npm:zod@^3.24.0"}, "note": "\\"quoted\\"", // after
+"lock": []}`,
+        }),
+      ),
+    ).toEqual({ ok: true, auditedPackages: 1 });
+    expect(
+      preflightDenoAudit(
+        tempRepo({
+          ...lock,
+          "deno.jsonc": '{"\\"quoted": 1}',
+        }),
+      ),
+    ).toEqual({ ok: true, auditedPackages: 1 });
+    expect(
+      preflightDenoAudit(
+        tempRepo({
+          ...lock,
+          "deno.jsonc": '{"imports": {} * comment */}',
+        }),
+      ),
+    ).toEqual({ ok: false, reason: "G11: deno.jsonc is not valid JSON" });
+
+    expect(
+      preflightDenoAudit(
+        tempRepo({
+          ...lock,
           "deno.json": JSON.stringify({ imports: { zod: "npm:zod@^3.24.0" } }),
+        }),
+      ),
+    ).toEqual({ ok: true, auditedPackages: 1 });
+    expect(
+      preflightDenoAudit(
+        tempRepo({
+          ...lock,
+          "deno.jsonc": '{"imports": {"zod": "npm:zod@^3.24.0"}/}',
+        }),
+      ),
+    ).toEqual({ ok: false, reason: "G11: deno.jsonc is not valid JSON" });
+    expect(
+      preflightDenoAudit(
+        tempRepo({
+          ...lock,
+          "deno.jsonc": '{"imports": {"zod": "npm:zod@^3.24.0"}}//',
         }),
       ),
     ).toEqual({ ok: true, auditedPackages: 1 });
@@ -407,6 +484,14 @@ describe("ticket 178: G11 dependency evidence classification and Deno audit pref
       reason: "G11: deno audit reported zero audited packages",
     });
     expect(evaluateDenoAuditOutput("0 Dependencies\tAudited", 0, 2)).toEqual({
+      ok: false,
+      reason: "G11: deno audit reported zero audited packages",
+    });
+    expect(evaluateDenoAuditOutput("0   packages audited", 0, 2)).toEqual({
+      ok: false,
+      reason: "G11: deno audit reported zero audited packages",
+    });
+    expect(evaluateDenoAuditOutput("0 packages   audited", 0, 2)).toEqual({
       ok: false,
       reason: "G11: deno audit reported zero audited packages",
     });

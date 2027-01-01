@@ -739,7 +739,7 @@ function validateGateEntry(
         leg,
       });
       if (!verdict.ok) {
-        reasons.push(`execution identity: job ${jobName}: ${verdict.reason ?? "G11 failed"}`);
+        reasons.push(`execution identity: job ${jobName}: ${verdict.reason}`);
         return;
       }
       if (verdict.reason !== entry.reason) {

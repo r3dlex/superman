@@ -705,7 +705,7 @@ async function runDenoFallbackAudit(
   if (!denoPin) {
     return failResult("G11", "policy-refusal", "G11: deno fallback audit requires a pinned deno version", trivyVersion);
   }
-  const denoBin = resolveDenoBin(ctx, denoPin) ?? "deno";
+  const denoBin = resolveDenoBin(ctx, denoPin) as string;
   const ver = await runTool(ctx.scanRoot, [denoBin, "--version"], { host: ctx.host, env: ctx.env }, DEFAULT_TIMEOUT_MS);
   if (ver.error?.code === "ENOENT") {
     return failResult("G11", "missing-tool", `G11: deno runtime missing at ${denoBin}`, trivyVersion);
@@ -812,7 +812,7 @@ export async function runG11Trivy(ctx: DirectGateContext): Promise<ReceiptResult
   if (run.error) return failResult("G11", "failed-command", `G11: trivy fs failed: ${run.error.message}`, pin.version);
   const trivyRes = evaluateTrivyReport(run.stdout, run.status, startedMs, pin.version);
   if (trivyRes.status !== "pass" || depMode.mode === "trivy-full") return trivyRes;
-  const bySeverity = (asObject(trivyRes.metrics)?.bySeverity as Record<string, number> | undefined) ?? {};
+  const bySeverity = (asObject(trivyRes.metrics) as { bySeverity: Record<string, number> }).bySeverity;
   if (depMode.mode === "deno-fallback") return runDenoFallbackAudit(ctx, pin.version, bySeverity);
   const reason = (absenceDecl as { ok: true; reason: string }).reason;
   return {
