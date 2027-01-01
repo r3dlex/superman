@@ -720,6 +720,17 @@ describe("ticket 178: G11 dependency evidence classification and Deno audit pref
       classifyG11DependencyEvidence(tempRepo({ "sub/package-lock.json": "{}", "sub/Cargo.toml": "[package]\n" })),
     ).toEqual({ mode: "unbacked-manifest", file: "sub/Cargo.toml" });
     expect(
+      classifyG11DependencyEvidence(tempRepo({ "sub/package-lock.json": "{}", "sub/package.json": "{}" })),
+    ).toEqual({ mode: "trivy-full" });
+    expect(
+      classifyG11DependencyEvidence(
+        tempRepo({ "sub/package-lock.json": "{}", "sub/nested/Cargo.toml": "[package]\n" }),
+      ),
+    ).toEqual({ mode: "trivy-full" });
+    expect(
+      classifyG11DependencyEvidence(tempRepo({ "sub/Cargo.lock": "v\n", "sub/nested/Cargo.toml": "[package]\n" })),
+    ).toEqual({ mode: "trivy-full" });
+    expect(
       classifyG11DependencyEvidence(tempRepo({ "sub/Cargo.lock": "v\n", "other/Cargo.toml": "[package]\n" })),
     ).toEqual({ mode: "unbacked-manifest", file: "other/Cargo.toml" });
     expect(

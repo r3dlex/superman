@@ -150,7 +150,7 @@ export function classifyG11DependencyEvidence(scanRoot: string): G11DependencyCl
       return !scan.locks.some((lock) => isStrictAncestorDir(lock.dir, manifest.dir));
     })
     .map((manifest) => manifest.rel)
-    .sort();
+    .toSorted();
   if (unbacked.length > 0) return { mode: "unbacked-manifest", file: unbacked[0] as string };
   if (scan.locks.length > 0) return { mode: "trivy-full" };
   const unsupportedLock = scan.unsupportedLocks[0];
@@ -241,7 +241,8 @@ function sameJson(a: unknown, b: unknown): boolean {
   return canonicalJson(a) === canonicalJson(b);
 }
 
-type LockSection = { value: Record<string, unknown> | undefined; conflict: boolean; malformed: boolean };
+type LockSection =
+  { kind: "malformed" } | { kind: "conflict" } | { kind: "value"; value: Record<string, unknown> | undefined };
 type LockSectionEvidence = {
   top: Record<string, unknown> | undefined;
   nested: Record<string, unknown> | undefined;
@@ -270,13 +271,11 @@ function resolveLockSection(
   key: string,
 ): LockSection {
   const { top, nested, malformed } = lockSectionEvidence(parsed, packages, key);
-  if (malformed) return { value: undefined, conflict: false, malformed: true };
+  if (malformed) return { kind: "malformed" };
   if (top && nested) {
-    return sameJson(top, nested)
-      ? { value: top, conflict: false, malformed: false }
-      : { value: undefined, conflict: true, malformed: false };
+    return sameJson(top, nested) ? { kind: "value", value: top } : { kind: "conflict" };
   }
-  return { value: top ?? nested, conflict: false, malformed: false };
+  return { kind: "value", value: top ?? nested };
 }
 
 function unsupportedLockSection(
@@ -354,18 +353,18 @@ export function preflightDenoAudit(
     return { ok: false, reason: `G11: deno.lock contains unsupported non-npm dependencies (${unsupported})` };
   }
   const specifiersSection = resolveLockSection(parsed, packages, "specifiers");
-  if (specifiersSection.malformed) {
+  if (specifiersSection.kind === "malformed") {
     return { ok: false, reason: "G11: deno.lock specifiers section must be an object" };
   }
-  if (specifiersSection.conflict) {
+  if (specifiersSection.kind === "conflict") {
     return { ok: false, reason: "G11: deno.lock has conflicting top-level and packages.specifiers sections" };
   }
   const specifiers = specifiersSection.value ?? {};
   const npmSection = resolveLockSection(parsed, packages, "npm");
-  if (npmSection.malformed) {
+  if (npmSection.kind === "malformed") {
     return { ok: false, reason: "G11: deno.lock npm section must be an object" };
   }
-  if (npmSection.conflict) {
+  if (npmSection.kind === "conflict") {
     return { ok: false, reason: "G11: deno.lock has conflicting top-level and packages.npm sections" };
   }
   const auditedPackages = Object.keys(npmSection.value ?? {}).length;
