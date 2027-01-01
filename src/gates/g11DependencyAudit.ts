@@ -266,19 +266,35 @@ function sameJson(a: unknown, b: unknown): boolean {
 }
 
 type LockSection = { value: Record<string, unknown> | undefined; conflict: boolean; malformed: boolean };
+type LockSectionEvidence = {
+  top: Record<string, unknown> | undefined;
+  nested: Record<string, unknown> | undefined;
+  malformed: boolean;
+};
+
+function lockSectionEvidence(
+  parsed: Record<string, unknown>,
+  packages: Record<string, unknown> | undefined,
+  key: string,
+): LockSectionEvidence {
+  const topRaw = parsed[key];
+  const nestedRaw = packages?.[key];
+  const top = topRaw === undefined ? undefined : asObject(topRaw);
+  const nested = nestedRaw === undefined ? undefined : asObject(nestedRaw);
+  return {
+    top,
+    nested,
+    malformed: (topRaw !== undefined && top === undefined) || (nestedRaw !== undefined && nested === undefined),
+  };
+}
 
 function resolveLockSection(
   parsed: Record<string, unknown>,
   packages: Record<string, unknown> | undefined,
   key: string,
 ): LockSection {
-  const topRaw = parsed[key];
-  const nestedRaw = packages?.[key];
-  const top = topRaw === undefined ? undefined : asObject(topRaw);
-  const nested = nestedRaw === undefined ? undefined : asObject(nestedRaw);
-  if ((topRaw !== undefined && top === undefined) || (nestedRaw !== undefined && nested === undefined)) {
-    return { value: undefined, conflict: false, malformed: true };
-  }
+  const { top, nested, malformed } = lockSectionEvidence(parsed, packages, key);
+  if (malformed) return { value: undefined, conflict: false, malformed: true };
   if (top && nested) {
     return sameJson(top, nested)
       ? { value: top, conflict: false, malformed: false }
@@ -292,11 +308,8 @@ function unsupportedLockSection(
   packages: Record<string, unknown> | undefined,
 ): string | undefined {
   for (const key of ["jsr", "remote", "redirects"] as const) {
-    const topRaw = parsed[key];
-    const nestedRaw = packages?.[key];
-    const top = topRaw === undefined ? undefined : asObject(topRaw);
-    const nested = nestedRaw === undefined ? undefined : asObject(nestedRaw);
-    if ((topRaw !== undefined && top === undefined) || (nestedRaw !== undefined && nested === undefined)) return key;
+    const { top, nested, malformed } = lockSectionEvidence(parsed, packages, key);
+    if (malformed) return key;
     if (top && Object.keys(top).length > 0) return key;
     if (nested && Object.keys(nested).length > 0) return key;
   }
@@ -392,7 +405,10 @@ export function preflightDenoAudit(
   }
   for (const file of scan.denoFiles) {
     if (file.name === "deno.lock" && file.rel !== "deno.lock") {
-      return { ok: false, reason: `G11: nested deno.lock ${file.rel} cannot be audited by deno audit --lock deno.lock` };
+      return {
+        ok: false,
+        reason: `G11: nested deno.lock ${file.rel} cannot be audited by deno audit --lock deno.lock`,
+      };
     }
   }
   for (const file of scan.denoFiles) {
