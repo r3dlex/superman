@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { canonicalJson } from "../canonicalJson.ts";
 import {
@@ -517,20 +517,81 @@ function conflictReport(root: string, files: Generated[]): string | undefined {
   return conflicts.length ? `${conflicts.join("")}${diffs.join("")}` : undefined;
 }
 
+const ATOMIC_CONFIG_PAIR = new Set(["superman.config.json", "superman.lock.json"]);
+
+type FileBackup = { state: "missing" } | { state: "file"; bytes: Buffer; mode: number } | { state: "other" };
+
+type PlannedWrite = { generated: Generated; path: string; text: string };
+
+function backupFile(path: string): FileBackup | undefined {
+  let info: ReturnType<typeof lstatSync>;
+  try {
+    info = lstatSync(path);
+  } catch (error) {
+    return (error as { code?: string }).code === "ENOENT" ? { state: "missing" } : undefined;
+  }
+  if (!info.isFile()) return { state: "other" };
+  try {
+    return { state: "file", bytes: readFileSync(path), mode: info.mode };
+  } catch {
+    return undefined;
+  }
+}
+
+function restoreFile(path: string, backup: FileBackup): boolean {
+  if (backup.state === "other") return true;
+  try {
+    if (backup.state === "missing") {
+      rmSync(path, { force: true });
+      return true;
+    }
+    writeFileSync(path, backup.bytes);
+    chmodSync(path, backup.mode);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function writePlannedFile(entry: PlannedWrite): boolean {
+  try {
+    mkdirSync(dirname(entry.path), { recursive: true });
+    writeFileSync(entry.path, entry.text, "utf8");
+    if (entry.generated.mode !== undefined) chmodSync(entry.path, entry.generated.mode);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function writeFiles(root: string, files: Generated[], force: boolean): string | undefined {
+  const planned: PlannedWrite[] = [];
   for (const generated of files) {
     const path = join(root, generated.file);
     const existing = read(path);
     if (sameText(generated.file, existing, generated) && !force) continue;
     const text = force ? forceText(existing, generated) : generated.text;
     if (existing === text) continue;
-    try {
-      mkdirSync(dirname(path), { recursive: true });
-      writeFileSync(path, text, "utf8");
-      if (generated.mode !== undefined) chmodSync(path, generated.mode);
-    } catch {
-      return `init: cannot write ${generated.file}\n`;
-    }
+    planned.push({ generated, path, text });
+  }
+  const snapshots: { entry: PlannedWrite; backup: FileBackup }[] = [];
+  for (const entry of planned) {
+    if (!ATOMIC_CONFIG_PAIR.has(entry.generated.file)) continue;
+    const backup = backupFile(entry.path);
+    if (!backup) return `init: cannot read ${entry.generated.file}\n`;
+    snapshots.push({ entry, backup });
+  }
+  for (const entry of planned) {
+    if (ATOMIC_CONFIG_PAIR.has(entry.generated.file)) continue;
+    if (!writePlannedFile(entry)) return `init: cannot write ${entry.generated.file}\n`;
+  }
+  for (const target of snapshots) {
+    if (writePlannedFile(target.entry)) continue;
+    const unrestored = snapshots
+      .filter((snapshot) => !restoreFile(snapshot.entry.path, snapshot.backup))
+      .map((snapshot) => snapshot.entry.generated.file);
+    const writeError = `init: cannot write ${target.entry.generated.file}\n`;
+    return unrestored.length ? `${writeError}init: cannot restore ${unrestored.join(", ")}\n` : writeError;
   }
   return undefined;
 }

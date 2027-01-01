@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
@@ -92,6 +92,54 @@ test("init is byte-stable and doctor accepts the generated config", async () => 
   expect(readFileSync(join(cwd, "superman.config.json"), "utf8")).toBe(bytes);
   expect(readFileSync(join(cwd, "superman.lock.json"), "utf8")).toBe(lock);
   expect(git(cwd, "status", "--porcelain")).toBe("");
+});
+
+test("a failed lock write leaves no new config behind", async () => {
+  const cwd = fixture();
+  mkdirSync(join(cwd, "superman.lock.json"));
+  const result = await init(cwd, ["--force"]);
+  expect(result).toEqual({ code: 2, stdout: "", stderr: "init: cannot write superman.lock.json\n" });
+  expect(existsSync(join(cwd, "superman.config.json"))).toBe(false);
+  expect(lstatSync(join(cwd, "superman.lock.json")).isDirectory()).toBe(true);
+});
+
+test("a failed lock write restores a pre-existing config byte-for-byte", async () => {
+  const cwd = fixture();
+  expect((await init(cwd)).code).toBe(0);
+  const configPath = join(cwd, "superman.config.json");
+  const edited = readFileSync(configPath, "utf8").replace('"whyAdrs": "docs/adr"', '"whyAdrs": "docs/decisions"');
+  writeFileSync(configPath, edited);
+  rmSync(join(cwd, "superman.lock.json"));
+  mkdirSync(join(cwd, "superman.lock.json"));
+  const result = await init(cwd, ["--force"]);
+  expect(result).toEqual({ code: 2, stdout: "", stderr: "init: cannot write superman.lock.json\n" });
+  expect(readFileSync(configPath, "utf8")).toBe(edited);
+  expect(lstatSync(join(cwd, "superman.lock.json")).isDirectory()).toBe(true);
+});
+
+test("an unreadable existing config fails init before writing either pair file", async () => {
+  const cwd = fixture();
+  expect((await init(cwd)).code).toBe(0);
+  const configPath = join(cwd, "superman.config.json");
+  const lockPath = join(cwd, "superman.lock.json");
+  const configBefore = readFileSync(configPath, "utf8");
+  chmodSync(configPath, 0o200);
+  rmSync(lockPath);
+  mkdirSync(lockPath);
+  const result = await init(cwd, ["--force"]);
+  chmodSync(configPath, 0o600);
+  expect(result).toEqual({ code: 2, stdout: "", stderr: "init: cannot read superman.config.json\n" });
+  expect(readFileSync(configPath, "utf8")).toBe(configBefore);
+  expect(lstatSync(lockPath).isDirectory()).toBe(true);
+});
+
+test("a failed config write leaves no new lock behind", async () => {
+  const cwd = fixture();
+  mkdirSync(join(cwd, "superman.config.json"));
+  const result = await init(cwd, ["--force"]);
+  expect(result).toEqual({ code: 2, stdout: "", stderr: "init: cannot write superman.config.json\n" });
+  expect(existsSync(join(cwd, "superman.lock.json"))).toBe(false);
+  expect(lstatSync(join(cwd, "superman.config.json")).isDirectory()).toBe(true);
 });
 
 test("a hand-edited generated file is refused unless --force restores it", async () => {

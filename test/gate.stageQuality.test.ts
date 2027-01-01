@@ -1519,6 +1519,14 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
         ],
       ],
       files: {
+        "superman.config.json": configTemplate({
+          repoKind: "ts",
+          repo: "r3dlex/demo",
+          approver: "alice",
+          appId: 12345,
+          appSlug: "demo-bot",
+          requiredChecks: [{ workflow: ".github/workflows/ci.yml", job: "ci", app: "github-actions" }],
+        }),
         ".superman/ci/bootstrap.json": JSON.stringify({
           tools: { archgate: "0.28.4", biome: "2.4.10", trivy: "0.69.3", ignoredNum: 99 },
           policyInputs: [".jscpd.json", 123],
