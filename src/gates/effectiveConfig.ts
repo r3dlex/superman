@@ -863,20 +863,23 @@ function isPeerEntry(label: string): boolean {
 }
 
 function isPeerSuffix(tail: string): boolean {
-  let index = 0;
   let depth = 0;
-  while (tail[index]) {
-    if (tail[index] === "(") {
-      index += 1;
-      const start = index;
-      while (tail[index] && tail[index] !== "(" && tail[index] !== ")") index += 1;
-      if (!isPeerEntry(tail.slice(start, index))) return false;
+  let readingPeerLabel = false;
+  let peerLabel = "";
+  for (const character of tail) {
+    if (character === "(") {
+      if (readingPeerLabel && !isPeerEntry(peerLabel)) return false;
       depth += 1;
-    } else if (tail[index] === ")" && depth) {
-      index += 1;
+      readingPeerLabel = true;
+      peerLabel = "";
+    } else if (character === ")") {
+      if (!depth) return false;
+      if (readingPeerLabel && !isPeerEntry(peerLabel)) return false;
       depth -= 1;
+      readingPeerLabel = false;
     } else {
-      return false;
+      if (!depth || !readingPeerLabel) return false;
+      peerLabel += character;
     }
   }
   return !depth;
