@@ -5,6 +5,7 @@ Record newest-first `YYYY-MM-DD` headings with one PR-number-keyed entry per PR 
 ## 2026-12-31
 
 - PR #328: ticket 184 - add narrow `Kind: regression-test` support for approved-base test-only ticket PRs with strict paths.tests/paths.testSupport, Status-line and wiki/log.md boundary, G9 `n/a (regression-test ticket)` without replay, dynamic G6/G9 merge-ready declarations, and unchanged behavior/refactor/knowledge G9 rules; no wiki content promoted
+- PR #325: spec(superman-v0) - carry Deno-only gate decisions as tickets 176-179 and 181-182; documentation, decision record and tracker only; no wiki content promoted
 - PR #324: spec(superman-v0) - add the narrow regression-test ticket kind (ticket 184) with a test-only path boundary including `wiki/log.md`, G9 `n/a (regression-test ticket)` with PR-description mutation evidence, and unchanged G9 behavior/refactor/knowledge rules; no wiki content promoted
 
 ## 2026-12-30
