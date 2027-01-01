@@ -1031,6 +1031,59 @@ describe("evaluateFullStageQuality pre-pr, ci, and nightly stages", () => {
     expect(repo.calls.filter((call) => call.args.includes("knip"))).toEqual([]);
   });
 
+  test("the public CLI exits 0 for the whole pre-pr, ci, and nightly stages with gates.knip.enabled false and records G3 as a declared n/a in the receipt JSON", async () => {
+    const repo = makeFixtureRepo({ knipDisabled: true, dailyNightlySkip: true, includeCoveragePolicy: true });
+    const localLeg = { PATH: process.env.PATH, SUPERMAN_LEG: "linux-x64" };
+    const stages = [
+      { stage: "pre-pr" as const, env: localLeg },
+      {
+        stage: "ci" as const,
+        env: {
+          ...localLeg,
+          GITHUB_ACTIONS: "true",
+          GITHUB_EVENT_NAME: "push",
+          GITHUB_SHA: repo.baseSha,
+          HEAD_REF: "main",
+        },
+      },
+      {
+        stage: NIGHTLY_STAGE,
+        env: {
+          ...localLeg,
+          GITHUB_ACTIONS: "true",
+          GITHUB_EVENT_NAME: "schedule",
+          GITHUB_SHA: repo.baseSha,
+          GITHUB_RUN_ID: "777",
+          GITHUB_RUN_ATTEMPT: "1",
+        },
+      },
+    ];
+    for (const { stage, env } of stages) {
+      const receiptPath = `.superman-ci/${stage}.json`;
+      const res = await cliRun(["gate", stage, "--base", repo.baseSha, "--receipt", receiptPath], {
+        cwd: repo.cwd,
+        host: repo.host,
+        env,
+        now: () => FIXED_NOW().getTime(),
+      });
+      expect(res.code, `${stage}: ${res.stderr}`).toBe(0);
+      const receipt = JSON.parse(readFileSync(join(repo.cwd, receiptPath), "utf8"));
+      expect(receipt.verdict, stage).toBe("pass");
+      expect(
+        receipt.results.find((r: { gate: string }) => r.gate === "G3"),
+        stage,
+      ).toEqual({
+        gate: "G3",
+        status: "n/a",
+        reason: KNIP_DISABLED_NA_REASON,
+      });
+      expect(receipt.declarations, stage).toEqual(
+        expect.arrayContaining([expect.objectContaining({ gate: "G3", stage, status: "n/a" })]),
+      );
+    }
+    expect(repo.calls.filter((call) => call.args.includes("knip"))).toEqual([]);
+  });
+
   test("with gates.knip.enabled false but no bootstrap.json G3 declaration, the whole stage fails closed as an undeclared n/a", async () => {
     const repo = makeFixtureRepo({
       knipDisabled: true,
