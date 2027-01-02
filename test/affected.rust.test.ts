@@ -6,6 +6,7 @@ import type { DiffCollection } from "../src/affected/gitDiff.ts";
 import { evaluateChangeModel } from "../src/affected/model.ts";
 import { resolveProviders } from "../src/affected/providers.ts";
 import type { AffectedProvider, AffectedReceiptBlock, ChangedFile, ProviderOutput } from "../src/affected/types.ts";
+import type { ExecHost } from "../src/exec.ts";
 import { RELEASE_VERSION } from "../src/version.ts";
 import {
   BUILD_SCRIPT_METADATA,
@@ -37,7 +38,7 @@ const CARGO_GATES = {
   typecheck: ["cargo", "check", "--workspace", "--all-targets"],
 };
 
-const CARGO_VERSION_TEXT = "cargo 1.100.1 (3acc79c0c 2026-11-05) (Homebrew)";
+const CARGO_VERSION_TEXT = CARGO_VERSION.stdout.trim();
 
 const WORKSPACE_FILES = [
   "Cargo.lock",
@@ -116,16 +117,31 @@ async function affectedFor(
     config?: Record<string, unknown>;
     gates?: { test?: string[]; typecheck?: string[] | string[][] };
     providers?: AffectedProvider[];
+    host?: ExecHost;
+    root?: string;
+    env?: NodeJS.ProcessEnv;
   } = {},
 ): Promise<AffectedReceiptBlock> {
-  const { root, env } = fakeCargoWorkspace(recorded);
+  const host =
+    options.host ??
+    responderHost([
+      [
+        (call) => call.program === "cargo" && call.args.join(" ") === "--version",
+        { status: CARGO_VERSION.code, stdout: CARGO_VERSION.stdout, stderr: CARGO_VERSION.stderr },
+      ],
+      [
+        (call) => call.program === "cargo" && call.args.join(" ") === "metadata --format-version 1 --locked",
+        { status: 0, stdout: `${recorded}\n` },
+      ],
+      [(call) => call.program === "cargo", { status: 101, stderr: "fake cargo: unexpected argv\n" }],
+    ]).host;
   const config = affectedTestConfig(options.config);
   return evaluateChangeModel({
-    root,
+    root: options.root ?? WORKSPACE_ROOT,
     config: { ...config, gates: { ...config.gates, ...CARGO_GATES, ...options.gates } },
     diff: workspaceDiff(changedFiles, options),
-    host: nodeHost(),
-    env,
+    host,
+    env: options.env,
     providers: options.providers,
   });
 }
@@ -213,7 +229,12 @@ function expectProviderError(model: AffectedReceiptBlock, failure: string): void
 
 describe("rust provider: recorded cargo metadata for core ← api ← cli (AC 1)", () => {
   test("a core change selects core and its reverse dependents api and cli with cargo test -p argv", async () => {
-    const model = await affectedFor(CORE_API_CLI_METADATA, [{ path: "crates/core/src/lib.rs", status: "M" }]);
+    const { root, env } = fakeCargoWorkspace(CORE_API_CLI_METADATA);
+    const model = await affectedFor(CORE_API_CLI_METADATA, [{ path: "crates/core/src/lib.rs", status: "M" }], {
+      root,
+      env,
+      host: nodeHost(),
+    });
 
     expect(model.mode).toBe("affected");
     expect(model.forceFull).toBeNull();
@@ -1392,7 +1413,7 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
   test("Round-7 per-offset attr cache, raw-string segment tree, visited automaton, nested attrs, and precomputed crate scopes stay linear", async () => {
     const config = affectedTestConfig();
     const { host: nestedHost } = responderHost([
-      [(call) => call.args[0] === "--version", { stdout: `${CARGO_VERSION_TEXT}\n` }],
+      [(call) => call.args[0] === "--version", { stdout: CARGO_VERSION.stdout }],
       [() => true, { stdout: CORE_API_CLI_METADATA }],
     ]);
     const nestedModel = await evaluateChangeModel({
@@ -1463,7 +1484,7 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
       (_, i) => `use #[r${"#".repeat(i + 1)}" a "${"#".repeat(i + 1)}]`,
     ).join(" ")}${' "'.repeat(distinctRawQuotes)}`;
     const { host } = responderHost([
-      [(call) => call.args[0] === "--version", { stdout: `${CARGO_VERSION_TEXT}\n` }],
+      [(call) => call.args[0] === "--version", { stdout: CARGO_VERSION.stdout }],
       [() => true, { stdout: CORE_API_CLI_METADATA }],
     ]);
     const diff = workspaceDiff([{ path: "crates/core/src/lib.rs", status: "M" }], {
@@ -1552,7 +1573,7 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
       ...chainPkgs.flatMap((pkg) => [`crates/${pkg.name}/Cargo.toml`, `crates/${pkg.name}/src/lib.rs`]),
     ];
     const chainHost = responderHost([
-      [(call) => call.args[0] === "--version", { stdout: `${CARGO_VERSION_TEXT}\n` }],
+      [(call) => call.args[0] === "--version", { stdout: CARGO_VERSION.stdout }],
       [() => true, { stdout: chainMeta }],
     ]).host;
     const chainDiff = workspaceDiff([{ path: `crates/${lastCrate}/src/lib.rs`, status: "M" }], {
@@ -3230,7 +3251,7 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
       "crates/core/src/adv_r6_unclosed_cache.rs",
     ];
     const { host } = responderHost([
-      [(call) => call.args[0] === "--version", { stdout: `${CARGO_VERSION_TEXT}\n` }],
+      [(call) => call.args[0] === "--version", { stdout: CARGO_VERSION.stdout }],
       [() => true, { stdout: CORE_API_CLI_METADATA }],
     ]);
     const config = affectedTestConfig();
@@ -3955,7 +3976,7 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
       "crates/core/src/deep_cfg_doc.rs",
     ];
     const { host } = responderHost([
-      [(call) => call.args[0] === "--version", { stdout: `${CARGO_VERSION_TEXT}\n` }],
+      [(call) => call.args[0] === "--version", { stdout: CARGO_VERSION.stdout }],
       [() => true, { stdout: CORE_API_CLI_METADATA }],
     ]);
     const config = affectedTestConfig();
@@ -4380,7 +4401,7 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
     const fanIn = `${"/// // $\n".repeat(k)}/// () `;
     const config = affectedTestConfig();
     const { host } = responderHost([
-      [(call) => call.args[0] === "--version", { stdout: `${CARGO_VERSION_TEXT}\n` }],
+      [(call) => call.args[0] === "--version", { stdout: CARGO_VERSION.stdout }],
       [() => true, { stdout: CORE_API_CLI_METADATA }],
     ]);
     const diff = workspaceDiff([{ path: "crates/core/src/lib.rs", status: "M" }], {
@@ -4416,7 +4437,7 @@ describe("rust provider: hidden source inputs force full selection (AC 6)", () =
     const fanIn = `${"/// // $\n".repeat(r2k)}/// () `;
     const config = affectedTestConfig();
     const { host } = responderHost([
-      [(call) => call.args[0] === "--version", { stdout: `${CARGO_VERSION_TEXT}\n` }],
+      [(call) => call.args[0] === "--version", { stdout: CARGO_VERSION.stdout }],
       [() => true, { stdout: CORE_API_CLI_METADATA }],
     ]);
 
