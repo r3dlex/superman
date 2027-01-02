@@ -30,6 +30,7 @@ import {
   SLOW_SHARD_JOB_CAP_MS,
 } from "./mutationShard.ts";
 import { classifyBranch } from "./pathPolicy.ts";
+import { isG11AbsenceOnlyNa, readG11FallbackAudit } from "./qualityPolicy.ts";
 import { lookupEngineQualityProfile, type QualityProfileRecord, readQualityRecord } from "./qualityRecord.ts";
 import { evaluateBaselineRefresh, inspectStrykerSlowLane } from "./stageMutation.ts";
 import {
@@ -683,6 +684,13 @@ async function loadPolicy(
   if (!assets) return failPolicy(`malformed ${TOOL_ASSETS_PATH}`);
   const runtimeParsed = parseRuntimePolicy(assets, pins.node);
   if (!runtimeParsed.ok) return failPolicy(runtimeParsed.reason);
+  const assetsTrivy = nonEmptyText(asObject(assets.trivy)?.version);
+  if (assetsTrivy) {
+    if (pins.trivy && pins.trivy !== assetsTrivy) {
+      return failPolicy(`trivy pin disagrees between ${DECLARED_SCOPE_PATH} and ${TOOL_ASSETS_PATH}`);
+    }
+    pins.trivy = assetsTrivy;
+  }
 
   if (treeSizes.has(LOCK_PATH)) {
     const lockText = (await readEvaluatedText(root, identity.evaluatedSha, LOCK_PATH, treeSizes, target)) as string;
@@ -934,6 +942,52 @@ function validateShardToolPins(
   return { ok: true };
 }
 
+function isRunLocalG11Entry(entry: Record<string, unknown>): boolean {
+  return entry.gate === "G11" && (entry.status === "pass" || isG11AbsenceOnlyNa(entry));
+}
+
+function validateShardG11Entries(
+  results: readonly Record<string, unknown>[],
+  tools: Record<string, unknown>,
+  policy: MergePolicy,
+  index: number,
+): { ok: true } | { ok: false; failure: MergeFailure } {
+  const pinnedTrivy = nonEmptyText(tools.trivy);
+  const pinnedDeno = policy.runtime.denoVersion;
+  for (const entry of results) {
+    if (!isRunLocalG11Entry(entry)) continue;
+    const entryTrivy = nonEmptyText(entry.toolVersion);
+    if (entryTrivy && pinnedTrivy && entryTrivy !== pinnedTrivy) {
+      return {
+        ok: false,
+        failure: incomplete(
+          `shard ${String(index)} G11 toolVersion ${entryTrivy} disagrees with pinned trivy ${pinnedTrivy}`,
+        ),
+      };
+    }
+    if (entry.status !== "pass") continue;
+    const fallback = readG11FallbackAudit(entry);
+    if (!fallback) continue;
+    if (!fallback.ok) return { ok: false, failure: incomplete(`shard ${String(index)}: ${fallback.reason}`) };
+    if (fallback.evidence.version !== pinnedDeno) {
+      return {
+        ok: false,
+        failure: incomplete(
+          `shard ${String(index)} G11 fallback audit deno ${fallback.evidence.version} disagrees with pinned ${pinnedDeno}`,
+        ),
+      };
+    }
+    const observedDeno = nonEmptyText(tools.deno);
+    if (observedDeno && observedDeno !== pinnedDeno) {
+      return {
+        ok: false,
+        failure: incomplete(`shard ${String(index)} tools.deno ${observedDeno} disagrees with pinned ${pinnedDeno}`),
+      };
+    }
+  }
+  return { ok: true };
+}
+
 function shardIntegrityFailure(
   integrity: Record<string, unknown>,
   label: string,
@@ -1006,11 +1060,13 @@ function validateShardBasic(
   const tools = asObject(receipt.tools);
   if (!tools) return { ok: false, failure: incomplete(`shard ${String(index)} missing tools identity`) };
   const toolPins = validateShardToolPins(tools, policy, {
-    includeTrivy: results.some((entry) => entry.gate === "G11" && entry.status === "pass"),
+    includeTrivy: results.some(isRunLocalG11Entry),
     label: `shard ${String(index)}`,
     failure: incomplete,
   });
   if (!toolPins.ok) return toolPins;
+  const g11Check = validateShardG11Entries(results, tools, policy, index);
+  if (!g11Check.ok) return g11Check;
 
   const executionIdentity = asObject(receipt.executionIdentity) as Record<string, unknown>;
   const runtimeIdentity = asObject(receipt.runtimeIdentity);
