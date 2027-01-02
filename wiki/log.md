@@ -2,6 +2,10 @@
 
 Record newest-first `YYYY-MM-DD` headings with one PR-number-keyed entry per PR before review.
 
+## 2027-01-02
+
+- PR #341: spec(superman-v0) - describe init's config/lock pair as atomic for readers, not one physical write (pending markers before either final file changes, init recovering a consistent pair, and every working-tree reader of the config/lock pair, including `loadConfig`, `loadLock`, `collectCoverage`, `runStageG6Wrapper`, `readExistingLock`, and the G14/G15 gate scans, refusing interrupted pairs before checking whether the final files exist, with tests covering absent final files with pending markers) in ticket 181, spec §5.3/§5.4 and the 181 ticket-map row, with a dated amendment stating the standing requirement; no wiki content promoted
+
 ## 2027-01-01
 
 - PR #340: spec(superman-v0) - make the Deno/Node coverage test-process timeout configurable via `COVERAGE_TEST_TIMEOUT_MS` with the unchanged 20-minute default, report `ETIMEDOUT` distinctly with exit 2, declare the setting in `gates.env`, and wire CI so the ubuntu-24.04 linux-x64 leg passes 2400000 (40 minutes) through `env -i` via a set-only guard while the macOS and linux-arm64 legs stay on the default, with the runtime-env.json allowlist entry and tool-assets digest (mutation dispositions left untouched so they reopen for G6), an unchanged 60/75-minute bootstrap ceiling, and a ci-workflow.test.ts budget contract, for issue #339; protected current twin, with PR #279 author carry-forward on rebase
