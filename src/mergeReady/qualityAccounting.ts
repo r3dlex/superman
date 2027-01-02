@@ -41,6 +41,7 @@ import {
 
 export type QualityAccountingContext = {
   bootstrap: Record<string, unknown>;
+  toolAssets?: Record<string, unknown>;
   coveragePolicy: PolicyLoadResult;
   coverageRetirement?: CoverageRetirementDecision;
   commentsConfig?: CommentsGateConfig;
@@ -694,6 +695,7 @@ type AccountingContext = {
   prKind?: "spec" | "ticket" | "chore";
   ticketKind?: TicketKind;
   bootstrap: Record<string, unknown>;
+  toolAssets?: Record<string, unknown>;
   tree?: ShardTreeEvidence;
 };
 
@@ -703,6 +705,10 @@ type LegAccountingTrack = {
   deferredG6Jobs: { job: string; headSha: unknown; baseSha: unknown; testedMergeSha: unknown }[];
   g6SlowReceipts: Record<string, unknown>[];
 };
+
+function resolveAccountingToolPin(ctx: AccountingContext, tool: "trivy" | "deno"): string | undefined {
+  return nonEmptyText(asObject(ctx.bootstrap.tools)?.[tool]) ?? nonEmptyText(asObject(ctx.toolAssets?.[tool])?.version);
+}
 
 function validateGateEntry(
   entry: Record<string, unknown>,
@@ -746,6 +752,13 @@ function validateGateEntry(
         reasons.push(`execution identity: job ${jobName} G11 absence-only n/a reason disagrees with its declaration`);
         return;
       }
+      const pinnedTrivy = resolveAccountingToolPin(ctx, "trivy");
+      if (pinnedTrivy && entry.toolVersion !== pinnedTrivy) {
+        reasons.push(
+          `execution identity: job ${jobName} G11 toolVersion ${String(entry.toolVersion)} disagrees with pinned trivy ${pinnedTrivy}`,
+        );
+        return;
+      }
       track.g11CoveredPlatforms.add(leg);
       return;
     }
@@ -759,13 +772,21 @@ function validateGateEntry(
     return;
   }
   if (gate === "G11" && status === "pass") {
+    const entryTrivy = nonEmptyText(entry.toolVersion);
+    const pinnedTrivy = resolveAccountingToolPin(ctx, "trivy");
+    if (entryTrivy && pinnedTrivy && entryTrivy !== pinnedTrivy) {
+      reasons.push(
+        `execution identity: job ${jobName} G11 toolVersion ${entryTrivy} disagrees with pinned trivy ${pinnedTrivy}`,
+      );
+      return;
+    }
     const fallback = readG11FallbackAudit(entry);
     if (fallback) {
       if (!fallback.ok) {
         reasons.push(`execution identity: job ${jobName}: ${fallback.reason}`);
         return;
       }
-      const pinnedDeno = nonEmptyText(asObject(ctx.bootstrap.tools)?.deno);
+      const pinnedDeno = resolveAccountingToolPin(ctx, "deno");
       if (pinnedDeno && fallback.evidence.version !== pinnedDeno) {
         reasons.push(
           `execution identity: job ${jobName} G11 fallback audit deno ${fallback.evidence.version} disagrees with pinned ${pinnedDeno}`,
@@ -951,6 +972,7 @@ export function evaluateQualityAccounting(input: QualityAccountingContext): stri
     prKind: input.prKind,
     ticketKind: input.ticketKind,
     bootstrap: input.bootstrap,
+    toolAssets: input.toolAssets,
     tree: input.tree,
   };
   const track: LegAccountingTrack = {

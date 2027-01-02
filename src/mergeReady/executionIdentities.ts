@@ -310,6 +310,46 @@ function validateReceiptEnvironmentAndAccess(
   }
 }
 
+function validateG11ResultPins(
+  jobName: string,
+  entry: Record<string, unknown>,
+  ctx: { observedTools: Record<string, unknown> | undefined; trivy?: string; deno?: string },
+  reasons: string[],
+): void {
+  const entryTrivy = nonEmptyText(entry.toolVersion);
+  if (entryTrivy) {
+    if (ctx.trivy && entryTrivy !== ctx.trivy) {
+      reasons.push(
+        `execution identity: job ${jobName} G11 toolVersion ${entryTrivy} disagrees with pinned trivy ${ctx.trivy}`,
+      );
+    }
+    const observedTrivy = nonEmptyText(ctx.observedTools?.trivy);
+    if (observedTrivy && entryTrivy !== observedTrivy) {
+      reasons.push(
+        `execution identity: job ${jobName} G11 toolVersion ${entryTrivy} disagrees with receipt tools.trivy ${observedTrivy}`,
+      );
+    }
+  }
+  if (entry.status !== "pass") return;
+  const fallback = readG11FallbackAudit(entry);
+  if (!fallback) return;
+  if (!fallback.ok) {
+    reasons.push(`execution identity: job ${jobName}: ${fallback.reason}`);
+    return;
+  }
+  if (ctx.deno && fallback.evidence.version !== ctx.deno) {
+    reasons.push(
+      `execution identity: job ${jobName} G11 fallback audit deno ${fallback.evidence.version} disagrees with pinned ${ctx.deno}`,
+    );
+  }
+  const observedDeno = nonEmptyText(ctx.observedTools?.deno);
+  if (observedDeno && fallback.evidence.version !== observedDeno) {
+    reasons.push(
+      `execution identity: job ${jobName} G11 fallback audit deno ${fallback.evidence.version} disagrees with receipt tools.deno ${observedDeno}`,
+    );
+  }
+}
+
 function validateToolsAndAssets(
   item: PairedJobReceipt,
   profile: ApprovedExecutionProfile,
@@ -319,21 +359,17 @@ function validateToolsAndAssets(
 ): void {
   const assetPlatform = toAssetPlatform(profile.platform);
   const results = Array.isArray(item.receipt.results) ? item.receipt.results.map(asObject) : [];
-  const g11Local = results.some((r) => r?.gate === "G11" && (r.status === "pass" || isG11AbsenceOnlyNa(r)));
+  const observedTools = asObject(item.receipt.tools);
+  const pinCtx = {
+    observedTools,
+    trivy: nonEmptyText(bootstrapTools?.trivy) ?? nonEmptyText(asObject(toolAssets?.trivy)?.version),
+    deno: nonEmptyText(bootstrapTools?.deno) ?? nonEmptyText(asObject(toolAssets?.deno)?.version),
+  };
+  let g11Local = false;
   for (const r of results) {
-    if (r?.gate !== "G11" || r.status !== "pass") continue;
-    const fallback = readG11FallbackAudit(r);
-    if (!fallback) continue;
-    if (!fallback.ok) {
-      reasons.push(`execution identity: job ${item.job.name}: ${fallback.reason}`);
-      continue;
-    }
-    const observedDeno = nonEmptyText(asObject(item.receipt.tools)?.deno);
-    if (observedDeno && fallback.evidence.version !== observedDeno) {
-      reasons.push(
-        `execution identity: job ${item.job.name} G11 fallback audit deno ${fallback.evidence.version} disagrees with receipt tools.deno ${observedDeno}`,
-      );
-    }
+    if (r?.gate !== "G11" || (r.status !== "pass" && !isG11AbsenceOnlyNa(r))) continue;
+    g11Local = true;
+    validateG11ResultPins(item.job.name, r, pinCtx, reasons);
   }
   if (toolAssets) {
     for (const tool of g11Local ? ["deno", "archgate", "trivy"] : ["deno", "archgate"]) {
@@ -342,7 +378,6 @@ function validateToolsAndAssets(
     }
   }
   if (!bootstrapTools) return;
-  const observedTools = asObject(item.receipt.tools);
   if (!observedTools) {
     reasons.push(`execution identity: job ${item.job.name} receipt is missing required tools versions`);
     return;
@@ -653,6 +688,7 @@ export function evaluateExecutionIdentities(input: ExecutionIdentityInput): Exec
     reasons.push(
       ...evaluateQualityAccounting({
         bootstrap: bootstrapData,
+        toolAssets: toolAssetsData,
         coveragePolicy: input.bundle.coverage,
         coverageRetirement: input.coverageRetirement,
         commentsConfig: input.commentsConfig,

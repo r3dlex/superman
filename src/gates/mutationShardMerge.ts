@@ -935,6 +935,48 @@ function validateShardToolPins(
   return { ok: true };
 }
 
+function validateShardG11Entries(
+  results: readonly Record<string, unknown>[],
+  tools: Record<string, unknown>,
+  policy: MergePolicy,
+  index: number,
+): { ok: true } | { ok: false; failure: MergeFailure } {
+  const pinnedTrivy = nonEmptyText(tools.trivy);
+  const pinnedDeno = policy.runtime.denoVersion;
+  for (const entry of results) {
+    if (entry.gate !== "G11" || (entry.status !== "pass" && !isG11AbsenceOnlyNa(entry))) continue;
+    const entryTrivy = nonEmptyText(entry.toolVersion);
+    if (entryTrivy && pinnedTrivy && entryTrivy !== pinnedTrivy) {
+      return {
+        ok: false,
+        failure: incomplete(
+          `shard ${String(index)} G11 toolVersion ${entryTrivy} disagrees with pinned trivy ${pinnedTrivy}`,
+        ),
+      };
+    }
+    if (entry.status !== "pass") continue;
+    const fallback = readG11FallbackAudit(entry);
+    if (!fallback) continue;
+    if (!fallback.ok) return { ok: false, failure: incomplete(`shard ${String(index)}: ${fallback.reason}`) };
+    if (fallback.evidence.version !== pinnedDeno) {
+      return {
+        ok: false,
+        failure: incomplete(
+          `shard ${String(index)} G11 fallback audit deno ${fallback.evidence.version} disagrees with pinned ${pinnedDeno}`,
+        ),
+      };
+    }
+    const observedDeno = nonEmptyText(tools.deno);
+    if (observedDeno && observedDeno !== pinnedDeno) {
+      return {
+        ok: false,
+        failure: incomplete(`shard ${String(index)} tools.deno ${observedDeno} disagrees with pinned ${pinnedDeno}`),
+      };
+    }
+  }
+  return { ok: true };
+}
+
 function shardIntegrityFailure(
   integrity: Record<string, unknown>,
   label: string,
@@ -1014,21 +1056,8 @@ function validateShardBasic(
     failure: incomplete,
   });
   if (!toolPins.ok) return toolPins;
-  for (const entry of results) {
-    if (entry.gate !== "G11" || entry.status !== "pass") continue;
-    const fallback = readG11FallbackAudit(entry);
-    if (!fallback) continue;
-    if (!fallback.ok) return { ok: false, failure: incomplete(`shard ${String(index)}: ${fallback.reason}`) };
-    const pinnedDeno = nonEmptyText(policy.pins.deno) ?? nonEmptyText(tools.deno);
-    if (pinnedDeno && fallback.evidence.version !== pinnedDeno) {
-      return {
-        ok: false,
-        failure: incomplete(
-          `shard ${String(index)} G11 fallback audit deno ${fallback.evidence.version} disagrees with pinned ${pinnedDeno}`,
-        ),
-      };
-    }
-  }
+  const g11Check = validateShardG11Entries(results, tools, policy, index);
+  if (!g11Check.ok) return g11Check;
 
   const executionIdentity = asObject(receipt.executionIdentity) as Record<string, unknown>;
   const runtimeIdentity = asObject(receipt.runtimeIdentity);

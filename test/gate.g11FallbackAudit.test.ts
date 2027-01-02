@@ -38,7 +38,7 @@ const DENO_AUDIT_OK_SH = [
   "#!/bin/sh",
   'case " $* " in',
   '  *" --version "*) echo "deno 2.9.9 (release, x86_64-unknown-linux-gnu)" ;;',
-  '  *" audit "*) echo "Audited 1 package. No vulnerabilities found." ;;',
+  '  *" audit "*) echo "No known vulnerabilities found" ;;',
   "esac",
   "exit 0",
   "",
@@ -114,11 +114,7 @@ function trivyResponders(report = CLEAN_TRIVY_REPORT, status = 0): Row[] {
   ];
 }
 
-function denoResponders(
-  auditOut = "Audited 1 package. No vulnerabilities found.\n",
-  auditStatus = 0,
-  version = "2.9.9",
-): Row[] {
+function denoResponders(auditOut = "No known vulnerabilities found\n", auditStatus = 0, version = "2.9.9"): Row[] {
   return [
     [(call) => call.program === "deno" && call.args[0] === "--version", { stdout: `deno ${version}\n` }],
     [(call) => call.program === "deno" && call.args[0] === "audit", { stdout: auditOut, status: auditStatus }],
@@ -816,7 +812,9 @@ describe("ticket 178: G11 Cargo.lock support, Deno fallback audit, and absence-o
     const accounting = (
       paired: PairedJobReceipt[],
       bootstrap: Parameters<typeof evaluateQualityAccounting>[0]["bootstrap"],
-    ) => evaluateQualityAccounting({ bootstrap, coveragePolicy: { status: "absent" }, legPlatforms, paired });
+      toolAssets?: Record<string, unknown>,
+    ) =>
+      evaluateQualityAccounting({ bootstrap, toolAssets, coveragePolicy: { status: "absent" }, legPlatforms, paired });
     const absenceDeclaration = { gate: "G11", stage: "ci", leg: "linux-x64", status: "n/a", reason: absenceReason };
 
     const malformedAbsence = {
@@ -851,10 +849,35 @@ describe("ticket 178: G11 Cargo.lock support, Deno fallback audit, and absence-o
 
     const noDenoPinBootstrap = { ...makeBootstrap(), tools: { trivy: "0.77.0" } };
     expect(accounting([baseReceipt(fallbackEntry, "linux-x64"), delegatedMac], noDenoPinBootstrap)).toEqual([]);
+    expect(
+      accounting([baseReceipt(fallbackEntry, "linux-x64"), delegatedMac], noDenoPinBootstrap, {
+        deno: { version: "2.9.8" },
+      }).some((r) => r.includes("G11 fallback audit deno 2.9.9 disagrees with pinned 2.9.8")),
+    ).toBe(true);
+    expect(
+      accounting(
+        [baseReceipt({ ...fallbackEntry, toolVersion: "0.76.1" }, "linux-x64"), delegatedMac],
+        noDenoPinBootstrap,
+      ).some((r) => r.includes("G11 toolVersion 0.76.1 disagrees with pinned trivy 0.77.0")),
+    ).toBe(true);
+    expect(
+      accounting(
+        [baseReceipt({ ...absenceEntry, toolVersion: "0.76.1" }, "linux-x64"), delegatedMac],
+        makeBootstrap([absenceDeclaration]),
+      ).some((r) => r.includes("G11 toolVersion 0.76.1 disagrees with pinned trivy 0.77.0")),
+    ).toBe(true);
 
     const noToolsBootstrap = { ...makeBootstrap() };
     delete (noToolsBootstrap as { tools?: unknown }).tools;
     expect(accounting([baseReceipt(fallbackEntry, "linux-x64"), delegatedMac], noToolsBootstrap)).toEqual([]);
+    expect(accounting([baseReceipt(fallbackEntry, "linux-x64"), delegatedMac], noToolsBootstrap, {})).toEqual([]);
+    expect(
+      accounting(
+        [baseReceipt({ ...fallbackEntry, toolVersion: "0.76.1" }, "linux-x64"), delegatedMac],
+        noToolsBootstrap,
+        { trivy: { version: "0.77.0" }, deno: { version: "2.9.9" } },
+      ).some((r) => r.includes("G11 toolVersion 0.76.1 disagrees with pinned trivy 0.77.0")),
+    ).toBe(true);
 
     const plainPass = { gate: "G11", status: "pass", toolVersion: "0.77.0" };
     expect(accounting([baseReceipt(plainPass, "linux-x64"), delegatedMac], makeBootstrap())).toEqual([]);
@@ -988,5 +1011,44 @@ describe("ticket 178: G11 Cargo.lock support, Deno fallback audit, and absence-o
         reason: "G11 fallback audit must record mandatory secret and misconfig scanners",
       });
     }
+  });
+
+  test("resolves Deno fallback pin from superman.lock.json, rejects conflicting pins, and forwards proxy/update-check env", async () => {
+    const lockOnlyRoot = makeRoot({
+      "deno.lock": DENO_LOCK_NPM,
+      "deno.json": DENO_JSON_NPM,
+      "superman.lock.json": JSON.stringify({ version: 1, tools: { deno: "2.9.9" } }),
+    });
+    const { ctx: lockCtx, calls: lockCalls } = makeCtx(lockOnlyRoot, [...trivyResponders(), ...denoResponders()], {
+      tools: { trivy: "0.77.0" },
+      env: { PATH: "/usr/bin:/bin", SUPERMAN_DENO_BIN: "deno", HTTPS_PROXY: "https://proxy.example.test:8443" },
+    });
+    const lockRes = await runG11Trivy(lockCtx);
+    expect(lockRes).toMatchObject({
+      gate: "G11",
+      status: "pass",
+      toolVersion: "0.77.0",
+      metrics: { fallbackAudit: { tool: "deno", version: "2.9.9", auditedPackages: 1 } },
+    });
+    const verCall = lockCalls.find((c) => c.program === "deno" && c.args[0] === "--version");
+    const auditCall = lockCalls.find((c) => c.program === "deno" && c.args[0] === "audit");
+    expect(verCall?.env?.DENO_NO_UPDATE_CHECK).toBe("1");
+    expect(verCall?.env?.NO_COLOR).toBe("1");
+    expect(auditCall?.env?.DENO_NO_UPDATE_CHECK).toBe("1");
+    expect(auditCall?.env?.NO_COLOR).toBe("1");
+    expect(auditCall?.env?.HTTPS_PROXY).toBe("https://proxy.example.test:8443");
+
+    const conflictRoot = makeRoot({
+      "deno.lock": DENO_LOCK_NPM,
+      "deno.json": DENO_JSON_NPM,
+      "superman.lock.json": JSON.stringify({ version: 1, tools: { deno: "2.9.9" } }),
+      ".superman/ci/tool-assets.json": JSON.stringify({ deno: { version: "2.9.8" } }),
+    });
+    const conflictRes = await runG11Trivy(makeCtx(conflictRoot, trivyResponders(), { tools: { trivy: "0.77.0" } }).ctx);
+    expect(conflictRes).toMatchObject({
+      status: "fail",
+      kind: "policy-refusal",
+      reason: "G11: conflicting deno pins across bootstrap, tool-assets.json, and superman.lock.json",
+    });
   });
 });

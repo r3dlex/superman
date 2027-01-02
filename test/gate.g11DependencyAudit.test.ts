@@ -7,6 +7,7 @@ import {
   classifyG11DependencyEvidence,
   evaluateDenoAuditOutput,
   preflightDenoAudit,
+  resolveG11DenoPin,
 } from "../src/gates/g11DependencyAudit.ts";
 
 const tempDirs: string[] = [];
@@ -367,7 +368,6 @@ describe("ticket 178: G11 dependency evidence classification and Deno audit pref
             imports: { empty: "", number: 1 },
             scopes: {
               "": { zod: "npm:zod@^3.24.0", ignored: null },
-              irregular: "not-an-object",
             },
           }),
         }),
@@ -725,10 +725,49 @@ describe("ticket 178: G11 dependency evidence classification and Deno audit pref
     ).toEqual({ ok: true, auditedPackages: 1 });
   });
 
-  test("evaluateDenoAuditOutput requires a reported count matching the preflight verified count", () => {
+  test("evaluateDenoAuditOutput requires clean Deno confirmation or a matching preflight package count", () => {
+    expect(evaluateDenoAuditOutput("No known vulnerabilities found\n", 0, 2)).toEqual({
+      ok: true,
+      auditedPackages: 2,
+    });
+    expect(evaluateDenoAuditOutput("No known vulnerabilities found.\n\n", 0, 1)).toEqual({
+      ok: true,
+      auditedPackages: 1,
+    });
+    expect(evaluateDenoAuditOutput("No known vulnerabilities found\n", 0, 0)).toEqual({
+      ok: false,
+      reason: "G11: deno audit reported zero audited packages",
+    });
     expect(evaluateDenoAuditOutput("No vulnerabilities found.\n", 0, 1)).toEqual({
       ok: false,
-      reason: "G11: deno audit output does not report an audited package count",
+      reason: "G11: deno audit output does not confirm a clean audit",
+    });
+    expect(evaluateDenoAuditOutput("No known vulnerabilities found\nUnexpected extra line\n", 0, 1)).toEqual({
+      ok: false,
+      reason: "G11: deno audit output does not confirm a clean audit",
+    });
+    for (const findingText of [
+      "  Found 1 vulnerability  \nAudited 1 package.\n",
+      "Found 2 vulnerabilities\n",
+      "Audited 1 package.\n  Severity: high  \n",
+      "Audited 1 package.\n  Vulnerable: <1.2.3  \n",
+    ]) {
+      expect(evaluateDenoAuditOutput(findingText, 0, 1)).toEqual({
+        ok: false,
+        reason: "G11: deno audit output reported vulnerability findings",
+      });
+    }
+    expect(evaluateDenoAuditOutput("Found 1 package\nAudited 1 package.\n", 0, 1)).toEqual({
+      ok: true,
+      auditedPackages: 1,
+    });
+    expect(evaluateDenoAuditOutput("Notice: Severity: low\nAudited 1 package.\n", 0, 1)).toEqual({
+      ok: true,
+      auditedPackages: 1,
+    });
+    expect(evaluateDenoAuditOutput("Notice: Vulnerable: none\nAudited 1 package.\n", 0, 1)).toEqual({
+      ok: true,
+      auditedPackages: 1,
     });
     expect(evaluateDenoAuditOutput("Audited 3 packages.\n", 0, 1)).toEqual({
       ok: false,
@@ -2071,6 +2110,141 @@ describe("ticket 178: G11 dependency evidence classification and Deno audit pref
           }),
         ).ok,
       ).toBe(false);
+    }
+  });
+
+  test("resolves G11 Deno pins across bootstrap, tool-assets.json, and superman.lock.json fail-closed", () => {
+    expect(resolveG11DenoPin(tempRepo({}), undefined)).toEqual({
+      ok: false,
+      reason: "G11: deno fallback audit requires a pinned deno version",
+    });
+    expect(resolveG11DenoPin(tempRepo({}), "  ")).toEqual({
+      ok: false,
+      reason: "G11: bootstrap tools.deno pin must be a non-empty string",
+    });
+    expect(resolveG11DenoPin(tempRepo({}), 123)).toEqual({
+      ok: false,
+      reason: "G11: bootstrap tools.deno pin must be a non-empty string",
+    });
+    expect(
+      resolveG11DenoPin(tempRepo({ "superman.lock.json": JSON.stringify({ tools: { deno: "2.9.9" } }) }), undefined),
+    ).toEqual({ ok: true, pin: "2.9.9" });
+    expect(
+      resolveG11DenoPin(
+        tempRepo({
+          ".superman/ci/tool-assets.json": JSON.stringify({ deno: { version: "2.9.9" } }),
+          "superman.lock.json": JSON.stringify({ tools: { deno: "2.9.9" } }),
+        }),
+        "2.9.9",
+      ),
+    ).toEqual({ ok: true, pin: "2.9.9" });
+    expect(
+      resolveG11DenoPin(
+        tempRepo({
+          ".superman/ci/tool-assets.json": JSON.stringify({ deno: { version: "2.9.8" } }),
+          "superman.lock.json": JSON.stringify({ tools: { deno: "2.9.9" } }),
+        }),
+        undefined,
+      ),
+    ).toEqual({
+      ok: false,
+      reason: "G11: conflicting deno pins across bootstrap, tool-assets.json, and superman.lock.json",
+    });
+    expect(
+      resolveG11DenoPin(tempRepo({ "superman.lock.json": JSON.stringify({ tools: { trivy: "0.77.0" } }) }), undefined),
+    ).toEqual({ ok: false, reason: "G11: deno fallback audit requires a pinned deno version" });
+    expect(resolveG11DenoPin(tempRepo({ "superman.lock.json": "{}" }), undefined)).toEqual({
+      ok: false,
+      reason: "G11: deno fallback audit requires a pinned deno version",
+    });
+  });
+
+  test("rejects irregular, malformed, and non-object G11 Deno pin files and manifest/lock sections", () => {
+    for (const rel of [".superman/ci/tool-assets.json", "superman.lock.json"] as const) {
+      expect(resolveG11DenoPin(tempRepo({ "real.json": "{}", [rel]: { symlinkTo: "real.json" } }), "2.9.9")).toEqual({
+        ok: false,
+        reason: `G11: ${rel} must be a regular file`,
+      });
+      expect(resolveG11DenoPin(tempRepo({ [rel]: { dir: true } }), "2.9.9")).toEqual({
+        ok: false,
+        reason: `G11: ${rel} must be a regular file`,
+      });
+      expect(resolveG11DenoPin(tempRepo({ [rel]: "{ bad" }), "2.9.9")).toEqual({
+        ok: false,
+        reason: `G11: ${rel} is not valid JSON`,
+      });
+      expect(resolveG11DenoPin(tempRepo({ [rel]: "[]" }), "2.9.9")).toEqual({
+        ok: false,
+        reason: `G11: ${rel} must be a JSON object`,
+      });
+    }
+    expect(resolveG11DenoPin(tempRepo({ ".superman/ci/tool-assets.json": '{"deno":"bad"}' }), undefined)).toEqual({
+      ok: false,
+      reason: "G11: .superman/ci/tool-assets.json deno must be a JSON object",
+    });
+    expect(
+      resolveG11DenoPin(tempRepo({ ".superman/ci/tool-assets.json": '{"deno":{"version":""}}' }), undefined),
+    ).toEqual({
+      ok: false,
+      reason: "G11: .superman/ci/tool-assets.json deno.version must be a non-empty string",
+    });
+    expect(resolveG11DenoPin(tempRepo({ "superman.lock.json": '{"tools":"bad"}' }), undefined)).toEqual({
+      ok: false,
+      reason: "G11: superman.lock.json tools must be a JSON object",
+    });
+    expect(resolveG11DenoPin(tempRepo({ "superman.lock.json": '{"tools":{"deno":""}}' }), undefined)).toEqual({
+      ok: false,
+      reason: "G11: superman.lock.json tools.deno must be a non-empty string",
+    });
+    const baseLock = { version: "5", specifiers: { "npm:zod@^3.24.0": "3.24.2" }, npm: { "zod@3.24.2": {} } };
+    expect(preflightDenoAudit(tempRepo({ "deno.lock": JSON.stringify({ ...baseLock, packages: "bad" }) }))).toEqual({
+      ok: false,
+      reason: "G11: deno.lock packages section must be an object",
+    });
+    expect(
+      preflightDenoAudit(tempRepo({ "deno.lock": JSON.stringify(baseLock), "deno.json": '{"imports":[]}' })),
+    ).toEqual({ ok: false, reason: "G11: deno.json imports section must be a JSON object" });
+    expect(
+      preflightDenoAudit(tempRepo({ "deno.lock": JSON.stringify(baseLock), "deno.json": '{"scopes":[]}' })),
+    ).toEqual({ ok: false, reason: "G11: deno.json scopes section must be a JSON object" });
+    expect(
+      preflightDenoAudit(tempRepo({ "deno.lock": JSON.stringify(baseLock), "deno.json": '{"scopes":{"a":"bad"}}' })),
+    ).toEqual({ ok: false, reason: "G11: deno.json scopes entries must be JSON objects" });
+  });
+
+  test("allows zero-dependency configs and internal JS/TS sources under absence-only while rejecting external imports", () => {
+    expect(
+      classifyG11DependencyEvidence(
+        tempRepo({
+          "biome.json": '{"linter":{"enabled":true}}\n',
+          "biome.jsonc": '// comment\n{"formatter":{"enabled":true}}\n',
+          ".jscpd.json": '{"minTokens":50}\n',
+          "tsconfig.json": '/* ts */\n{"compilerOptions":{"strict":true}}\n',
+          "src/math.ts": 'const tag = "#!";\nexport const add = (a: number, b: number) => a + b + tag.length;\n',
+          "test/math.test.ts":
+            'import assert from "node:assert";\nimport { add } from "../src/math.ts";\nimport "./helper.mjs";\nassert.equal(add(1, 2), 5);\n',
+          "test/helper.mjs": "#!/usr/bin/env node\nexport const ok = true;\n",
+          "scripts/check.js": "#!/usr/bin/env node",
+        }),
+      ),
+    ).toEqual({ mode: "absence-only" });
+    for (const [badRel, badContent] of [
+      ["superman.config.json", '// comment\n{"version":1}\n'],
+      ["biome.jsonc", "{ broken"],
+      ["tsconfig.json", '{"dependencies":{"a":"1.0.0"}}'],
+      ["root.ts", "export const x = 1;\n"],
+      ["src/ext.ts", 'import "./math.ts";\nimport "zod";\n'],
+      ["src/end.ts", 'import "zod";\nconst tail = "#!";'],
+      ["scripts/shebang.mjs", '#!/usr/bin/env node\nimport "zod";\n'],
+      ["tests/ext.test.ts", 'import { x } from "npm:zod";\n'],
+      ["scripts/dyn.mjs", "const m = await import(pkgName);\n"],
+      ["src/broken.ts", 'const s = "unclosed;\n'],
+      [".archgate/adrs/bad.rules.ts", 'import "archgate";\n'],
+    ] as const) {
+      expect(classifyG11DependencyEvidence(tempRepo({ [badRel]: badContent }))).toEqual({
+        mode: "unrecognized-dependency-file",
+        file: badRel,
+      });
     }
   });
 });

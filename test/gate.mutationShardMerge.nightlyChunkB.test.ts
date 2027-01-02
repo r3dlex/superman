@@ -870,6 +870,36 @@ describe("ticket 99 chunk2 mutation survivors", () => {
     await expectShardFailure((receipt) => {
       (receipt.results as Array<Record<string, unknown>>).push(fallbackEntry);
     }, "G6: nightly corpus merge incomplete: shard 1 G11 fallback audit deno 2.9.8 disagrees with pinned 2.9.9");
+    await expectShardFailure((receipt) => {
+      (receipt.tools as Record<string, unknown>).deno = "2.9.8";
+      (receipt.results as Array<Record<string, unknown>>).push(fallbackEntry);
+    }, "G6: nightly corpus merge incomplete: shard 1 G11 fallback audit deno 2.9.8 disagrees with pinned 2.9.9");
+    await expectShardFailure((receipt) => {
+      (receipt.tools as Record<string, unknown>).deno = "2.9.8";
+      (receipt.results as Array<Record<string, unknown>>).push({
+        ...fallbackEntry,
+        metrics: {
+          ...fallbackEntry.metrics,
+          fallbackAudit: { ...fallbackEntry.metrics.fallbackAudit, version: "2.9.9" },
+        },
+      });
+    }, "G6: nightly corpus merge incomplete: shard 1 tools.deno 2.9.8 disagrees with pinned 2.9.9");
+    await expectShardFailure(
+      (receipt) => {
+        (receipt.tools as Record<string, unknown>).trivy = "0.50.0";
+        (receipt.results as Array<Record<string, unknown>>).push(fallbackEntry);
+      },
+      "G6: nightly corpus merge incomplete: shard 1 G11 toolVersion 0.76.1 disagrees with pinned trivy 0.50.0",
+      trivyOptions,
+    );
+    await expectShardFailure(
+      (receipt) => {
+        (receipt.tools as Record<string, unknown>).trivy = "0.50.0";
+        (receipt.results as Array<Record<string, unknown>>).push({ ...absenceEntry, toolVersion: "0.49.0" });
+      },
+      "G6: nightly corpus merge incomplete: shard 1 G11 toolVersion 0.49.0 disagrees with pinned trivy 0.50.0",
+      trivyOptions,
+    );
     writeShardOneMutation(fixture, (receipt) => {
       (receipt.results as Array<Record<string, unknown>>).push({
         ...fallbackEntry,

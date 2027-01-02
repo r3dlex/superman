@@ -7017,6 +7017,65 @@ describe("merge-ready G11 fallback audit and absence-only identity validation", 
     expect(mismatchedDeno).toContain(
       "execution identity: job g6-slow G11 fallback audit deno 2.9.8 disagrees with receipt tools.deno 2.9.9",
     );
+    const mismatchedPinnedDeno = await evaluate(
+      [
+        {
+          ...fallbackEntry,
+          metrics: {
+            ...fallbackEntry.metrics,
+            fallbackAudit: { ...fallbackEntry.metrics.fallbackAudit, version: "1.0.0" },
+          },
+        },
+      ],
+      { deno: "1.0.0" },
+    );
+    expect(mismatchedPinnedDeno).toContain(
+      "execution identity: job g6-slow G11 fallback audit deno 1.0.0 disagrees with pinned 2.9.8",
+    );
+    const mismatchedTrivyFallback = await evaluate([{ ...fallbackEntry, toolVersion: "0.75.0" }], { deno: "2.9.8" });
+    expect(mismatchedTrivyFallback).toContain(
+      "execution identity: job g6-slow G11 toolVersion 0.75.0 disagrees with pinned trivy 0.76.1",
+    );
+    const mismatchedTrivyObserved = await evaluate([fallbackEntry], { deno: "2.9.8", trivy: "0.77.0" });
+    expect(mismatchedTrivyObserved).toContain(
+      "execution identity: job g6-slow G11 toolVersion 0.76.1 disagrees with receipt tools.trivy 0.77.0",
+    );
+    const mismatchedTrivyAbsence = await evaluate([{ ...absenceEntry, toolVersion: "0.75.0" }]);
+    expect(mismatchedTrivyAbsence).toContain(
+      "execution identity: job g6-slow G11 toolVersion 0.75.0 disagrees with pinned trivy 0.76.1",
+    );
+    expect((await evaluate([null as unknown as Json])).some((r) => r.includes("fallback"))).toBe(false);
+
+    const evaluateCustomBundle = async (
+      bootstrapStatus: Json,
+      toolAssetsStatus: Json,
+      results: Json[],
+    ): Promise<string[]> => {
+      const paired = identityPairedItem({
+        receiptMutate(receipt) {
+          receipt.results = [{ gate: "G6", status: "pass" }, ...results];
+        },
+      });
+      const input = identityInputForTests({ paired: [paired] });
+      const bundle = input.bundle as Json;
+      bundle.bootstrap = bootstrapStatus;
+      bundle.toolAssets = toolAssetsStatus;
+      return evaluator(input).reasons;
+    };
+    const fromAssetsOnly = await evaluateCustomBundle(
+      { status: "absent" },
+      { status: "ok", source: "forge", data: { ...baseToolAssets(), trivy: { version: "0.76.1" } } },
+      [{ ...fallbackEntry, toolVersion: "0.75.0" }],
+    );
+    expect(fromAssetsOnly).toContain(
+      "execution identity: job g6-slow G11 toolVersion 0.75.0 disagrees with pinned trivy 0.76.1",
+    );
+    const absentAssets = await evaluateCustomBundle(
+      { status: "ok", source: "forge", data: baseBootstrap() },
+      { status: "absent" },
+      [fallbackEntry],
+    );
+    expect(absentAssets).toContain("execution identity: protected .superman/ci/tool-assets.json is missing");
     const malformedFallback = await evaluate([{ ...fallbackEntry, toolVersion: "" }], { deno: "2.9.8" });
     expect(malformedFallback).toContain(
       "execution identity: job g6-slow: G11 fallback audit is missing Trivy toolVersion",

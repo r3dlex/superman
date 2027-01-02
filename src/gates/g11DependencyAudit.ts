@@ -1,11 +1,12 @@
 import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
 import { extname, join } from "node:path";
 import { scan as scanMsbuildXml } from "../affected/csharpMsbuild.ts";
-import { matchesAnchored } from "../affected/tsResolve.ts";
+import { parseTsSource } from "../affected/tsParser.ts";
+import { isTsJsFile, matchesAnchored } from "../affected/tsResolve.ts";
 import { parseStrictSemver, type StrictSemver, validateRootApmLockfile } from "../apmManifest.ts";
 import { canonicalJson } from "../canonicalJson.ts";
 import { asObject, nonEmptyText } from "../core/json.ts";
-import { stripJsoncComments } from "../core/syntax/jsonc.ts";
+import { parseJsoncObject, stripJsoncComments } from "../core/syntax/jsonc.ts";
 
 const TRIVY_LOCK_ECOSYSTEMS = new Map<string, string>([
   ["pnpm-lock.yaml", "npm"],
@@ -164,7 +165,11 @@ const GOVERNANCE_JSON_PATHS = new Set([
   ".agents/plugins/marketplace.json",
   ".github/plugin/marketplace.json",
   ".claude/settings.json",
+  "biome.json",
+  ".jscpd.json",
 ]);
+
+const GOVERNANCE_JSONC_PATHS = new Set(["biome.jsonc", "tsconfig.json"]);
 
 const JSON_DEP_KEYS = [
   "dependencies",
@@ -224,11 +229,15 @@ function readRegularJsonObject(fullPath: string): Record<string, unknown> | unde
   return asObject(parsed);
 }
 
-function isCleanGovernanceJsonText(raw: string): boolean {
+function isCleanGovernanceJsonText(raw: string, allowJsonc = false): boolean {
   let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {}
+  if (allowJsonc) {
+    parsed = parseJsoncObject(raw);
+  } else {
+    try {
+      parsed = JSON.parse(raw);
+    } catch {}
+  }
   const obj = asObject(parsed);
   return obj !== undefined && !JSON_DEP_KEYS.some((key) => key in obj);
 }
@@ -307,7 +316,29 @@ function hasTopLevelYamlDepKey(raw: string): boolean {
   return /^(?:dependencies|channels)\s*:/mu.test(raw);
 }
 
+const ZERO_DEP_CODE_GLOBS = ["src/**", "test/**", "tests/**", "scripts/**"];
+
+function isInternalJsTsSpecifier(specifier: string): boolean {
+  return specifier.startsWith("./") || specifier.startsWith("../") || specifier.startsWith("node:");
+}
+
+function isZeroExternalDepJsTs(raw: string): boolean {
+  const body = raw.replace(/^#![^\r\n]*/u, "");
+  const parsed = parseTsSource(body);
+  return parsed.issues.length === 0 && parsed.specifiers.every((entry) => isInternalJsTsSpecifier(entry.specifier));
+}
+
+function isZeroDepJsTsPath(rel: string): boolean {
+  if (rel === ".superman/hooks/pre-commit" || /^\.archgate\/adrs\/[A-Za-z0-9._-]+\.rules\.ts$/u.test(rel)) {
+    return true;
+  }
+  return isTsJsFile(rel) && matchesAnchored(ZERO_DEP_CODE_GLOBS, rel);
+}
+
 function isKnownGovernanceFile(raw: string, rel: string): boolean {
+  if (GOVERNANCE_JSONC_PATHS.has(rel)) {
+    return isCleanGovernanceJsonText(raw, true);
+  }
   if (GOVERNANCE_JSON_PATHS.has(rel) || /^(?:\.superman\/ci|schema)\/[A-Za-z0-9._-]+\.json$/u.test(rel)) {
     return isCleanGovernanceJsonText(raw);
   }
@@ -317,8 +348,8 @@ function isKnownGovernanceFile(raw: string, rel: string): boolean {
   if (/^\.github\/workflows\/[A-Za-z0-9._-]+\.ya?ml$/u.test(rel)) {
     return /^on\s*:/mu.test(raw) && /^jobs\s*:/mu.test(raw) && !hasTopLevelYamlDepKey(raw);
   }
-  if (rel === ".superman/hooks/pre-commit" || /^\.archgate\/adrs\/[A-Za-z0-9._-]+\.rules\.ts$/u.test(rel)) {
-    return !/(?:npm|jsr):|https?:\/\//u.test(raw);
+  if (isZeroDepJsTsPath(rel)) {
+    return isZeroExternalDepJsTs(raw);
   }
   return false;
 }
@@ -606,13 +637,20 @@ function pushObjectStringValues(map: Record<string, unknown> | undefined, out: s
   }
 }
 
-function collectManifestTargets(obj: Record<string, unknown>, out: string[]): void {
-  pushObjectStringValues(asObject(obj.imports), out);
-  const scopes = asObject(obj.scopes);
-  if (!scopes) return;
-  for (const scopeVal of Object.values(scopes)) {
-    pushObjectStringValues(asObject(scopeVal), out);
+function collectManifestTargets(obj: Record<string, unknown>, out: string[]): string | undefined {
+  if (obj.imports !== undefined && !asObject(obj.imports)) {
+    return "imports section must be a JSON object";
   }
+  pushObjectStringValues(asObject(obj.imports), out);
+  if (obj.scopes === undefined) return undefined;
+  const scopes = asObject(obj.scopes);
+  if (!scopes) return "scopes section must be a JSON object";
+  for (const scopeVal of Object.values(scopes)) {
+    const scopeObj = asObject(scopeVal);
+    if (!scopeObj) return "scopes entries must be JSON objects";
+    pushObjectStringValues(scopeObj, out);
+  }
+  return undefined;
 }
 
 function sameJson(a: unknown, b: unknown): boolean {
@@ -893,7 +931,8 @@ function validateDenoManifest(
     return { ok: false, reason: `G11: ${rel} disables deno.lock` };
   }
   const targets: string[] = [];
-  collectManifestTargets(parsed, targets);
+  const shapeErr = collectManifestTargets(parsed, targets);
+  if (shapeErr) return { ok: false, reason: `G11: ${rel} ${shapeErr}` };
   for (const target of targets) {
     if (!target.startsWith("npm:")) {
       return { ok: false, reason: `G11: ${rel} contains unsupported non-npm dependency ${target}` };
@@ -943,9 +982,9 @@ function validateDiscoveredDenoFiles(
   return { ok: true };
 }
 
-export function preflightDenoAudit(
+function readDenoLockObject(
   scanRoot: string,
-): { ok: true; auditedPackages: number } | { ok: false; reason: string } {
+): { ok: true; parsed: Record<string, unknown> } | { ok: false; reason: string } {
   const lockPath = join(scanRoot, "deno.lock");
   if (!existsSync(lockPath)) {
     return { ok: false, reason: "G11: deno fallback dependency audit requires a regular non-empty deno.lock" };
@@ -960,8 +999,19 @@ export function preflightDenoAudit(
   } catch {
     return { ok: false, reason: "G11: deno.lock is not valid JSON" };
   }
-  if (!parsed) return { ok: false, reason: "G11: deno.lock must be a JSON object" };
+  return parsed ? { ok: true, parsed } : { ok: false, reason: "G11: deno.lock must be a JSON object" };
+}
+
+export function preflightDenoAudit(
+  scanRoot: string,
+): { ok: true; auditedPackages: number } | { ok: false; reason: string } {
+  const lockRes = readDenoLockObject(scanRoot);
+  if (!lockRes.ok) return lockRes;
+  const { parsed } = lockRes;
   const packages = asObject(parsed.packages);
+  if (parsed.packages !== undefined && !packages) {
+    return { ok: false, reason: "G11: deno.lock packages section must be an object" };
+  }
   const unsupported = unsupportedLockSection(parsed, packages);
   if (unsupported) {
     return { ok: false, reason: `G11: deno.lock contains unsupported non-npm dependencies (${unsupported})` };
@@ -994,6 +1044,104 @@ export function preflightDenoAudit(
   return { ok: true, auditedPackages };
 }
 
+function readRegularPolicyJson(
+  scanRoot: string,
+  rel: string,
+): { ok: true; value: Record<string, unknown> | undefined } | { ok: false; reason: string } {
+  const fullPath = join(scanRoot, rel);
+  let stat: ReturnType<typeof lstatSync>;
+  try {
+    stat = lstatSync(fullPath);
+  } catch {
+    return { ok: true, value: undefined };
+  }
+  if (!stat.isFile()) {
+    return { ok: false, reason: `G11: ${rel} must be a regular file` };
+  }
+  let parsed: Record<string, unknown> | undefined;
+  try {
+    parsed = asObject(JSON.parse(readFileSync(fullPath, "utf8")));
+  } catch {
+    return { ok: false, reason: `G11: ${rel} is not valid JSON` };
+  }
+  return parsed ? { ok: true, value: parsed } : { ok: false, reason: `G11: ${rel} must be a JSON object` };
+}
+
+function extractOptionalNestedPin(
+  doc: Record<string, unknown> | undefined,
+  rel: string,
+  sectionKey: string,
+  pinKey: string,
+): { ok: true; pin: string | undefined } | { ok: false; reason: string } {
+  if (!doc || doc[sectionKey] === undefined) return { ok: true, pin: undefined };
+  const section = asObject(doc[sectionKey]);
+  if (!section) return { ok: false, reason: `G11: ${rel} ${sectionKey} must be a JSON object` };
+  if (section[pinKey] === undefined) return { ok: true, pin: undefined };
+  const pin = nonEmptyText(section[pinKey]);
+  return pin
+    ? { ok: true, pin }
+    : { ok: false, reason: `G11: ${rel} ${sectionKey}.${pinKey} must be a non-empty string` };
+}
+
+export function resolveG11DenoPin(
+  scanRoot: string,
+  bootstrapDeno: unknown,
+): { ok: true; pin: string } | { ok: false; reason: string } {
+  let bootstrapPin: string | undefined;
+  if (bootstrapDeno !== undefined) {
+    bootstrapPin = nonEmptyText(bootstrapDeno);
+    if (!bootstrapPin) return { ok: false, reason: "G11: bootstrap tools.deno pin must be a non-empty string" };
+  }
+  const assetsDoc = readRegularPolicyJson(scanRoot, ".superman/ci/tool-assets.json");
+  if (!assetsDoc.ok) return assetsDoc;
+  const assetsPin = extractOptionalNestedPin(assetsDoc.value, ".superman/ci/tool-assets.json", "deno", "version");
+  if (!assetsPin.ok) return assetsPin;
+  const lockDoc = readRegularPolicyJson(scanRoot, "superman.lock.json");
+  if (!lockDoc.ok) return lockDoc;
+  const lockPin = extractOptionalNestedPin(lockDoc.value, "superman.lock.json", "tools", "deno");
+  if (!lockPin.ok) return lockPin;
+  const pins = [bootstrapPin, assetsPin.pin, lockPin.pin].filter((pin): pin is string => pin !== undefined);
+  if (pins.length === 0) return { ok: false, reason: "G11: deno fallback audit requires a pinned deno version" };
+  if (new Set(pins).size > 1) {
+    return {
+      ok: false,
+      reason: "G11: conflicting deno pins across bootstrap, tool-assets.json, and superman.lock.json",
+    };
+  }
+  return { ok: true, pin: pins[0] as string };
+}
+
+function isCleanDenoAuditWithoutCount(trimmed: string): boolean {
+  const lower = trimmed.toLowerCase();
+  return lower === "no known vulnerabilities found" || lower === "no known vulnerabilities found.";
+}
+
+function isDenoAuditFindingLine(rawLine: string): boolean {
+  const line = rawLine.trim().toLowerCase();
+  return (
+    line.startsWith("severity:") ||
+    line.startsWith("vulnerable:") ||
+    (line.startsWith("found ") && line.includes("vulnerabilit"))
+  );
+}
+
+function hasDenoAuditFindingText(trimmed: string): boolean {
+  return trimmed.split("\n").some(isDenoAuditFindingLine);
+}
+
+function collectReportedAuditCounts(trimmed: string): number[] {
+  const reported: number[] = [];
+  for (const pattern of [
+    /(\d+)\s+(?:packages?|dependencies)\s+audited/giu,
+    /audited\s+(\d+)\s+(?:packages?|dependencies)/giu,
+  ]) {
+    for (const match of trimmed.matchAll(pattern)) {
+      reported.push(Number(match[1] as string));
+    }
+  }
+  return reported;
+}
+
 export function evaluateDenoAuditOutput(
   combinedOutput: string,
   exitStatus: number | null,
@@ -1010,17 +1158,18 @@ export function evaluateDenoAuditOutput(
   if (!trimmed) {
     return { ok: false, reason: "G11: deno audit produced no audit evidence" };
   }
-  const reported: number[] = [];
-  for (const pattern of [
-    /(\d+)\s+(?:packages?|dependencies)\s+audited/giu,
-    /audited\s+(\d+)\s+(?:packages?|dependencies)/giu,
-  ]) {
-    for (const match of trimmed.matchAll(pattern)) {
-      reported.push(Number(match[1] as string));
-    }
+  if (hasDenoAuditFindingText(trimmed)) {
+    return { ok: false, reason: "G11: deno audit output reported vulnerability findings" };
   }
+  const reported = collectReportedAuditCounts(trimmed);
   if (reported.length === 0) {
-    return { ok: false, reason: "G11: deno audit output does not report an audited package count" };
+    if (!isCleanDenoAuditWithoutCount(trimmed)) {
+      return { ok: false, reason: "G11: deno audit output does not confirm a clean audit" };
+    }
+    if (expectedPackages <= 0) {
+      return { ok: false, reason: "G11: deno audit reported zero audited packages" };
+    }
+    return { ok: true, auditedPackages: expectedPackages };
   }
   const distinct = [...new Set(reported)];
   if (distinct.length > 1) {

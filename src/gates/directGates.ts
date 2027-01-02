@@ -16,6 +16,7 @@ import {
   evaluateDenoAuditOutput,
   type G11DependencyClassification,
   preflightDenoAudit,
+  resolveG11DenoPin,
 } from "./g11DependencyAudit.ts";
 import {
   evaluateGateStatus,
@@ -707,12 +708,19 @@ async function runDenoFallbackAudit(
 ): Promise<ReceiptResultInput> {
   const preflight = preflightDenoAudit(ctx.scanRoot);
   if (!preflight.ok) return failResult("G11", "policy-refusal", preflight.reason, trivyVersion);
-  const denoPin = resolveDenoPin(ctx);
-  if (!denoPin) {
-    return failResult("G11", "policy-refusal", "G11: deno fallback audit requires a pinned deno version", trivyVersion);
+  const denoPinRes = resolveG11DenoPin(ctx.scanRoot, ctx.tools.deno);
+  if (!denoPinRes.ok) {
+    return failResult("G11", "policy-refusal", denoPinRes.reason, trivyVersion);
   }
+  const denoPin = denoPinRes.pin;
   const denoBin = resolveDenoBin(ctx, denoPin) as string;
-  const ver = await runTool(ctx.scanRoot, [denoBin, "--version"], { host: ctx.host, env: ctx.env }, DEFAULT_TIMEOUT_MS);
+  const denoEnvSet = { DENO_NO_UPDATE_CHECK: "1", NO_COLOR: "1" };
+  const ver = await runTool(
+    ctx.scanRoot,
+    [denoBin, "--version"],
+    { host: ctx.host, env: ctx.env, set: denoEnvSet },
+    DEFAULT_TIMEOUT_MS,
+  );
   if (ver.error?.code === "ENOENT") {
     return failResult("G11", "missing-tool", `G11: deno runtime missing at ${denoBin}`, trivyVersion);
   }
@@ -731,7 +739,7 @@ async function runDenoFallbackAudit(
   const auditRun = await runTool(
     ctx.scanRoot,
     [denoBin, ...G11_FALLBACK_AUDIT_COMMAND.slice(1)],
-    { host: ctx.host, env: ctx.env, timeoutMs: ctx.timeoutMs },
+    { host: ctx.host, env: ctx.env, also: "trivy", set: denoEnvSet, timeoutMs: ctx.timeoutMs },
     TRIVY_TIMEOUT_MS,
     TOOL_MAX_BYTES,
   );
