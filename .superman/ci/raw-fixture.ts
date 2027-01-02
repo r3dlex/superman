@@ -246,13 +246,15 @@ export function resolveDeveloperStorePnpm(version = pins.pnpm): string | undefin
   const exePkg = `exe.${process.platform}-${process.arch}`;
   const exeLinksDir = join(homedir(), ".local/share/pnpm/package-manager-store/v11/links/@pnpm", exePkg, version);
   if (existsSync(exeLinksDir)) {
-    for (const entry of readdirSync(exeLinksDir)) {
+    for (const entry of readdirSync(exeLinksDir).sort()) {
       const candidate = join(exeLinksDir, entry, "node_modules/@pnpm", exePkg, "pnpm");
-      if (existsSync(candidate)) return candidate;
+      const st = lstatSync(candidate, { throwIfNoEntry: false });
+      if (st?.isFile() && (st.mode & 0o111) !== 0) return candidate;
     }
   }
   const legacyMjs = join(homedir(), ".local/share/pnpm/.tools/pnpm", version, "node_modules/pnpm/bin/pnpm.mjs");
-  return existsSync(legacyMjs) ? legacyMjs : undefined;
+  const legacyStat = lstatSync(legacyMjs, { throwIfNoEntry: false });
+  return legacyStat?.isFile() ? legacyMjs : undefined;
 }
 
 export function fixture(t: TestContext, branch = "ticket/demo-01", kind = "behavior", modulesDir = modules) {
