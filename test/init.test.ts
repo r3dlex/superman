@@ -1117,3 +1117,41 @@ test("init distinguishes completed and cleared pair recovery from a clean stop w
   expect(existsSync(join(cleanDir, "superman.config.json"))).toBe(false);
   expect(existsSync(join(cleanDir, ".npmrc"))).toBe(false);
 });
+
+test("init reports pending lock recovery failures before a post-recovery stop", async () => {
+  const lockBytes = lockTemplate();
+
+  const linkedDir = fixture();
+  const linkedPair = pairPaths(linkedDir);
+  writeFileSync(linkedPair.config, "{}\n");
+  writeFileSync(linkedPair.lockTemp, lockBytes);
+  writeFileSync(linkedPair.backup, "");
+  const target = join(linkedDir, "elsewhere.json");
+  symlinkSync(target, linkedPair.lock);
+  stopAfterRecovery(linkedDir);
+  expect(await init(linkedDir)).toEqual({
+    code: 1,
+    stdout: "",
+    stderr: "init: superman.lock.json is a symlink; refusing to follow it\n",
+  });
+  expect(lstatSync(linkedPair.lock).isSymbolicLink()).toBe(true);
+  expect(lstatSync(linkedPair.lockTemp).isFile()).toBe(true);
+  expect(lstatSync(linkedPair.backup).isFile()).toBe(true);
+  expect(existsSync(target)).toBe(false);
+
+  const directoryDir = fixture();
+  const directoryPair = pairPaths(directoryDir);
+  writeFileSync(directoryPair.config, "{}\n");
+  mkdirSync(directoryPair.lockTemp);
+  writeFileSync(directoryPair.backup, "");
+  stopAfterRecovery(directoryDir);
+  expect(await init(directoryDir)).toEqual({
+    code: 2,
+    stdout: "",
+    stderr: "init: cannot complete the pending superman.lock.json\n",
+  });
+  expect(readFileSync(directoryPair.config, "utf8")).toBe("{}\n");
+  expect(lstatSync(directoryPair.lockTemp).isDirectory()).toBe(true);
+  expect(lstatSync(directoryPair.backup).isFile()).toBe(true);
+  expect(existsSync(directoryPair.lock)).toBe(false);
+});
