@@ -23,6 +23,7 @@ import {
   validateStagePolicy,
   withArmedGates,
 } from "../gates/qualityPolicy.ts";
+import { baseOnlyTicketKindLabels } from "../gates/traceability.ts";
 import { validateReceiptCoverage, validateReplayAndQuality } from "./coverageReplay.ts";
 import type { CoverageRetirementDecision } from "./coverageRetirement.ts";
 import type { PolicyLoadResult } from "./policyLoader.ts";
@@ -644,11 +645,15 @@ function buildDynamicDeclarations(
       { gate: "G8", stage: "ci", leg, status: "n/a", reason: "non-ticket PR" },
       { gate: "G9", stage: "ci", leg, status: "n/a", reason: "non-ticket PR" },
     );
-  } else if (ticketKind === "knowledge") {
-    dynamic.push(
-      { gate: "G6", stage: "ci", leg, status: "n/a", reason: "knowledge ticket" },
-      { gate: "G9", stage: "ci", leg, status: "n/a", reason: "knowledge ticket" },
-    );
+  } else {
+    const labels = baseOnlyTicketKindLabels(ticketKind);
+    if (labels) {
+      const reason = labels.declarationReason;
+      dynamic.push(
+        { gate: "G6", stage: "ci", leg, status: "n/a", reason },
+        { gate: "G9", stage: "ci", leg, status: "n/a", reason },
+      );
+    }
   }
   return dynamic;
 }

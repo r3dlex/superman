@@ -20,7 +20,7 @@ Citations name `main` at `f603233`, because in this ticket's own PR G8 checks a 
 
 **Blocked by:** none
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 **Kind:** behavior
 

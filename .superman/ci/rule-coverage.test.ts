@@ -434,6 +434,7 @@ test("SUP-002 reports a shell spawn, a node:child_process import and a blanket p
   const repo = fixture(t, {
     "src/exec.ts": 'const child = new Deno.Command("sh", { args: ["-c", "git status"] });\n',
     "src/bypass.ts": 'import { spawnSync } from "node:child_process";\n',
+    "src/args.ts": 'export const args = "deno run -A src/cli.ts";\n',
     "src/flags.ts": 'export const DENO_FLAGS = ["-A"];\n',
     "src/notes.txt": "plain text\n",
     "deno.json": JSON.stringify({ tasks: { build: "deno compile --allow-all src/cli.ts" } }),
@@ -450,6 +451,7 @@ test("SUP-002 reports a shell spawn, a node:child_process import and a blanket p
       file: "src/bypass.ts",
       line: 1,
     },
+    { message: "Deno blanket permission grant is not allowed", file: "src/args.ts", line: 1 },
     { message: "Deno blanket permission grant is not allowed", file: "deno.json", line: 1 },
   ]);
 });

@@ -217,7 +217,6 @@ function buildApprovedBaseTemplate(kind: string): ApprovedBaseTemplate {
     }),
   );
   write("src/value.ts", "export const value = 0;\n");
-  write(".superman/deno-bootstrap/quality-baseline.json", "{}\n");
   git("add", "--all");
   git("commit", "--quiet", "-m", "approved base");
   git("update-ref", "refs/remotes/origin/main", "HEAD");
