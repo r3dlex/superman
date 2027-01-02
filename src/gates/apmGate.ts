@@ -23,6 +23,7 @@ import {
   validateApmManifest,
   validateRootApmLockfile,
 } from "../apmManifest.ts";
+import { configPairPendingMessage, pendingConfigPairTemp } from "../configPair.ts";
 import {
   findSymlinkSegment,
   inspectDirectoryRoot,
@@ -1199,6 +1200,8 @@ async function runWorkspaceVerificationSteps(
 }
 
 export async function runG14Apm(ctx: DirectGateContext): Promise<ReceiptResultInput> {
+  const pending = pendingConfigPairTemp(ctx.scanRoot);
+  if (pending) return failG14("policy-refusal", `G14: ${configPairPendingMessage(pending)}`);
   const pin = resolveApmToolPin(ctx);
   if (!pin.ok) return pin.result;
   const layoutRes = inspectApmPackageLayout(ctx.scanRoot);
