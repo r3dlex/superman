@@ -16,12 +16,14 @@ import { afterEach, expect, test, vi } from "vitest";
 import { run } from "../src/cli.ts";
 import { init as initCommand } from "../src/commands/init.ts";
 import { loadConfigOrFail } from "../src/config.ts";
+import type { StopHost } from "../src/exec.ts";
 import { loadLock } from "../src/lock.ts";
 import { readSchema, validateSchema } from "../src/schema.ts";
 import { lockTemplate } from "../src/templates/lock.ts";
 import { DENO_VERSION } from "../src/templates/runtime.ts";
-import { nodeHost } from "./support/execHost.ts";
+import { nodeHost, responderHost } from "./support/execHost.ts";
 import { git, initRepo } from "./support/git.ts";
+import { hostStoppedDuring } from "./support/stopRun.ts";
 
 const fsMock = vi.hoisted(() => ({
   realLstatSync: undefined as unknown as typeof import("node:fs").lstatSync,
@@ -966,4 +968,152 @@ test("a failed lock rename after a config rewrite reports both write and clear f
     ok: false,
     failure: pendingFailure("superman.lock.json.tmp", "superman.config.json"),
   });
+});
+
+async function runFreshStoppedInit(cwd: string, args: readonly string[], host: StopHost) {
+  vi.resetModules();
+  const freshExec = await import("../src/exec.ts");
+  freshExec.listenForStop(host, () => {});
+  const { init: freshInit } = await import("../src/commands/init.ts");
+  return freshInit(cwd, args, {
+    host,
+    env: { PATH: process.env.PATH, SUPERMAN_APP_ID: "123456" },
+  });
+}
+
+test("init skips recovery and leaves pending markers untouched when stopped before recovery", async () => {
+  const baseArgs = [
+    "--ci-profile",
+    writeExternalCiProfilePath(),
+    "--approver",
+    "octo-approver",
+    "--app-slug",
+    "acme-agent",
+  ];
+  const lockBytes = lockTemplate();
+
+  const duringRootDir = fixture();
+  writeFileSync(join(duringRootDir, "superman.config.json"), "{}\n");
+  writeFileSync(join(duringRootDir, "superman.lock.json.tmp"), lockBytes);
+  writeFileSync(join(duringRootDir, "superman.config.json.bak"), "");
+  const duringListeners = new Map<string, () => void>();
+  const { host: duringBaseHost } = responderHost([
+    [
+      ({ program, args }) => program === "git" && args[0] === "rev-parse",
+      () => {
+        duringListeners.get("SIGINT")?.();
+        return { stdout: `${duringRootDir}\n` };
+      },
+    ],
+  ]);
+  const duringStopHost: StopHost = {
+    ...duringBaseHost,
+    addSignalListener(signal, listener) {
+      duringListeners.set(signal, listener);
+    },
+  };
+  expect(await runFreshStoppedInit(duringRootDir, baseArgs, duringStopHost)).toEqual({
+    code: 1,
+    stdout: "",
+    stderr: "init: stopped by SIGINT; nothing was written\n",
+  });
+  expect(existsSync(join(duringRootDir, "superman.lock.json"))).toBe(false);
+  expect(lstatSync(join(duringRootDir, "superman.lock.json.tmp")).isFile()).toBe(true);
+  expect(lstatSync(join(duringRootDir, "superman.config.json.bak")).isFile()).toBe(true);
+
+  const afterRootDir = fixture();
+  writeFileSync(join(afterRootDir, "superman.config.json"), "{}\n");
+  writeFileSync(join(afterRootDir, "superman.lock.json.tmp"), lockBytes);
+  writeFileSync(join(afterRootDir, "superman.config.json.bak"), "");
+  const afterListeners = new Map<string, () => void>();
+  const { host: afterBaseHost } = responderHost([
+    [({ program, args }) => program === "git" && args[0] === "rev-parse", { stdout: `${afterRootDir}\n` }],
+  ]);
+  const OrigCommand = afterBaseHost.Command;
+  const afterStopHost: StopHost = {
+    ...afterBaseHost,
+    Command: class extends OrigCommand {
+      override spawn() {
+        const child = super.spawn();
+        return {
+          ...child,
+          status: child.status.then(
+            (res) =>
+              new Promise<typeof res>((resolve) => {
+                setTimeout(() => {
+                  queueMicrotask(() => afterListeners.get("SIGINT")?.());
+                  resolve(res);
+                }, 0);
+              }),
+          ),
+        };
+      }
+    },
+    addSignalListener(signal, listener) {
+      afterListeners.set(signal, listener);
+    },
+  };
+  expect(await runFreshStoppedInit(afterRootDir, baseArgs, afterStopHost)).toEqual({
+    code: 1,
+    stdout: "",
+    stderr: "init: stopped by SIGINT; nothing was written\n",
+  });
+  expect(existsSync(join(afterRootDir, "superman.lock.json"))).toBe(false);
+  expect(lstatSync(join(afterRootDir, "superman.lock.json.tmp")).isFile()).toBe(true);
+  expect(lstatSync(join(afterRootDir, "superman.config.json.bak")).isFile()).toBe(true);
+});
+
+test("init distinguishes completed and cleared pair recovery from a clean stop when stopped after recovery", async () => {
+  const baseArgs = [
+    "--ci-profile",
+    writeExternalCiProfilePath(),
+    "--approver",
+    "octo-approver",
+    "--app-slug",
+    "acme-agent",
+  ];
+  const lockBytes = lockTemplate();
+
+  const rolledDir = fixture();
+  writeFileSync(join(rolledDir, "superman.config.json"), "{}\n");
+  writeFileSync(join(rolledDir, "superman.lock.json.tmp"), lockBytes);
+  writeFileSync(join(rolledDir, "superman.config.json.bak"), "");
+  expect(
+    await runFreshStoppedInit(
+      rolledDir,
+      ["--force", ...baseArgs],
+      hostStoppedDuring("config --local --get core.hooksPath"),
+    ),
+  ).toEqual({
+    code: 1,
+    stdout: "",
+    stderr: "init: stopped by SIGINT; completed the pending superman.lock.json, no other files were written\n",
+  });
+  expect(readFileSync(join(rolledDir, "superman.lock.json"), "utf8")).toBe(lockBytes);
+  expectPairTempsCleared(rolledDir);
+  expect(existsSync(join(rolledDir, ".npmrc"))).toBe(false);
+
+  const clearedDir = fixture();
+  writeFileSync(join(clearedDir, "superman.config.json.tmp"), "{}\n");
+  expect(
+    await runFreshStoppedInit(clearedDir, baseArgs, hostStoppedDuring("config --local --get core.hooksPath")),
+  ).toEqual({
+    code: 1,
+    stdout: "",
+    stderr: "init: stopped by SIGINT; cleared the pending config/lock pair, no files were written\n",
+  });
+  expectPairTempsCleared(clearedDir);
+  expect(existsSync(join(clearedDir, "superman.config.json"))).toBe(false);
+  expect(existsSync(join(clearedDir, ".npmrc"))).toBe(false);
+
+  const cleanDir = fixture();
+  expect(
+    await runFreshStoppedInit(cleanDir, baseArgs, hostStoppedDuring("config --local --get core.hooksPath")),
+  ).toEqual({
+    code: 1,
+    stdout: "",
+    stderr: "init: stopped by SIGINT; nothing was written\n",
+  });
+  expect(existsSync(join(cleanDir, "superman.config.json"))).toBe(false);
+  expect(existsSync(join(cleanDir, ".npmrc"))).toBe(false);
 });

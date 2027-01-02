@@ -594,26 +594,40 @@ function renameFile(from: string, to: string): boolean {
   }
 }
 
-type PairRecovery = { code: 1 | 2; error: string };
+type PairRecoveryState = "clean" | "completed" | "cleared";
+type PairRecovery = { ok: true; state: PairRecoveryState } | { ok: false; code: 1 | 2; error: string };
 
 function lockTempCommitsConfig(pending: readonly string[]): boolean {
   return !pending.includes(CONFIG_TEMP) && pending.includes(LOCK_TEMP) && pending.includes(CONFIG_PAIR_BACKUP_FILE);
 }
 
-function recoverConfigPair(root: string): PairRecovery | undefined {
+function recoverConfigPair(root: string): PairRecovery {
   const tempLink = symlinkConflict(root, CONFIG_PAIR_TEMP_FILES);
-  if (tempLink) return { code: 1, error: tempLink };
+  if (tempLink) return { ok: false, code: 1, error: tempLink };
   const pending = CONFIG_PAIR_TEMP_FILES.filter((temp) => lstatSync(join(root, temp), { throwIfNoEntry: false }));
+  if (pending.length === 0) return { ok: true, state: "clean" };
+  let state: PairRecoveryState = "cleared";
   if (lockTempCommitsConfig(pending)) {
     const lockLink = symlinkConflict(root, [LOCK_FILE]);
-    if (lockLink) return { code: 1, error: lockLink };
+    if (lockLink) return { ok: false, code: 1, error: lockLink };
     const lockTemp = join(root, LOCK_TEMP);
     const completed =
       lstatSync(lockTemp, { throwIfNoEntry: false })?.isFile() === true && renameFile(lockTemp, join(root, LOCK_FILE));
-    if (!completed) return { code: 2, error: LOCK_PAIR_PENDING_ERROR };
+    if (!completed) return { ok: false, code: 2, error: LOCK_PAIR_PENDING_ERROR };
+    state = "completed";
   }
   const pendingError = clearConfigPairTemps(root);
-  return pendingError === undefined ? undefined : { code: 2, error: pendingError };
+  return pendingError === undefined ? { ok: true, state } : { ok: false, code: 2, error: pendingError };
+}
+
+function initStopMessage(signal: string, recovery: PairRecoveryState): string {
+  if (recovery === "completed") {
+    return `init: stopped by ${signal}; completed the pending ${LOCK_FILE}, no other files were written\n`;
+  }
+  if (recovery === "cleared") {
+    return `init: stopped by ${signal}; cleared the pending config/lock pair, no files were written\n`;
+  }
+  return `init: stopped by ${signal}; nothing was written\n`;
 }
 
 function writePlannedFile(entry: PlannedWrite): boolean {
@@ -720,6 +734,8 @@ export async function init(cwd: string, args: readonly string[], options: InitOp
     return { code: 2, stdout: "", stderr: "init: SUPERMAN_APP_ID must be a positive integer\n" };
   }
   const root = await repoRoot(cwd, gitTarget);
+  const earlyStop = requestedStop();
+  if (earlyStop) return { code: 1, stdout: "", stderr: initStopMessage(earlyStop.signal, "clean") };
   if (root === undefined) return { code: 2, stdout: "", stderr: "init: not a Git repository\n" };
   if (!root || /[\r\n]/u.test(root)) {
     return { code: 2, stdout: "", stderr: "init: the repository root is empty or contains a line break\n" };
@@ -728,7 +744,7 @@ export async function init(cwd: string, args: readonly string[], options: InitOp
   if (earlyLink) return { code: 1, stdout: "", stderr: earlyLink };
 
   const recovery = recoverConfigPair(root);
-  if (recovery) return { code: recovery.code, stdout: "", stderr: recovery.error };
+  if (!recovery.ok) return { code: recovery.code, stdout: "", stderr: recovery.error };
 
   const existingNpmrc = read(join(root, ".npmrc"));
   const checkExistingNpmrc = existingNpmrc !== undefined && !flags.force;
@@ -799,7 +815,7 @@ export async function init(cwd: string, args: readonly string[], options: InitOp
     if (refused) return { code: 1, stdout: "", stderr: refused };
   }
   const stop = requestedStop();
-  if (stop) return { code: 1, stdout: "", stderr: `init: stopped by ${stop.signal}; nothing was written\n` };
+  if (stop) return { code: 1, stdout: "", stderr: initStopMessage(stop.signal, recovery.state) };
   const unwritable = writeFiles(root, files, flags.force);
   if (unwritable) return { code: 2, stdout: "", stderr: unwritable };
 
