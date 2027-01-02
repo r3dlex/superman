@@ -6,6 +6,7 @@ import { afterAll, describe, expect, test } from "vitest";
 import { run as cliRun } from "../src/cli.ts";
 import type { ExecHost } from "../src/exec.ts";
 import { partitionMutationBlobs } from "../src/gates/mutationShard.ts";
+import type { TicketKind } from "../src/gates/pathPolicy.ts";
 import * as qualityAccounting from "../src/mergeReady/qualityAccounting.ts";
 import { isCommitSha, isSha256Hex, isValidIso } from "../src/mergeReady/types.ts";
 
@@ -319,7 +320,7 @@ function makeReceipt(leg: "mac" | "x64"): Json {
 type IdentityScenario = {
   configText?: string;
   branch?: string;
-  ticketKind?: "behavior" | "refactor" | "knowledge";
+  ticketKind?: TicketKind;
   pullFiles?: Json[];
   bootstrap?: Json | null;
   toolAssets?: Json | null;
@@ -2334,6 +2335,31 @@ describe("merge-ready actual runtime identity validation", () => {
     });
     expect(knowledgeOk.stderr).toBe("");
     expect(knowledgeOk.code).toBe(0);
+  });
+
+  test("merge-ready allows G6 and G9 n/a under dynamic declarations for a regression-test ticket without replay evidence", async () => {
+    const regressionMac = makeReceipt("mac");
+    const regressionX64 = makeReceipt("x64");
+    for (const rec of [regressionMac, regressionX64]) {
+      rec.results = (rec.results as Json[]).map((r: Json) =>
+        r.gate === "G6"
+          ? { gate: "G6", status: "n/a", reason: "no changed product mutation scope" }
+          : r.gate === "G9"
+            ? { gate: "G9", status: "n/a", reason: "regression-test ticket" }
+            : r,
+      );
+      delete rec.behaviorReplay;
+      delete rec.refactorReplay;
+    }
+    const regressionOk = await runScenario({
+      ticketKind: "regression-test",
+      baseFilesPatch: { "test/app.test.ts": "export const appTest = 1;\n" },
+      headFilesPatch: { "test/app.test.ts": "export const appTest = 2;\n" },
+      pullFiles: [{ filename: "test/app.test.ts", status: "modified" }],
+      receipts: { "gates-darwin-arm64": regressionMac, "gates-linux-x64": regressionX64 },
+    });
+    expect(regressionOk.stderr).toBe("");
+    expect(regressionOk.code).toBe(0);
   });
 
   test("merge-ready allows a matching unarmed rule when declared in bootstrap ruleDeclarations", async () => {

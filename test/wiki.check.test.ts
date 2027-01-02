@@ -375,6 +375,56 @@ describe("wiki check frontmatter, links, and impact closure", () => {
     expect(result.stderr).toContain("PR #45");
   });
 
+  test("G12 validates the current PR log entry for a regression-test ticket PR", async () => {
+    const { fixture } = createRepoWithPages();
+    fixture.write(".scratch/demo/spec.md", "# Demo Spec\n");
+    fixture.write(
+      ".scratch/demo/issues/01-task.md",
+      "# 01: Regression\n\n**Status:** ready-for-agent\n\n**Kind:** regression-test\n",
+    );
+    fixture.write("test/app.test.ts", "export const baseline = true;\n");
+    const baseSha = fixture.commit("add regression-test ticket");
+    fixture.checkout("ticket/demo-01", true);
+    fixture.write("test/app.test.ts", "export const regression = true;\n");
+    fixture.write(
+      ".scratch/demo/issues/01-task.md",
+      "# 01: Regression\n\n**Status:** resolved\n\n**Kind:** regression-test\n",
+    );
+    fixture.commit("change only the regression test and ticket status");
+
+    const missing = await run(["wiki", "check", "--base", baseSha, "--pr", "46"], {
+      cwd: fixture.dir,
+      host: ghForBranch("ticket/demo-01", 46),
+      now: () => FIXED_NOW_MS,
+    });
+    expect(missing.code).toBe(1);
+    expect(missing.stderr).toContain("missing-pr-log-entry");
+    expect(missing.stderr).toContain("PR #46");
+
+    fixture.write(
+      "wiki/log.md",
+      [
+        "# Wiki Update Log",
+        "",
+        "## 2026-12-15",
+        "",
+        "- PR #46: regression-test ticket entry",
+        "",
+        "## 2026-12-01",
+        "",
+        "- PR #10: initial target and consumer wiki pages",
+        "",
+      ].join("\n"),
+    );
+    fixture.commit("record the current PR log entry");
+    const present = await run(["wiki", "check", "--base", baseSha, "--pr", "46"], {
+      cwd: fixture.dir,
+      host: ghForBranch("ticket/demo-01", 46),
+      now: () => FIXED_NOW_MS,
+    });
+    expect(present.code, present.stderr).toBe(0);
+  });
+
   test("falls back to full validation when vault policy changes", async () => {
     const { fixture, baseSha } = createRepoWithPages();
     fixture.checkout("spec/vault-budget", true);
