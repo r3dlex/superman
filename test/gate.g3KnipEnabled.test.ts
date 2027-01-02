@@ -1,8 +1,10 @@
-import { rmSync } from "node:fs";
+import { mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, test } from "vitest";
 import type { SupermanConfig } from "../src/config.ts";
 import { configTemplate } from "../src/templates/config.ts";
+import { resolveCommandPath } from "../src/toolEnv.ts";
 import { gitIn } from "./support/affectedEnv.ts";
 import { createGateRepo, type GateRepo, runGate } from "./support/gateRepo.ts";
 
@@ -160,6 +162,29 @@ function knipSpawns(run: Awaited<ReturnType<typeof runGate>>): string[] {
   return run.recorded.filter((argv) => /^(pnpm exec knip|\S*\/knip|knip)(\s|$)/u.test(argv));
 }
 
+function pathWithoutPnpm(cwd: string): { dir: string; dispose: () => void } {
+  const dir = mkdtempSync(join(tmpdir(), "superman-g3-no-pnpm-"));
+  for (const tool of ["git", "node", "sh"] as const) {
+    const resolved =
+      resolveCommandPath(tool, process.env.PATH, cwd) ?? (tool === "node" ? process.execPath : undefined);
+    if (!resolved) {
+      rmSync(dir, { recursive: true, force: true });
+      throw new Error(`required tool not found in PATH: ${tool}`);
+    }
+    symlinkSync(resolved, join(dir, tool));
+  }
+  return { dir, dispose: () => rmSync(dir, { recursive: true, force: true }) };
+}
+
+function runDiagnostics(run: Awaited<ReturnType<typeof runGate>>): string {
+  return JSON.stringify({
+    stdout: run.stdout,
+    stderr: run.stderr,
+    recorded: run.recorded,
+    results: run.receipt.results,
+  });
+}
+
 describe("G3 honors gates.knip.enabled in every full stage that runs G3", () => {
   test("with gates.knip.enabled false, pre-pr, ci, and nightly report G3 as a declared n/a with the bootstrap.json reason and never spawn knip, without knip.json", async () => {
     const repo = denoOnlyRepo({ knipEnabled: false, declarations: g3Declarations(FULL_STAGES_WITH_G3) });
@@ -209,14 +234,25 @@ describe("G3 honors gates.knip.enabled in every full stage that runs G3", () => 
 
     const noPnpm = denoOnlyRepo({ ...enabled, files: knipJson });
     rmSync(join(noPnpm.cwd, "node_modules", ".bin", "pnpm"));
-    const noPnpmRun = await runGate(noPnpm, ["pre-pr", "--gate", "G3"], { PATH: "/usr/bin:/bin" });
-    expect(noPnpmRun.code).toBe(1);
-    expect(g3Result(noPnpmRun)).toMatchObject({ status: "fail", kind: "missing-tool", reason: "G3: knip is missing" });
+    const isolatedPath = pathWithoutPnpm(noPnpm.cwd);
+    const noPnpmRun = await (async () => {
+      try {
+        return await runGate(noPnpm, ["pre-pr", "--gate", "G3"], { PATH: isolatedPath.dir });
+      } finally {
+        isolatedPath.dispose();
+      }
+    })();
+    expect(noPnpmRun.code, runDiagnostics(noPnpmRun)).toBe(1);
+    expect(g3Result(noPnpmRun), runDiagnostics(noPnpmRun)).toMatchObject({
+      status: "fail",
+      kind: "missing-tool",
+      reason: "G3: knip is missing",
+    });
 
     const noKnip = denoOnlyRepo({ ...enabled, files: knipJson, tools: { pnpm: PNPM_WITHOUT_KNIP } });
     const noKnipRun = await runGate(noKnip, ["pre-pr", "--gate", "G3"]);
-    expect(noKnipRun.code).toBe(1);
-    expect(g3Result(noKnipRun)).toMatchObject({
+    expect(noKnipRun.code, runDiagnostics(noKnipRun)).toBe(1);
+    expect(g3Result(noKnipRun), runDiagnostics(noKnipRun)).toMatchObject({
       status: "fail",
       kind: "failed-command",
       reason: "G3: knip --version failed",
@@ -224,8 +260,8 @@ describe("G3 honors gates.knip.enabled in every full stage that runs G3", () => 
 
     const noConfig = denoOnlyRepo(enabled);
     const noConfigRun = await runGate(noConfig, ["pre-pr", "--gate", "G3"]);
-    expect(noConfigRun.code).toBe(1);
-    expect(g3Result(noConfigRun)).toMatchObject({
+    expect(noConfigRun.code, runDiagnostics(noConfigRun)).toBe(1);
+    expect(g3Result(noConfigRun), runDiagnostics(noConfigRun)).toMatchObject({
       status: "fail",
       kind: "policy-refusal",
       reason: "G3: missing knip.json",
@@ -237,13 +273,16 @@ describe("G3 honors gates.knip.enabled in every full stage that runs G3", () => 
       tools: { knip: KNIP_FAILING_RUN },
     });
     const failingRun = await runGate(failing, ["pre-pr", "--gate", "G3"]);
-    expect(failingRun.code).toBe(1);
-    expect(g3Result(failingRun)).toMatchObject({
+    expect(failingRun.code, runDiagnostics(failingRun)).toBe(1);
+    expect(g3Result(failingRun), runDiagnostics(failingRun)).toMatchObject({
       status: "fail",
       kind: "failed-command",
       reason: expect.stringContaining("G3: knip exited 1"),
     });
-    expect(knipSpawns(failingRun).filter((argv) => argv.startsWith("pnpm exec knip")).length).toBeGreaterThan(0);
+    expect(
+      knipSpawns(failingRun).filter((argv) => argv.startsWith("pnpm exec knip")).length,
+      runDiagnostics(failingRun),
+    ).toBeGreaterThan(0);
   });
 
   test("with gates.knip omitted from config, G3 remains enabled and fails closed without knip.json", async () => {
