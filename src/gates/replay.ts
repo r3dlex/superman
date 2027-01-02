@@ -1062,7 +1062,6 @@ async function runRefactorCommits(
   const ctx: GitContext = { host: input.host, env: input.env };
   const timeoutMs = input.timeoutMs ?? DEFAULT_REFACTOR_REPLAY_TIMEOUT_MS;
   const commits: RefactorReplayCommit[] = [];
-  mkdirSync(join(temporary, "home"));
   for (let index = 0; index < commitShas.length; index += 1) {
     const sha = commitShas[index];
     const snap = await materializeSnapshot({ sourceRoot: input.cwd, temporary, name: `commit-${index}`, sha }, ctx);
@@ -1074,7 +1073,9 @@ async function runRefactorCommits(
         refactorReplay: { baseSha: input.baseSha, candidateSha: input.candidateSha, commits },
       };
     }
-    const run = await runReplayTool(snap.path, testArgv, { ...input, temporary, timeoutMs });
+    const runtime = join(temporary, "runs", String(index));
+    mkdirSync(join(runtime, "home"), { recursive: true });
+    const run = await runReplayTool(snap.path, testArgv, { ...input, temporary: runtime, timeoutMs });
     const failure = refactorFailureDetail(run);
     if (failure) {
       commits.push({ sha, status: "fail", reason: failure });

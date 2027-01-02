@@ -29,6 +29,7 @@ Record newest-first `YYYY-MM-DD` headings with one PR-number-keyed entry per PR 
 
 ## 2026-12-30
 
+- PR #322: ticket 174 - isolate G9 refactor replay runtime per commit under `runs/<index>` so earlier replayed commits cannot leak HOME/TMPDIR state into a later merge commit; full commit range and suite replay unchanged; ticket 174 Status set to resolved (with 2027-01-02 12:24 Berlin owner disposition accepting the verified synthetic HOME/TMPDIR A/B proof since 4e6a63f is not locally reproducible, pending Gate-1 spec/* ticket-text sync, and accepting the historical 2026-12-30 branch creation/push); no wiki content promoted
 - PR #323: spec(identity) - add r3dlex/rib-bug-tracking to identity.agent.app.repos (transitional operator decision 2026-12-30); fail-closed check and ADR 0028 unchanged; no wiki content promoted
 
 ## 2026-12-29

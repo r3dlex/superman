@@ -10,7 +10,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
 import type { SupermanConfig } from "../src/config.ts";
 import type { ExecHost } from "../src/exec.ts";
@@ -1625,11 +1625,19 @@ test("runRefactorReplay passes an all-green three-commit history with --no-cache
   });
   const vitestRuns = greenHost.calls.filter((c) => c.program === "pnpm" && c.args.includes("vitest"));
   expect(vitestRuns).toHaveLength(3);
-  for (const run of vitestRuns) {
+  expect(new Set(vitestRuns.map((run) => run.env?.HOME)).size).toBe(3);
+  expect(new Set(vitestRuns.map((run) => run.env?.TMPDIR)).size).toBe(3);
+  for (const [index, run] of vitestRuns.entries()) {
     expect(run.args).toEqual(["exec", "vitest", "run", "--no-cache", "--testTimeout=180000"]);
     expect(run.env?.CI).toBe("true");
     expect(run.env?.NO_COLOR).toBe("1");
     expect(run.env?.TSRS_FAST).toBeUndefined();
+    expect(run.env?.TMPDIR).toBe(dirname(run.env?.HOME ?? ""));
+    expect(basename(run.env?.HOME ?? "")).toBe("home");
+    expect(basename(run.env?.TMPDIR ?? "")).toBe(String(index));
+    expect(basename(dirname(run.env?.TMPDIR ?? ""))).toBe("runs");
+    expect(run.env?.TEMP).toBe(run.env?.TMPDIR);
+    expect(run.env?.TMP).toBe(run.env?.TMPDIR);
   }
   const receipt = createReceipt(
     Object.assign(
