@@ -10,38 +10,11 @@
   "target": 100,
   "node": [".superman/ci/**/*.ts", ".archgate/adrs/*.rules.ts"],
   "product": ["src/**/*.ts"],
-  "deno": {
-    "root": ".superman/deno-bootstrap",
-    "patterns": [".superman/deno-bootstrap/**/*.ts"],
-    "members": [
-      ".superman/deno-bootstrap/archgate-arm64-build.ts",
-      ".superman/deno-bootstrap/archgate-linux-arm64-wizard.ts",
-      ".superman/deno-bootstrap/coverage.ts",
-      ".superman/deno-bootstrap/direct-gates.ts",
-      ".superman/deno-bootstrap/evidence.ts",
-      ".superman/deno-bootstrap/exec.ts",
-      ".superman/deno-bootstrap/fixture-env.ts",
-      ".superman/deno-bootstrap/pr-policy.ts",
-      ".superman/deno-bootstrap/provision-tools.ts",
-      ".superman/deno-bootstrap/quality.ts",
-      ".superman/deno-bootstrap/raw-gates.ts",
-      ".superman/deno-bootstrap/replay.ts"
-    ],
-    "collector": ".superman/deno-bootstrap/coverage.ts",
-    "receipt": ".superman-ci/coverage-deno-*/coverage-receipt.json"
-  },
   "exclude": [
     "**/*.test.ts",
     "**/*.d.ts",
     "test/**",
-    ".scratch/superman-v0/deno-checker.manifest.ts",
-    ".scratch/superman-v0/deno-coverage-independent.ts",
-    ".scratch/superman-v0/deno-coverage-measurement.ts",
-    ".scratch/superman-v0/gate1-loop-check.mjs",
     ".superman/ci/raw-fixture.ts",
-    ".superman/ci/critical/fixture-context.ts",
-    ".superman/deno-bootstrap/critical/bridge.ts",
-    ".superman/deno-bootstrap/critical/vitest.config.mjs",
     "vitest.config.ts",
     "vitest.config.stryker.ts"
   ],

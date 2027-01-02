@@ -243,7 +243,7 @@ test("SUP-001 reports every runtime dependency and invalid field value", async (
   }
 });
 
-test("SUP-001 reports a third-party import in the Deno graph and src/ while leaving out-of-scope trees alone", async (t) => {
+test("SUP-001 reports a third-party import in src/ while leaving out-of-scope trees alone", async (t) => {
   const repo = fixture(t, {
     ".superman/deno-bootstrap/cli.ts": 'import chalk from "npm:chalk@5.3.0";\nexport const label = chalk;\n',
     ".superman/deno-bootstrap/local.ts":
@@ -254,11 +254,6 @@ test("SUP-001 reports a third-party import in the Deno graph and src/ while leav
   });
   const findings = await repo.check("SUP-001", "no-deno-runtime-deps");
   assert.deepEqual(diagnostics(findings), [
-    {
-      message: "Third-party runtime import in the Deno runtime graph",
-      file: ".superman/deno-bootstrap/cli.ts",
-      line: 1,
-    },
     {
       message: "Third-party runtime import in the Deno runtime graph",
       file: "src/cli.ts",
@@ -423,44 +418,40 @@ test("SUP-002 forbids shell true even within the approved exec boundary", async 
 
 test("SUP-002 reports a Deno spawn outside the exec seam and permits the seam itself", async (t) => {
   const repo = fixture(t, {
-    ".superman/deno-bootstrap/tool.ts": 'const child = new Deno.Command("git", { args: ["status"] });\n',
-    ".superman/deno-bootstrap/exec.ts": 'const child = new Deno.Command("git", { args: ["status"] });\n',
-    ".superman/deno-bootstrap/legacy.ts": 'const result = Deno.run({ cmd: ["git", "status"] });\n',
+    "src/tool.ts": 'const child = new Deno.Command("git", { args: ["status"] });\n',
+    "src/exec.ts": 'const child = new Deno.Command("git", { args: ["status"] });\n',
+    "src/legacy.ts": 'const result = Deno.run({ cmd: ["git", "status"] });\n',
   });
   const findings = await repo.check("SUP-002", "deno-exec-boundary");
   assert.deepEqual(diagnostics(findings), [
-    { message: "Deno.Command outside the exec seam", file: ".superman/deno-bootstrap/tool.ts", line: 1 },
-    { message: "Deno.run outside the exec seam", file: ".superman/deno-bootstrap/legacy.ts", line: 1 },
+    { message: "Deno.Command outside the exec seam", file: "src/tool.ts", line: 1 },
+    { message: "Deno.run outside the exec seam", file: "src/legacy.ts", line: 1 },
   ]);
   assert.ok(findings.every((finding) => finding.fix?.includes("spawn helper")));
 });
 
 test("SUP-002 reports a shell spawn, a node:child_process import and a blanket permission grant", async (t) => {
   const repo = fixture(t, {
-    ".superman/deno-bootstrap/exec.ts": 'const child = new Deno.Command("sh", { args: ["-c", "git status"] });\n',
-    ".superman/deno-bootstrap/bypass.ts": 'import { spawnSync } from "node:child_process";\n',
-    ".superman/deno-bootstrap/flags.ts": 'export const DENO_FLAGS = ["-A"];\n',
-    ".superman/deno-bootstrap/notes.txt": "plain text\n",
-    ".superman/deno-bootstrap/data.json": '{ "args": "deno run -A src/cli.ts" }\n',
+    "src/exec.ts": 'const child = new Deno.Command("sh", { args: ["-c", "git status"] });\n',
+    "src/bypass.ts": 'import { spawnSync } from "node:child_process";\n',
+    "src/args.ts": 'export const args = "deno run -A src/cli.ts";\n',
+    "src/flags.ts": 'export const DENO_FLAGS = ["-A"];\n',
+    "src/notes.txt": "plain text\n",
     "deno.json": JSON.stringify({ tasks: { build: "deno compile --allow-all src/cli.ts" } }),
   });
   const findings = await repo.check("SUP-002", "deno-exec-boundary");
   assert.deepEqual(diagnostics(findings), [
     {
       message: "Deno shell-equivalent spawn is not allowed",
-      file: ".superman/deno-bootstrap/exec.ts",
+      file: "src/exec.ts",
       line: 1,
     },
     {
       message: "node:child_process is not a Deno spawn API",
-      file: ".superman/deno-bootstrap/bypass.ts",
+      file: "src/bypass.ts",
       line: 1,
     },
-    {
-      message: "Deno blanket permission grant is not allowed",
-      file: ".superman/deno-bootstrap/data.json",
-      line: 1,
-    },
+    { message: "Deno blanket permission grant is not allowed", file: "src/args.ts", line: 1 },
     { message: "Deno blanket permission grant is not allowed", file: "deno.json", line: 1 },
   ]);
 });
@@ -666,7 +657,7 @@ const SUP002_MEMBER_AND_REFLECT_NODES: Record<string, AstNodeFixture[]> = {
   ],
 };
 
-test("SUP-002 splits shell: true ownership between src/ and deno-bootstrap and enforces Deno exec boundary across src/", async (t) => {
+test("SUP-002 owns shell: true under src/ through no-shell-true and enforces the Deno exec boundary across src/", async (t) => {
   const ownership = fixture(t, {
     "src/app.ts": 'import { spawn } from "node:child_process";\nconst options = { shell: true };\n',
     "src/exec.ts": 'import { spawnSync } from "node:child_process";\nexport const fn = spawnSync;\n',
@@ -690,7 +681,6 @@ test("SUP-002 splits shell: true ownership between src/ and deno-bootstrap and e
     { message: "node:child_process is not a Deno spawn API", file: "src/exec.ts", line: 1 },
     { message: "Deno blanket permission grant is not allowed", file: "src/blanket.ts", line: 1 },
     { message: "Deno blanket permission grant is not allowed", file: "src/blanket.ts", line: 2 },
-    { message: "shell: true is not allowed", file: ".superman/deno-bootstrap/tool.ts", line: 1 },
   ]);
 
   const product = fixture(t, {
@@ -1070,16 +1060,16 @@ test("SUP-003 forbids shell and Python paths and checks hooks for the exact Deno
   assert.ok(hooks.every((finding) => finding.message === `Hook must start with ${denoHookShebang}`));
 });
 
-test("SUP-003 accepts a Node or Deno shebang in the Deno graph and src/ and rejects a shell or Python one", async (t) => {
+test("SUP-003 accepts a Node or Deno shebang in src/ and rejects a shell or Python one", async (t) => {
   const repo = fixture(t, {
-    ".superman/deno-bootstrap/node-hook": "#!/usr/bin/env node\nexport const value = 1;\n",
-    ".superman/deno-bootstrap/deno-hook": "#!/usr/bin/env deno\nexport const value = 1;\n",
-    ".superman/deno-bootstrap/env-hook": "#!/usr/bin/env -S deno run\nexport const value = 1;\n",
-    ".superman/deno-bootstrap/empty-env-hook": "#!/usr/bin/env\n",
-    ".superman/deno-bootstrap/shell-hook": "#!/bin/sh\nexit 0\n",
-    ".superman/deno-bootstrap/python-hook": "#!/usr/bin/env python3\nexit 0\n",
-    ".superman/deno-bootstrap/disguised-hook": "#!/bin/sh -c deno run x\nexit 0\n",
-    ".superman/deno-bootstrap/plain.ts": "export const value = 1;\n",
+    "src/node-hook": "#!/usr/bin/env node\nexport const value = 1;\n",
+    "src/deno-hook": "#!/usr/bin/env deno\nexport const value = 1;\n",
+    "src/env-hook": "#!/usr/bin/env -S deno run\nexport const value = 1;\n",
+    "src/empty-env-hook": "#!/usr/bin/env\n",
+    "src/shell-hook": "#!/bin/sh\nexit 0\n",
+    "src/python-hook": "#!/usr/bin/env python3\nexit 0\n",
+    "src/disguised-hook": "#!/bin/sh -c deno run x\nexit 0\n",
+    "src/plain.ts": "export const value = 1;\n",
     "src/app.ts": "export const value = 1;\n",
     "src/entry.ts": "#!/usr/bin/env deno\nexport const value = 1;\n",
     "src/shell.ts": "#!/bin/sh\nexit 0\n",
@@ -1089,17 +1079,17 @@ test("SUP-003 accepts a Node or Deno shebang in the Deno graph and src/ and reje
   assert.deepEqual(diagnostics(findings), [
     {
       message: "Deno runtime shebang must run on node or deno",
-      file: ".superman/deno-bootstrap/shell-hook",
+      file: "src/shell-hook",
       line: 1,
     },
     {
       message: "Deno runtime shebang must run on node or deno",
-      file: ".superman/deno-bootstrap/python-hook",
+      file: "src/python-hook",
       line: 1,
     },
     {
       message: "Deno runtime shebang must run on node or deno",
-      file: ".superman/deno-bootstrap/disguised-hook",
+      file: "src/disguised-hook",
       line: 1,
     },
     {

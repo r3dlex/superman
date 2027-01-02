@@ -14,7 +14,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { delimiter, dirname, join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import type { TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 
@@ -116,22 +116,9 @@ export function ownedSnapshot(
 }
 
 const here = dirname(fileURLToPath(import.meta.url));
-const entrypoint = resolve(here, "../deno-bootstrap/raw-gates.ts");
-const DENO_FLAGS = [
-  "--no-prompt",
-  "--no-config",
-  "--no-lock",
-  "--no-npm",
-  "--no-remote",
-  "--allow-read",
-  "--allow-write",
-  "--allow-env",
-  "--allow-run",
-];
 const modules = resolve(here, "../../node_modules");
 const isolated = fixtureEnvironment();
 export const GATE_CHILD_TIMEOUT = 45_000;
-export const REPLAY_CHILD_TIMEOUT = 120_000;
 
 const pins = {
   archgate: "0.63.0",
@@ -159,7 +146,7 @@ function writeIn(root: string, path: string, content: string): void {
   writeFileSync(join(root, path), content);
 }
 
-export function runIsolatedGitIn(root: string, ...args: string[]): string {
+function runIsolatedGitIn(root: string, ...args: string[]): string {
   const repository = join(root, ".git");
   return execFileSync(
     "git",
@@ -230,7 +217,6 @@ function buildApprovedBaseTemplate(kind: string): ApprovedBaseTemplate {
     }),
   );
   write("src/value.ts", "export const value = 0;\n");
-  write(".superman/deno-bootstrap/quality-baseline.json", "{}\n");
   git("add", "--all");
   git("commit", "--quiet", "-m", "approved base");
   git("update-ref", "refs/remotes/origin/main", "HEAD");
@@ -265,103 +251,15 @@ export function fixture(t: TestContext, branch = "ticket/demo-01", kind = "behav
     { mode: 0o755 },
   );
   symlinkSync(join(root, ".tools/pnpm-real"), join(root, ".tools/pnpm"));
-  const receiptPath = join(root, ".git", "receipt.json");
-  const runGate = (
-    gate: string,
-    args: string[] = [],
-    extraEnv: Record<string, string | undefined> = {},
-    timeout = GATE_CHILD_TIMEOUT,
-  ) => {
-    const denoBin = process.env.SUPERMAN_DENO_BIN;
-    if (!denoBin) throw new Error("SUPERMAN_DENO_BIN is required");
-    if (denoBin === process.execPath) throw new Error("Node is not a Deno launch fallback");
-    const result = runOwned(
-      denoBin,
-      ["run", ...DENO_FLAGS, entrypoint, "--gate", gate, "--receipt", receiptPath, ...args],
-      {
-        cwd: root,
-        env: {
-          ...isolated,
-          PATH: `${join(root, ".tools")}${delimiter}${isolated.PATH}`,
-          HEAD_REF: branch,
-          NODE_TEST_CONTEXT: undefined,
-          SUPERMAN_DENO_BIN: denoBin,
-          ...(process.env.DENO_COVERAGE_DIR ? { DENO_COVERAGE_DIR: process.env.DENO_COVERAGE_DIR } : {}),
-          ...(process.env.DENO_DIR ? { DENO_DIR: process.env.DENO_DIR } : {}),
-          ...extraEnv,
-        },
-        encoding: "utf8",
-        shell: false,
-        timeout,
-      },
-    );
-    assert.ifError(result.error);
-    return {
-      status: result.status,
-      output: `${result.stdout}${result.stderr}`,
-      receipt: existsSync(receiptPath) ? JSON.parse(readFileSync(receiptPath, "utf8")) : undefined,
-    };
-  };
   return {
     root,
     write,
     git,
     baseSha,
-    receiptPath,
-    runGate,
     commit() {
       git("add", "--all");
       git("commit", "--quiet", "--allow-empty", "-m", "candidate");
       return git("rev-parse", "HEAD").trim();
     },
-    run(args: string[] = [], extraEnv: Record<string, string | undefined> = {}) {
-      return runGate("G9", args, extraEnv, REPLAY_CHILD_TIMEOUT);
-    },
   };
-}
-
-export function forgeRunEnv(root: string, event: string, headRef: string): Record<string, string> {
-  const payload = join(root, ".git", "event.json");
-  const ref = headRef.startsWith("refs/") ? headRef : `refs/heads/${headRef}`;
-  writeFileSync(payload, `${JSON.stringify({ ref, inputs: {} })}\n`);
-  return { HEAD_REF: headRef, GITHUB_ACTIONS: "true", GITHUB_EVENT_NAME: event, GITHUB_EVENT_PATH: payload };
-}
-
-export function interceptPnpm(root: string, afterRun: string) {
-  const executable = join(root, ".tools/pnpm");
-  const actual = existsSync(executable)
-    ? realpathSync(executable)
-    : execFileSync("which", ["pnpm"], { env: isolated, encoding: "utf8" }).trim();
-  rmSync(executable, { force: true });
-  mkdirSync(dirname(executable), { recursive: true });
-  writeFileSync(
-    executable,
-    `#!${process.execPath}\nimport { spawnSync } from 'node:child_process';\nimport { readFileSync, writeFileSync, existsSync, rmSync } from 'node:fs';\nconst args = process.argv.slice(2);\nconst result = spawnSync(${JSON.stringify(actual.endsWith(".mjs") ? process.execPath : actual)}, ${actual.endsWith(".mjs") ? `[${JSON.stringify(actual)}, ...args]` : "args"}, { env: process.env, encoding: 'utf8', shell: false });\nif (result.error) throw result.error;\nconst reportPath = args[args.indexOf('--outputFile') + 1];\n${afterRun}\nprocess.stdout.write(result.stdout ?? ''); process.stderr.write(result.stderr ?? ''); process.exit(result.status ?? 1);\n`,
-    { mode: 0o755 },
-  );
-}
-
-export function missingSymbol(repo: { write: (file: string, content: string) => void }): void {
-  repo.write("src/value.ts", "export const value = 0; export function newValue() { return 1; }\n");
-  repo.write(
-    "test/value.test.ts",
-    'import { expect, test } from "vitest"; import { newValue } from "../src/value.ts"; test("new export", () => expect(newValue()).toBe(1));\n',
-  );
-}
-
-export function assertReplayTimeouts(
-  observed: readonly { command: string; args: string[]; timeout: number }[],
-  evidence: Record<string, unknown>,
-  expectedVitestMs: number,
-): void {
-  const pnpmVersionTimeouts = observed.filter((call) => call.args.includes("--version")).map((call) => call.timeout);
-  const vitestTimeouts = observed.filter((call) => call.args.includes("vitest")).map((call) => call.timeout);
-  const tsrsTimeouts = observed.filter((call) => call.args.includes("tsrs")).map((call) => call.timeout);
-  assert.deepEqual(pnpmVersionTimeouts, [10_000]);
-  assert.deepEqual(vitestTimeouts, [expectedVitestMs, expectedVitestMs]);
-  assert.deepEqual(tsrsTimeouts, [20_000, 20_000]);
-  const baseOutcome = evidence.baseOutcome as { status?: string } | undefined;
-  const candidateOutcome = evidence.candidateOutcome as { status?: string } | undefined;
-  assert.equal(baseOutcome?.status, "fail");
-  assert.equal(candidateOutcome?.status, "pass");
 }

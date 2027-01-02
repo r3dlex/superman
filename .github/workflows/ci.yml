@@ -236,7 +236,7 @@ jobs:
             ${COVERAGE_TEST_TIMEOUT_MS:+COVERAGE_TEST_TIMEOUT_MS="$COVERAGE_TEST_TIMEOUT_MS"} \
             DENO_NO_UPDATE_CHECK=1 \
             DENO_NO_PACKAGE_JSON=1 \
-            "$SUPERMAN_DENO_BIN" run --no-prompt --no-config --no-lock --no-npm --no-remote --allow-read --allow-write --allow-env --allow-run .superman/deno-bootstrap/coverage.ts --mode "$COVERAGE_MODE"
+            "$SUPERMAN_DENO_BIN" run --no-prompt --no-config --no-lock --no-npm --no-remote --allow-read --allow-write --allow-env --allow-run src/main.ts gate coverage --mode "$COVERAGE_MODE"
       - name: Nightly G1 via superman gate nightly
         if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         run: |

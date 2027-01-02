@@ -1,15 +1,14 @@
 /// <reference path="../rules.d.ts" />
 
-const EXEC_SEAMS = ["src/exec.ts", ".superman/deno-bootstrap/exec.ts"];
+const EXEC_SEAMS = ["src/exec.ts"];
 const PRODUCT_SOURCE = /^(?:src\/).*\.[cm]?[jt]sx?$/u;
 const CHILD_PROCESS =
   /(from\s+["'](node:)?child_process["'])|(require\(\s*["'](node:)?child_process["']\s*\))|(import\(\s*["'](node:)?child_process["']\s*\))/u;
 const SHELL_TRUE = /\bshell\s*:\s*true\b/u;
 
 const SOURCE = /\.[cm]?[jt]sx?$/u;
-const DENO_SOURCE = /^(?:src\/|\.superman\/deno-bootstrap\/|\.scratch\/superman-v0\/)/u;
+const DENO_SOURCE = /^src\//u;
 const DENO_CONFIG = /(?:^|\/)(?:deno\.jsonc?|import_map\.json)$/u;
-const DENO_ROOT = /^\.superman\/deno-bootstrap\//u;
 const GENERATED_HOOK_TEMPLATE = "src/templates/runtime.ts";
 const GENERATED_NPM_LAUNCHER_TEMPLATE = "src/templates/npmLauncher.ts";
 const CHILD_PROCESS_SPECIFIER = /^(?:node:)?child_process$/u;
@@ -1459,16 +1458,6 @@ async function checkDenoSpawns(ctx: RuleContext, file: string): Promise<void> {
 
 async function checkDenoSourceFile(ctx: RuleContext, file: string): Promise<void> {
   if (!isExecSeam(file)) await checkDenoSpawns(ctx, file);
-  if (!PRODUCT_SOURCE.test(file)) {
-    for (const m of await ctx.grep(file, SHELL_TRUE)) {
-      ctx.report.violation({
-        message: "shell: true is not allowed",
-        file: m.file,
-        line: m.line,
-        fix: "Pass an argv array to Deno.Command; never spawn a shell interpreter",
-      });
-    }
-  }
   for (const m of await ctx.grep(file, SHELL_EXECUTABLE)) {
     ctx.report.violation({
       message: "Deno shell-equivalent spawn is not allowed",
@@ -1480,7 +1469,7 @@ async function checkDenoSourceFile(ctx: RuleContext, file: string): Promise<void
 }
 
 async function checkBlanketPermissions(ctx: RuleContext, file: string, source: boolean): Promise<void> {
-  if (!DENO_ROOT.test(file) && !PRODUCT_SOURCE.test(file) && !DENO_CONFIG.test(file)) return;
+  if (!PRODUCT_SOURCE.test(file) && !DENO_CONFIG.test(file)) return;
   if (!DENO_CONFIG.test(file) && !source && !/\.jsonc?$/u.test(file)) return;
   for (const m of await ctx.grep(file, BLANKET_PERMISSION)) {
     if (FLAG_DECLARATION.test(m.content)) continue;
@@ -1532,7 +1521,7 @@ export default {
         for (const file of ctx.scopedFiles) {
           const source = SOURCE.test(file) && DENO_SOURCE.test(file);
           if (source) await checkDenoSourceFile(ctx, file);
-          if (DENO_ROOT.test(file) || PRODUCT_SOURCE.test(file)) {
+          if (PRODUCT_SOURCE.test(file)) {
             await checkChildProcessBoundary(ctx, file, DENO_CHILD_PROCESS_VIOLATION);
           }
           await checkBlanketPermissions(ctx, file, source);

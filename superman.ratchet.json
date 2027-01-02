@@ -1,6 +1,6 @@
 {
   "jscpdPct": 0,
   "mutationScore": 99.03298628659995,
-  "qualityInputsHash": "18b8b1c7d9981d64f47311dc28add9db881f5360210c3135d8d4cfcbb51cebdc",
-  "decision": ".scratch/superman-v0/mutation-fast-lane-decisions.md#10"
+  "qualityInputsHash": "06b0b14226f7153983fdaf1722074110ae5184bc33b4a54bf8c520dcecfcd17b",
+  "decision": ".scratch/superman-v0/architecture-restructuring.md#2"
 }

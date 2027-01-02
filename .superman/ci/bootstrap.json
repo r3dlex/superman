@@ -40,17 +40,17 @@
     "pre-pr": {
       "feedback": "full",
       "scope": "full",
-      "gates": ["G1", "G2", "G3", "G4", "G5", "G6", "G7", "G8", "G9", "G10", "G11"]
+      "gates": ["G1", "G2", "G3", "G4", "G5", "G6", "G7", "G8", "G9", "G10", "G11", "G13"]
     },
     "ci": {
       "feedback": "full",
       "scope": "full",
-      "gates": ["G1", "G2", "G3", "G4", "G5", "G6", "G7", "G8", "G9", "G10", "G11"]
+      "gates": ["G1", "G2", "G3", "G4", "G5", "G6", "G7", "G8", "G9", "G10", "G11", "G13"]
     },
     "nightly": {
       "feedback": "full",
       "scope": "full",
-      "gates": ["G1", "G2", "G3", "G4", "G5", "G6", "G7", "G8", "G9", "G10", "G11"]
+      "gates": ["G1", "G2", "G3", "G4", "G5", "G6", "G7", "G8", "G9", "G10", "G11", "G13"]
     }
   },
   "quality": {
@@ -73,50 +73,50 @@
       "critical": [
         {
           "id": "policy-selection-and-result-completeness",
-          "module": ".superman/deno-bootstrap/raw-gates.ts",
-          "case": ".superman/deno-bootstrap/critical/policy-selection-and-result-completeness.critical.test.ts",
+          "module": "src/gates/gateRunner.ts",
+          "case": "test/critical/policy-selection-and-result-completeness.critical.test.ts",
           "runner": "vitest"
         },
         {
           "id": "hbm-artifact-identity-and-receipt-safety",
-          "module": ".superman/deno-bootstrap/raw-gates.ts",
-          "case": ".superman/deno-bootstrap/critical/hbm-artifact-identity-and-receipt-safety.critical.test.ts",
+          "module": "src/gates/gateRunner.ts",
+          "case": "test/critical/hbm-artifact-identity-and-receipt-safety.critical.test.ts",
           "runner": "vitest"
         },
         {
           "id": "policy-preflight-and-tool-routing",
-          "module": ".superman/deno-bootstrap/direct-gates.ts",
-          "case": ".superman/deno-bootstrap/critical/policy-preflight-and-tool-routing.critical.test.ts",
+          "module": "src/gates/stageQuality.ts",
+          "case": "test/critical/policy-preflight-and-tool-routing.critical.test.ts",
           "runner": "vitest"
         },
         {
           "id": "coverage-inventory-and-floor-safety",
-          "module": ".superman/deno-bootstrap/coverage.ts",
-          "case": ".superman/deno-bootstrap/critical/coverage-inventory-and-floor-safety.critical.test.ts",
+          "module": "src/gates/coverage/collector.ts",
+          "case": "test/critical/coverage-inventory-and-floor-safety.critical.test.ts",
           "runner": "vitest"
         },
         {
           "id": "duplication-and-mutation-evidence",
-          "module": ".superman/deno-bootstrap/quality.ts",
-          "case": ".superman/deno-bootstrap/critical/duplication-and-mutation-evidence.critical.test.ts",
+          "module": "src/gates/stageQuality.ts",
+          "case": "test/critical/duplication-and-mutation-evidence.critical.test.ts",
           "runner": "vitest"
         },
         {
           "id": "protected-path-and-traceability-policy",
-          "module": ".superman/deno-bootstrap/pr-policy.ts",
-          "case": ".superman/deno-bootstrap/critical/protected-path-and-traceability-policy.critical.test.ts",
+          "module": "src/gates/gateRunner.ts",
+          "case": "test/critical/protected-path-and-traceability-policy.critical.test.ts",
           "runner": "vitest"
         },
         {
           "id": "approval-and-credential-boundaries",
-          "module": ".superman/deno-bootstrap/raw-gates.ts",
-          "case": ".superman/deno-bootstrap/critical/approval-and-credential-boundaries.critical.test.ts",
+          "module": "src/exec.ts",
+          "case": "test/critical/approval-and-credential-boundaries.critical.test.ts",
           "runner": "vitest"
         },
         {
           "id": "path-and-process-safety",
-          "module": ".superman/deno-bootstrap/exec.ts",
-          "case": ".superman/deno-bootstrap/critical/path-and-process-safety.critical.test.ts",
+          "module": "src/exec.ts",
+          "case": "test/critical/path-and-process-safety.critical.test.ts",
           "runner": "vitest"
         }
       ]
