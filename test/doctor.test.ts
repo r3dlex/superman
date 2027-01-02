@@ -59,7 +59,7 @@ function directory(): string {
   return path;
 }
 
-type Fixture = { root: string; key: string; denoBin: string };
+type Fixture = { root: string; key: string; denoBin: string; emptyPath: string };
 
 function fixture(agent?: unknown): Fixture {
   const root = directory();
@@ -98,7 +98,9 @@ function fixture(agent?: unknown): Fixture {
   const key = join(root, "app.pem");
   writeFileSync(key, privateKey);
   chmodSync(key, 0o600);
-  return { root, key, denoBin };
+  const emptyPath = join(root, "empty-path");
+  mkdirSync(emptyPath);
+  return { root, key, denoBin, emptyPath };
 }
 
 type Route = {
@@ -256,7 +258,7 @@ function environment(
     SUPERMAN_APP_KEY_PATH: data.key,
     SUPERMAN_DENO_BIN: data.denoBin,
     SUPERMAN_NODE_BIN: "node",
-    PATH: "/bin",
+    PATH: data.emptyPath,
     ...overrides,
   };
 }
@@ -559,7 +561,7 @@ function machineEnvironment(
     GH_TOKEN: "bot-pat",
     SUPERMAN_DENO_BIN: data.denoBin,
     SUPERMAN_NODE_BIN: "node",
-    PATH: "/bin",
+    PATH: data.emptyPath,
     ...overrides,
   };
 }
