@@ -4,7 +4,7 @@ Record newest-first `YYYY-MM-DD` headings with one PR-number-keyed entry per PR 
 
 ## 2027-01-02
 
-- PR #341: spec(superman-v0) - describe init's config/lock pair as atomic for readers, not one physical write (pending markers before either final file changes, the complete implementation requiring every reader to refuse an interrupted pair while any marker exists, including when the corresponding final file is absent, and init recovering a consistent pair) in ticket 181 lines 3/21, spec §5.3/§5.4 and the 181 ticket-map row, with a dated amendment paragraph recording that PR #334 must add marker-first guards and red-first coverage to `collectCoverage` and `runStageG6Wrapper` for both absent-final-file cases before #334 merges; no wiki content promoted
+- PR #341: spec(superman-v0) - describe init's config/lock pair as atomic for readers, not one physical write (pending markers before either final file changes, init recovering a consistent pair, and every working-tree reader of the config/lock pair, including `loadConfig`, `loadLock`, `collectCoverage`, `runStageG6Wrapper`, `readExistingLock`, and the G14/G15 gate scans, refusing interrupted pairs before checking whether the final files exist, with tests covering absent final files with pending markers) in ticket 181, spec §5.3/§5.4 and the 181 ticket-map row, with a dated amendment stating the standing requirement; no wiki content promoted
 
 ## 2027-01-01
 
