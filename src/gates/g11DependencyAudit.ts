@@ -5,6 +5,7 @@ import { parseTsSource } from "../affected/tsParser.ts";
 import { isTsJsFile, matchesAnchored } from "../affected/tsResolve.ts";
 import { parseStrictSemver, type StrictSemver, validateRootApmLockfile } from "../apmManifest.ts";
 import { canonicalJson } from "../canonicalJson.ts";
+import { configPairPendingMessage, pendingConfigPairTemp } from "../configPair.ts";
 import { asObject, nonEmptyText } from "../core/json.ts";
 import { parseJsoncObject, stripJsoncComments } from "../core/syntax/jsonc.ts";
 
@@ -179,9 +180,14 @@ const JSON_DEP_KEYS = [
   "imports",
   "scopes",
   "importMap",
+  "workspace",
   "workspaces",
   "packages",
   "specifiers",
+  "npm",
+  "jsr",
+  "remote",
+  "redirects",
 ];
 
 const DOTNET_DIR_IMPORTS = ["Directory.Packages.props", "Directory.Build.props", "Directory.Build.targets"];
@@ -617,6 +623,12 @@ function isManifestBacked(
   return false;
 }
 
+function isEmptyDenoConfigOrLock(scanRoot: string, entry: { rel: string; name: string }): boolean {
+  if (entry.name === "import_map.json" || entry.name === "import-map.json") return false;
+  const raw = readRegularText(join(scanRoot, entry.rel));
+  return raw !== undefined && isCleanGovernanceJsonText(raw, entry.name === "deno.jsonc");
+}
+
 export function classifyG11DependencyEvidence(scanRoot: string): G11DependencyClassification {
   const scan = collectDependencyFiles(scanRoot);
   const unbacked = scan.manifests
@@ -626,7 +638,8 @@ export function classifyG11DependencyEvidence(scanRoot: string): G11DependencyCl
   if (unbacked.length > 0) return { mode: "unbacked-manifest", file: unbacked[0] as string };
   const unsupportedLocks = scan.unsupportedLocks.map((entry) => entry.rel).toSorted();
   if (unsupportedLocks.length > 0) return { mode: "unsupported-lockfile", file: unsupportedLocks[0] as string };
-  if (scan.locks.length > 0 && scan.denoFiles.length > 0) return { mode: "trivy-and-deno" };
+  const hasActiveDeno = scan.denoFiles.some((entry) => !isEmptyDenoConfigOrLock(scanRoot, entry));
+  if (scan.locks.length > 0 && hasActiveDeno) return { mode: "trivy-and-deno" };
   if (scan.locks.length > 0) return { mode: "trivy-full" };
   if (scan.denoFiles.length > 0) return { mode: "deno-fallback" };
   const unrecognized = scan.unrecognizedFiles.map((entry) => entry.rel).toSorted();
@@ -1092,6 +1105,8 @@ export function resolveG11DenoPin(
   scanRoot: string,
   bootstrapDeno: unknown,
 ): { ok: true; pin: string } | { ok: false; reason: string } {
+  const pending = pendingConfigPairTemp(scanRoot);
+  if (pending) return { ok: false, reason: `G11: ${configPairPendingMessage(pending)}` };
   let bootstrapPin: string | undefined;
   if (bootstrapDeno !== undefined) {
     bootstrapPin = nonEmptyText(bootstrapDeno);

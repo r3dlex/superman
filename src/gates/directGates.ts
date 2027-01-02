@@ -1,7 +1,7 @@
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import type { TypecheckCommands } from "../config.ts";
+import { loadConfigOrFail, type TypecheckCommands } from "../config.ts";
 import { asObject, nonEmptyText } from "../core/json.ts";
 import type { ExecHost, ExecResult } from "../exec.ts";
 import { matchesAny } from "../glob.ts";
@@ -1339,10 +1339,11 @@ export async function runG3Knip(ctx: DirectGateContext): Promise<ReceiptResultIn
 }
 
 export async function runG7Skills(ctx: DirectGateContext): Promise<ReceiptResultInput> {
-  const active = existsSync(join(ctx.scanRoot, "superman.lock.json"));
-  if (!active) {
+  const loaded = loadConfigOrFail(ctx.scanRoot);
+  if (!loaded.ok) return failResult("G7", "policy-refusal", loaded.failure.stderr.trim());
+  if (!loaded.config.skills) {
     const verdict = evaluateGateStatus(
-      { gate: "G7", status: "n/a", reason: "skills catalog not activated" },
+      { gate: "G7", status: "n/a", reason: "skills config is absent" },
       ctx.gateDeclarations,
       { stage: ctx.stage, leg: ctx.leg },
     );

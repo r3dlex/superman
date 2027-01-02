@@ -1676,6 +1676,14 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
         ],
       ],
       files: {
+        "superman.config.json": configTemplate({
+          repoKind: "ts",
+          repo: "r3dlex/demo",
+          approver: "alice",
+          appId: 12345,
+          appSlug: "demo-bot",
+          requiredChecks: [{ workflow: ".github/workflows/ci.yml", job: "ci", app: "github-actions" }],
+        }),
         ".superman/ci/bootstrap.json": JSON.stringify({
           tools: { archgate: "0.28.4", biome: "2.4.10", trivy: "0.69.3", ignoredNum: 99 },
           policyInputs: [".jscpd.json", 123],
@@ -5094,5 +5102,49 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
     expect(forgedRes.code).toBe(1);
     expect(forgedRes.results[0]).toMatchObject({ gate: "G5", status: "fail", kind: "policy-refusal" });
     expect(forgedRes.results[0]?.reason).toContain("forged proposed jscpdPct");
+  });
+
+  test("runStageG6Wrapper refuses pending config/lock pair markers when superman.lock.json is absent", async () => {
+    for (const marker of ["superman.config.json.tmp", "superman.lock.json.tmp", "superman.config.json.bak"] as const) {
+      const expectedReason = `G6: ${marker} is pending from an interrupted init, so the config/lock pair is refused until a full, valid superman init completes it; do not commit the untracked temp`;
+      const repo = setupVirtualStage();
+      expect(existsSync(join(repo.root, "superman.lock.json"))).toBe(false);
+      writeFile(repo.root, marker, "{}");
+      const res = await evaluateFullStageQuality({
+        root: repo.root,
+        stage: "ci",
+        baseSha: SHA_BASE,
+        evaluatedSha: SHA_BASE,
+        branch: "ticket/sample-01",
+        leg: "linux-x64",
+        gate: "G6",
+        host: repo.host,
+        env: {},
+        now: FIXED_NOW,
+      });
+      expect(res.code, marker).toBe(1);
+      expect(res.results, marker).toEqual([
+        { gate: "G6", status: "fail", kind: "policy-refusal", reason: expectedReason },
+      ]);
+
+      const brokenRepo = setupVirtualStage();
+      symlinkSync("missing.json", join(brokenRepo.root, marker));
+      const brokenRes = await evaluateFullStageQuality({
+        root: brokenRepo.root,
+        stage: "ci",
+        baseSha: SHA_BASE,
+        evaluatedSha: SHA_BASE,
+        branch: "ticket/sample-01",
+        leg: "linux-x64",
+        gate: "G6",
+        host: brokenRepo.host,
+        env: {},
+        now: FIXED_NOW,
+      });
+      expect(brokenRes.code, `broken-${marker}`).toBe(1);
+      expect(brokenRes.results, `broken-${marker}`).toEqual([
+        { gate: "G6", status: "fail", kind: "policy-refusal", reason: expectedReason },
+      ]);
+    }
   });
 });

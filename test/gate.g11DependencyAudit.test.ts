@@ -2157,6 +2157,11 @@ describe("ticket 178: G11 dependency evidence classification and Deno audit pref
       ok: false,
       reason: "G11: deno fallback audit requires a pinned deno version",
     });
+    const pendingRes = resolveG11DenoPin(tempRepo({ "superman.lock.json.tmp": "{}" }), "2.9.9");
+    expect(pendingRes.ok).toBe(false);
+    expect((pendingRes as { ok: false; reason: string }).reason).toContain(
+      "superman.lock.json.tmp is pending from an interrupted init",
+    );
   });
 
   test("rejects irregular, malformed, and non-object G11 Deno pin files and manifest/lock sections", () => {
@@ -2252,6 +2257,26 @@ describe("ticket 178: G11 dependency evidence classification and Deno audit pref
         mode: "unrecognized-dependency-file",
         file: badRel,
       });
+    }
+    expect(
+      classifyG11DependencyEvidence(
+        tempRepo({
+          "pnpm-lock.yaml": "lockfileVersion: '9.0'\n",
+          "deno.json": '{"compilerOptions":{"strict":true}}\n',
+          "deno.jsonc": '// comment\n{"fmt":{}}\n',
+          "deno.lock": '{"version":"5"}\n',
+        }),
+      ),
+    ).toEqual({ mode: "trivy-full" });
+    const mixedActiveCases: Array<Parameters<typeof tempRepo>[0]> = [
+      { "pnpm-lock.yaml": "v\n", "deno.json": "{}\n", "deno.lock": '{"npm":{}}\n' },
+      { "pnpm-lock.yaml": "v\n", "import_map.json": "{}\n" },
+      { "pnpm-lock.yaml": "v\n", "import-map.json": "{}\n" },
+      { "pnpm-lock.yaml": "v\n", "deno.json": "// comment\n{}\n" },
+      { "pnpm-lock.yaml": "v\n", "deno.json": { symlinkTo: "pnpm-lock.yaml" } },
+    ];
+    for (const mixedActive of mixedActiveCases) {
+      expect(classifyG11DependencyEvidence(tempRepo(mixedActive))).toEqual({ mode: "trivy-and-deno" });
     }
   });
 });
