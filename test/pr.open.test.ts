@@ -575,20 +575,24 @@ test("a brought ticket whose file number differs from the branch is refused", as
   );
 });
 
-test("a brought ticket with a knowledge or duplicate Kind is refused", async () => {
-  const knowledge = fixture("machine-user", BROUGHT_TICKET, "# 77: A bug\n\n**Kind:** knowledge\n");
-  const first = await open(
-    knowledge,
-    prRoutes({
-      branch: BROUGHT_BRANCH,
-      baseFiles: [],
-      changes: [`A\t${BROUGHT_TICKET}`],
-      pushRemote: "https://github.com/r3dlex-bot/superman.git",
-    }),
-    ["pr", "open", "77"],
-  );
-  expect(first.result.code).toBe(1);
-  expect(first.result.stderr).toBe("pr open: brought ticket 77 must declare exactly one Kind: behavior or refactor\n");
+test("a brought ticket with a knowledge, regression-test, or duplicate Kind is refused", async () => {
+  for (const kind of ["knowledge", "regression-test"]) {
+    const refused = fixture("machine-user", BROUGHT_TICKET, `# 77: A bug\n\n**Kind:** ${kind}\n`);
+    const result = await open(
+      refused,
+      prRoutes({
+        branch: BROUGHT_BRANCH,
+        baseFiles: [],
+        changes: [`A\t${BROUGHT_TICKET}`],
+        pushRemote: "https://github.com/r3dlex-bot/superman.git",
+      }),
+      ["pr", "open", "77"],
+    );
+    expect(result.result.code, kind).toBe(1);
+    expect(result.result.stderr, kind).toBe(
+      "pr open: brought ticket 77 must declare exactly one Kind: behavior or refactor\n",
+    );
+  }
 
   const duplicate = fixture("machine-user", BROUGHT_TICKET, "# 77: A bug\n\n**Kind:** behavior\n**Kind:** refactor\n");
   const second = await open(

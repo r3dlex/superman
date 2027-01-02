@@ -41,7 +41,13 @@ import {
   normalizeShardLegOrder,
   normalizeShardWeights,
 } from "./mutationShard.ts";
-import { type BranchClassification, classifyBranch, evaluatePathPolicy, type PathPolicyResult } from "./pathPolicy.ts";
+import {
+  type BranchClassification,
+  classifyBranch,
+  evaluatePathPolicy,
+  type PathPolicyResult,
+  type TicketKind,
+} from "./pathPolicy.ts";
 import { runBehaviorReplay, runRefactorReplay } from "./replay.ts";
 import { inspectStrykerSlowLane } from "./stageMutation.ts";
 import {
@@ -49,8 +55,14 @@ import {
   buildRuntimeIdentity,
   evaluateFullStageQuality,
   probeNodeToolHost,
+  type StageQualityOutcome,
 } from "./stageQuality.ts";
-import { checkMarkdownCitations, resolveTicketTraceability, type TicketResolution } from "./traceability.ts";
+import {
+  baseOnlyTicketKindLabels,
+  checkMarkdownCitations,
+  resolveTicketTraceability,
+  type TicketResolution,
+} from "./traceability.ts";
 
 export type GateStage = "pre-pr" | "ci" | "nightly";
 export type GateRunnerOptions = MutationShardControls & {
@@ -88,6 +100,7 @@ type HbmIdentity = {
 type Evaluation = {
   results: ReceiptResultInput[];
   prKind?: "spec" | "ticket" | "chore";
+  ticketKind?: TicketKind;
   versionBump?: VersionBumpReceiptRecord;
   behaviorReplay?: BehaviorReplay;
   refactorReplay?: RefactorReplay;
@@ -285,6 +298,7 @@ function formatFindings(policy: PathPolicyResult): string {
 
 type PolicyGateState = {
   prKind?: "spec" | "ticket" | "chore";
+  ticketKind?: TicketKind;
   versionBump?: VersionBumpReceiptRecord;
   behaviorReplay?: BehaviorReplay;
   refactorReplay?: RefactorReplay;
@@ -303,6 +317,7 @@ function createPolicyGateEvaluator(ctx: {
   let loaded = false;
   const record = (sub: Evaluation): void => {
     state.prKind ??= sub.prKind;
+    state.ticketKind ??= sub.ticketKind;
     state.versionBump ??= sub.versionBump;
     state.behaviorReplay ??= sub.behaviorReplay;
     state.refactorReplay ??= sub.refactorReplay;
@@ -325,6 +340,23 @@ function createPolicyGateEvaluator(ctx: {
   return state;
 }
 
+function withG9NaReason<T extends { gate?: unknown; status?: unknown }>(entry: T, reason: string): T {
+  return entry.gate === "G9" && entry.status === "n/a" ? { ...entry, reason } : entry;
+}
+
+function withBaseOnlyTicketG9Reason(
+  outcome: StageQualityOutcome,
+  ticketKind: TicketKind | undefined,
+): StageQualityOutcome {
+  const reason = baseOnlyTicketKindLabels(ticketKind)?.gateReason;
+  if (!reason) return outcome;
+  return {
+    ...outcome,
+    results: outcome.results.map((result) => withG9NaReason(result, reason)),
+    declarations: outcome.declarations.map((declaration) => withG9NaReason(declaration, reason)),
+  };
+}
+
 async function evaluateQualityDriver(ctx: {
   root: string;
   config: SupermanConfig;
@@ -335,40 +367,43 @@ async function evaluateQualityDriver(ctx: {
 }): Promise<Evaluation> {
   const { root, config, identity, options, affectedModel } = ctx;
   const policyState = createPolicyGateEvaluator(ctx);
-  const outcome = await evaluateFullStageQuality({
-    root,
-    stage: options.stage,
-    baseSha: identity.baseSha,
-    headSha: identity.headSha,
-    testedMergeSha: identity.testedMergeSha,
-    evaluatedSha: identity.evaluatedSha,
-    branch: identity.branch,
-    gate: options.gate,
-    mutationLane: options.mutationLane,
-    mutationEngine: options.mutationEngine,
-    mutationShard: options.mutationShard,
-    shardLegOrder: requestedShardLegOrder(options),
-    shardWeights: options.shardWeights,
-    incremental: options.incremental,
-    broadAudit: options.broadAudit,
-    releaseRevision: options.releaseRevision,
-    approvers: config.identity.approvers,
-    baseBranch: config.forge.baseBranch,
-    typecheck: typecheckArgvs(config.gates.typecheck),
-    testArgv: config.gates.test,
-    commentsConfig: config.gates.comments,
-    wazaConfig: config.gates.waza,
-    affectedModel,
-    gateCache: options.gateCache,
-    host: options.host,
-    env: options.env,
-    now: options.now,
-    timeoutMs: options.timeoutMs,
-    evaluatePolicyGate: policyState.evaluate,
-    cachedPasses: options.cachedPasses,
-    config,
-    safetyLedger: options.safetyLedger,
-  });
+  const outcome = withBaseOnlyTicketG9Reason(
+    await evaluateFullStageQuality({
+      root,
+      stage: options.stage,
+      baseSha: identity.baseSha,
+      headSha: identity.headSha,
+      testedMergeSha: identity.testedMergeSha,
+      evaluatedSha: identity.evaluatedSha,
+      branch: identity.branch,
+      gate: options.gate,
+      mutationLane: options.mutationLane,
+      mutationEngine: options.mutationEngine,
+      mutationShard: options.mutationShard,
+      shardLegOrder: requestedShardLegOrder(options),
+      shardWeights: options.shardWeights,
+      incremental: options.incremental,
+      broadAudit: options.broadAudit,
+      releaseRevision: options.releaseRevision,
+      approvers: config.identity.approvers,
+      baseBranch: config.forge.baseBranch,
+      typecheck: typecheckArgvs(config.gates.typecheck),
+      testArgv: config.gates.test,
+      commentsConfig: config.gates.comments,
+      wazaConfig: config.gates.waza,
+      affectedModel,
+      gateCache: options.gateCache,
+      host: options.host,
+      env: options.env,
+      now: options.now,
+      timeoutMs: options.timeoutMs,
+      evaluatePolicyGate: policyState.evaluate,
+      cachedPasses: options.cachedPasses,
+      config,
+      safetyLedger: options.safetyLedger,
+    }),
+    policyState.ticketKind,
+  );
   const ghAnnotations =
     options.env?.GITHUB_ACTIONS === "true" && outcome.annotations.length ? `${outcome.annotations.join("\n")}\n` : "";
   const scopedCi = options.stage === "ci" && Boolean(options.gate);
@@ -537,11 +572,13 @@ async function runG9(
   if (!resolution) return nonTicketEvaluation("G9", policy);
   const prKind = receiptPrKind(policy.classification);
   const g4 = g4PassOrNa(policy);
-  if (resolution.kind === "knowledge") {
+  const baseOnly = baseOnlyTicketKindLabels(resolution.kind);
+  if (baseOnly) {
+    const reason = baseOnly.gateReason;
     return {
-      results: [g4, { gate: "G8", status: "pass" }, { gate: "G9", status: "n/a", reason: "knowledge-only ticket" }],
+      results: [g4, { gate: "G8", status: "pass" }, { gate: "G9", status: "n/a", reason }],
       prKind,
-      stdout: line("G9: n/a (knowledge-only ticket)"),
+      stdout: line(`G9: n/a (${reason})`),
       stderr: "",
       code: 0,
     };
@@ -804,13 +841,15 @@ async function evaluatePolicyOnly(
     return {
       results: [g4, { gate: "G8", status: "pass" }],
       prKind,
+      ticketKind: resolution.kind,
       versionBump,
       stdout: line("G8: pass"),
       stderr: "",
       code: 0,
     };
   }
-  return runG9(root, config, identity, policy, resolution, options, target);
+  const g9 = await runG9(root, config, identity, policy, resolution, options, target);
+  return { ...g9, ticketKind: resolution?.kind };
 }
 
 function isPolicyGate(gate: string | undefined): gate is (typeof POLICY_GATES)[number] {
