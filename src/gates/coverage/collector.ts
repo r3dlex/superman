@@ -16,6 +16,7 @@ import { fileURLToPath } from "node:url";
 import { parseTsSource } from "../../affected/tsParser.ts";
 import { isTsJsFile, matchesAnchored } from "../../affected/tsResolve.ts";
 import { loadConfigOrFail } from "../../config.ts";
+import { pendingConfigPairTemp } from "../../configPair.ts";
 import { sha256Hex } from "../../core/hash.ts";
 import { type ExecHost, execText, hostRuntimeIdentity, sanitizeChildToolEnv } from "../../exec.ts";
 import { runTool } from "../../runTool.ts";
@@ -576,7 +577,8 @@ async function measureCoverage(session: Session, mode: CollectCoverageOptions["m
 
 export async function collectCoverage(options: CollectCoverageOptions): Promise<CollectCoverageResult> {
   const root = realpathSync(options.cwd);
-  const loaded = existsSync(join(root, "superman.config.json")) ? loadConfigOrFail(root) : undefined;
+  const loaded =
+    pendingConfigPairTemp(root) || existsSync(join(root, "superman.config.json")) ? loadConfigOrFail(root) : undefined;
   if (loaded?.ok === false) return loaded.failure;
   const session: Session = {
     root,

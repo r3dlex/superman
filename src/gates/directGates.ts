@@ -1,7 +1,8 @@
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import type { TypecheckCommands } from "../config.ts";
+import { loadConfigOrFail, type TypecheckCommands } from "../config.ts";
+import { configPairPendingMessage, pendingConfigPairTemp } from "../configPair.ts";
 import { asObject, nonEmptyText } from "../core/json.ts";
 import type { ExecHost, ExecResult } from "../exec.ts";
 import { matchesAny } from "../glob.ts";
@@ -12,9 +13,19 @@ import { archgateNpmShimMessage, findArchgateNpmShim, toolEnvironment } from "..
 import { extractFrontmatter, parseYaml } from "../wiki/yaml.ts";
 import type { G2TargetUnit } from "./g2Units.ts";
 import {
+  classifyG11DependencyEvidence,
+  evaluateDenoAuditOutput,
+  type G11DependencyClassification,
+  preflightDenoAudit,
+  resolveG11DenoPin,
+} from "./g11DependencyAudit.ts";
+import {
   evaluateGateStatus,
+  G11_ABSENCE_ONLY_BASIS,
+  G11_FALLBACK_AUDIT_COMMAND,
   type G11DelegationDeclaration,
   type GateStatusDeclaration,
+  normalizePlatformLeg,
   type RuleUnarmedDeclaration,
   resolveG11Delegation,
   validateRuleUnarmed,
@@ -669,32 +680,148 @@ function evaluateTrivyReport(
   return { gate: "G11", status: "pass", toolVersion, metrics: { findings: 0, bySeverity } };
 }
 
-export async function runG11Trivy(ctx: DirectGateContext): Promise<ReceiptResultInput> {
-  if (!existsSync(join(ctx.scanRoot, "pnpm-lock.yaml"))) {
-    return failResult("G11", "policy-refusal", "G11: dependency scan requires pnpm-lock.yaml");
+function declaredG11AbsenceOnlyNa(
+  ctx: DirectGateContext,
+): { ok: true; reason: string } | { ok: false; reason: string } {
+  const normalizedLeg = normalizePlatformLeg(ctx.leg);
+  const match = ctx.gateDeclarations.find(
+    (entry) =>
+      entry.gate === "G11" &&
+      entry.stage === ctx.stage &&
+      normalizePlatformLeg(entry.leg) === normalizedLeg &&
+      entry.status === "n/a",
+  );
+  const reason = nonEmptyText(match?.reason);
+  if (!match || !reason) {
+    return {
+      ok: false,
+      reason: `G11: vulnerable-dependency scan n/a for ${ctx.stage}/${ctx.leg} requires a declared n/a reason when no dependency manifest or lock of any kind exists`,
+    };
   }
-  const forbidden = findTrivyIgnoreFiles(ctx.scanRoot);
-  if (forbidden.length) {
+  return { ok: true, reason };
+}
+
+async function runDenoFallbackAudit(
+  ctx: DirectGateContext,
+  trivyVersion: string,
+  bySeverity: Record<string, number>,
+  scanners: readonly string[],
+): Promise<ReceiptResultInput> {
+  const preflight = preflightDenoAudit(ctx.scanRoot);
+  if (!preflight.ok) return failResult("G11", "policy-refusal", preflight.reason, trivyVersion);
+  const denoPinRes = resolveG11DenoPin(ctx.scanRoot, ctx.tools.deno);
+  if (!denoPinRes.ok) {
+    return failResult("G11", "policy-refusal", denoPinRes.reason, trivyVersion);
+  }
+  const denoPin = denoPinRes.pin;
+  const denoBin = resolveDenoBin(ctx, denoPin) as string;
+  const denoEnvSet = { DENO_NO_UPDATE_CHECK: "1", NO_COLOR: "1" };
+  const ver = await runTool(
+    ctx.scanRoot,
+    [denoBin, "--version"],
+    { host: ctx.host, env: ctx.env, set: denoEnvSet },
+    DEFAULT_TIMEOUT_MS,
+  );
+  if (ver.error?.code === "ENOENT") {
+    return failResult("G11", "missing-tool", `G11: deno runtime missing at ${denoBin}`, trivyVersion);
+  }
+  if (ver.error || ver.status !== 0) {
+    return failResult("G11", "failed-command", "G11: deno --version failed", trivyVersion);
+  }
+  const actual = /^deno\s+(\S+)/mu.exec(stripAnsi(ver.stdout))?.[1];
+  if (!actual || actual !== denoPin) {
     return failResult(
       "G11",
       "policy-refusal",
-      `G11 (SUP-007): Trivy ignore/config files are forbidden: ${forbidden.join(", ")}`,
+      `G11: deno pin mismatch: expected ${denoPin}, actual ${String(actual)}`,
+      trivyVersion,
     );
   }
-  const delegation = resolveG11Delegation(ctx.g11Delegations, { stage: ctx.stage, leg: ctx.leg });
-  if (!delegation.ok) return failResult("G11", "policy-refusal", delegation.reason);
-  if (delegation.mode === "delegated") {
-    return { gate: "G11", status: "n/a", delegatedTo: delegation.delegatedTo, reason: delegation.reason };
+  const auditRun = await runTool(
+    ctx.scanRoot,
+    [denoBin, ...G11_FALLBACK_AUDIT_COMMAND.slice(1)],
+    { host: ctx.host, env: ctx.env, also: "trivy", set: denoEnvSet, timeoutMs: ctx.timeoutMs },
+    TRIVY_TIMEOUT_MS,
+    TOOL_MAX_BYTES,
+  );
+  if (auditRun.error) {
+    return failResult("G11", "failed-command", `G11: deno audit failed: ${auditRun.error.message}`, trivyVersion);
   }
-  const cmd = ctx.env.TRIVY_BIN || "trivy";
-  const pin = await verifyTrivyPin(ctx, cmd);
-  if (!pin.ok) return pin.result;
-  const startedMs = ctx.now().getTime();
-  const scanArgv = [
+  const evaluated = evaluateDenoAuditOutput(
+    stripAnsi(`${auditRun.stdout}\n${auditRun.stderr}`),
+    auditRun.status,
+    preflight.auditedPackages,
+  );
+  if (!evaluated.ok) return failResult("G11", "failed-command", evaluated.reason, trivyVersion);
+  return {
+    gate: "G11",
+    status: "pass",
+    toolVersion: trivyVersion,
+    metrics: {
+      findings: 0,
+      bySeverity,
+      scanners: [...scanners],
+      fallbackAudit: {
+        tool: "deno",
+        version: actual,
+        command: [...G11_FALLBACK_AUDIT_COMMAND],
+        lockfile: "deno.lock",
+        auditedPackages: evaluated.auditedPackages,
+      },
+    },
+  };
+}
+
+function refuseG11DependencyEvidence(depMode: G11DependencyClassification): ReceiptResultInput | undefined {
+  if (depMode.mode === "unbacked-manifest") {
+    return failResult(
+      "G11",
+      "policy-refusal",
+      `G11: dependency manifest ${depMode.file} requires a Trivy-supported lockfile; vulnerable-dependency n/a is not allowed`,
+    );
+  }
+  if (depMode.mode === "unsupported-lockfile") {
+    return failResult(
+      "G11",
+      "policy-refusal",
+      `G11: dependency lock ${depMode.file} has no Trivy-supported audit; vulnerable-dependency n/a is not allowed`,
+    );
+  }
+  if (depMode.mode === "unrecognized-dependency-file") {
+    return failResult(
+      "G11",
+      "policy-refusal",
+      `G11: unrecognized file ${depMode.file} prevents absence-only vulnerable-dependency n/a`,
+    );
+  }
+  return undefined;
+}
+
+function absenceOnlyG11Result(
+  trivyVersion: string,
+  bySeverity: Record<string, number>,
+  reason: string,
+): ReceiptResultInput {
+  return {
+    gate: "G11",
+    status: "n/a",
+    reason,
+    toolVersion: trivyVersion,
+    metrics: {
+      findings: 0,
+      bySeverity,
+      scanners: ["secret", "misconfig"],
+      vulnerableDependency: { status: "n/a", reason, basis: G11_ABSENCE_ONLY_BASIS },
+    },
+  };
+}
+
+function trivyFsArgv(cmd: string, hasTrivyLock: boolean): string[] {
+  return [
     cmd,
     "fs",
     "--scanners",
-    "vuln,secret,misconfig",
+    hasTrivyLock ? "vuln,secret,misconfig" : "secret,misconfig",
     "--severity",
     "HIGH,CRITICAL",
     "--include-dev-deps",
@@ -706,15 +833,56 @@ export async function runG11Trivy(ctx: DirectGateContext): Promise<ReceiptResult
     "15m",
     ".",
   ];
+}
+
+function preflightG11ScanRoot(scanRoot: string): ReceiptResultInput | undefined {
+  const pending = pendingConfigPairTemp(scanRoot);
+  if (pending) return failResult("G11", "policy-refusal", `G11: ${configPairPendingMessage(pending)}`);
+  const forbidden = findTrivyIgnoreFiles(scanRoot);
+  if (!forbidden.length) return undefined;
+  return failResult(
+    "G11",
+    "policy-refusal",
+    `G11 (SUP-007): Trivy ignore/config files are forbidden: ${forbidden.join(", ")}`,
+  );
+}
+
+export async function runG11Trivy(ctx: DirectGateContext): Promise<ReceiptResultInput> {
+  const rootFailure = preflightG11ScanRoot(ctx.scanRoot);
+  if (rootFailure) return rootFailure;
+  const delegation = resolveG11Delegation(ctx.g11Delegations, { stage: ctx.stage, leg: ctx.leg });
+  if (!delegation.ok) return failResult("G11", "policy-refusal", delegation.reason);
+  if (delegation.mode === "delegated") {
+    return { gate: "G11", status: "n/a", delegatedTo: delegation.delegatedTo, reason: delegation.reason };
+  }
+  const depMode = classifyG11DependencyEvidence(ctx.scanRoot);
+  const evidenceRefusal = refuseG11DependencyEvidence(depMode);
+  if (evidenceRefusal) return evidenceRefusal;
+  const absenceDecl = depMode.mode === "absence-only" ? declaredG11AbsenceOnlyNa(ctx) : undefined;
+  if (absenceDecl && !absenceDecl.ok) return failResult("G11", "policy-refusal", absenceDecl.reason);
+  const cmd = ctx.env.TRIVY_BIN || "trivy";
+  const pin = await verifyTrivyPin(ctx, cmd);
+  if (!pin.ok) return pin.result;
+  const startedMs = ctx.now().getTime();
+  const hasTrivyLock = depMode.mode === "trivy-full" || depMode.mode === "trivy-and-deno";
   const run = await runTool(
     ctx.scanRoot,
-    scanArgv,
+    trivyFsArgv(cmd, hasTrivyLock),
     { host: ctx.host, env: ctx.env, also: "trivy", timeoutMs: ctx.timeoutMs },
     TRIVY_TIMEOUT_MS,
     TOOL_MAX_BYTES,
   );
   if (run.error) return failResult("G11", "failed-command", `G11: trivy fs failed: ${run.error.message}`, pin.version);
-  return evaluateTrivyReport(run.stdout, run.status, startedMs, pin.version);
+  const trivyRes = evaluateTrivyReport(run.stdout, run.status, startedMs, pin.version);
+  if (trivyRes.status !== "pass" || depMode.mode === "trivy-full") return trivyRes;
+  const bySeverity = (asObject(trivyRes.metrics) as { bySeverity: Record<string, number> }).bySeverity;
+  if (depMode.mode === "deno-fallback") {
+    return runDenoFallbackAudit(ctx, pin.version, bySeverity, ["secret", "misconfig"]);
+  }
+  if (depMode.mode === "trivy-and-deno") {
+    return runDenoFallbackAudit(ctx, pin.version, bySeverity, ["vuln", "secret", "misconfig"]);
+  }
+  return absenceOnlyG11Result(pin.version, bySeverity, (absenceDecl as { ok: true; reason: string }).reason);
 }
 
 function resolveDenoPin(ctx: DirectGateContext): string | undefined {
@@ -1180,10 +1348,11 @@ export async function runG3Knip(ctx: DirectGateContext): Promise<ReceiptResultIn
 }
 
 export async function runG7Skills(ctx: DirectGateContext): Promise<ReceiptResultInput> {
-  const active = existsSync(join(ctx.scanRoot, "superman.lock.json"));
-  if (!active) {
+  const loaded = loadConfigOrFail(ctx.scanRoot);
+  if (!loaded.ok) return failResult("G7", "policy-refusal", loaded.failure.stderr.trim());
+  if (!loaded.config.skills) {
     const verdict = evaluateGateStatus(
-      { gate: "G7", status: "n/a", reason: "skills catalog not activated" },
+      { gate: "G7", status: "n/a", reason: "skills config is absent" },
       ctx.gateDeclarations,
       { stage: ctx.stage, leg: ctx.leg },
     );

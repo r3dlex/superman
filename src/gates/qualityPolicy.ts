@@ -1,4 +1,4 @@
-import { nonEmptyText } from "../core/json.ts";
+import { asObject, nonEmptyText } from "../core/json.ts";
 
 export type PolicyStage = "pre-commit" | "pre-pr" | "ci" | "nightly";
 
@@ -310,4 +310,72 @@ export function assertCompleteAccounting(
     if (!seen.has(gate)) errors.push(`missing required gate result: ${gate}`);
   }
   return { ok: errors.length === 0, errors };
+}
+
+export const G11_FALLBACK_AUDIT_COMMAND = ["deno", "audit", "--level=high", "--lock", "deno.lock"] as const;
+export const G11_ABSENCE_ONLY_BASIS = "no-dependency-manifest-or-lock" as const;
+
+function hasSecretMisconfigScanners(metrics: Record<string, unknown> | undefined): boolean {
+  const scanners = metrics?.scanners;
+  return Array.isArray(scanners) && scanners.length === 2 && scanners[0] === "secret" && scanners[1] === "misconfig";
+}
+
+function hasFallbackAuditScanners(metrics: Record<string, unknown>): boolean {
+  if (hasSecretMisconfigScanners(metrics)) return true;
+  const { scanners } = metrics;
+  return (
+    Array.isArray(scanners) &&
+    scanners.length === 3 &&
+    scanners[0] === "vuln" &&
+    scanners[1] === "secret" &&
+    scanners[2] === "misconfig"
+  );
+}
+
+export function isG11AbsenceOnlyNa(entry: Record<string, unknown>): boolean {
+  if (entry.gate !== "G11" || entry.status !== "n/a" || entry.delegatedTo !== undefined) return false;
+  const reason = nonEmptyText(entry.reason);
+  if (!reason || !nonEmptyText(entry.toolVersion)) return false;
+  const metrics = asObject(entry.metrics);
+  if (!hasSecretMisconfigScanners(metrics)) return false;
+  const vulnDep = asObject((metrics as Record<string, unknown>).vulnerableDependency);
+  return vulnDep?.status === "n/a" && vulnDep.reason === reason && vulnDep.basis === G11_ABSENCE_ONLY_BASIS;
+}
+
+export type G11FallbackAuditEvidence = {
+  tool: "deno";
+  version: string;
+  auditedPackages: number;
+};
+
+export function readG11FallbackAudit(
+  entry: Record<string, unknown>,
+): { ok: true; evidence: G11FallbackAuditEvidence } | { ok: false; reason: string } | undefined {
+  const metrics = asObject(entry.metrics);
+  if (!metrics || (metrics.fallbackAudit === undefined && metrics.scanners === undefined)) return undefined;
+  if (!nonEmptyText(entry.toolVersion)) return { ok: false, reason: "G11 fallback audit is missing Trivy toolVersion" };
+  if (!hasFallbackAuditScanners(metrics)) {
+    return { ok: false, reason: "G11 fallback audit must record mandatory secret and misconfig scanners" };
+  }
+  const audit = asObject(metrics.fallbackAudit);
+  if (!audit) return { ok: false, reason: "G11 split-scanner pass is missing fallbackAudit evidence" };
+  if (audit.tool !== "deno") return { ok: false, reason: `G11 fallback audit tool ${String(audit.tool)} is not deno` };
+  const version = nonEmptyText(audit.version);
+  if (!version) return { ok: false, reason: "G11 fallback audit is missing pinned deno version" };
+  if (audit.lockfile !== "deno.lock") return { ok: false, reason: "G11 fallback audit must use deno.lock" };
+  const cmd = audit.command;
+  const cmdMatches =
+    Array.isArray(cmd) &&
+    cmd.length === G11_FALLBACK_AUDIT_COMMAND.length &&
+    G11_FALLBACK_AUDIT_COMMAND.every((part, idx) => cmd[idx] === part);
+  if (!cmdMatches)
+    return { ok: false, reason: "G11 fallback audit command must be deno audit --level=high --lock deno.lock" };
+  if (!Number.isInteger(audit.auditedPackages)) {
+    return { ok: false, reason: "G11 fallback audit must record a positive auditedPackages count" };
+  }
+  const auditedPackages = audit.auditedPackages as number;
+  if (auditedPackages <= 0) {
+    return { ok: false, reason: "G11 fallback audit must record a positive auditedPackages count" };
+  }
+  return { ok: true, evidence: { tool: "deno", version, auditedPackages } };
 }

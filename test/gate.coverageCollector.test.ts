@@ -420,6 +420,29 @@ describe("collectCoverage", () => {
     });
   });
 
+  test("refuses pending config/lock pair markers when superman.config.json is absent before any process starts", async () => {
+    for (const marker of ["superman.config.json.tmp", "superman.lock.json.tmp", "superman.config.json.bak"] as const) {
+      const { root, collect } = createFixture();
+      expect(existsSync(join(root, "superman.config.json"))).toBe(false);
+      writeFileSync(join(root, marker), "{}");
+      expect(await collect(), marker).toMatchObject({
+        code: 2,
+        stdout: "",
+        stderr: `superman.config.json: ${marker} is pending from an interrupted init, so the config/lock pair is refused until a full, valid superman init completes it; do not commit the untracked temp\n`,
+        calls: [],
+      });
+
+      const brokenFixture = createFixture();
+      symlinkSync("missing.json", join(brokenFixture.root, marker));
+      expect(await brokenFixture.collect(), `broken-${marker}`).toMatchObject({
+        code: 2,
+        stdout: "",
+        stderr: `superman.config.json: ${marker} is pending from an interrupted init, so the config/lock pair is refused until a full, valid superman init completes it; do not commit the untracked temp\n`,
+        calls: [],
+      });
+    }
+  });
+
   test("measures without a deno inventory and starts no deno process", async () => {
     const { "lib/member.ts": _member, ...sources } = SOURCES;
     const { root, collect } = createFixture({ policy: { deno: undefined }, sources });

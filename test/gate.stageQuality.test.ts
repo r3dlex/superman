@@ -56,6 +56,7 @@ vi.setConfig({ testTimeout: 3_660_000, hookTimeout: 3_660_000 });
 const directories: string[] = [];
 const FIXED_NOW = () => new Date("2026-12-07T12:00:00.000Z");
 const NIGHTLY_STAGE = "nightly" as const;
+const KNIP_DISABLED_NA_REASON = "knip is disabled in superman.config.json; the repository has no npm dependency graph";
 
 afterAll(() => {
   for (const dir of directories.splice(0)) rmSync(dir, { recursive: true, force: true });
@@ -199,6 +200,7 @@ function makeFixtureRepo(options?: {
   strykerSurvived?: boolean;
   includeExecutionProfiles?: boolean;
   censusCatFileResponse?: Reply | ((call: Call) => Reply);
+  knipDisabled?: boolean;
 }) {
   const cwd = mkdtempSync(join(tmpdir(), "superman-stage-q-"));
   directories.push(cwd);
@@ -218,6 +220,7 @@ function makeFixtureRepo(options?: {
   gates.comments = { enabled: false };
   gates.test = ["vitest", "run"];
   gates.typecheck = ["tsrs", "--noEmit"];
+  if (options?.knipDisabled) gates.knip = { enabled: false };
   writeFile(cwd, "superman.config.json", `${JSON.stringify(config, null, 2)}\n`);
   writeFile(
     cwd,
@@ -257,7 +260,7 @@ function makeFixtureRepo(options?: {
   );
   writeFile(cwd, "pnpm-lock.yaml", "lockfileVersion: '9.0'\n");
   writeFile(cwd, ".jscpd.json", JSON.stringify({ minTokens: 50, minLines: 5 }));
-  writeFile(cwd, "knip.json", JSON.stringify({ entry: ["src/feature.ts"] }));
+  if (!options?.knipDisabled) writeFile(cwd, "knip.json", JSON.stringify({ entry: ["src/feature.ts"] }));
   writeFile(
     cwd,
     "stryker.config.json",
@@ -323,7 +326,7 @@ function makeFixtureRepo(options?: {
       stryker: "10.1.1",
       typescript: "5.9.3",
     },
-    policyInputs: [".jscpd.json", "biome.json", "knip.json", "stryker.config.json"],
+    policyInputs: [".jscpd.json", "biome.json", "stryker.config.json", ...(options?.knipDisabled ? [] : ["knip.json"])],
     stages: {
       "pre-commit": { feedback: "partial", scope: "staged", gates: ["G1", "G10"] },
       "pre-pr": { feedback: "full", scope: "full", gates: fullGates },
@@ -381,6 +384,25 @@ function makeFixtureRepo(options?: {
       mutation: { scope: ["src/**/*.ts", "!**/*.test.ts"], budget: options?.slowLaneRequired ? 1 : 300, critical: [] },
     },
   };
+  if (options?.knipDisabled) {
+    const declared = bootstrapObj.declarations as Record<string, Record<string, { status: string; reason: string }>>;
+    for (const gate of ["G3", "G4", "G5", "G8", "G9"]) declared[gate] ??= {};
+    if (!options.omitDeclarations) {
+      declared.G3 = {
+        "pre-pr": { status: "n/a", reason: KNIP_DISABLED_NA_REASON },
+        ci: { status: "n/a", reason: KNIP_DISABLED_NA_REASON },
+        nightly: { status: "n/a", reason: KNIP_DISABLED_NA_REASON },
+      };
+    }
+    for (const gate of ["G4", "G8", "G9"]) {
+      for (const stage of ["pre-pr", "ci"]) {
+        declared[gate][stage] = { status: "n/a", reason: `fixture runs ${stage} on main without a pull request` };
+      }
+    }
+    for (const stage of ["pre-pr", "ci"]) {
+      declared.G5[stage] = { status: "n/a", reason: "fixture declares no duplication baseline" };
+    }
+  }
   writeFile(cwd, ".superman/ci/bootstrap.json", JSON.stringify(bootstrapObj));
 
   const realInputsHash = computeDailyNightlyQualityInputsHash(cwd, bootstrapObj.tools);
@@ -1058,6 +1080,141 @@ describe("evaluateFullStageQuality pre-pr, ci, and nightly stages", () => {
       },
     });
     expect(pushCi.code, pushCi.stderr).toBe(0);
+  });
+
+  test("with gates.knip.enabled false and no knip.json, the whole pre-pr, ci, and nightly stages exit 0 with G3 declared n/a and never call knip", async () => {
+    const repo = makeFixtureRepo({ knipDisabled: true, dailyNightlySkip: true, includeCoveragePolicy: true });
+    const localLeg = { PATH: process.env.PATH, SUPERMAN_LEG: "linux-x64" };
+    const stages = [
+      {
+        stage: "pre-pr" as const,
+        env: localLeg,
+      },
+      {
+        stage: "ci" as const,
+        env: {
+          ...localLeg,
+          GITHUB_ACTIONS: "true",
+          GITHUB_EVENT_NAME: "push",
+          GITHUB_SHA: repo.baseSha,
+          HEAD_REF: "main",
+        },
+      },
+      {
+        stage: NIGHTLY_STAGE,
+        env: {
+          ...localLeg,
+          GITHUB_ACTIONS: "true",
+          GITHUB_EVENT_NAME: "schedule",
+          GITHUB_SHA: repo.baseSha,
+          GITHUB_RUN_ID: "777",
+          GITHUB_RUN_ATTEMPT: "1",
+        },
+      },
+    ];
+    for (const { stage, env } of stages) {
+      const run = await runStageGate({ cwd: repo.cwd, stage, host: repo.host, now: FIXED_NOW, env });
+      expect(run.code, `${stage}: ${run.stderr}`).toBe(0);
+      const receipt = JSON.parse(readFileSync(run.receipt as string, "utf8"));
+      expect(receipt.verdict, stage).toBe("pass");
+      expect(
+        receipt.results.find((r: { gate: string }) => r.gate === "G3"),
+        stage,
+      ).toEqual({
+        gate: "G3",
+        status: "n/a",
+        reason: KNIP_DISABLED_NA_REASON,
+      });
+      expect(receipt.declarations, stage).toEqual(
+        expect.arrayContaining([expect.objectContaining({ gate: "G3", stage, status: "n/a" })]),
+      );
+    }
+    expect(repo.calls.filter((call) => call.args.includes("knip"))).toEqual([]);
+  });
+
+  test("the public CLI exits 0 for the whole pre-pr, ci, and nightly stages with gates.knip.enabled false and records G3 as a declared n/a in the receipt JSON", async () => {
+    const repo = makeFixtureRepo({ knipDisabled: true, dailyNightlySkip: true, includeCoveragePolicy: true });
+    const localLeg = { PATH: process.env.PATH, SUPERMAN_LEG: "linux-x64" };
+    const stages = [
+      { stage: "pre-pr" as const, env: localLeg },
+      {
+        stage: "ci" as const,
+        env: {
+          ...localLeg,
+          GITHUB_ACTIONS: "true",
+          GITHUB_EVENT_NAME: "push",
+          GITHUB_SHA: repo.baseSha,
+          HEAD_REF: "main",
+        },
+      },
+      {
+        stage: NIGHTLY_STAGE,
+        env: {
+          ...localLeg,
+          GITHUB_ACTIONS: "true",
+          GITHUB_EVENT_NAME: "schedule",
+          GITHUB_SHA: repo.baseSha,
+          GITHUB_RUN_ID: "777",
+          GITHUB_RUN_ATTEMPT: "1",
+        },
+      },
+    ];
+    for (const { stage, env } of stages) {
+      const receiptPath = `.superman-ci/${stage}.json`;
+      const res = await cliRun(["gate", stage, "--base", repo.baseSha, "--receipt", receiptPath], {
+        cwd: repo.cwd,
+        host: repo.host,
+        env,
+        now: () => FIXED_NOW().getTime(),
+      });
+      expect(res.code, `${stage}: ${res.stderr}`).toBe(0);
+      const receipt = JSON.parse(readFileSync(join(repo.cwd, receiptPath), "utf8"));
+      expect(receipt.verdict, stage).toBe("pass");
+      expect(
+        receipt.results.find((r: { gate: string }) => r.gate === "G3"),
+        stage,
+      ).toEqual({
+        gate: "G3",
+        status: "n/a",
+        reason: KNIP_DISABLED_NA_REASON,
+      });
+      expect(receipt.declarations, stage).toEqual(
+        expect.arrayContaining([expect.objectContaining({ gate: "G3", stage, status: "n/a" })]),
+      );
+    }
+    expect(repo.calls.filter((call) => call.args.includes("knip"))).toEqual([]);
+  });
+
+  test("with gates.knip.enabled false but no bootstrap.json G3 declaration, the whole stage fails closed as an undeclared n/a", async () => {
+    const repo = makeFixtureRepo({
+      knipDisabled: true,
+      omitDeclarations: true,
+      dailyNightlySkip: true,
+      includeCoveragePolicy: true,
+    });
+    const run = await runStageGate({
+      cwd: repo.cwd,
+      stage: "ci",
+      host: repo.host,
+      now: FIXED_NOW,
+      env: {
+        PATH: process.env.PATH,
+        GITHUB_ACTIONS: "true",
+        GITHUB_EVENT_NAME: "push",
+        GITHUB_SHA: repo.baseSha,
+        HEAD_REF: "main",
+        SUPERMAN_LEG: "linux-x64",
+      },
+    });
+    expect(run.code).toBe(1);
+    const receipt = JSON.parse(readFileSync(run.receipt as string, "utf8"));
+    expect(receipt.results.find((r: { gate: string }) => r.gate === "G3")).toMatchObject({
+      gate: "G3",
+      status: "fail",
+      kind: "policy-refusal",
+      reason: "G3: undeclared n/a for ci/linux-x64",
+    });
+    expect(repo.calls.filter((call) => call.args.includes("knip"))).toEqual([]);
   });
 
   test("runStageGate stamps reviewed execution-profile identity on a CI receipt when job and runner match", async () => {
@@ -2069,6 +2226,14 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
         ],
       ],
       files: {
+        "superman.config.json": configTemplate({
+          repoKind: "ts",
+          repo: "r3dlex/demo",
+          approver: "alice",
+          appId: 12345,
+          appSlug: "demo-bot",
+          requiredChecks: [{ workflow: ".github/workflows/ci.yml", job: "ci", app: "github-actions" }],
+        }),
         ".superman/ci/bootstrap.json": JSON.stringify({
           tools: { archgate: "0.28.4", biome: "2.4.10", trivy: "0.69.3", ignoredNum: 99 },
           policyInputs: [".jscpd.json", 123],
@@ -5488,6 +5653,50 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
     expect(forgedRes.code).toBe(1);
     expect(forgedRes.results[0]).toMatchObject({ gate: "G5", status: "fail", kind: "policy-refusal" });
     expect(forgedRes.results[0]?.reason).toContain("forged proposed jscpdPct");
+  });
+
+  test("runStageG6Wrapper refuses pending config/lock pair markers when superman.lock.json is absent", async () => {
+    for (const marker of ["superman.config.json.tmp", "superman.lock.json.tmp", "superman.config.json.bak"] as const) {
+      const expectedReason = `G6: ${marker} is pending from an interrupted init, so the config/lock pair is refused until a full, valid superman init completes it; do not commit the untracked temp`;
+      const repo = setupVirtualStage();
+      expect(existsSync(join(repo.root, "superman.lock.json"))).toBe(false);
+      writeFile(repo.root, marker, "{}");
+      const res = await evaluateFullStageQuality({
+        root: repo.root,
+        stage: "ci",
+        baseSha: SHA_BASE,
+        evaluatedSha: SHA_BASE,
+        branch: "ticket/sample-01",
+        leg: "linux-x64",
+        gate: "G6",
+        host: repo.host,
+        env: {},
+        now: FIXED_NOW,
+      });
+      expect(res.code, marker).toBe(1);
+      expect(res.results, marker).toEqual([
+        { gate: "G6", status: "fail", kind: "policy-refusal", reason: expectedReason },
+      ]);
+
+      const brokenRepo = setupVirtualStage();
+      symlinkSync("missing.json", join(brokenRepo.root, marker));
+      const brokenRes = await evaluateFullStageQuality({
+        root: brokenRepo.root,
+        stage: "ci",
+        baseSha: SHA_BASE,
+        evaluatedSha: SHA_BASE,
+        branch: "ticket/sample-01",
+        leg: "linux-x64",
+        gate: "G6",
+        host: brokenRepo.host,
+        env: {},
+        now: FIXED_NOW,
+      });
+      expect(brokenRes.code, `broken-${marker}`).toBe(1);
+      expect(brokenRes.results, `broken-${marker}`).toEqual([
+        { gate: "G6", status: "fail", kind: "policy-refusal", reason: expectedReason },
+      ]);
+    }
   });
 });
 

@@ -767,6 +767,419 @@ describe("evaluatePathPolicy (ticket/* branches)", () => {
     expect(badBrought.findings[0].message).toMatch(/brought ticket cannot declare Kind: knowledge/u);
   });
 
+  test("continues normal ticket checks after refusing a brought knowledge ticket", async () => {
+    const repo = createVirtualPolicyRepo();
+    const res = await repo.evaluate(
+      "ticket/demo-01",
+      { "biome.json": '{"formatter":{"indentWidth":2}}\n' },
+      {
+        ticketKind: "knowledge",
+        ticketPath: ".scratch/demo/issues/01-task.md",
+        broughtTicket: true,
+        config: CUSTOM_CONFIG,
+      },
+    );
+    expect(res.status).toBe("fail");
+    expect(res.findings.map((finding) => finding.message)).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(/brought ticket cannot declare Kind: knowledge/u),
+        expect.stringMatching(/protected paths/u),
+      ]),
+    );
+  });
+
+  const regressionTicketPath = ".scratch/demo/issues/01-task.md";
+  const regressionTicket = (status: string, kind = "regression-test", title = "# 01: Regression") =>
+    `${title}\n\n**Status:** ${status}\n\n**Kind:** ${kind}\n`;
+  const regressionOptions = {
+    ticketKind: "regression-test" as const,
+    ticketPath: regressionTicketPath,
+    config: CUSTOM_CONFIG,
+  };
+  const createRegressionPolicyRepo = (overrides: Record<string, FileInput> = {}) =>
+    createVirtualPolicyRepo({
+      [regressionTicketPath]: regressionTicket("ready-for-agent"),
+      "test/app.test.ts": "export const baseline = 1;\n",
+      "test/fixture.ts": "export const fixture = 1;\n",
+      "wiki/log.md": "# Log\n",
+      "superman.ratchet.json": JSON.stringify({ mutationScore: 90, jscpdPct: 2 }),
+      ".superman/comment-baselines.json": commentBaseline({ counts: { "src/app.ts": 0 } }),
+      ...overrides,
+    });
+
+  test("accepts a regression-test ticket diff when tests, wiki/log.md, and Status change", async () => {
+    const repo = createRegressionPolicyRepo();
+    const res = await repo.evaluate(
+      "ticket/demo-01",
+      {
+        "test/app.test.ts": "export const baseline = 2;\n",
+        "wiki/log.md": "# Log\n\n- PR #1 entry\n",
+        [regressionTicketPath]: regressionTicket("resolved"),
+      },
+      regressionOptions,
+    );
+    expect(res.status, JSON.stringify(res.findings)).toBe("pass");
+  });
+
+  test("allows test-support changes on a regression-test ticket when a test also changes", async () => {
+    const repo = createRegressionPolicyRepo();
+    const res = await repo.evaluate(
+      "ticket/demo-01",
+      {
+        "test/app.test.ts": "export const baseline = 2;\n",
+        "test/fixture.ts": "export const fixture = 2;\n",
+      },
+      regressionOptions,
+    );
+    expect(res.status, JSON.stringify(res.findings)).toBe("pass");
+  });
+
+  test("allows wiki/log.md on a regression-test ticket when paths.protected matches wiki/**", async () => {
+    const config = {
+      ...CUSTOM_CONFIG,
+      paths: { ...CUSTOM_CONFIG.paths, protected: ["wiki/**"] },
+    };
+    const repo = createRegressionPolicyRepo();
+    const res = await repo.evaluate(
+      "ticket/demo-01",
+      {
+        "test/app.test.ts": "export const baseline = 2;\n",
+        "wiki/log.md": "# Log\n\n- PR #1 entry\n",
+        [regressionTicketPath]: regressionTicket("resolved"),
+      },
+      { ...regressionOptions, config },
+    );
+    expect(res.status, JSON.stringify(res.findings)).toBe("pass");
+  });
+
+  test("accepts configured paths.tests and paths.testSupport files on a regression-test ticket", async () => {
+    const config = {
+      ...CUSTOM_CONFIG,
+      paths: { ...CUSTOM_CONFIG.paths, tests: ["tests/**/*.test.ts"], testSupport: ["tests/**"] },
+    };
+    const repo = createVirtualPolicyRepo({
+      [regressionTicketPath]: regressionTicket("ready-for-agent"),
+      "tests/app.test.ts": "export const baseline = 1;\n",
+      "tests/helper.ts": "export const helper = 1;\n",
+    });
+    const res = await repo.evaluate(
+      "ticket/demo-01",
+      {
+        "tests/app.test.ts": "export const baseline = 2;\n",
+        "tests/helper.ts": "export const helper = 2;\n",
+        [regressionTicketPath]: regressionTicket("resolved"),
+      },
+      { ...regressionOptions, config },
+    );
+    expect(res.status, JSON.stringify(res.findings)).toBe("pass");
+  });
+
+  test("refuses a test file outside configured paths.tests on a regression-test ticket", async () => {
+    const config = {
+      ...CUSTOM_CONFIG,
+      paths: { ...CUSTOM_CONFIG.paths, tests: ["tests/**/*.test.ts"], testSupport: ["tests/**"] },
+    };
+    const repo = createRegressionPolicyRepo();
+    const res = await repo.evaluate(
+      "ticket/demo-01",
+      {
+        "test/app.test.ts": "export const baseline = 2;\n",
+        [regressionTicketPath]: regressionTicket("resolved"),
+      },
+      { ...regressionOptions, config },
+    );
+    expect(res.status).toBe("fail");
+    expect(
+      res.findings.some((f: PathPolicyFinding) => f.file === "test/app.test.ts" && /only change/u.test(f.message)),
+      JSON.stringify(res.findings),
+    ).toBe(true);
+  });
+
+  test("refuses a regression-test ticket changing a configured comment baseline under testSupport", async () => {
+    const baselinePath = "test/comment-baselines.json";
+    const config = {
+      ...CUSTOM_CONFIG,
+      gates: { ...CUSTOM_CONFIG.gates, comments: { enabled: true, baseline: baselinePath } },
+    };
+    const repo = createRegressionPolicyRepo({
+      [baselinePath]: commentBaseline({ counts: { "src/app.ts": 0 } }),
+    });
+    const res = await repo.evaluate(
+      "ticket/demo-01",
+      {
+        "test/app.test.ts": "export const baseline = 2;\n",
+        [baselinePath]: commentBaseline({ counts: { "src/app.ts": 1 } }),
+        [regressionTicketPath]: regressionTicket("resolved"),
+      },
+      { ...regressionOptions, config },
+    );
+    expect(res.status).toBe("fail");
+    expect(
+      res.findings.some(
+        (finding: PathPolicyFinding) => finding.file === baselinePath && /comment baseline/u.test(finding.message),
+      ),
+      JSON.stringify(res.findings),
+    ).toBe(true);
+  });
+
+  test("matches a slash-free paths.tests glob on a regression-test ticket", async () => {
+    const config = {
+      ...CUSTOM_CONFIG,
+      paths: { ...CUSTOM_CONFIG.paths, tests: ["*.test.ts"], testSupport: [] },
+    };
+    const repo = createRegressionPolicyRepo();
+    const res = await repo.evaluate(
+      "ticket/demo-01",
+      {
+        "test/app.test.ts": "export const baseline = 2;\n",
+        [regressionTicketPath]: regressionTicket("resolved"),
+      },
+      { ...regressionOptions, config },
+    );
+    expect(res.status, JSON.stringify(res.findings)).toBe("pass");
+  });
+
+  test("refuses a regression-test ticket when configuration is absent", async () => {
+    const repo = createRegressionPolicyRepo();
+    const res = await repo.evaluate(
+      "ticket/demo-01",
+      {
+        "test/app.test.ts": "export const baseline = 2;\n",
+        [regressionTicketPath]: regressionTicket("resolved"),
+      },
+      { ticketKind: "regression-test", ticketPath: regressionTicketPath },
+    );
+    expect(res.status).toBe("fail");
+    expect(res.findings).toEqual([
+      { message: "G4: regression-test tickets require configured paths.tests and paths.testSupport" },
+    ]);
+  });
+
+  const regressionPathRefusals: readonly {
+    name: string;
+    file: string;
+    changes: Record<string, FileInput | undefined>;
+    pattern: RegExp;
+  }[] = [
+    {
+      name: "a source file change",
+      file: "src/app.ts",
+      changes: { "src/app.ts": "export const app = 2;\n" },
+      pattern: /only change/u,
+    },
+    {
+      name: "a documentation file change",
+      file: "docs/guide.md",
+      changes: { "docs/guide.md": "# Guide\n" },
+      pattern: /only change/u,
+    },
+    {
+      name: "a non-log wiki page change",
+      file: "wiki/other.md",
+      changes: { "wiki/other.md": "# Other\n" },
+      pattern: /only change/u,
+    },
+    {
+      name: "a wiki index change alongside a valid log entry",
+      file: "wiki/index.md",
+      changes: { "wiki/log.md": "# Log\n\n- PR #1 entry\n", "wiki/index.md": "# Changed\n" },
+      pattern: /only change/u,
+    },
+    {
+      name: "a foreign tracker ticket change",
+      file: ".scratch/demo/issues/02-other.md",
+      changes: { ".scratch/demo/issues/02-other.md": "# 02\n" },
+      pattern: /only change/u,
+    },
+    {
+      name: "a config file change",
+      file: "superman.config.json",
+      changes: { "superman.config.json": "{}\n" },
+      pattern: /protected paths/u,
+    },
+    {
+      name: "a mutation ratchet change",
+      file: "superman.ratchet.json",
+      changes: { "superman.ratchet.json": JSON.stringify({ mutationScore: 91, jscpdPct: 2 }) },
+      pattern: /protected paths/u,
+    },
+    {
+      name: "a comment baseline change",
+      file: ".superman/comment-baselines.json",
+      changes: { ".superman/comment-baselines.json": commentBaseline({ counts: { "src/app.ts": 1 } }) },
+      pattern: /protected paths/u,
+    },
+    {
+      name: "a workflow file change",
+      file: ".github/workflows/ci.yml",
+      changes: { ".github/workflows/ci.yml": "name: ci\n" },
+      pattern: /protected paths/u,
+    },
+    {
+      name: "a case-variant protected path change",
+      file: "BIOME.jsonc",
+      changes: { "BIOME.jsonc": "{}\n" },
+      pattern: /protected paths/u,
+    },
+    {
+      name: "a nested tsconfig change",
+      file: "test/tsconfig.json",
+      changes: { "test/tsconfig.json": "{}\n" },
+      pattern: /protected paths/u,
+    },
+    {
+      name: "a nested gitignore change",
+      file: "test/.gitignore",
+      changes: { "test/.gitignore": "dist\n" },
+      pattern: /protected paths/u,
+    },
+    {
+      name: "a deleted test-support file",
+      file: "test/fixture.ts",
+      changes: { "test/fixture.ts": undefined },
+      pattern: /delete/u,
+    },
+    {
+      name: "a deleted test file",
+      file: "test/app.test.ts",
+      changes: { "test/app.test.ts": undefined },
+      pattern: /delete/u,
+    },
+    {
+      name: "a symlink test file",
+      file: "test/app.test.ts",
+      changes: { "test/app.test.ts": { text: "src/app.ts", mode: "120000" } },
+      pattern: /regular files/u,
+    },
+    {
+      name: "an executable test file",
+      file: "test/app.test.ts",
+      changes: { "test/app.test.ts": { text: "export const x = 1;\n", mode: "100755" } },
+      pattern: /regular files/u,
+    },
+    {
+      name: "a ticket body edit",
+      file: regressionTicketPath,
+      changes: {
+        [regressionTicketPath]: regressionTicket("resolved", "regression-test", "# 01 edited"),
+      },
+      pattern: /Status line/u,
+    },
+    {
+      name: "a ticket Kind edit",
+      file: regressionTicketPath,
+      changes: { [regressionTicketPath]: regressionTicket("resolved", "behavior") },
+      pattern: /Status line/u,
+    },
+  ];
+
+  test.each(regressionPathRefusals)("refuses $name on a regression-test ticket", async ({ file, changes, pattern }) => {
+    const repo = createRegressionPolicyRepo();
+    const res = await repo.evaluate(
+      "ticket/demo-01",
+      { "test/app.test.ts": "export const baseline = 3;\n", ...changes },
+      regressionOptions,
+    );
+    expect(res.status, file).toBe("fail");
+    expect(
+      res.findings.some((f: PathPolicyFinding) => f.file === file && pattern.test(f.message)),
+      JSON.stringify(res.findings),
+    ).toBe(true);
+  });
+
+  test("refuses a policy input path on a regression-test ticket", async () => {
+    const repo = createVirtualPolicyRepo({
+      [regressionTicketPath]: regressionTicket("ready-for-agent"),
+      "test/app.test.ts": "export const baseline = 1;\n",
+      "package.json": JSON.stringify({ name: "fixture", description: "base" }),
+      ".superman/ci/bootstrap.json": JSON.stringify({ policyInputs: ["package.json"] }),
+    });
+    const res = await repo.evaluate(
+      "ticket/demo-01",
+      {
+        "test/app.test.ts": "export const baseline = 2;\n",
+        "package.json": JSON.stringify({ name: "fixture", description: "changed" }),
+      },
+      regressionOptions,
+    );
+    expect(res.status).toBe("fail");
+    expect(
+      res.findings.some((f: PathPolicyFinding) => f.file === "package.json" && /protected paths/u.test(f.message)),
+    ).toBe(true);
+  });
+
+  test("refuses a regression-test ticket with only test-support changes", async () => {
+    const repo = createRegressionPolicyRepo();
+    const res = await repo.evaluate(
+      "ticket/demo-01",
+      {
+        "test/fixture.ts": "export const fixture = 2;\n",
+        "wiki/log.md": "# Log\n\n- PR #1 entry\n",
+        [regressionTicketPath]: regressionTicket("resolved"),
+      },
+      regressionOptions,
+    );
+    expect(res.status).toBe("fail");
+    expect(res.findings.some((f: PathPolicyFinding) => /at least one changed regular test file/u.test(f.message))).toBe(
+      true,
+    );
+  });
+
+  test("accepts a regression-test ticket body edit when the Status check is overridden as passing", async () => {
+    const repo = createRegressionPolicyRepo();
+    const res = await repo.evaluate(
+      "ticket/demo-01",
+      {
+        "test/app.test.ts": "export const baseline = 2;\n",
+        [regressionTicketPath]: regressionTicket("resolved", "regression-test", "# 01 edited"),
+      },
+      { ...regressionOptions, onlyStatusChanged: true },
+    );
+    expect(res.status, JSON.stringify(res.findings)).toBe("pass");
+  });
+
+  test("refuses a regression-test ticket Status edit when the Status check is overridden as failing", async () => {
+    const repo = createRegressionPolicyRepo();
+    const res = await repo.evaluate(
+      "ticket/demo-01",
+      {
+        "test/app.test.ts": "export const baseline = 2;\n",
+        [regressionTicketPath]: regressionTicket("resolved"),
+      },
+      { ...regressionOptions, onlyStatusChanged: false },
+    );
+    expect(res.status).toBe("fail");
+    expect(
+      res.findings.some(
+        (f: PathPolicyFinding) => f.file === regressionTicketPath && /only edit the Status line/u.test(f.message),
+      ),
+    ).toBe(true);
+  });
+
+  test("refuses a brought regression-test ticket and reports other G4 findings", async () => {
+    const repo = createRegressionPolicyRepo();
+    const res = await repo.evaluate(
+      "ticket/demo-01",
+      {
+        "test/app.test.ts": "export const baseline = 2;\n",
+        "biome.json": '{"formatter":{"indentWidth":2}}\n',
+      },
+      {
+        ticketKind: "regression-test",
+        ticketPath: regressionTicketPath,
+        broughtTicket: true,
+        config: CUSTOM_CONFIG,
+      },
+    );
+    expect(res.status).toBe("fail");
+    expect(res.findings.map((finding: PathPolicyFinding) => finding.message)).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(/brought ticket cannot declare Kind: regression-test/u),
+        expect.stringMatching(/protected paths/u),
+      ]),
+    );
+  });
+
   test("evaluatePathPolicy rejects case-variant and NFD protected aliases and NFC lowercase tree collisions", async () => {
     const repo = createVirtualPolicyRepo();
 
@@ -966,6 +1379,53 @@ describe("evaluatePathPolicy (ticket/* branches)", () => {
       target: nodeHost(),
     });
     expect(res.status, JSON.stringify(res.findings)).toBe("pass");
+  });
+
+  test("dynamic policyInputs protect declared nested workspace manifests whole-file", async () => {
+    const lock = [
+      "lockfileVersion: '9.0'",
+      "",
+      "importers:",
+      "",
+      "  frontend:",
+      "    devDependencies:",
+      "      vitest:",
+      "        specifier: 5.1.2",
+      "        version: 5.1.2",
+      "",
+    ].join("\n");
+    const repo = createVirtualPolicyRepo({
+      ".superman/ci/bootstrap.json": JSON.stringify({
+        version: 1,
+        tools: { vitest: "5.1.2" },
+        policyInputs: ["frontend/vitest.config.ts", "pnpm-workspace.yaml", "frontend/package.json", "pnpm-lock.yaml"],
+      }),
+      "pnpm-workspace.yaml": "packages:\n  - frontend\n",
+      "frontend/package.json": JSON.stringify({
+        name: "frontend",
+        devDependencies: { vitest: "5.1.2" },
+      }),
+      "pnpm-lock.yaml": lock,
+      "frontend/vitest.config.ts": 'import "vitest/config";\nexport default {};\n',
+    });
+    const changed = await repo.evaluate(
+      "ticket/demo-01",
+      {
+        "frontend/package.json": JSON.stringify({
+          name: "frontend",
+          description: "tampered",
+          devDependencies: { vitest: "5.1.2" },
+        }),
+      },
+      { ticketKind: "behavior" },
+    );
+    expect(changed.status).toBe("fail");
+    expect(
+      changed.findings.some(
+        (finding: PathPolicyFinding) =>
+          finding.file === "frontend/package.json" && /protected paths/u.test(finding.message),
+      ),
+    ).toBe(true);
   });
 
   test("live repository self-check on main reports n/a with zero findings", async () => {
