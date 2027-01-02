@@ -16,6 +16,7 @@ import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
 import { evaluateChangeModel } from "../src/affected/model.ts";
 import { run as cliRun } from "../src/cli.ts";
 import { loadConfig } from "../src/config.ts";
+import { configPairPendingMessage } from "../src/configPair.ts";
 import type { ExecHost } from "../src/exec.ts";
 import { validatePolicyInventories } from "../src/gates/inventories.ts";
 import {
@@ -1678,6 +1679,26 @@ describe("Gate G15 negative fixtures (missing/wrong tool, over-budget, non-compl
       kind: "policy-refusal",
       reason: "G15: malformed .superman/ci/tool-assets.json",
     });
+
+    for (const pendingTemp of ["superman.lock.json.tmp", "superman.config.json.bak"] as const) {
+      const pendingPairDir = createDiskOnlyFixtureDir({ extraFiles: { [pendingTemp]: "{}" } });
+      expect(
+        await runG15Waza({
+          root: pendingPairDir,
+          scanRoot: pendingPairDir,
+          leg: "linux-x64",
+          policyTools: { waza: WAZA_PIN },
+          host: makeFastStageHost(pendingPairDir).host,
+          env: { SUPERMAN_LEG: "linux-x64" },
+        }),
+        pendingTemp,
+      ).toEqual({
+        gate: "G15",
+        status: "fail",
+        kind: "policy-refusal",
+        reason: `G15: ${configPairPendingMessage(pendingTemp)}`,
+      });
+    }
 
     const candidateDir = createDiskOnlyFixtureDir({
       toolAssets: makeToolAssets("candidate"),

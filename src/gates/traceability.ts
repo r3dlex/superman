@@ -2,10 +2,27 @@ import { posix } from "node:path";
 import { exec } from "../exec.ts";
 import { type GitTarget, parseLsTreeZ, showBlob, type TreeEntry } from "../git.ts";
 import { compileTicketBranch, parseTicketBranch } from "../glob.ts";
+import type { TicketKind } from "./pathPolicy.ts";
 
 export type TicketTreeEntry = { number: number; rawNumber: string; path: string; mode: string };
-export type TicketKind = "behavior" | "refactor" | "knowledge";
+const TICKET_KINDS = ["behavior", "refactor", "knowledge", "regression-test"] as const satisfies readonly TicketKind[];
 export type TicketKindResult = { ok: true; kind: TicketKind } | { ok: false; reason: string };
+
+const TICKET_KIND_SET: ReadonlySet<string> = new Set(TICKET_KINDS);
+type BaseOnlyTicketKindLabels = { gateReason: string; declarationReason: string };
+const BASE_ONLY_TICKET_KIND_LABELS = new Map<TicketKind | undefined, BaseOnlyTicketKindLabels>([
+  ["knowledge", { gateReason: "knowledge-only ticket", declarationReason: "knowledge ticket" }],
+  ["regression-test", { gateReason: "regression-test ticket", declarationReason: "regression-test ticket" }],
+]);
+const EXPECTED_TICKET_KINDS = `${TICKET_KINDS.slice(0, -1).join(", ")}, or ${TICKET_KINDS.at(-1)}`;
+
+export function baseOnlyTicketKindLabels(kind: TicketKind | undefined): BaseOnlyTicketKindLabels | undefined {
+  return BASE_ONLY_TICKET_KIND_LABELS.get(kind);
+}
+
+export function isBaseOnlyTicketKind(kind: TicketKind): boolean {
+  return BASE_ONLY_TICKET_KIND_LABELS.has(kind);
+}
 
 export type TraceabilityInput = {
   cwd: string;
@@ -60,7 +77,6 @@ const DEFAULT_TICKET_TEMPLATE = "ticket/{slug}-{nn}";
 const MAX_GIT_BYTES = 16_777_216;
 const ISSUE_FILENAME = /^(\d+)-[^/]*\.md$/u;
 const STATUS_DIFF_LINE = /^[+-](?:\*\*)?Status:(?:\*\*)?\s/u;
-const TICKET_KINDS = new Set<string>(["behavior", "refactor", "knowledge"]);
 const TICKET_STATUSES = new Set<string>(["blocked", "ready-for-agent", "resolved", "post-v0"]);
 const TICKET_ID_BLOCKER = /^\d{2,}$/u;
 const SPEC_SELECTOR_BLOCKER = /^spec\/[A-Za-z0-9._-]+$/u;
@@ -195,8 +211,8 @@ export function parseTicketKind(markdown: string): TicketKindResult {
   if (kinds.length === 0) return { ok: false, reason: "missing Kind line" };
   if (kinds.length > 1) return { ok: false, reason: `multiple Kind lines (${kinds.join(", ")})` };
   const kind = kinds[0];
-  if (!TICKET_KINDS.has(kind)) {
-    return { ok: false, reason: `invalid Kind "${kind}" (expected behavior, refactor, or knowledge)` };
+  if (!TICKET_KIND_SET.has(kind)) {
+    return { ok: false, reason: `invalid Kind "${kind}" (expected ${EXPECTED_TICKET_KINDS})` };
   }
   return { ok: true, kind: kind as TicketKind };
 }
@@ -289,8 +305,8 @@ async function readBroughtKind(
     errors.push(`G8: brought ticket ${brought.path}: ${parsedKind.reason}`);
     return undefined;
   }
-  if (parsedKind.kind === "knowledge") {
-    errors.push(`G8: brought ticket ${brought.path} cannot declare Kind: knowledge`);
+  if (isBaseOnlyTicketKind(parsedKind.kind)) {
+    errors.push(`G8: brought ticket ${brought.path} cannot declare Kind: ${parsedKind.kind}`);
     return undefined;
   }
   return parsedKind.kind;

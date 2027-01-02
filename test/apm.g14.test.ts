@@ -27,6 +27,7 @@ import {
   validateRootApmLockfile,
 } from "../src/apmManifest.ts";
 import { run as cliRun } from "../src/cli.ts";
+import { configPairPendingMessage } from "../src/configPair.ts";
 import { sha256Bytes, sha256Hex } from "../src/core/hash.ts";
 import { APM_CONSUMER_TARGETS, runG14Apm, safeLstat } from "../src/gates/apmGate.ts";
 import type { DirectGateContext } from "../src/gates/directGates.ts";
@@ -2626,6 +2627,15 @@ describe("Ticket 82 Slice 2: required Gate G14, stage/policy/accounting wiring, 
     expect((await runG14Apm(makeDirectG14Ctx(symlinkSupLockPkg, buildFakeApmResponder().host))).reason).toContain(
       "symlink is not allowed at superman.lock.json",
     );
+    for (const pendingTemp of ["superman.lock.json.tmp", "superman.config.json.bak"] as const) {
+      const pendingPairPkg = makeApmPackageFixture({ extraFiles: { [pendingTemp]: "{}" } });
+      expect(await runG14Apm(makeDirectG14Ctx(pendingPairPkg, buildFakeApmResponder().host)), pendingTemp).toEqual({
+        gate: "G14",
+        status: "fail",
+        kind: "policy-refusal",
+        reason: `G14: ${configPairPendingMessage(pendingTemp)}`,
+      });
+    }
     const symlinkApmYmlPkg = makeApmPackageFixture({ omitFiles: ["apm.yml"] });
     symlinkSync(join(symlinkApmYmlPkg, "plugin.json"), join(symlinkApmYmlPkg, "apm.yml"));
     expect((await runG14Apm(makeDirectG14Ctx(symlinkApmYmlPkg, buildFakeApmResponder().host))).reason).toContain(

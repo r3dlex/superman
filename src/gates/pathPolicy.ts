@@ -3,7 +3,7 @@ import type { ProtectedField, SupermanConfig } from "../config.ts";
 import { asObject } from "../core/json.ts";
 import { exec } from "../exec.ts";
 import { type GitTarget, showBlob } from "../git.ts";
-import { compileTicketBranch } from "../glob.ts";
+import { compileTicketBranch, matchesAny } from "../glob.ts";
 import { normalizeAdrsDir } from "../policy/defaults.ts";
 import { escapeRegex } from "../remote.ts";
 import {
@@ -17,6 +17,7 @@ import {
   isVaultIdentity,
   isWikiChoreBranch,
   isWritableKnowledgePath,
+  WIKI_LOG_PATH,
 } from "../vault.ts";
 import { createRevisionTreeView, evaluateAtomicVersionFieldAllowance, type RevisionTreeView } from "../versionBump.ts";
 import { validateCommentBaselineChange } from "./commentBaselines.ts";
@@ -33,7 +34,7 @@ import {
 } from "./effectiveConfig.ts";
 import { type FieldChange, protectedFieldChangesForRevisions } from "./protectedFields.ts";
 import { validateRatchetChange } from "./ratchetPolicy.ts";
-import { onlyStatusLineChanged } from "./traceability.ts";
+import { isBaseOnlyTicketKind, onlyStatusLineChanged } from "./traceability.ts";
 
 export type ClassifyBranchOptions = {
   baseSpecSlugs: readonly string[];
@@ -49,7 +50,7 @@ export type BranchClassification =
   | { kind: "chore"; subtype: "skills" | "wiki" }
   | { kind: "unknown"; error: string };
 
-export type TicketKind = "behavior" | "refactor" | "knowledge";
+export type TicketKind = "behavior" | "refactor" | "knowledge" | "regression-test";
 
 export type PathPolicyFinding = {
   file?: string;
@@ -77,10 +78,24 @@ export type PathPolicyResult = {
   notes: string[];
 };
 
+type TicketPolicyContext = {
+  options: PathPolicyOptions;
+  candidateView: RevisionTreeView;
+  changedFiles: readonly string[];
+  protectedGlobs: readonly string[];
+  policyPaths: ReadonlySet<string>;
+  findings: PathPolicyFinding[];
+};
+
+type NormalTicketPolicyContext = TicketPolicyContext & { baseView: RevisionTreeView };
+
 const MAX_GIT_BYTES = 16 * 1024 * 1024;
 const DEFAULT_SPEC_TEMPLATE = "spec/{slug}";
 const DEFAULT_TICKET_TEMPLATE = "ticket/{slug}-{nn}";
 const RATCHET_FILE = "superman.ratchet.json";
+const PROTECTED_TICKET_PATH_MESSAGE = "G4: ticket PRs may not touch protected paths (use a spec-kind follow-up PR)";
+const REGRESSION_TEST_PATH_MESSAGE =
+  "G4: regression-test tickets may only change regular test or test-support files, their own Status line, and wiki/log.md";
 
 const SPEC_EXTRA = [
   "GLOSSARY.md",
@@ -339,6 +354,34 @@ async function isOnlyStatusLineChanged(
   return diff !== undefined && onlyStatusLineChanged(diff);
 }
 
+function statusOnlyChecker(options: PathPolicyOptions): (file: string) => Promise<boolean> {
+  return (file) =>
+    options.onlyStatusChanged !== undefined
+      ? Promise.resolve(options.onlyStatusChanged)
+      : isOnlyStatusLineChanged(options.cwd, options.baseSha, options.candidateSha, file, options.target);
+}
+
+function isWikiLogPath(file: string): boolean {
+  return file === WIKI_LOG_PATH;
+}
+
+function isProtectedTicketPath(
+  file: string,
+  protectedGlobs: readonly string[],
+  policyPaths: ReadonlySet<string>,
+  isGlobExempt: (file: string) => boolean,
+): boolean {
+  return (
+    policyPaths.has(file) ||
+    isDisallowedGovernedWrite(file) ||
+    (!isGlobExempt(file) && matchesAnchored(protectedGlobs, file, { caseInsensitive: true }))
+  );
+}
+
+function protectedTicketFinding(file: string): PathPolicyFinding {
+  return { file, message: PROTECTED_TICKET_PATH_MESSAGE };
+}
+
 function buildSpecAllowedGlobs(slug: string, protectedGlobs: readonly string[], config?: SupermanConfig): string[] {
   const allowed: string[] = [`.scratch/${slug}/**`, ...protectedGlobs, ...SPEC_EXTRA, ...KNOWLEDGE_PATTERNS];
   if (config?.paths.glossary) allowed.push(config.paths.glossary);
@@ -419,17 +462,80 @@ async function evaluateSpecFiles(
   }
 }
 
-async function evaluateTicketFiles(
-  options: PathPolicyOptions,
-  baseView: RevisionTreeView,
-  candidateView: RevisionTreeView,
-  changedFiles: readonly string[],
-  protectedGlobs: readonly string[],
-  policyPaths: ReadonlySet<string>,
-  findings: PathPolicyFinding[],
-): Promise<void> {
-  if (options.broughtTicket && options.ticketKind === "knowledge") {
-    findings.push({ file: options.ticketPath, message: "G4: a brought ticket cannot declare Kind: knowledge" });
+async function evaluateRegressionTestFiles(context: TicketPolicyContext): Promise<void> {
+  const { options, candidateView, changedFiles, protectedGlobs, policyPaths, findings } = context;
+  const checkOnlyStatus = statusOnlyChecker(options);
+  const config = options.config;
+  if (!config) {
+    findings.push({ message: "G4: regression-test tickets require configured paths.tests and paths.testSupport" });
+    return;
+  }
+  const baselinePath = resolveCommentBaselinePath(config.gates.comments);
+  let hasChangedTest = false;
+  for (const file of changedFiles) {
+    const isOwnTicket = file === options.ticketPath;
+    const isWikiLog = isWikiLogPath(file);
+    const isTest = matchesAny(config.paths.tests, file);
+    const isSupport = matchesAny(config.paths.testSupport, file);
+    if (isProtectedTicketPath(file, protectedGlobs, policyPaths, isWikiLogPath)) {
+      findings.push(protectedTicketFinding(file));
+      continue;
+    }
+    if (file === baselinePath) {
+      findings.push({ file, message: "G4: regression-test tickets may not change the comment baseline" });
+      continue;
+    }
+    if (!(isOwnTicket || isWikiLog || isTest || isSupport)) {
+      findings.push({ file, message: REGRESSION_TEST_PATH_MESSAGE });
+      continue;
+    }
+    if (isOwnTicket && !(await checkOnlyStatus(file))) {
+      findings.push({
+        file,
+        message: "G4: regression-test tickets may only edit the Status line of their own ticket",
+      });
+    }
+    const candidateEntry = candidateView.entries.get(file);
+    if (!candidateEntry) {
+      findings.push({ file, message: "G4: regression-test tickets may not delete files" });
+      continue;
+    }
+    if (candidateEntry.mode !== GOVERNED_FILE_MODE) {
+      findings.push({
+        file,
+        message: "G4: regression-test ticket paths must be regular files (mode 100644), never executables or symlinks",
+      });
+      continue;
+    }
+    if (isTest) hasChangedTest = true;
+  }
+  if (!hasChangedTest) {
+    findings.push({
+      message: "G4: regression-test tickets require at least one changed regular test file matching paths.tests",
+    });
+  }
+}
+
+async function evaluateTicketFiles(context: NormalTicketPolicyContext): Promise<void> {
+  const { options, baseView, candidateView, changedFiles, protectedGlobs, policyPaths, findings } = context;
+  const baselinePath = resolveCommentBaselinePath(options.config?.gates.comments);
+  const checkOnlyStatus = statusOnlyChecker(options);
+  if (options.broughtTicket && options.ticketKind && isBaseOnlyTicketKind(options.ticketKind)) {
+    findings.push({
+      file: options.ticketPath,
+      message: `G4: a brought ticket cannot declare Kind: ${options.ticketKind}`,
+    });
+  }
+  if (options.ticketKind === "regression-test") {
+    await evaluateRegressionTestFiles({
+      options,
+      candidateView,
+      changedFiles,
+      protectedGlobs,
+      policyPaths,
+      findings,
+    });
+    return;
   }
   const knowledgeTicket = !options.broughtTicket && options.ticketKind === "knowledge";
   const versionAllowance = knowledgeTicket
@@ -441,11 +547,6 @@ async function evaluateTicketFiles(
         prKind: "ticket",
       });
   for (const finding of versionAllowance.findings) findings.push(finding);
-  const baselinePath = resolveCommentBaselinePath(options.config?.gates.comments);
-  const checkOnlyStatus = (file: string): Promise<boolean> =>
-    options.onlyStatusChanged !== undefined
-      ? Promise.resolve(options.onlyStatusChanged)
-      : isOnlyStatusLineChanged(options.cwd, options.baseSha, options.candidateSha, file, options.target);
 
   for (const file of changedFiles) {
     if (knowledgeTicket) {
@@ -465,15 +566,8 @@ async function evaluateTicketFiles(
       await checkCommentBaselineFile(options, "ticket", findings);
     } else if (versionAllowance.exemptedPaths.has(file)) {
     } else if (file === "package.json" && !policyPaths.has(file)) {
-    } else if (
-      policyPaths.has(file) ||
-      isDisallowedGovernedWrite(file) ||
-      (matchesAnchored(protectedGlobs, file, { caseInsensitive: true }) && !isWritableKnowledgePath(file))
-    ) {
-      findings.push({
-        file,
-        message: "G4: ticket PRs may not touch protected paths (use a spec-kind follow-up PR)",
-      });
+    } else if (isProtectedTicketPath(file, protectedGlobs, policyPaths, isWritableKnowledgePath)) {
+      findings.push(protectedTicketFinding(file));
     } else if (file.startsWith(".scratch/")) {
       const allowedOwnTicket =
         (options.broughtTicket && file === options.ticketPath) ||
@@ -632,7 +726,15 @@ export async function evaluatePathPolicy(options: PathPolicyOptions): Promise<Pa
         notes.push("kind: chore/wiki");
       }
     } else {
-      await evaluateTicketFiles(options, baseView, candidateView, changedFiles, policy.globs, policyPathSet, findings);
+      await evaluateTicketFiles({
+        options,
+        baseView,
+        candidateView,
+        changedFiles,
+        protectedGlobs: policy.globs,
+        policyPaths: policyPathSet,
+        findings,
+      });
       notes.push(`kind: ticket (${classification.slug} #${classification.rawNumber})`);
     }
   }

@@ -21,6 +21,7 @@ import type { MatchedExecutionProfileInput } from "../cache/stageInputs.ts";
 import type { GateCacheRuntimeOptions } from "../cache/types.ts";
 import { canonicalJson } from "../canonicalJson.ts";
 import type { CommentsGateConfig, SupermanConfig, TypecheckCommands, WazaGateConfig } from "../config.ts";
+import { configPairPendingMessage, pendingConfigPairTemp } from "../configPair.ts";
 import { locateRegularFileInRoot } from "../core/fsSafe.ts";
 import { asObject, nonEmptyText } from "../core/json.ts";
 import {
@@ -1284,6 +1285,15 @@ async function runStageG5(d: GateDispatchContext): Promise<ReceiptResultInput> {
 }
 
 async function runStageG6Wrapper(d: GateDispatchContext): Promise<ReceiptResultInput> {
+  const pending = pendingConfigPairTemp(d.scanRoot);
+  if (pending) {
+    return {
+      gate: "G6",
+      status: "fail",
+      kind: "policy-refusal",
+      reason: `G6: ${configPairPendingMessage(pending)}`,
+    };
+  }
   const lockRes = existsSync(join(d.scanRoot, "superman.lock.json")) ? loadLock(d.scanRoot) : undefined;
   const outcome = await executeStageG6({
     root: d.options.root,
@@ -1380,6 +1390,9 @@ async function runStageG1(d: GateDispatchContext): Promise<ReceiptResultInput> {
 }
 
 async function runStageG3(d: GateDispatchContext): Promise<ReceiptResultInput> {
+  if (d.options.config?.gates.knip?.enabled === false) {
+    return enforceDeclaredOutcome({ gate: "G3", status: "n/a", reason: "gates.knip.enabled is false" }, d);
+  }
   const direct = buildDirectCtx(d, true);
   const executeFresh = () => runG3Knip(direct);
   if (d.stageCache.active) {

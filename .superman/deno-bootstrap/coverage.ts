@@ -645,6 +645,8 @@ async function runCandidateSuites(
   return { suites: recorded };
 }
 
+class CoverageInfrastructureError extends Error {}
+
 function childFailure(
   label: string,
   result: { status: number | null; signal: string | null; error?: { code?: string } },
@@ -653,6 +655,30 @@ function childFailure(
   return new Error(
     `${label} (status=${String(result.status)}, signal=${String(result.signal)}, error.code=${String(code)})`,
   );
+}
+
+async function runCoverageTestProcess(
+  root: string,
+  args: string[],
+  env: Record<string, string | undefined>,
+  timeoutMs: number,
+  failureLabel: string,
+): Promise<void> {
+  const result = await runOwned("node", args, {
+    cwd: root,
+    env,
+    encoding: "utf8",
+    shell: false,
+    timeout: timeoutMs,
+    maxBuffer: 32 * 1024 * 1024,
+  });
+  writeStreams(result);
+  if (result.error || result.signal || result.status !== 0) {
+    const failure = childFailure(failureLabel, result);
+    if (result.error?.code === "ETIMEDOUT")
+      throw new CoverageInfrastructureError(`Coverage test-process timeout: ${failure.message}`);
+    throw failure;
+  }
 }
 
 async function main() {
@@ -665,6 +691,11 @@ async function main() {
     `Coverage execution: ${requestedMode} request; uncached full${onlyInventory ? ` (${onlyInventory} only)` : ""}${fallbackReason ? ` (${fallbackReason})` : ""}`,
   );
   const root = realpathSync(Deno.cwd());
+  const configuredTestTimeout = Deno.env.get("COVERAGE_TEST_TIMEOUT_MS");
+  const testTimeoutMs = configuredTestTimeout === undefined ? 20 * 60_000 : Number(configuredTestTimeout);
+  if (!Number.isSafeInteger(testTimeoutMs) || testTimeoutMs <= 0) {
+    throw new CoverageInfrastructureError("COVERAGE_TEST_TIMEOUT_MS must be a positive safe integer");
+  }
   const policy = JSON.parse(readFileSync(join(root, ".superman/ci/coverage.json"), "utf8"));
   const bootstrap = JSON.parse(readFileSync(join(root, ".superman/ci/bootstrap.json"), "utf8"));
   const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
@@ -1056,21 +1087,13 @@ async function main() {
       writeStreams(emitted);
       if (emitted.error || emitted.signal || emitted.status !== 0)
         throw childFailure("Coverage Deno emit failed", emitted);
-      const denoTestResult = await runOwned(
-        "node",
+      await runCoverageTestProcess(
+        root,
         ["--test", `--test-concurrency=${testConcurrency}`, "--test-reporter=tap", ...denoTests],
-        {
-          cwd: root,
-          env: { ...emitEnv, DENO_COVERAGE_DIR: denoRaw },
-          encoding: "utf8",
-          shell: false,
-          timeout: 20 * 60_000,
-          maxBuffer: 32 * 1024 * 1024,
-        },
+        { ...emitEnv, DENO_COVERAGE_DIR: denoRaw },
+        testTimeoutMs,
+        "Coverage process tests failed",
       );
-      writeStreams(denoTestResult);
-      if (denoTestResult.error || denoTestResult.signal || denoTestResult.status !== 0)
-        throw childFailure("Coverage process tests failed", denoTestResult);
       assertClean();
     }
 
@@ -1079,21 +1102,13 @@ async function main() {
       const nodeChildEnv: Record<string, string | undefined> = { ...baseChildEnv, NODE_V8_COVERAGE: nodeRaw };
       const uniqueNodeTests = [...new Set([...rulesTests, ...nodeTests])];
       if (uniqueNodeTests.length) {
-        const nodeTestResult = await runOwned(
-          "node",
+        await runCoverageTestProcess(
+          root,
           ["--test", `--test-concurrency=${testConcurrency}`, "--test-reporter=tap", ...uniqueNodeTests],
-          {
-            cwd: root,
-            env: nodeChildEnv,
-            encoding: "utf8",
-            shell: false,
-            timeout: 20 * 60_000,
-            maxBuffer: 32 * 1024 * 1024,
-          },
+          nodeChildEnv,
+          testTimeoutMs,
+          "Coverage Node process tests failed",
         );
-        writeStreams(nodeTestResult);
-        if (nodeTestResult.error || nodeTestResult.signal || nodeTestResult.status !== 0)
-          throw childFailure("Coverage Node process tests failed", nodeTestResult);
       }
       if (runCandidate && candidateScope) {
         candidateMeasurement = await runCandidateSuites(root, candidateScope.suites, workDir, nodeChildEnv);
@@ -1267,5 +1282,5 @@ try {
   await main();
 } catch (error) {
   console.error(error instanceof Error ? error.message : String(error));
-  Deno.exitCode = 1;
+  Deno.exitCode = error instanceof CoverageInfrastructureError ? 2 : 1;
 }
