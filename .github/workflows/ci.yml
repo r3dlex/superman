@@ -54,7 +54,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
-          node-version: '26.15.0'
+          node-version: '26.15.1'
       - name: Verify platform and install checksum-locked Deno
         env:
           EXPECTED_PLATFORM: ${{ matrix.platform }}
@@ -693,7 +693,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
-          node-version: '26.15.0'
+          node-version: '26.15.1'
       - name: Verify platform and install checksum-locked Deno
         env:
           EXPECTED_PLATFORM: ${{ matrix.platform }}
@@ -878,7 +878,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
-          node-version: '26.15.0'
+          node-version: '26.15.1'
       - name: Verify platform and install checksum-locked Deno
         env:
           EXPECTED_PLATFORM: ${{ matrix.platform }}
@@ -1063,7 +1063,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
-          node-version: '26.15.0'
+          node-version: '26.15.1'
       - name: Verify platform and install checksum-locked Deno
         env:
           EXPECTED_PLATFORM: ${{ matrix.platform }}
@@ -1248,7 +1248,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
-          node-version: '26.15.0'
+          node-version: '26.15.1'
       - name: Verify platform and install checksum-locked Deno
         env:
           EXPECTED_PLATFORM: ${{ matrix.platform }}
@@ -1416,7 +1416,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
-          node-version: '26.15.0'
+          node-version: '26.15.1'
       - name: Verify platform and install checksum-locked Deno
         env:
           EXPECTED_PLATFORM: linux-x64
@@ -1534,7 +1534,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
-          node-version: '26.15.0'
+          node-version: '26.15.1'
       - name: Verify platform and install checksum-locked Deno
         env:
           EXPECTED_PLATFORM: linux-x64
@@ -1807,7 +1807,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
-          node-version: '26.15.0'
+          node-version: '26.15.1'
       - name: Verify platform and install checksum-locked Deno
         env:
           EXPECTED_PLATFORM: linux-x64
@@ -1925,7 +1925,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
-          node-version: '26.15.0'
+          node-version: '26.15.1'
       - name: Verify platform and install checksum-locked Deno
         env:
           EXPECTED_PLATFORM: linux-x64

@@ -14,7 +14,7 @@ jobs:
     runs-on: [self-hosted, Linux, ARM64, r3dlex-linux-arm64]
     timeout-minutes: 90
     steps:
-      - name: Build unapproved Archgate 0.63.0 candidate
+      - name: Build unapproved Archgate 0.63.1 candidate
         run: |
           set -euo pipefail
           test "$(uname -m)" = aarch64
@@ -55,17 +55,17 @@ jobs:
           }
           JS
           install -m 755 bun-linux-aarch64/bun "$RUNNER_TEMP/bun"
-          git clone --depth 1 --branch v0.63.0 https://github.com/archgate/cli.git archgate-src
-          git -C archgate-src fetch --depth 1 origin 22df2f144b410c8519b8fca4c4a41829376c2e15
-          git -C archgate-src checkout --detach 22df2f144b410c8519b8fca4c4a41829376c2e15
-          test "$(git -C archgate-src rev-parse HEAD)" = 22df2f144b410c8519b8fca4c4a41829376c2e15
+          git clone --depth 1 --branch v0.63.1 https://github.com/archgate/cli.git archgate-src
+          git -C archgate-src fetch --depth 1 origin ee8d0249c4e014b3244119ccdb1f256309e0478b
+          git -C archgate-src checkout --detach ee8d0249c4e014b3244119ccdb1f256309e0478b
+          test "$(git -C archgate-src rev-parse HEAD)" = ee8d0249c4e014b3244119ccdb1f256309e0478b
           cd archgate-src
           "$RUNNER_TEMP/bun" install --frozen-lockfile --ignore-scripts
           "$RUNNER_TEMP/bun" run test
           "$RUNNER_TEMP/bun" build src/cli.ts --compile --bytecode \
             --compile-exec-argv=--use-system-ca --minify \
             --target=bun-linux-arm64 --outfile "$RUNNER_TEMP/archgate"
-          test "$("$RUNNER_TEMP/archgate" --version)" = 0.63.0
+          test "$("$RUNNER_TEMP/archgate" --version)" = 0.63.1
           mkdir -p "$RUNNER_TEMP/release"
           install -m 755 "$RUNNER_TEMP/archgate" "$RUNNER_TEMP/release/archgate"
           cp LICENSE.md "$RUNNER_TEMP/release/LICENSE.md"
