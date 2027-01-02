@@ -880,5 +880,104 @@ describe("ticket 178: G11 Cargo.lock support, Deno fallback audit, and absence-o
     expect(podfileRes).toMatchObject({ status: "fail", kind: "policy-refusal" });
     expect(podfileRes.reason).toContain("Podfile");
     expect(podfile.calls).toEqual([]);
+
+    const mixedUnsupported = makeCtx(makeRoot({ "package-lock.json": "{}", "Podfile.lock": "x\n" }), trivyResponders());
+    const mixedUnsupportedRes = await runG11Trivy(mixedUnsupported.ctx);
+    expect(mixedUnsupportedRes).toMatchObject({ status: "fail", kind: "policy-refusal" });
+    expect(mixedUnsupportedRes.reason).toContain("Podfile.lock");
+    expect(mixedUnsupported.calls).toEqual([]);
+
+    const unrecognizedRepo = makeCtx(makeRoot({ "environment.yml": "name: env\n" }), trivyResponders(), {
+      gateDeclarations: [{ gate: "G11", stage: "ci", leg: "linux-x64", status: "n/a", reason: "no deps" }],
+    });
+    const unrecognizedRes = await runG11Trivy(unrecognizedRepo.ctx);
+    expect(unrecognizedRes).toMatchObject({ status: "fail", kind: "policy-refusal" });
+    expect(unrecognizedRes.reason).toContain("environment.yml");
+    expect(unrecognizedRepo.calls).toEqual([]);
+
+    const unknownFileRepo = makeCtx(makeRoot({ "mystery.toml": "[deps]\n" }), trivyResponders(), {
+      gateDeclarations: [{ gate: "G11", stage: "ci", leg: "linux-x64", status: "n/a", reason: "no deps" }],
+    });
+    const unknownFileRes = await runG11Trivy(unknownFileRepo.ctx);
+    expect(unknownFileRes).toMatchObject({
+      status: "fail",
+      kind: "policy-refusal",
+      reason: "G11: unrecognized file mystery.toml prevents absence-only vulnerable-dependency n/a",
+    });
+    expect(unknownFileRepo.calls).toEqual([]);
+  });
+
+  test("mixed Trivy and Deno evidence runs full Trivy scan plus Deno preflight and deno audit, or fails closed", async () => {
+    const mixedOk = makeRoot({
+      "package.json": "{}",
+      "package-lock.json": "{}",
+      "deno.json": DENO_JSON_NPM,
+      "deno.lock": DENO_LOCK_NPM,
+    });
+    const { ctx, calls } = makeCtx(mixedOk, [...trivyResponders(), ...denoResponders()]);
+    const okRes = await runG11Trivy(ctx);
+    expect(okRes).toMatchObject({
+      gate: "G11",
+      status: "pass",
+      toolVersion: "0.77.0",
+      metrics: {
+        findings: 0,
+        scanners: ["vuln", "secret", "misconfig"],
+        fallbackAudit: {
+          tool: "deno",
+          version: "2.9.9",
+          command: ["deno", "audit", "--level=high", "--lock", "deno.lock"],
+          lockfile: "deno.lock",
+          auditedPackages: 1,
+        },
+      },
+    });
+    expect(calls.find((c) => c.program === "trivy" && c.args[0] === "fs")?.args).toContain("vuln,secret,misconfig");
+    expect(calls.find((c) => c.program === "deno" && c.args[0] === "audit")?.args).toEqual([
+      "audit",
+      "--level=high",
+      "--lock",
+      "deno.lock",
+    ]);
+    expect(readG11FallbackAudit(okRes as Record<string, unknown>)).toEqual({
+      ok: true,
+      evidence: { tool: "deno", version: "2.9.9", auditedPackages: 1 },
+    });
+
+    const mixedMissingDenoLock = makeRoot({
+      "package.json": "{}",
+      "package-lock.json": "{}",
+      "deno.json": DENO_JSON_NPM,
+    });
+    const missingDenoLockRes = await runG11Trivy(makeCtx(mixedMissingDenoLock, trivyResponders()).ctx);
+    expect(missingDenoLockRes).toMatchObject({ status: "fail", kind: "policy-refusal" });
+    expect(missingDenoLockRes.reason).toContain("deno.lock");
+
+    const mixedJsr = makeRoot({
+      "package.json": "{}",
+      "package-lock.json": "{}",
+      "deno.lock": JSON.stringify({
+        version: "5",
+        specifiers: { "npm:zod@^3.24.0": "3.24.2" },
+        npm: { "zod@3.24.2": {} },
+        jsr: { "@std/path@1.0.0": {} },
+      }),
+    });
+    const mixedJsrRes = await runG11Trivy(makeCtx(mixedJsr, trivyResponders()).ctx);
+    expect(mixedJsrRes).toMatchObject({ status: "fail", kind: "policy-refusal" });
+    expect(mixedJsrRes.reason).toContain("unsupported non-npm");
+
+    expect(
+      readG11FallbackAudit({
+        ...(okRes as Record<string, unknown>),
+        metrics: {
+          ...(okRes as { metrics: Record<string, unknown> }).metrics,
+          scanners: ["secret", "vuln", "misconfig"],
+        },
+      }),
+    ).toEqual({
+      ok: false,
+      reason: "G11 fallback audit must record mandatory secret and misconfig scanners",
+    });
   });
 });

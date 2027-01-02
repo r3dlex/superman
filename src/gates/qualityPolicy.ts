@@ -320,6 +320,18 @@ function hasSecretMisconfigScanners(metrics: Record<string, unknown> | undefined
   return Array.isArray(scanners) && scanners.length === 2 && scanners[0] === "secret" && scanners[1] === "misconfig";
 }
 
+function hasFallbackAuditScanners(metrics: Record<string, unknown> | undefined): boolean {
+  if (hasSecretMisconfigScanners(metrics)) return true;
+  const scanners = metrics?.scanners;
+  return (
+    Array.isArray(scanners) &&
+    scanners.length === 3 &&
+    scanners[0] === "vuln" &&
+    scanners[1] === "secret" &&
+    scanners[2] === "misconfig"
+  );
+}
+
 export function isG11AbsenceOnlyNa(entry: Record<string, unknown>): boolean {
   if (entry.gate !== "G11" || entry.status !== "n/a" || entry.delegatedTo !== undefined) return false;
   const reason = nonEmptyText(entry.reason);
@@ -342,7 +354,7 @@ export function readG11FallbackAudit(
   const metrics = asObject(entry.metrics);
   if (!metrics || (metrics.fallbackAudit === undefined && metrics.scanners === undefined)) return undefined;
   if (!nonEmptyText(entry.toolVersion)) return { ok: false, reason: "G11 fallback audit is missing Trivy toolVersion" };
-  if (!hasSecretMisconfigScanners(metrics)) {
+  if (!hasFallbackAuditScanners(metrics)) {
     return { ok: false, reason: "G11 fallback audit must record mandatory secret and misconfig scanners" };
   }
   const audit = asObject(metrics.fallbackAudit);

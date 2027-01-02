@@ -2,6 +2,10 @@
 
 Record newest-first `YYYY-MM-DD` headings with one PR-number-keyed entry per PR before review.
 
+## 2027-01-02
+
+- PR #333: ticket 178 - support `Cargo.lock` in G11 Trivy, fail closed on unbacked manifests, unsupported locks, mixed unauditable locks, and unrecognized files before declared absence-only G11 `n/a`, scope ancestor lock coverage strictly to same-ecosystem declared workspaces, run pinned Deno `deno audit --level=high --lock deno.lock` with full preflight (including resolved npm package mappings, version satisfaction, and stale extra specifier rejection) on both Deno-only and mixed Trivy-plus-Deno repositories, and bump the release version (`0.1.1` -> `0.2.0`, minor); no wiki content promoted
+
 ## 2027-01-01
 
 - PR #340: spec(superman-v0) - make the Deno/Node coverage test-process timeout configurable via `COVERAGE_TEST_TIMEOUT_MS` with the unchanged 20-minute default, report `ETIMEDOUT` distinctly with exit 2, declare the setting in `gates.env`, and wire CI so the ubuntu-24.04 linux-x64 leg passes 2400000 (40 minutes) through `env -i` via a set-only guard while the macOS and linux-arm64 legs stay on the default, with the runtime-env.json allowlist entry and tool-assets digest (mutation dispositions left untouched so they reopen for G6), an unchanged 60/75-minute bootstrap ceiling, and a ci-workflow.test.ts budget contract, for issue #339; protected current twin, with PR #279 author carry-forward on rebase
@@ -9,7 +13,6 @@ Record newest-first `YYYY-MM-DD` headings with one PR-number-keyed entry per PR 
 - PR #336: spec(superman-v0) - record the 2027-01-01 shared-main-checkout `pnpm install` incident (during PR #307 / ticket 152 work) and propose ticket 186: dependency-mutating commands only in the agent's own per-task worktree, frozen lockfiles per package manager (pnpm, cargo, uv, pip), and a pre-command guard or agent rule refusing them in a shared main checkout; adds tracker ticket 186 plus the .scratch/superman-v0/spec.md section 14 ticket-map row for it (Blocked by: None, matching the ticket), Kind behavior / Status ready-for-agent, recommending a CLI pre-command guard supplemented by an agent rule, with canonical absolute git-dir vs git-common-dir detection; no wiki content promoted
 - PR #335: spec(superman-v0) - resolve D9 (CI doctor requires no GitHub App private key per §8.5/§9.3; guard fork PRs off self-hosted runners in .github/workflows/ci.yml and generated templates) and bring ticket 185; no wiki content promoted
 - PR #332: 176 - G3 honors `gates.knip.enabled: false` in full stages as a declared `n/a` (patch 0.1.1); no wiki content promoted
-- PR #333: 178 - support Cargo.lock in G11 Trivy, add pinned Deno fallback dependency audit with strict preflight, and allow declared absence-only G11 n/a (minor 0.2.0); no wiki content promoted
 
 ## 2026-12-31
 
