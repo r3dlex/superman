@@ -2029,6 +2029,10 @@ describe("ticket 178: G11 dependency evidence classification and Deno audit pref
       [">=1.2.3-9a", "1.2.3-9z", "1.2.3-10"],
       [">=1.2.3-a1", "1.2.3-z", "1.2.3-2"],
       [">=1.2.3-alpha.1", "1.2.3-alpha.1", "1.2.3-alpha"],
+      ["<=1.2.3-alpha", "1.2.3-alpha", "1.2.3-alpha.1"],
+      ["<=1.2.3-alpha", "1.2.3-alpha", "1.2.3-alpha.beta"],
+      [">=1.2.3-alpha.beta", "1.2.3-alpha.beta", "1.2.3-alpha"],
+      [">=1.2.3-alpha.1.2", "1.2.3-alpha.1.3", "1.2.3-alpha.1.1"],
       [">=1.2.3-alpha.1", "1.2.3", "2.2.3-alpha.1"],
       [">=1.2.3-alpha.1", "1.2.3", "1.3.3-alpha.1"],
     ] as const) {

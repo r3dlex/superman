@@ -700,9 +700,10 @@ function comparePrerelease(a: string | undefined, b: string | undefined): number
   if (b === undefined) return -1;
   const aParts = a.split(".");
   const bParts = b.split(".");
-  const limit = Math.min(aParts.length, bParts.length);
-  for (let idx = 0; idx < limit; idx++) {
-    const cmp = comparePrereleasePart(aParts[idx] as string, bParts[idx] as string);
+  for (const [idx, left] of aParts.entries()) {
+    const right = bParts[idx];
+    if (right === undefined) return 1;
+    const cmp = comparePrereleasePart(left, right);
     if (cmp !== 0) return cmp;
   }
   return aParts.length - bParts.length;
