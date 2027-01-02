@@ -1534,6 +1534,25 @@ test("collector child failures report signal and spawn error.code diagnostics", 
   );
 });
 
+test("coverage test-process timeout is configurable and distinct from coverage failure", (t) => {
+  const repo = createCollectorRepo(t, {
+    testBody: `await new Promise((resolve) => setTimeout(resolve, 5_000));`,
+  });
+  const result = repo.run([], { COVERAGE_TEST_TIMEOUT_MS: "1000" });
+  assert.equal(result.status, 2, formatRunDiagnostic(result));
+  assert.equal(result.receipt, undefined, formatRunDiagnostic(result));
+  assert.match(result.output, /Coverage test-process timeout:.*error\.code=ETIMEDOUT/u, formatRunDiagnostic(result));
+  assert.doesNotMatch(result.output, /Coverage below 90%/u, formatRunDiagnostic(result));
+});
+
+test("coverage test-process timeout rejects invalid configuration", (t) => {
+  const repo = createCollectorRepo(t);
+  const result = repo.run([], { COVERAGE_TEST_TIMEOUT_MS: "0" });
+  assert.equal(result.status, 2, formatRunDiagnostic(result));
+  assert.equal(result.receipt, undefined, formatRunDiagnostic(result));
+  assert.match(result.output, /COVERAGE_TEST_TIMEOUT_MS must be a positive safe integer/u, formatRunDiagnostic(result));
+});
+
 test("collector runner preserves child signal and spawn error.code fields", (t) => {
   const repo = createCollectorRepo(t);
   const signalBinary = join(repo.root, ".git/deno-signal");

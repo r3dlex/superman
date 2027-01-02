@@ -1,5 +1,6 @@
 import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { configPairPendingMessage, pendingConfigPairTemp } from "../configPair.ts";
 import { canonicalJson, sortedRecord } from "../core/canonicalJson.ts";
 import { inspectNestedDirectory, inspectOptionalRegularFile, walkRegularFiles } from "../core/fsSafe.ts";
 import { sha256Hex } from "../core/hash.ts";
@@ -882,6 +883,8 @@ function prepareWazaWorkspaceInputs(
 
 export async function runG15Waza(options: WazaGateOptions): Promise<ReceiptResultInput> {
   const canonicalScanRoot = realpathSync(options.scanRoot);
+  const pending = pendingConfigPairTemp(canonicalScanRoot);
+  if (pending) return failWaza("policy-refusal", `G15: ${configPairPendingMessage(pending)}`);
   const pinRes = resolvePinnedWazaVersion(canonicalScanRoot, options);
   if (!pinRes.ok) return pinRes.result;
   const expectedVersion = pinRes.version;

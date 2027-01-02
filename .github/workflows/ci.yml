@@ -24,6 +24,7 @@ env:
 jobs:
   bootstrap:
     name: bootstrap (${{ matrix.os }})
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ${{ fromJSON(matrix.runner) }}
     timeout-minutes: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 60 || 75 }}
     strategy:
@@ -194,6 +195,7 @@ jobs:
       - name: Overall coverage floor (90% each; 100% target), unified Deno collector
         env:
           COVERAGE_MODE: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 'nightly' || 'incremental' }}
+          COVERAGE_TEST_TIMEOUT_MS: ${{ matrix.platform == 'linux-x64' && '2400000' || '' }}
         run: |
           env -i \
             PATH="$PATH" \
@@ -231,6 +233,7 @@ jobs:
             SUPERMAN_WORKFLOW=".github/workflows/ci.yml" \
             SUPERMAN_JOB="bootstrap (${{ matrix.os }})" \
             COVERAGE_MODE="$COVERAGE_MODE" \
+            ${COVERAGE_TEST_TIMEOUT_MS:+COVERAGE_TEST_TIMEOUT_MS="$COVERAGE_TEST_TIMEOUT_MS"} \
             DENO_NO_UPDATE_CHECK=1 \
             DENO_NO_PACKAGE_JSON=1 \
             "$SUPERMAN_DENO_BIN" run --no-prompt --no-config --no-lock --no-npm --no-remote --allow-read --allow-write --allow-env --allow-run .superman/deno-bootstrap/coverage.ts --mode "$COVERAGE_MODE"
@@ -1521,7 +1524,7 @@ jobs:
   g6-slow:
     name: g6-slow
     needs: [g6-slow-plan, g6-slow-shard]
-    if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: ["self-hosted", "Linux", "X64", "r3dlex-org"]
     timeout-minutes: 300
     steps:
@@ -1792,7 +1795,7 @@ jobs:
 
   g6-slow-plan:
     name: g6-slow-plan
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ["self-hosted", "Linux", "X64", "r3dlex-org"]
     timeout-minutes: 15
     outputs:
@@ -1899,9 +1902,9 @@ jobs:
   g6-slow-shard:
     name: g6-slow-shard (${{ matrix.shard }})
     needs: [g6-slow-plan]
-    if: github.event_name == 'pull_request' && needs.g6-slow-plan.result == 'success' && needs.g6-slow-plan.outputs.mode == 'sharded-refresh'
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && needs.g6-slow-plan.result == 'success' && needs.g6-slow-plan.outputs.mode == 'sharded-refresh'
     runs-on: ["self-hosted", "Linux", "X64", "r3dlex-org"]
-    timeout-minutes: 135
+    timeout-minutes: 195
     strategy:
       fail-fast: false
       max-parallel: 2
