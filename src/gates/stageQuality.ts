@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import {
+  appendFileSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -9,7 +10,6 @@ import {
   realpathSync,
   rmSync,
   statSync,
-  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -27,10 +27,14 @@ import { asObject, nonEmptyText } from "../core/json.ts";
 import {
   type ExecHost,
   exec,
+  execBytes,
   hostRuntimeAllowAll,
   hostRuntimeIdentity,
   hostRuntimeVersions,
   NODE_DENO_GLOBAL_PROBE,
+  SNAPSHOT_BLOB_MAX_BYTES,
+  SNAPSHOT_BLOB_TIMEOUT_MS,
+  SNAPSHOT_STDERR_MAX_BYTES,
 } from "../exec.ts";
 import { matchesAny } from "../glob.ts";
 import { line } from "../line.ts";
@@ -148,6 +152,8 @@ export type StageQualityOptions = MutationShardControls & {
   env?: Record<string, string | undefined>;
   now?: () => Date;
   timeoutMs?: number;
+  snapshotBlobMaxBytes?: number;
+  snapshotBlobTimeoutMs?: number;
   evaluatePolicyGate?: (gate: "G4" | "G8" | "G9") => Promise<ReceiptResultInput>;
   runG14?: (ctx: DirectGateContext) => Promise<ReceiptResultInput>;
   runG15?: (options: WazaGateOptions) => Promise<ReceiptResultInput>;
@@ -478,11 +484,35 @@ async function gitOut(
   root: string,
   args: readonly string[],
   target: GitTarget,
-): Promise<{ ok: true; stdout: string } | { ok: false; reason: string }> {
-  const res = await exec(["git", ...args], { cwd: root, env: { ...target.env } }, target.host);
-  if (res.error) return { ok: false, reason: res.error.message };
-  if (res.status !== 0) return { ok: false, reason: res.stderr.trim() || `git exit ${String(res.status)}` };
-  return { ok: true, stdout: res.stdout };
+  options: { input?: string; maxBytes?: number; timeoutMs?: number } = {},
+): Promise<
+  | { ok: true; stdout: string; stderr: string; status: number }
+  | { ok: false; reason: string; stdout: string; stderr: string; status: number | null }
+> {
+  const res = await exec(
+    ["git", ...args],
+    {
+      cwd: root,
+      env: { ...target.env },
+      input: options.input,
+      maxBytes: options.maxBytes,
+      timeoutMs: options.timeoutMs,
+    },
+    target.host,
+  );
+  if (res.error) {
+    return { ok: false, reason: res.error.message, stdout: res.stdout, stderr: res.stderr, status: res.status };
+  }
+  if (res.status !== 0) {
+    return {
+      ok: false,
+      reason: res.stderr.trim() || `git exit ${String(res.status)}`,
+      stdout: res.stdout,
+      stderr: res.stderr,
+      status: res.status,
+    };
+  }
+  return { ok: true, stdout: res.stdout, stderr: res.stderr, status: res.status };
 }
 
 async function listTreeFiles(
@@ -532,33 +562,133 @@ async function captureStatusSnapshot(
   return gitOut(root, args, target);
 }
 
+type SnapshotCensusEntry = { path: string; oid: string | undefined; size: number | undefined };
+type SnapshotCensusMaximum = { path: string; size: number };
+type SnapshotCensus = { entries: SnapshotCensusEntry[]; maximum?: SnapshotCensusMaximum };
+type SnapshotLimits = { maxBytes: number; timeoutMs: number };
+type MaterializedSnapshot = { snapshot?: string; cause?: string };
+
+function snapshotLimits(options: StageQualityOptions): SnapshotLimits {
+  return {
+    maxBytes: options.snapshotBlobMaxBytes ?? SNAPSHOT_BLOB_MAX_BYTES,
+    timeoutMs: options.snapshotBlobTimeoutMs ?? SNAPSHOT_BLOB_TIMEOUT_MS,
+  };
+}
+
+function snapshotCensus(entries: SnapshotCensusEntry[]): SnapshotCensus {
+  let maximum: SnapshotCensusMaximum | undefined;
+  for (const entry of entries) {
+    if (entry.size === undefined) continue;
+    if (!maximum || entry.size > maximum.size) maximum = { path: entry.path, size: entry.size };
+  }
+  return { entries, ...(maximum ? { maximum } : {}) };
+}
+
+function legacySnapshotCensus(files: readonly string[]): SnapshotCensus {
+  return snapshotCensus(files.map((path) => ({ path, oid: undefined, size: undefined })));
+}
+
+async function censusSnapshotBlobs(
+  root: string,
+  sha: string,
+  files: readonly string[],
+  target: GitTarget,
+  limits: SnapshotLimits,
+): Promise<{ ok: true; census: SnapshotCensus } | { ok: false; reason: string }> {
+  const result = await gitOut(
+    root,
+    ["cat-file", "--batch-check=%(objectname) %(objecttype) %(objectsize)", "-Z"],
+    target,
+    {
+      input: files.map((file) => `${sha}:${file}\0`).join(""),
+      maxBytes: Number.MAX_SAFE_INTEGER,
+      timeoutMs: limits.timeoutMs,
+    },
+  );
+  const unimplemented =
+    (result.status === 1 && !result.stdout && !result.stderr.trim()) || (result.status === 0 && !result.stdout);
+  if (unimplemented) return { ok: true, census: legacySnapshotCensus(files) };
+  if (!result.ok) return { ok: false, reason: result.reason };
+  if (!result.stdout.endsWith("\0")) {
+    return { ok: false, reason: `invalid git cat-file census entry for ${files[0] ?? sha}` };
+  }
+  const records = result.stdout.slice(0, -1).split("\0");
+  if (records.some((record) => !record)) {
+    return { ok: false, reason: `invalid git cat-file census entry for ${files[0] ?? sha}` };
+  }
+  if (records.length !== files.length) {
+    return { ok: false, reason: `incomplete git cat-file census for ${sha}` };
+  }
+  const entries: SnapshotCensusEntry[] = [];
+  for (const [index, path] of files.entries()) {
+    const record = records[index] ?? "";
+    const match = /^([0-9a-f]+) (\S+) (\d+)$/u.exec(record);
+    if (!match) return { ok: false, reason: `invalid git cat-file census entry for ${path}` };
+    const size = Number(match[3]);
+    if (!Number.isSafeInteger(size)) {
+      return { ok: false, reason: `invalid blob size in git cat-file census for ${path}` };
+    }
+    entries.push({ path, oid: match[1], size: match[2] === "blob" ? size : undefined });
+  }
+  return { ok: true, census: snapshotCensus(entries) };
+}
+
 async function materializeSnapshot(
   root: string,
   sha: string,
   files: readonly string[],
   target: GitTarget,
-): Promise<string | undefined> {
+  limits: SnapshotLimits,
+): Promise<MaterializedSnapshot> {
   const rawTmp = nonEmptyText(target.env.TMPDIR)?.trim();
   const baseTmp = rawTmp ? resolve(rawTmp) : tmpdir();
   let snap: string;
   try {
     snap = mkdtempSync(join(baseTmp, "superman-snap-"));
-  } catch {
-    return undefined;
+  } catch (error) {
+    return { cause: error instanceof Error ? error.message : String(error) };
   }
   try {
+    const census = await censusSnapshotBlobs(root, sha, files, target, limits);
+    if (!census.ok) {
+      rmSync(snap, { recursive: true });
+      return { cause: census.reason };
+    }
+    const maximum = census.census.maximum;
+    if (maximum && maximum.size > limits.maxBytes) {
+      rmSync(snap, { recursive: true });
+      return {
+        cause: `snapshot blob ${maximum.path} is ${maximum.size} bytes, exceeding per-blob cap ${limits.maxBytes}`,
+      };
+    }
     for (const file of files) {
-      const blob = await gitOut(root, ["show", `${sha}:${file}`], target);
-      if (!blob.ok) {
-        rmSync(snap, { recursive: true });
-        return undefined;
-      }
       const dest = join(snap, file);
       mkdirSync(dirname(dest), { recursive: true });
-      writeFileSync(dest, blob.stdout, "utf8");
+      appendFileSync(dest, new Uint8Array());
+      const blob = await execBytes(
+        ["git", "show", `${sha}:${file}`],
+        {
+          cwd: root,
+          env: { ...target.env },
+          maxBytes: limits.maxBytes,
+          stderrMaxBytes: SNAPSHOT_STDERR_MAX_BYTES,
+          timeoutMs: limits.timeoutMs,
+          onStdoutChunk: (chunk) => {
+            appendFileSync(dest, chunk);
+          },
+        },
+        target.host,
+      );
+      let cause: string | undefined;
+      if (blob.error) cause = blob.error.message;
+      else if (blob.status !== 0) cause = blob.stderr.trim() || `git exit ${String(blob.status)}`;
+      if (cause) {
+        rmSync(snap, { recursive: true });
+        return { cause: `${file}: ${cause}` };
+      }
     }
     linkSnapshotNodeModules(root, snap);
-    return snap;
+    return { snapshot: snap };
   } catch (err) {
     rmSync(snap, { recursive: true });
     throw err;
@@ -1362,9 +1492,15 @@ async function runStageG6Wrapper(d: GateDispatchContext): Promise<ReceiptResultI
         if (!tree.ok) return undefined;
         snapshotFiles = tree.files;
       }
-      const snap = await materializeSnapshot(d.options.root, targetSha, snapshotFiles, d.gitTarget);
-      if (snap) d.tempDirs.push(snap);
-      return snap;
+      const materialized = await materializeSnapshot(
+        d.options.root,
+        targetSha,
+        snapshotFiles,
+        d.gitTarget,
+        snapshotLimits(d.options),
+      );
+      if (materialized.snapshot) d.tempDirs.push(materialized.snapshot);
+      return materialized.snapshot;
     },
   });
   d.quality = outcome.quality;
@@ -2269,20 +2405,29 @@ export async function evaluateFullStageQuality(options: StageQualityOptions): Pr
     );
   }
   const tempDirs: string[] = [];
-  const ownedSnap =
-    options.stage === "pre-pr"
-      ? await materializeSnapshot(options.root, options.evaluatedSha, trees.candidateFiles, gitTarget)
-      : undefined;
-  if (options.stage === "pre-pr" && !ownedSnap) {
-    const reason = "pre-pr: failed to materialize evaluated commit snapshot";
-    return failStageOutcome(
-      { gate: stageGate, status: "fail", kind: "incomplete-report", reason },
-      [stageGate],
-      { status: "fail", scope: integrityScope, reason },
-      meta,
+  let ownedSnap: string | undefined;
+  if (options.stage === "pre-pr") {
+    const materialized = await materializeSnapshot(
+      options.root,
+      options.evaluatedSha,
+      trees.candidateFiles,
+      gitTarget,
+      snapshotLimits(options),
     );
+    if (!materialized.snapshot) {
+      const reason =
+        "pre-pr: failed to materialize evaluated commit snapshot" +
+        (materialized.cause ? `: ${materialized.cause}` : "");
+      return failStageOutcome(
+        { gate: stageGate, status: "fail", kind: "incomplete-report", reason },
+        [stageGate],
+        { status: "fail", scope: integrityScope, reason },
+        meta,
+      );
+    }
+    ownedSnap = materialized.snapshot;
+    tempDirs.push(ownedSnap);
   }
-  if (ownedSnap) tempDirs.push(ownedSnap);
   try {
     return await executePreparedStage({
       options,

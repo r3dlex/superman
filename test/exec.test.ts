@@ -19,8 +19,10 @@ import { isUnderStryker, scaledTimingBudgetMs } from "./support/timingBudget.ts"
 
 type FakeCall = { program: string; options: Record<string, unknown> };
 type FakeChildSpec = {
-  stdout?: string;
-  stderr?: string;
+  stdout?: string | Uint8Array;
+  stderr?: string | Uint8Array;
+  stdoutChunks?: Uint8Array[];
+  stderrChunks?: Uint8Array[];
   code?: number;
   signal?: string | null;
   pid?: number;
@@ -33,10 +35,14 @@ type FakeHost = {
   childKills: string[];
 };
 
-function stream(text: string): ReadableStream<Uint8Array> {
+function stream(text: string | Uint8Array, chunks?: Uint8Array[]): ReadableStream<Uint8Array> {
   return new ReadableStream<Uint8Array>({
     start(controller) {
-      if (text) controller.enqueue(new TextEncoder().encode(text));
+      if (chunks) {
+        for (const chunk of chunks) controller.enqueue(chunk);
+      } else if (text) {
+        controller.enqueue(typeof text === "string" ? new TextEncoder().encode(text) : text);
+      }
       controller.close();
     },
   });
@@ -68,8 +74,8 @@ function fakeHost(factory: (call: FakeCall) => FakeChildSpec, options: { killErr
       }
       return {
         pid: spec.pid ?? 123,
-        stdout: stream(spec.stdout ?? ""),
-        stderr: stream(spec.stderr ?? ""),
+        stdout: stream(spec.stdout ?? "", spec.stdoutChunks),
+        stderr: stream(spec.stderr ?? "", spec.stderrChunks),
         status,
         kill(signal: string) {
           childKills.push(signal);
@@ -1610,4 +1616,274 @@ test("a call that failed with an exception is not open any more at the signal", 
 
   expect(fake.children[0]?.signals).toEqual([]);
   expect(end).toHaveBeenCalledExactlyOnceWith({ signal: "SIGHUP", exitCode: 129 });
+});
+
+type ByteExec = (
+  argv: readonly string[],
+  options: {
+    cwd?: string;
+    env?: Record<string, string | undefined>;
+    timeoutMs?: number;
+    maxBytes?: number;
+    stderrMaxBytes?: number;
+    killSignal?: "SIGTERM" | "SIGKILL";
+    onStdoutChunk: (chunk: Uint8Array) => void | Promise<void>;
+  },
+  host?: ExecHost,
+) => Promise<{
+  status: number | null;
+  signal: string | null;
+  stderr: string;
+  error?: { code: string; message: string };
+  pid?: number;
+}>;
+
+async function byteExec(): Promise<ByteExec> {
+  vi.resetModules();
+  const module = await import("../src/exec.ts");
+  const candidate = (module as unknown as { execBytes?: ByteExec }).execBytes;
+  expect(candidate).toBeTypeOf("function");
+  if (!candidate) throw new Error("execBytes is missing");
+  return candidate;
+}
+
+function streamHost(
+  stdout: ReadableStream<Uint8Array>,
+  stderr: ReadableStream<Uint8Array> = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.close();
+    },
+  }),
+): ExecHost {
+  return {
+    Command: class {
+      spawn() {
+        return {
+          pid: 123,
+          stdout,
+          stderr,
+          status: Promise.resolve({ code: 0, signal: null }),
+          kill() {},
+        };
+      }
+    } as unknown as ExecHost["Command"],
+    kill() {},
+    cwd: () => "/fake",
+  };
+}
+
+test("execBytes preserves NUL, invalid UTF-8, and multibyte sequences split across chunks", async () => {
+  const run = await byteExec();
+  const expected = Uint8Array.from([0x00, 0xff, 0xfe, 0x80, 0xc3, 0x28, 0xe2, 0x82, 0xac, 0xf0, 0x9f, 0x92, 0xa9]);
+  const fake = fakeHost(() => ({
+    stdoutChunks: [expected.slice(0, 5), expected.slice(5, 8), expected.slice(8, 11), expected.slice(11)],
+  }));
+  const received: Uint8Array[] = [];
+  const result = await run(
+    ["git", "show"],
+    {
+      maxBytes: expected.length,
+      onStdoutChunk: (chunk) => {
+        received.push(chunk.slice());
+      },
+    },
+    fake.host,
+  );
+  expect(result.error).toBeUndefined();
+  expect(result).not.toHaveProperty("stdout");
+  expect(Buffer.concat(received)).toEqual(Buffer.from(expected));
+});
+
+test("execBytes spawns non-detached so the child is owned by this process", async () => {
+  const run = await byteExec();
+  const fake = fakeHost(() => ({ stdoutChunks: [Uint8Array.of(1, 2, 3)] }));
+  const received: Uint8Array[] = [];
+  const result = await run(
+    ["git", "show", "HEAD:blob.bin"],
+    {
+      onStdoutChunk: (chunk) => {
+        received.push(chunk.slice());
+      },
+    },
+    fake.host,
+  );
+  expect(result.error).toBeUndefined();
+  expect(result.status).toBe(0);
+  expect(fake.calls).toHaveLength(1);
+  expect(fake.calls[0].options.detached).toBe(false);
+  expect(Buffer.concat(received)).toEqual(Buffer.from([1, 2, 3]));
+});
+
+test("execBytes applies independent exact caps and reports ENOBUFS on either overflow", async () => {
+  const run = await byteExec();
+  const exact = fakeHost(() => ({
+    stdoutChunks: [new Uint8Array(4).fill(1)],
+    stderrChunks: [new Uint8Array(8).fill(0x73)],
+  }));
+  const exactResult = await run(["tool"], { maxBytes: 4, stderrMaxBytes: 8, onStdoutChunk: () => {} }, exact.host);
+  expect(exactResult.error).toBeUndefined();
+  expect(exactResult.stderr).toHaveLength(8);
+  expect(exact.childKills).toEqual([]);
+
+  const stdoutOverflow = fakeHost(() => ({ stdout: "12345", signal: "SIGTERM" }));
+  const stdoutResult = await run(
+    ["tool"],
+    { maxBytes: 4, stderrMaxBytes: 8, onStdoutChunk: () => {} },
+    stdoutOverflow.host,
+  );
+  expect(stdoutResult.error).toMatchObject({ code: "ENOBUFS" });
+  expect(stdoutOverflow.childKills).toEqual(["SIGTERM"]);
+
+  const stderrOverflow = fakeHost(() => ({ stdout: "1234", stderr: "123456789", signal: "SIGTERM" }));
+  const stderrResult = await run(
+    ["tool"],
+    { maxBytes: 4, stderrMaxBytes: 8, onStdoutChunk: () => {} },
+    stderrOverflow.host,
+  );
+  expect(stderrResult.error).toMatchObject({ code: "ENOBUFS" });
+  expect(stderrOverflow.childKills).toEqual(["SIGTERM"]);
+
+  const simultaneous = fakeHost(() => ({
+    stdoutChunks: [new Uint8Array(32_768).fill(1), new Uint8Array(32_768).fill(2)],
+    stderrChunks: [new Uint8Array(32_768).fill(0x73), new Uint8Array(32_768).fill(0x73)],
+  }));
+  let received = 0;
+  const simultaneousResult = await run(
+    ["tool"],
+    {
+      maxBytes: 65_536,
+      stderrMaxBytes: 65_536,
+      onStdoutChunk: (chunk) => {
+        received += chunk.byteLength;
+      },
+    },
+    simultaneous.host,
+  );
+  expect(simultaneousResult.error).toBeUndefined();
+  expect(received).toBe(65_536);
+  expect(simultaneousResult.stderr).toHaveLength(65_536);
+});
+
+test("execBytes drains stderr while stdout is still flowing", async () => {
+  const run = await byteExec();
+  let markStderrStarted: () => void = () => {};
+  const stderrStarted = new Promise<void>((resolve) => {
+    markStderrStarted = resolve;
+  });
+  let first = true;
+  const stdout = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      if (first) {
+        first = false;
+        controller.enqueue(Uint8Array.of(1));
+        return;
+      }
+      await stderrStarted;
+      controller.enqueue(Uint8Array.of(2));
+      controller.close();
+    },
+  });
+  const stderr = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      markStderrStarted();
+      controller.enqueue(Uint8Array.of(0x73));
+      controller.close();
+    },
+  });
+  const received: number[] = [];
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const result = await Promise.race([
+      run(
+        ["tool"],
+        {
+          onStdoutChunk: (chunk) => {
+            received.push(...chunk);
+          },
+        },
+        streamHost(stdout, stderr),
+      ),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("stdout waited for stderr")), scaledTimingBudgetMs(100));
+      }),
+    ]);
+    expect(result.error).toBeUndefined();
+    expect(received).toEqual([1, 2]);
+    expect(result.stderr).toBe("s");
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+});
+
+test("execBytes timeout kills the child and sink failures terminate the read", async () => {
+  const run = await byteExec();
+  const slow = fakeHost(() => ({ afterMs: 20 }));
+  const timedOut = await run(["slow"], { timeoutMs: 5, onStdoutChunk: () => {} }, slow.host);
+  expect(timedOut).toMatchObject({ status: null, signal: "SIGTERM", error: { code: "ETIMEDOUT" } });
+  expect(slow.childKills).toEqual(["SIGTERM"]);
+
+  const failing = fakeHost(() => ({ stdoutChunks: [Uint8Array.of(1)], signal: "SIGTERM" }));
+  await expect(
+    run(
+      ["tool"],
+      {
+        onStdoutChunk: () => {
+          throw new Error("destination write failed");
+        },
+      },
+      failing.host,
+    ),
+  ).rejects.toThrow("destination write failed");
+  expect(failing.childKills).toEqual(["SIGTERM"]);
+});
+
+test("execBytes bounds in-flight bytes independently of blob length across chunk boundaries", async () => {
+  const run = await byteExec();
+  for (const [total, chunkSize] of [
+    [65_537, 4_096],
+    [1_048_577, 65_536],
+    [8_388_609, 65_536],
+  ] as const) {
+    let produced = 0;
+    let consumed = 0;
+    let active = 0;
+    let maxActive = 0;
+    let maxPending = 0;
+    const stdout = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        const length = Math.min(chunkSize, total - produced);
+        if (length === 0) {
+          controller.close();
+          return;
+        }
+        produced += length;
+        controller.enqueue(new Uint8Array(length));
+        maxPending = Math.max(maxPending, produced - consumed);
+      },
+    });
+    await run(
+      ["tool"],
+      {
+        maxBytes: total,
+        onStdoutChunk: async (chunk) => {
+          active += 1;
+          maxActive = Math.max(maxActive, active);
+          await new Promise((resolve) => setTimeout(resolve, 0));
+          consumed += chunk.byteLength;
+          active -= 1;
+        },
+      },
+      streamHost(stdout),
+    );
+    expect(consumed).toBe(total);
+    expect(maxActive).toBe(1);
+    expect(maxPending).toBeLessThanOrEqual(chunkSize * 2);
+  }
+});
+
+test("existing exec retains its one MiB default cap", async () => {
+  const exact = fakeHost(() => ({ stdout: "x".repeat(1024 * 1024) }));
+  await expect(exec(["tool"], {}, exact.host)).resolves.toMatchObject({ status: 0 });
+  const overflow = fakeHost(() => ({ stdout: "x".repeat(1024 * 1024 + 1), signal: "SIGTERM" }));
+  await expect(exec(["tool"], {}, overflow.host)).resolves.toMatchObject({ error: { code: "ENOBUFS" } });
 });

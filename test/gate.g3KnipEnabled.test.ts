@@ -1,5 +1,5 @@
-import { rmSync } from "node:fs";
-import { join } from "node:path";
+import { accessSync, constants, mkdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { delimiter, join } from "node:path";
 import { afterAll, describe, expect, test } from "vitest";
 import type { SupermanConfig } from "../src/config.ts";
 import { configTemplate } from "../src/templates/config.ts";
@@ -160,6 +160,25 @@ function knipSpawns(run: Awaited<ReturnType<typeof runGate>>): string[] {
   return run.recorded.filter((argv) => /^(pnpm exec knip|\S*\/knip|knip)(\s|$)/u.test(argv));
 }
 
+function gitOnlyBinDir(repo: GateRepo, searchPath = process.env.PATH ?? ""): string {
+  const binDir = join(repo.cwd, ".superman-ci", "git-only-bin");
+  mkdirSync(binDir, { recursive: true });
+  const gitName = process.platform === "win32" ? "git.exe" : "git";
+  for (const entry of searchPath.split(delimiter)) {
+    if (!entry) continue;
+    const candidate = join(entry, gitName);
+    try {
+      accessSync(candidate, constants.X_OK);
+      if (!statSync(candidate).isFile()) continue;
+    } catch {
+      continue;
+    }
+    symlinkSync(realpathSync(candidate), join(binDir, gitName));
+    return binDir;
+  }
+  throw new Error(`missing ${gitName} on PATH`);
+}
+
 describe("G3 honors gates.knip.enabled in every full stage that runs G3", () => {
   test("with gates.knip.enabled false, pre-pr, ci, and nightly report G3 as a declared n/a with the bootstrap.json reason and never spawn knip, without knip.json", async () => {
     const repo = denoOnlyRepo({ knipEnabled: false, declarations: g3Declarations(FULL_STAGES_WITH_G3) });
@@ -209,7 +228,16 @@ describe("G3 honors gates.knip.enabled in every full stage that runs G3", () => 
 
     const noPnpm = denoOnlyRepo({ ...enabled, files: knipJson });
     rmSync(join(noPnpm.cwd, "node_modules", ".bin", "pnpm"));
-    const noPnpmRun = await runGate(noPnpm, ["pre-pr", "--gate", "G3"], { PATH: "/usr/bin:/bin" });
+    const hostWithPnpm = join(noPnpm.cwd, ".superman-ci", "host-with-pnpm");
+    const realGitOnly = gitOnlyBinDir(noPnpm);
+    mkdirSync(hostWithPnpm, { recursive: true });
+    const gitName = process.platform === "win32" ? "git.exe" : "git";
+    symlinkSync(realpathSync(join(realGitOnly, gitName)), join(hostWithPnpm, gitName));
+    writeFileSync(join(hostWithPnpm, "pnpm"), "#!/bin/sh\necho unexpected host pnpm >&2\nexit 1\n", { mode: 0o755 });
+    rmSync(realGitOnly, { recursive: true, force: true });
+    const noPnpmRun = await runGate(noPnpm, ["pre-pr", "--gate", "G3"], {
+      PATH: gitOnlyBinDir(noPnpm, hostWithPnpm),
+    });
     expect(noPnpmRun.code).toBe(1);
     expect(g3Result(noPnpmRun)).toMatchObject({ status: "fail", kind: "missing-tool", reason: "G3: knip is missing" });
 

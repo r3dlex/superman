@@ -35,6 +35,7 @@ Record newest-first `YYYY-MM-DD` headings with one PR-number-keyed entry per PR 
 
 - PR #319: ticket 172 - use Stryker in-place original repository sources in release compile tests - materializes original `src/**` and `schema/**` regular files under Stryker with `liveRepoFileReader` so the three real-repository checks scan pre-instrumentation bytes; assertions, timeouts and gates unchanged; no wiki content promoted
 - PR #321: spec(superman-v0) - add tickets 174 (fix G9 refactor replay on merge commits from main) and 175 (remove load-sensitive self-hosted runner timeouts); tracker and spec table only; no wiki content promoted
+- PR #306: ticket 151 - binary-safe evaluated-commit snapshot materialization with streaming bytes, per-blob caps, census, and timeout; no wiki content promoted
 - PR #307: ticket 152 - review nested Vitest workspace policy evidence behind exact policyInputs profile; dormant by default, no wiki content promoted
 - PR #318: cap PR g6-slow-shard at max-parallel 2 so one refresh cannot occupy every observed live r3dlex-org Linux x64 runner; mutation budgets unchanged; GCP overflow remains inactive; no wiki content promoted
 - PR #320: spec(superman-v0) - raise the g6-slow-shard deployed job cap to 195 minutes - ci.yml g6-slow-shard timeout-minutes 135 -> 195 and ci-workflow pin; paired with ticket 173 raising SLOW_SHARD_STRYKER_MS 120 -> 180 minutes and SLOW_SHARD_JOB_CAP_MS 135 -> 195 minutes, preserving max-parallel 2 and the 15-minute flush margin; docs sync follows in a spec-kind PR; no wiki content promoted
