@@ -942,6 +942,10 @@ function validateShardToolPins(
   return { ok: true };
 }
 
+function isRunLocalG11Entry(entry: Record<string, unknown>): boolean {
+  return entry.gate === "G11" && (entry.status === "pass" || isG11AbsenceOnlyNa(entry));
+}
+
 function validateShardG11Entries(
   results: readonly Record<string, unknown>[],
   tools: Record<string, unknown>,
@@ -951,7 +955,7 @@ function validateShardG11Entries(
   const pinnedTrivy = nonEmptyText(tools.trivy);
   const pinnedDeno = policy.runtime.denoVersion;
   for (const entry of results) {
-    if (entry.gate !== "G11" || (entry.status !== "pass" && !isG11AbsenceOnlyNa(entry))) continue;
+    if (!isRunLocalG11Entry(entry)) continue;
     const entryTrivy = nonEmptyText(entry.toolVersion);
     if (entryTrivy && pinnedTrivy && entryTrivy !== pinnedTrivy) {
       return {
@@ -1056,9 +1060,7 @@ function validateShardBasic(
   const tools = asObject(receipt.tools);
   if (!tools) return { ok: false, failure: incomplete(`shard ${String(index)} missing tools identity`) };
   const toolPins = validateShardToolPins(tools, policy, {
-    includeTrivy: results.some(
-      (entry) => entry.gate === "G11" && (entry.status === "pass" || isG11AbsenceOnlyNa(entry)),
-    ),
+    includeTrivy: results.some(isRunLocalG11Entry),
     label: `shard ${String(index)}`,
     failure: incomplete,
   });

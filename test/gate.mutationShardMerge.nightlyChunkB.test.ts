@@ -914,6 +914,7 @@ describe("ticket 99 chunk2 mutation survivors", () => {
     expectExactSuccess(await runPolicy(fixture, trivyOptions));
 
     writeShardOneMutation(fixture, (receipt) => {
+      (receipt.tools as Record<string, unknown>).trivy = "0.50.0";
       (receipt.results as Array<Record<string, unknown>>).push({
         gate: "G11",
         status: "n/a",
