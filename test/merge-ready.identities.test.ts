@@ -7009,10 +7009,13 @@ describe("merge-ready G11 fallback audit and absence-only identity validation", 
     expect(absenceReasons.some((r) => r.includes("fallback"))).toBe(false);
     expect((await evaluate([fallbackEntry])).some((r) => r.includes("missing tool trivy"))).toBe(true);
 
-    const validFallback = await evaluate([fallbackEntry], { deno: "2.9.8" });
+    const validFallback = await evaluate([fallbackEntry], { deno: "2.9.8", trivy: "0.76.1" });
     expect(validFallback.some((r) => r.includes("fallback audit"))).toBe(false);
+    expect(validFallback.some((r) => r.includes("toolVersion"))).toBe(false);
     const noObservedDeno = await evaluate([fallbackEntry]);
     expect(noObservedDeno.some((r) => r.includes("fallback audit"))).toBe(false);
+    expect(noObservedDeno.some((r) => r.includes("toolVersion"))).toBe(false);
+    expect(absenceReasons.some((r) => r.includes("toolVersion"))).toBe(false);
     const mismatchedDeno = await evaluate([fallbackEntry], { deno: "2.9.9" });
     expect(mismatchedDeno).toContain(
       "execution identity: job g6-slow G11 fallback audit deno 2.9.8 disagrees with receipt tools.deno 2.9.9",

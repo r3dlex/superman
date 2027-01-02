@@ -901,6 +901,66 @@ describe("ticket 99 chunk2 mutation survivors", () => {
       trivyOptions,
     );
     writeShardOneMutation(fixture, (receipt) => {
+      (receipt.tools as Record<string, unknown>).trivy = "0.50.0";
+      (receipt.results as Array<Record<string, unknown>>).push({
+        ...fallbackEntry,
+        toolVersion: "0.50.0",
+        metrics: {
+          ...fallbackEntry.metrics,
+          fallbackAudit: { ...fallbackEntry.metrics.fallbackAudit, version: "2.9.9" },
+        },
+      });
+    });
+    expectExactSuccess(await runPolicy(fixture, trivyOptions));
+
+    writeShardOneMutation(fixture, (receipt) => {
+      (receipt.results as Array<Record<string, unknown>>).push({
+        gate: "G11",
+        status: "n/a",
+        delegatedTo: "linux-x64",
+        reason: "delegated",
+        toolVersion: "0.49.0",
+      });
+    });
+    expectExactSuccess(await runPolicy(fixture, trivyOptions));
+
+    const toolAssetsDoc = readJsonRecord(fixture, ".superman/ci/tool-assets.json");
+    const assetsWithTrivy = structuredClone(toolAssetsDoc);
+    setNested(assetsWithTrivy, "trivy", { version: "0.77.0", status: "accepted", approval: "gate1#1" });
+    const assetsTrivyOptions = { blobs: { ".superman/ci/tool-assets.json": JSON.stringify(assetsWithTrivy) } };
+    await expectShardFailure(
+      (receipt) => {
+        (receipt.results as Array<Record<string, unknown>>).push(absenceEntry);
+      },
+      "G6: nightly corpus merge incomplete: shard 1 missing pinned tool trivy",
+      assetsTrivyOptions,
+    );
+    await expectShardFailure(
+      () => {},
+      "G6: trivy pin disagrees between .superman/ci/bootstrap.json and .superman/ci/tool-assets.json",
+      {
+        blobs: {
+          [BOOTSTRAP]: JSON.stringify(trivyBootstrap),
+          ".superman/ci/tool-assets.json": JSON.stringify(assetsWithTrivy),
+        },
+      },
+    );
+    const matchingAssetsTrivy = structuredClone(toolAssetsDoc);
+    setNested(matchingAssetsTrivy, "trivy", { version: "0.50.0", status: "accepted", approval: "gate1#1" });
+    writeShardOneMutation(fixture, (receipt) => {
+      (receipt.tools as Record<string, unknown>).trivy = "0.50.0";
+      (receipt.results as Array<Record<string, unknown>>).push(absenceEntry);
+    });
+    expectExactSuccess(
+      await runPolicy(fixture, {
+        blobs: {
+          [BOOTSTRAP]: JSON.stringify(trivyBootstrap),
+          ".superman/ci/tool-assets.json": JSON.stringify(matchingAssetsTrivy),
+        },
+      }),
+    );
+
+    writeShardOneMutation(fixture, (receipt) => {
       (receipt.results as Array<Record<string, unknown>>).push({
         ...fallbackEntry,
         metrics: {

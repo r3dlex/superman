@@ -322,9 +322,14 @@ function isInternalJsTsSpecifier(specifier: string): boolean {
   return specifier.startsWith("./") || specifier.startsWith("../") || specifier.startsWith("node:");
 }
 
-function isZeroExternalDepJsTs(raw: string): boolean {
+function isJsxSourcePath(rel: string): boolean {
+  const ext = extname(rel).toLowerCase();
+  return ext === ".tsx" || ext === ".jsx";
+}
+
+function isZeroExternalDepJsTs(raw: string, rel: string): boolean {
   const body = raw.replace(/^#![^\r\n]*/u, "");
-  const parsed = parseTsSource(body);
+  const parsed = parseTsSource(body, isJsxSourcePath(rel));
   return parsed.issues.length === 0 && parsed.specifiers.every((entry) => isInternalJsTsSpecifier(entry.specifier));
 }
 
@@ -349,7 +354,7 @@ function isKnownGovernanceFile(raw: string, rel: string): boolean {
     return /^on\s*:/mu.test(raw) && /^jobs\s*:/mu.test(raw) && !hasTopLevelYamlDepKey(raw);
   }
   if (isZeroDepJsTsPath(rel)) {
-    return isZeroExternalDepJsTs(raw);
+    return isZeroExternalDepJsTs(raw, rel);
   }
   return false;
 }

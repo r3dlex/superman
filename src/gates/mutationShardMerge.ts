@@ -684,6 +684,13 @@ async function loadPolicy(
   if (!assets) return failPolicy(`malformed ${TOOL_ASSETS_PATH}`);
   const runtimeParsed = parseRuntimePolicy(assets, pins.node);
   if (!runtimeParsed.ok) return failPolicy(runtimeParsed.reason);
+  const assetsTrivy = nonEmptyText(asObject(assets.trivy)?.version);
+  if (assetsTrivy) {
+    if (pins.trivy && pins.trivy !== assetsTrivy) {
+      return failPolicy(`trivy pin disagrees between ${DECLARED_SCOPE_PATH} and ${TOOL_ASSETS_PATH}`);
+    }
+    pins.trivy = assetsTrivy;
+  }
 
   if (treeSizes.has(LOCK_PATH)) {
     const lockText = (await readEvaluatedText(root, identity.evaluatedSha, LOCK_PATH, treeSizes, target)) as string;

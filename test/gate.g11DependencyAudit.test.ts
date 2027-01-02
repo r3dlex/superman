@@ -2221,10 +2221,13 @@ describe("ticket 178: G11 dependency evidence classification and Deno audit pref
           ".jscpd.json": '{"minTokens":50}\n',
           "tsconfig.json": '/* ts */\n{"compilerOptions":{"strict":true}}\n',
           "src/math.ts": 'const tag = "#!";\nexport const add = (a: number, b: number) => a + b + tag.length;\n',
+          "src/cast.ts": "export const cast = <number>1;\n",
+          "src/View.tsx": "export const View = () => <p>Don't</p>;\n",
+          "src/Card.jsx": "export const Card = () => <span>It's ok</span>;\n",
           "test/math.test.ts":
             'import assert from "node:assert";\nimport { add } from "../src/math.ts";\nimport "./helper.mjs";\nassert.equal(add(1, 2), 5);\n',
-          "test/helper.mjs": "#!/usr/bin/env node\nexport const ok = true;\n",
-          "scripts/check.js": "#!/usr/bin/env node",
+          "test/helper.mjs": "#!/usr/bin/env -S node --require\nexport const ok = true;\n",
+          "scripts/check.js": "#!/usr/bin/env -S node --require",
         }),
       ),
     ).toEqual({ mode: "absence-only" });
@@ -2234,6 +2237,10 @@ describe("ticket 178: G11 dependency evidence classification and Deno audit pref
       ["tsconfig.json", '{"dependencies":{"a":"1.0.0"}}'],
       ["root.ts", "export const x = 1;\n"],
       ["src/ext.ts", 'import "./math.ts";\nimport "zod";\n'],
+      [
+        "src/bypass.tsx",
+        'export const A = () => <div>/*</div>;\nimport "https://example.test/mod.ts";\nexport const B = () => <div>*/</div>;\n',
+      ],
       ["src/end.ts", 'import "zod";\nconst tail = "#!";'],
       ["scripts/shebang.mjs", '#!/usr/bin/env node\nimport "zod";\n'],
       ["tests/ext.test.ts", 'import { x } from "npm:zod";\n'],
