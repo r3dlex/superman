@@ -1,3 +1,4 @@
+import { configPairPendingMessage, pendingConfigPairTemp } from "./configPair.ts";
 import { loadJsonFile } from "./load.ts";
 import type { SchemaError } from "./schema.ts";
 
@@ -9,6 +10,8 @@ export type Lock = {
 };
 
 export function loadLock(cwd: string): { lock?: Lock; errors: SchemaError[] } {
+  const pending = pendingConfigPairTemp(cwd);
+  if (pending) return { errors: [{ pointer: "", message: configPairPendingMessage(pending) }] };
   const { value, errors } = loadJsonFile<Lock>(cwd, "superman.lock.json", "lock");
   return { lock: value, errors };
 }

@@ -11,6 +11,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterAll, describe, expect, test, vi } from "vitest";
+import { configPairPendingMessage } from "../src/configPair.ts";
 import {
   type DirectGateContext,
   runG1Archgate,
@@ -65,18 +66,26 @@ const VALID_KNIP = JSON.stringify({
   ignore: [],
 });
 
-function makeConsumerSkillsRepo(lockSha: string, onDrift = "warn", extraFiles: Record<string, string> = {}): string {
+function consumerConfigText(withSkills: boolean, onDrift = "warn"): string {
   const validConfig = JSON.parse(
     readFileSync(new URL("./fixtures/config.valid.json", import.meta.url), "utf8"),
   ) as Record<string, unknown>;
   (validConfig.forge as Record<string, unknown>).repo = "acme/consumer";
+  if (!withSkills) {
+    delete validConfig.skills;
+    return JSON.stringify(validConfig);
+  }
   const skillsCfg = validConfig.skills as Record<string, unknown>;
   skillsCfg.pocock = ["tdd"];
   skillsCfg.overlay = ["ship"];
   skillsCfg.onDrift = onDrift;
   (skillsCfg.catalog as Record<string, unknown>).pocockSha = "a".repeat(40);
+  return JSON.stringify(validConfig);
+}
+
+function makeConsumerSkillsRepo(lockSha: string, onDrift = "warn", extraFiles: Record<string, string> = {}): string {
   return makeRepo({
-    "superman.config.json": JSON.stringify(validConfig),
+    "superman.config.json": consumerConfigText(true, onDrift),
     "superman.lock.json": JSON.stringify({
       version: 1,
       pocock: {
@@ -797,7 +806,11 @@ describe("G11 Trivy, G10 Biome, and G1 Archgate direct gates", () => {
   });
 
   test("runG3Knip passes a clean report and fails closed on a non-JSON one, runG7Skills and runG12Wiki return their declared status, and runG12Wiki refuses an undeclared one", async () => {
-    const root = makeRepo({ "knip.json": VALID_KNIP, "src/main.ts": "export const x = 1;\n" });
+    const root = makeRepo({
+      "knip.json": VALID_KNIP,
+      "superman.config.json": consumerConfigText(false),
+      "src/main.ts": "export const x = 1;\n",
+    });
     const knipOkHost = responderHost(
       [
         [({ args }) => args.includes("knip") && args.includes("--version"), { stdout: "6.43.0\n" }],
@@ -1360,12 +1373,71 @@ describe("directGates exhaustive branch and error-path coverage", () => {
     }
   });
 
-  test("runG7Skills refuses an undeclared n/a and a broken superman.lock.json and passes a valid consumer lock", async () => {
+  test("runG7Skills refuses a pending config/lock pair before arming or taking a declared n/a", async () => {
     const dummy = responderHost([], tmpdir()).host;
-    const root = makeRepo({ "knip.json": VALID_KNIP, "src/main.ts": "export const x = 1;\n" });
-    expect((await runG7Skills(baseCtx(root, dummy, { gateDeclarations: [] }))).kind).toBe("policy-refusal");
+    const reason = `superman.config.json: ${configPairPendingMessage("superman.lock.json.tmp")}`;
+    for (const [label, withSkills] of [
+      ["skills configured", true],
+      ["stub lock without skills", false],
+    ] as const) {
+      const root = makeRepo({
+        "knip.json": VALID_KNIP,
+        "superman.config.json": consumerConfigText(withSkills),
+        "superman.lock.json": "{}",
+        "superman.lock.json.tmp": "{}",
+        "src/main.ts": "export const x = 1;\n",
+      });
+      expect(await runG7Skills(baseCtx(root, dummy)), label).toEqual({
+        gate: "G7",
+        status: "fail",
+        kind: "policy-refusal",
+        reason,
+      });
+    }
+  });
 
-    const badLockRoot = makeRepo({ "superman.lock.json": "{}" });
+  test("runG7Skills arms on skills-config presence: a stub lock without skills is declared n/a, config errors fail closed, and a mismatched or valid skills lock behaves fail/pass", async () => {
+    const dummy = responderHost([], tmpdir()).host;
+    const noSkillsRoot = makeRepo({
+      "knip.json": VALID_KNIP,
+      "superman.config.json": consumerConfigText(false),
+      "superman.lock.json": "{}",
+      "skills/product-skill/SKILL.md": "# Product skill\n",
+      "src/main.ts": "export const x = 1;\n",
+    });
+    expect(await runG7Skills(baseCtx(noSkillsRoot, dummy))).toEqual({
+      gate: "G7",
+      status: "n/a",
+      reason: "skills catalog not activated",
+    });
+    expect(await runG7Skills(baseCtx(noSkillsRoot, dummy, { gateDeclarations: [] }))).toEqual({
+      gate: "G7",
+      status: "fail",
+      kind: "policy-refusal",
+      reason: "G7: undeclared n/a for pre-pr/darwin-arm64",
+    });
+
+    const missingConfigRoot = makeRepo({ "superman.lock.json": "{}" });
+    expect(await runG7Skills(baseCtx(missingConfigRoot, dummy))).toMatchObject({
+      gate: "G7",
+      status: "fail",
+      kind: "policy-refusal",
+    });
+    const invalidConfigRoot = makeRepo({ "superman.config.json": "{ not json", "superman.lock.json": "{}" });
+    const invalidConfig = await runG7Skills(baseCtx(invalidConfigRoot, dummy));
+    expect(invalidConfig).toMatchObject({ gate: "G7", status: "fail", kind: "policy-refusal" });
+    expect(invalidConfig.reason).toContain("superman.config.json");
+    expect(invalidConfig.reason?.endsWith("\n")).toBe(false);
+
+    const noLockRoot = makeRepo({ "superman.config.json": consumerConfigText(true) });
+    const missingLockG7 = await runG7Skills(baseCtx(noLockRoot, dummy));
+    expect(missingLockG7).toMatchObject({ gate: "G7", status: "fail", kind: "policy-refusal" });
+    expect(missingLockG7.reason).toContain("superman.lock.json not found");
+
+    const badLockRoot = makeRepo({
+      "superman.config.json": consumerConfigText(true),
+      "superman.lock.json": "{}",
+    });
     const badG7 = await runG7Skills(baseCtx(badLockRoot, dummy));
     expect(badG7).toMatchObject({ status: "fail", kind: "policy-refusal" });
 
@@ -2367,7 +2439,11 @@ describe("directGates boundary and error-path assertions", () => {
 
   test("runG7Skills and runG12Wiki emit exact policy-refusal reasons for undeclared n/a or unarmed status", async () => {
     const dummy = responderHost([], tmpdir()).host;
-    const root = makeRepo({ "knip.json": VALID_KNIP, "src/main.ts": "export const x = 1;\n" });
+    const root = makeRepo({
+      "knip.json": VALID_KNIP,
+      "superman.config.json": consumerConfigText(false),
+      "src/main.ts": "export const x = 1;\n",
+    });
     expect(await runG7Skills(baseCtx(root, dummy, { gateDeclarations: [] }))).toEqual({
       gate: "G7",
       status: "fail",

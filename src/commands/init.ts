@@ -1,4 +1,15 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  accessSync,
+  chmodSync,
+  constants,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { canonicalJson } from "../canonicalJson.ts";
 import {
@@ -11,6 +22,13 @@ import {
 } from "../codegraph.ts";
 import type { AffectedProviderName } from "../config.ts";
 import { validateAffectedIgnore } from "../config.ts";
+import {
+  CONFIG_PAIR_BACKUP_FILE,
+  CONFIG_PAIR_FILES,
+  CONFIG_PAIR_TEMP_FILES,
+  CONFIG_PAIR_TEMP_SUFFIX,
+  configPairTemp,
+} from "../configPair.ts";
 import { findSymlinkSegment } from "../core/fsSafe.ts";
 import { hasDangerousKeys } from "../core/json.ts";
 import { unifiedDiff } from "../diff.ts";
@@ -517,22 +535,191 @@ function conflictReport(root: string, files: Generated[]): string | undefined {
   return conflicts.length ? `${conflicts.join("")}${diffs.join("")}` : undefined;
 }
 
+const [CONFIG_FILE, LOCK_FILE] = CONFIG_PAIR_FILES;
+const CONFIG_TEMP = configPairTemp(CONFIG_FILE);
+const LOCK_TEMP = configPairTemp(LOCK_FILE);
+const CONFIG_PAIR_PENDING_ERROR = "init: cannot clear the pending config/lock pair\n";
+const LOCK_PAIR_PENDING_ERROR = "init: cannot complete the pending superman.lock.json\n";
+const CONFIG_PAIR_RESTORE_ERROR = "init: cannot restore superman.config.json\n";
+
+type FileBackup = { state: "missing"; mode?: undefined } | { state: "file"; bytes: Buffer; mode: number };
+
+type PlannedWrite = { generated: Generated; path: string; text: string };
+type StagedPairFile = { entry: PlannedWrite; temp: string; backup: FileBackup };
+
+function backupFile(path: string): FileBackup | "other" | undefined {
+  let info: ReturnType<typeof lstatSync>;
+  try {
+    info = lstatSync(path);
+  } catch (error) {
+    if ((error as { code?: string }).code === "ENOENT") return { state: "missing" };
+    return undefined;
+  }
+  if (!info.isFile()) return "other";
+  let bytes: Buffer;
+  try {
+    bytes = readFileSync(path);
+  } catch {
+    return undefined;
+  }
+  try {
+    accessSync(path, constants.W_OK);
+  } catch {
+    return "other";
+  }
+  return { state: "file", bytes, mode: info.mode & 0o777 };
+}
+
+function clearConfigPairTemps(root: string): string | undefined {
+  try {
+    for (const temp of [...CONFIG_PAIR_TEMP_FILES].reverse()) rmSync(join(root, temp), { force: true });
+    return undefined;
+  } catch {
+    return CONFIG_PAIR_PENDING_ERROR;
+  }
+}
+
+function clearedOrPending(root: string, error: string): string {
+  const pendingError = clearConfigPairTemps(root);
+  return pendingError === undefined ? error : `${error}${pendingError}`;
+}
+
+function renameFile(from: string, to: string): boolean {
+  try {
+    renameSync(from, to);
+    return true;
+  } catch (error) {
+    if (error instanceof Error && error.name === "AbortError") throw error;
+    return false;
+  }
+}
+
+type PairRecoveryState = "clean" | "completed" | "cleared";
+type PairRecovery = { ok: true; state: PairRecoveryState } | { ok: false; code: 1 | 2; error: string };
+
+function lockTempCommitsConfig(pending: readonly string[]): boolean {
+  return !pending.includes(CONFIG_TEMP) && pending.includes(LOCK_TEMP) && pending.includes(CONFIG_PAIR_BACKUP_FILE);
+}
+
+function recoverConfigPair(root: string): PairRecovery {
+  const tempLink = symlinkConflict(root, CONFIG_PAIR_TEMP_FILES);
+  if (tempLink) return { ok: false, code: 1, error: tempLink };
+  const pending = CONFIG_PAIR_TEMP_FILES.filter((temp) => lstatSync(join(root, temp), { throwIfNoEntry: false }));
+  if (pending.length === 0) return { ok: true, state: "clean" };
+  let state: PairRecoveryState = "cleared";
+  if (lockTempCommitsConfig(pending)) {
+    const lockLink = symlinkConflict(root, [LOCK_FILE]);
+    if (lockLink) return { ok: false, code: 1, error: lockLink };
+    const lockTemp = join(root, LOCK_TEMP);
+    const completed =
+      lstatSync(lockTemp, { throwIfNoEntry: false })?.isFile() === true && renameFile(lockTemp, join(root, LOCK_FILE));
+    if (!completed) return { ok: false, code: 2, error: LOCK_PAIR_PENDING_ERROR };
+    state = "completed";
+  }
+  const pendingError = clearConfigPairTemps(root);
+  return pendingError === undefined ? { ok: true, state } : { ok: false, code: 2, error: pendingError };
+}
+
+function initStopMessage(signal: string, recovery: PairRecoveryState): string {
+  if (recovery === "completed") {
+    return `init: stopped by ${signal}; completed the pending ${LOCK_FILE}, no other files were written\n`;
+  }
+  if (recovery === "cleared") {
+    return `init: stopped by ${signal}; cleared the pending config/lock pair, no files were written\n`;
+  }
+  return `init: stopped by ${signal}; nothing was written\n`;
+}
+
+function writePlannedFile(entry: PlannedWrite): boolean {
+  try {
+    mkdirSync(dirname(entry.path), { recursive: true });
+    writeFileSync(entry.path, entry.text, "utf8");
+    if (entry.generated.mode !== undefined) chmodSync(entry.path, entry.generated.mode);
+    return true;
+  } catch (error) {
+    if (error instanceof Error && error.name === "AbortError") throw error;
+    return false;
+  }
+}
+
+function writeExclusiveFile(path: string, data: string | Buffer, mode: number | undefined): boolean {
+  try {
+    writeFileSync(path, data, { flag: "wx" });
+    if (mode !== undefined) chmodSync(path, mode);
+    return true;
+  } catch (error) {
+    if (error instanceof Error && error.name === "AbortError") throw error;
+    return false;
+  }
+}
+
+function writePairBackup(path: string, backup: FileBackup): boolean {
+  return backup.state === "file"
+    ? writeExclusiveFile(path, backup.bytes, backup.mode)
+    : writeExclusiveFile(path, "", undefined);
+}
+
+function restoreFile(config: StagedPairFile, backupPath: string): boolean {
+  return config.backup.state === "file"
+    ? renameFile(backupPath, config.entry.path)
+    : renameFile(config.entry.path, config.temp);
+}
+
+function rollbackConfigPair(root: string, config: StagedPairFile): string {
+  if (!restoreFile(config, join(root, CONFIG_PAIR_BACKUP_FILE))) return CONFIG_PAIR_RESTORE_ERROR;
+  const pendingError = clearConfigPairTemps(root);
+  return pendingError ?? "";
+}
+
+function stagePairFiles(pair: readonly PlannedWrite[]): { staged: StagedPairFile[]; error?: string } {
+  const staged: StagedPairFile[] = [];
+  for (const entry of pair) {
+    const backup = backupFile(entry.path);
+    if (backup === "other") return { staged, error: `init: cannot write ${entry.generated.file}\n` };
+    if (backup === undefined) return { staged, error: `init: cannot read ${entry.generated.file}\n` };
+    staged.push({ entry, temp: `${entry.path}${CONFIG_PAIR_TEMP_SUFFIX}`, backup });
+  }
+  return { staged };
+}
+
+function writeConfigPair(root: string, pair: readonly PlannedWrite[]): string | undefined {
+  const { staged, error } = stagePairFiles(pair);
+  if (error) return error;
+  for (const { entry, temp, backup } of staged) {
+    if (writeExclusiveFile(temp, entry.text, backup.mode)) continue;
+    return clearedOrPending(root, `init: cannot write ${entry.generated.file}\n`);
+  }
+  const config = staged.find(({ entry }) => entry.generated.file === CONFIG_FILE);
+  const lock = staged.find(({ entry }) => entry.generated.file === LOCK_FILE);
+  if (config && lock && !writePairBackup(join(root, CONFIG_PAIR_BACKUP_FILE), config.backup)) {
+    return clearedOrPending(root, `init: cannot write ${CONFIG_FILE}\n`);
+  }
+  for (const { entry, temp } of staged) {
+    if (renameFile(temp, entry.path)) continue;
+    const writeError = `init: cannot write ${entry.generated.file}\n`;
+    return entry.generated.file === LOCK_FILE && config
+      ? `${writeError}${rollbackConfigPair(root, config)}`
+      : clearedOrPending(root, writeError);
+  }
+  return clearConfigPairTemps(root);
+}
+
 function writeFiles(root: string, files: Generated[], force: boolean): string | undefined {
+  const planned: PlannedWrite[] = [];
   for (const generated of files) {
     const path = join(root, generated.file);
     const existing = read(path);
     if (sameText(generated.file, existing, generated) && !force) continue;
     const text = force ? forceText(existing, generated) : generated.text;
     if (existing === text) continue;
-    try {
-      mkdirSync(dirname(path), { recursive: true });
-      writeFileSync(path, text, "utf8");
-      if (generated.mode !== undefined) chmodSync(path, generated.mode);
-    } catch {
-      return `init: cannot write ${generated.file}\n`;
-    }
+    planned.push({ generated, path, text });
   }
-  return undefined;
+  const pair = CONFIG_PAIR_FILES.flatMap((file) => planned.filter((entry) => entry.generated.file === file));
+  for (const entry of planned) {
+    if (!pair.includes(entry) && writePlannedFile(entry) === false)
+      return `init: cannot write ${entry.generated.file}\n`;
+  }
+  return writeConfigPair(root, pair);
 }
 
 export async function init(cwd: string, args: readonly string[], options: InitOptions = {}): Promise<InitResult> {
@@ -547,13 +734,17 @@ export async function init(cwd: string, args: readonly string[], options: InitOp
     return { code: 2, stdout: "", stderr: "init: SUPERMAN_APP_ID must be a positive integer\n" };
   }
   const root = await repoRoot(cwd, gitTarget);
+  const earlyStop = requestedStop();
+  if (earlyStop) return { code: 1, stdout: "", stderr: initStopMessage(earlyStop.signal, "clean") };
   if (root === undefined) return { code: 2, stdout: "", stderr: "init: not a Git repository\n" };
   if (!root || /[\r\n]/u.test(root)) {
     return { code: 2, stdout: "", stderr: "init: the repository root is empty or contains a line break\n" };
   }
-
   const earlyLink = symlinkConflict(root, [".npmrc", "AGENTS.md"]);
   if (earlyLink) return { code: 1, stdout: "", stderr: earlyLink };
+
+  const recovery = recoverConfigPair(root);
+  if (!recovery.ok) return { code: recovery.code, stdout: "", stderr: recovery.error };
 
   const existingNpmrc = read(join(root, ".npmrc"));
   const checkExistingNpmrc = existingNpmrc !== undefined && !flags.force;
@@ -624,7 +815,7 @@ export async function init(cwd: string, args: readonly string[], options: InitOp
     if (refused) return { code: 1, stdout: "", stderr: refused };
   }
   const stop = requestedStop();
-  if (stop) return { code: 1, stdout: "", stderr: `init: stopped by ${stop.signal}; nothing was written\n` };
+  if (stop) return { code: 1, stdout: "", stderr: initStopMessage(stop.signal, recovery.state) };
   const unwritable = writeFiles(root, files, flags.force);
   if (unwritable) return { code: 2, stdout: "", stderr: unwritable };
 

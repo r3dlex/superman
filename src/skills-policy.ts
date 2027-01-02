@@ -2,6 +2,7 @@ import { type Dirent, existsSync, lstatSync, readdirSync, readFileSync } from "n
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import type { SkillsConfig } from "./config.ts";
+import { pendingConfigPairTemp } from "./configPair.ts";
 import { sortedRecord } from "./core/canonicalJson.ts";
 import {
   inspectDirectoryRoot,
@@ -149,7 +150,7 @@ export function loadMarketplace(cwd: string): Marketplace | undefined {
 }
 
 export function readExistingLock(cwd: string): Lock | undefined {
-  if (!existsSync(resolve(cwd, "superman.lock.json"))) return undefined;
+  if (!pendingConfigPairTemp(cwd) && !existsSync(resolve(cwd, "superman.lock.json"))) return undefined;
   const { lock, errors } = loadLock(cwd);
   if (errors.length) {
     throw new SkillsFailure(errors.map(formatLockError).join("\n"), 2);
