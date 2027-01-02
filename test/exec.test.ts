@@ -1804,7 +1804,7 @@ test("execBytes drains stderr while stdout is still flowing", async () => {
         streamHost(stdout, stderr),
       ),
       new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error("stdout waited for stderr")), 100);
+        timer = setTimeout(() => reject(new Error("stdout waited for stderr")), scaledTimingBudgetMs(100));
       }),
     ]);
     expect(result.error).toBeUndefined();
