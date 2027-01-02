@@ -23,7 +23,7 @@ const toolAssetsPath = join(repository, ".superman/ci/tool-assets.json");
 const isolated = fixtureEnvironment();
 
 const PR_SLOW_SHARD_COUNT = 8;
-const PR_SLOW_SHARD_MAX_PARALLEL = 2;
+const PR_SLOW_SHARD_MAX_PARALLEL = 6;
 const NIGHTLY_SHARD_COUNT = 12;
 const NIGHTLY_BOOTSTRAP_GATES = ["G1", "G2", "G3", "G5", "G7", "G10", "G11", "G12", "G13"] as const;
 const FROZEN_PNPM_INSTALL = "pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile";
