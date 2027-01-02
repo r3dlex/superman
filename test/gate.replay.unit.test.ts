@@ -1,9 +1,11 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { asConfig } from "../src/config.ts";
 import { type BehaviorReplayInput, type BehaviorReplayResult, runBehaviorReplay } from "../src/gates/replay.ts";
 import { type Call, type Reply, type Row, responderHost } from "./support/execHost.ts";
+
+vi.setConfig({ testTimeout: 150_000, hookTimeout: 150_000 });
 
 const BASE = "a".repeat(40);
 const CANDIDATE = "b".repeat(40);

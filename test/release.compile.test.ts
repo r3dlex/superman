@@ -1,6 +1,15 @@
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, expect, test } from "vitest";
 import { sha256Hex } from "../src/core/hash.ts";
@@ -21,6 +30,8 @@ import {
 } from "../src/release/manifest.ts";
 import { SCHEMA_NAMES } from "../src/schema.ts";
 import { type Call, responderHost } from "./support/execHost.ts";
+import { liveRepoFileReader } from "./support/strykerInPlaceOriginals.ts";
+import { isUnderStryker } from "./support/timingBudget.ts";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const tempDirs: string[] = [];
@@ -55,6 +66,30 @@ function makeGraphFixture(files: Record<string, string>): string {
     writeFileSync(full, body);
   }
   return dir;
+}
+
+function listFiles(root: string): string[] {
+  const files: string[] = [];
+  for (const entry of readdirSync(root, { withFileTypes: true })) {
+    const full = join(root, entry.name);
+    if (entry.isDirectory()) files.push(...listFiles(full));
+    else if (entry.isFile()) files.push(full);
+  }
+  return files;
+}
+
+function makeLiveSourceRoot(): string {
+  if (!isUnderStryker()) return REPO_ROOT;
+  const reader = liveRepoFileReader(REPO_ROOT);
+  const root = makeTempDir("superman-live-src-");
+  for (const full of [...listFiles(join(REPO_ROOT, "src")), ...listFiles(join(REPO_ROOT, "schema"))]) {
+    const rel = relative(REPO_ROOT, full).replaceAll("\\", "/");
+    const bytes = reader(rel);
+    if (bytes === undefined) throw new Error(`missing live repository file: ${rel}`);
+    mkdirSync(dirname(join(root, rel)), { recursive: true });
+    writeFileSync(join(root, rel), bytes);
+  }
+  return root;
 }
 
 function makePinnedPolicyAndToolchain(platform: ReleasePlatform): {
@@ -94,13 +129,14 @@ function makePinnedPolicyAndToolchain(platform: ReleasePlatform): {
 
 test("buildCompileInvocationPlan supports all 3 targets, verifies exact digests, and builds neutralized env -i argv", () => {
   const minSourceRoot = makeMinimalSourceRoot();
+  const liveRoot = makeLiveSourceRoot();
   for (const platform of RELEASE_PLATFORMS) {
     const { policy, denoBin, denortBin, denoZip, denortZip } = makePinnedPolicyAndToolchain(platform);
     const outDir = makeTempDir(`superman-out-${platform}-`);
     const plan = buildCompileInvocationPlan({
       policy,
       platform,
-      sourceRoot: platform === "darwin-arm64" ? REPO_ROOT : minSourceRoot,
+      sourceRoot: platform === "darwin-arm64" ? liveRoot : minSourceRoot,
       outputBinaryPath: join(outDir, "bin", "superman"),
       denoBin,
       denortBin,
@@ -656,7 +692,7 @@ test("inspectEmbeddedCompileReport rejects forbidden dev, config, package, and r
 });
 
 test("auditCompileImportGraph accepts REPO_ROOT with only non-test TypeScript modules under src", () => {
-  const realAudited = auditCompileImportGraph(REPO_ROOT, "src/main.ts");
+  const realAudited = auditCompileImportGraph(makeLiveSourceRoot(), "src/main.ts");
   expect(realAudited).toContain("src/main.ts");
   expect(realAudited).toContain("src/cli.ts");
   expect(realAudited.every((p: string) => p.startsWith("src/") && p.endsWith(".ts") && !p.endsWith(".test.ts"))).toBe(
@@ -1140,7 +1176,7 @@ test("compileReleaseBinary runs version probe, executes compile, and returns ver
   const record = await compileReleaseBinary({
     policy,
     platform: "linux-arm64",
-    sourceRoot: REPO_ROOT,
+    sourceRoot: makeLiveSourceRoot(),
     outputBinaryPath: outBin,
     denoBin,
     denortBin,

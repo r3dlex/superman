@@ -18,6 +18,16 @@ _Avoid_: bot account (ambiguous with the agent identity), reviewer bot
 The non-approver identity under which agents author commits and open PRs. It may be an App bot or a fork-based machine-user.
 _Avoid_: bot account (ambiguous between the two modes), r3dlex-bot (the old plan)
 
+### Deployments
+
+**Deployment repository**:
+The single repository a superman deployment governs, named by `forge.repo` in its `superman.config.json`. A deployment works in any GitHub repository; no repository allowlist or fixed upstream repository names its targets.
+_Avoid_: target repo, managed repo, allowed repo
+
+**Installation coverage**:
+The repositories a GitHub App installation can access, selected by the account owner on GitHub. Superman requires coverage of the deployment repository and does not enumerate the installation's repositories in configuration or spec.
+_Avoid_: repo allowlist, declared repositories, repos list
+
 ### Work units
 
 **Spec**:
@@ -37,8 +47,12 @@ An exclusive reservation of a ticket for one active worker, distinct from the ti
 _Avoid_: claimed status (alone does not coordinate workers)
 
 **Kind**:
-The ticket's declared change type, `behavior`, `refactor` or content-only `knowledge`, fixed at Gate 1, except that a brought ticket's PR declares its Kind, behavior or refactor only; any later change is spec-kind. Knowledge work cannot change code or policy and has no code-behavior replay.
+The ticket's declared change type, `behavior`, `refactor`, content-only `knowledge` or test-only `regression-test`, fixed at Gate 1, except that a brought ticket's PR declares its Kind, behavior or refactor only; any later change is spec-kind. Knowledge work cannot change code or policy and has no code-behavior replay. Regression-test work locks in behavior the approved base already has and has G9 `n/a (regression-test ticket)` with mutation evidence in its PR description.
 _Avoid_: type, category
+
+**Regression-test ticket**:
+A ticket whose tested behavior already exists on the approved base and whose PR changes only test or test-support files, its own Status line and `wiki/log.md` for its required current-PR entry. Its Kind is `regression-test`; its G9 is `n/a (regression-test ticket)`, and its PR's Evidence section records a deliberately broken line or uncommitted mutant that makes the new or tightened test fail and the restored run that passes, with the broken change never committed.
+_Avoid_: bugfix ticket, test-only behavior ticket
 
 **Spec-kind PR**:
 A PR for planning, policy, adoption or distribution artifacts, reviewed at Gate 1 and distinct from product implementation.
@@ -163,7 +177,7 @@ The most mutants one mutation engine's pull-request selection may hold in the fa
 _Avoid_: ratchet (a ratchet only tightens), threshold, a mutant's budget (one mutant's time limit is its timeout)
 
 **Corpus shard**:
-One deterministic, disjoint file subset of the declared product `src/` mutation scope assigned to a single corpus shard job under `lpt-blob-bytes/1` — either a nightly corpus shard (decision D25: shard index `i` runs on leg `LEG_ORDER[i mod 3]` in wave `floor(i / 3)` with `LEG_ORDER = ["darwin-arm64","linux-x64","linux-arm64"]` across 4 waves of 3 (`K=12`, retuned from `K=6` by ticket 143), emitting a partial receipt with `satisfiesFullBar: false`) or a pull-request `g6-slow` whole-scope refresh or tightening shard (decision D26: configurable shard count `K`, default `K=12` homogeneous `linux-x64` single wave, and optional `--shard-leg <leg|csv>` and `--shard-weights <csv>` configured via `.github/workflows/ci.yml` flags, emitting `feedback: "scoped"`, `satisfiesFullBar: false`, and `verdict: "partial-feedback"` on pass or `verdict: "fail"` on deadline/error) — running Stryker on its owned files and the eight fresh critical cases natively and never judged against `superman.ratchet.json` alone; every shard `0..K-1` must pass fail-closed verification in `superman gate nightly-merge` (D25) or `superman gate slow-merge` (D26) to form the nightly corpus or single required `g6-slow` verdict.
+One deterministic, disjoint file subset of the declared product `src/` mutation scope assigned to a single corpus shard job under `lpt-blob-bytes/1` — either a nightly corpus shard (decision D25: shard index `i` runs on leg `LEG_ORDER[i mod 3]` in wave `floor(i / 3)` with `LEG_ORDER = ["darwin-arm64","linux-x64","linux-arm64"]` across 4 waves of 3 (`K=12`, retuned from `K=6` by ticket 143), emitting a partial receipt with `satisfiesFullBar: false`) or a pull-request `g6-slow` whole-scope refresh or tightening shard (decision D26: configurable shard count `K`, default `K=12` homogeneous `linux-x64`, deployed `K=8` with `strategy.max-parallel: 2`, and optional `--shard-leg <leg|csv>` and `--shard-weights <csv>` configured via `.github/workflows/ci.yml` flags, emitting `feedback: "scoped"`, `satisfiesFullBar: false`, and `verdict: "partial-feedback"` on pass or `verdict: "fail"` on deadline/error) — running Stryker on its owned files and the eight fresh critical cases natively and never judged against `superman.ratchet.json` alone; every shard `0..K-1` must pass fail-closed verification in `superman gate nightly-merge` (D25) or `superman gate slow-merge` (D26) to form the nightly corpus or single required `g6-slow` verdict.
 _Avoid_: sample, partial baseline, split run (implies non-exhaustive coverage)
 
 **Partition digest**:

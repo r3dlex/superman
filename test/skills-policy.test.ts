@@ -132,6 +132,19 @@ test("readExistingLock returns undefined without a lock file and rejects a schem
   expect(() => readExistingLock(dir)).toThrow("superman.lock.json:");
 });
 
+test("readExistingLock refuses pending config/lock pair markers when superman.lock.json is absent", () => {
+  for (const marker of ["superman.config.json.tmp", "superman.lock.json.tmp", "superman.config.json.bak"] as const) {
+    const expected = `superman.lock.json: ${marker} is pending from an interrupted init, so the config/lock pair is refused until a full, valid superman init completes it; do not commit the untracked temp`;
+    const dir = makeDir();
+    writeFileSync(join(dir, marker), "{}");
+    expect(() => readExistingLock(dir), marker).toThrow(expected);
+
+    const brokenDir = makeDir();
+    symlinkSync("missing.json", join(brokenDir, marker));
+    expect(() => readExistingLock(brokenDir), `broken-${marker}`).toThrow(expected);
+  }
+});
+
 test("collectCatalogIssues validates sibling plugins, pocock cardinality, and URL/path/strict rules", () => {
   const skills = baseSkills();
   const validMarketplace: Marketplace = {

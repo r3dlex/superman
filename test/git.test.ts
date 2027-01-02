@@ -1,12 +1,14 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 
 import type { ExecHost } from "../src/exec.ts";
 import {
   configValue,
   currentBranch,
+  DEFAULT_GIT_TIMEOUT_MS,
+  gitFact,
   gitPath,
   headSha,
   isLinkedWorktree,
@@ -37,8 +39,69 @@ function tmp(): string {
   return directory;
 }
 
+function requireGitFact(): typeof gitFact {
+  expect(typeof gitFact, "gitFact export").toBe("function");
+  return gitFact;
+}
+
 function fakeHost(reply: Reply | ((args: string[]) => Reply)): { host: ExecHost; calls: Call[] } {
   return responderHost([[() => true, typeof reply === "function" ? (call: Call) => reply(call.args) : reply]]);
+}
+
+function fakeGitHost(spec: {
+  stdout?: string;
+  stderr?: string;
+  status?: number;
+  afterMs?: number;
+  throwNotFound?: boolean;
+}): {
+  host: ExecHost;
+  calls: { program: string; args: string[]; env?: Record<string, string> }[];
+  childKills: string[];
+} {
+  const calls: { program: string; args: string[]; env?: Record<string, string> }[] = [];
+  const childKills: string[] = [];
+  const textStream = (text: string) =>
+    new ReadableStream<Uint8Array>({
+      start(controller) {
+        if (text) controller.enqueue(new TextEncoder().encode(text));
+        controller.close();
+      },
+    });
+  class Command {
+    constructor(
+      private readonly program: string,
+      private readonly options: { args: string[]; env?: Record<string, string> },
+    ) {}
+    spawn() {
+      calls.push({ program: this.program, args: this.options.args, env: this.options.env });
+      if (spec.throwNotFound) throw Object.assign(new Error("spawn git ENOENT"), { name: "NotFound" });
+      let settle: (value: { code: number; signal: string | null }) => void = () => {};
+      const status = new Promise<{ code: number; signal: string | null }>((resolve) => {
+        settle = resolve;
+      });
+      if (spec.afterMs === undefined) {
+        settle({ code: spec.status ?? 0, signal: null });
+      } else {
+        setTimeout(() => settle({ code: spec.status ?? 0, signal: null }), spec.afterMs);
+      }
+      return {
+        pid: 456,
+        stdout: textStream(spec.stdout ?? ""),
+        stderr: textStream(spec.stderr ?? ""),
+        status,
+        kill(signal: string) {
+          childKills.push(signal);
+          settle({ code: spec.status ?? 0, signal });
+        },
+      };
+    }
+  }
+  return {
+    host: { Command: Command as unknown as ExecHost["Command"], kill() {}, cwd: () => "/fake" },
+    calls,
+    childKills,
+  };
 }
 
 describe("git facts", () => {
@@ -295,6 +358,172 @@ describe("git facts", () => {
     expect(await treeMode("x", "HEAD", "package.json", mode.host)).toBe("100755");
     expect(mode.calls[0]?.args).toEqual(["ls-tree", "-z", "HEAD", "--", "package.json"]);
     expect(await treeMode("x", "HEAD", "package.json", fakeHost({ status: 128 }).host)).toBeUndefined();
+  });
+
+  test("the default Git timeout constant is exactly 300000 ms", () => {
+    expect(DEFAULT_GIT_TIMEOUT_MS).toBe(300_000);
+  });
+
+  test("an existing helper ignores an unknown timeoutMs override on base and honors it on candidate", async () => {
+    vi.useFakeTimers();
+    try {
+      const fake = fakeGitHost({ afterMs: 1000, stdout: "ok output\n" });
+      const pending = repoRoot("x", { host: fake.host, env: { ...process.env }, timeoutMs: 300 });
+      await vi.advanceTimersByTimeAsync(299);
+      const killsBeforeTimeout = [...fake.childKills];
+      await vi.advanceTimersByTimeAsync(1);
+      const killsAtTimeout = [...fake.childKills];
+      await vi.advanceTimersByTimeAsync(700);
+      expect(killsBeforeTimeout).toEqual([]);
+      expect(killsAtTimeout).toEqual(["SIGTERM"]);
+      expect(await pending).toBeUndefined();
+      expect(fake.childKills).toEqual(["SIGTERM"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("a short timeoutMs override expires a hanging Git child with operation context and cleanup", async () => {
+    const gitFact = requireGitFact();
+    vi.useFakeTimers();
+    try {
+      const fake = fakeGitHost({ afterMs: 1000, stderr: "fatal: hanging git\n", stdout: "partial stdout\n" });
+      const env = { ...process.env, GIT_SHIM_SECRET: "do-not-print-this-secret" };
+      let settled = false;
+      const pending = gitFact("x", ["status", "--short"], { host: fake.host, env, timeoutMs: 300 }).then((value) => {
+        settled = true;
+        return value;
+      });
+      await vi.advanceTimersByTimeAsync(299);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(settled).toBe(true);
+      await vi.advanceTimersByTimeAsync(700);
+      const result = await pending;
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.stderr).toBe("git status --short timed out after 300ms\nfatal: hanging git");
+        expect(result.stderr).not.toContain("do-not-print-this-secret");
+        expect(result.stderr).not.toContain("GIT_SHIM_SECRET");
+      }
+      expect(fake.calls[0]).toMatchObject({ program: "git", args: ["status", "--short"] });
+      expect(fake.childKills).toEqual(["SIGTERM"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("omitting timeoutMs arms the default 300000ms timeout on a hanging Git child", async () => {
+    const gitFact = requireGitFact();
+    vi.useFakeTimers();
+    try {
+      const fake = fakeGitHost({ afterMs: 350_000, stderr: "fatal: still waiting\n" });
+      let settled = false;
+      const pending = gitFact("x", ["fetch", "origin"], { host: fake.host, env: { ...process.env } }).then((value) => {
+        settled = true;
+        return value;
+      });
+      await vi.advanceTimersByTimeAsync(299_999);
+      const settledBeforeTimeout = settled;
+      const killsBeforeTimeout = [...fake.childKills];
+      await vi.advanceTimersByTimeAsync(1);
+      const settledAtTimeout = settled;
+      const killsAtTimeout = [...fake.childKills];
+      await vi.advanceTimersByTimeAsync(50_000);
+      expect(settledBeforeTimeout).toBe(false);
+      expect(killsBeforeTimeout).toEqual([]);
+      expect(settledAtTimeout).toBe(true);
+      expect(killsAtTimeout).toEqual(["SIGTERM"]);
+      expect(await pending).toEqual({
+        ok: false,
+        code: null,
+        stderr: "git fetch origin timed out after 300000ms\nfatal: still waiting",
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test.each([0, -1, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY])(
+    "timeoutMs %s falls back to the 300000 ms default",
+    async (override) => {
+      const gitFact = requireGitFact();
+      vi.useFakeTimers();
+      try {
+        const fake = fakeGitHost({ afterMs: 350_000, stderr: "fatal: invalid override\n" });
+        const pending = gitFact("x", ["status"], {
+          host: fake.host,
+          env: { ...process.env },
+          timeoutMs: override,
+        });
+        await vi.advanceTimersByTimeAsync(299_999);
+        expect(fake.childKills).toEqual([]);
+        await vi.advanceTimersByTimeAsync(1);
+        await vi.advanceTimersByTimeAsync(50_000);
+        expect(await pending).toEqual({
+          ok: false,
+          code: null,
+          stderr: "git status timed out after 300000ms\nfatal: invalid override",
+        });
+        expect(fake.childKills).toEqual(["SIGTERM"]);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  test("an explicit timeout override keeps successful output, preserves failing Git stderr, and avoids secret leaks", async () => {
+    const env = { ...process.env, GIT_SHIM_SECRET: "do-not-print-this-secret" };
+    const okHost = fakeGitHost({ stdout: "ok output\n" });
+    const gitFact = requireGitFact();
+    const ok = await gitFact("x", ["rev-parse", "--show-toplevel"], { host: okHost.host, env, timeoutMs: 500 });
+    expect(ok).toEqual({ ok: true, stdout: "ok output\n" });
+    expect(await repoRoot("x", { host: okHost.host, env, timeoutMs: 500 })).toBe("ok output");
+    expect(okHost.childKills).toEqual([]);
+
+    const failedHost = fakeGitHost({ status: 7, stderr: "fatal: bad revision\n" });
+    const failed = await gitFact("x", ["rev-parse", "missing"], { host: failedHost.host, env, timeoutMs: 500 });
+    expect(failed).toEqual({ ok: false, code: 7, stderr: "fatal: bad revision\n" });
+    expect(JSON.stringify(failed)).not.toContain("do-not-print-this-secret");
+  });
+
+  test("a spawn failure names the Git operation without stderr or environment secrets", async () => {
+    const fake = fakeGitHost({ throwNotFound: true });
+    const gitFact = requireGitFact();
+    const result = await gitFact("x", ["cat-file", "-t", "HEAD"], {
+      host: fake.host,
+      env: { ...process.env, GIT_SHIM_SECRET: "do-not-print-this-secret" },
+      timeoutMs: 500,
+    });
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.stderr).toBe("git cat-file -t HEAD: spawn git ENOENT");
+      expect(result.stderr).not.toContain("do-not-print-this-secret");
+    }
+    expect(fake.childKills).toEqual([]);
+  });
+
+  test("expiry on a Git path that would fail preserves the operation and captured stderr", async () => {
+    const gitFact = requireGitFact();
+    vi.useFakeTimers();
+    try {
+      const fake = fakeGitHost({ status: 7, afterMs: 1000, stderr: "error: still running\n" });
+      const pending = gitFact("x", ["fetch", "origin"], {
+        host: fake.host,
+        env: { ...process.env },
+        timeoutMs: 300,
+      });
+      await vi.advanceTimersByTimeAsync(300);
+      await vi.advanceTimersByTimeAsync(700);
+      expect(await pending).toEqual({
+        ok: false,
+        code: null,
+        stderr: "git fetch origin timed out after 300ms\nerror: still running",
+      });
+      expect(fake.childKills).toEqual(["SIGTERM"]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   test("parseLsTreeZ parses NUL-delimited ls-tree entries and rejects malformed records", () => {

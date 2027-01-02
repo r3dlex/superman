@@ -1,5 +1,6 @@
 import { posix } from "node:path";
-import { type MutationEngineConfigEntry, validateMutationEnginesConfig } from "./gates/mutationEngine.ts";
+import { configPairPendingMessage, pendingConfigPairTemp } from "./configPair.ts";
+import { type MutationEngineConfigEntry, validateMutationConfig } from "./gates/mutationEngine.ts";
 import { loadJsonFile } from "./load.ts";
 import type { WazaGateConfig } from "./policy/waza.ts";
 import type { SchemaError } from "./schema.ts";
@@ -190,10 +191,12 @@ function validateReviewer({ approvers, reviewer }: SupermanConfig["identity"]): 
 }
 
 export function loadConfig(cwd: string): { config?: SupermanConfig; errors: SchemaError[] } {
+  const pending = pendingConfigPairTemp(cwd);
+  if (pending) return { errors: [{ pointer: "", message: configPairPendingMessage(pending) }] };
   const { value, errors } = loadJsonFile<SupermanConfig>(cwd, "superman.config.json", "config");
   const semanticErrors = [
     ...validateAffectedIgnore(value?.affected?.ignore),
-    ...validateMutationEnginesConfig(value?.gates.mutation?.engines),
+    ...validateMutationConfig(value?.gates.mutation),
     ...validateDeclaredEnv(value?.gates.env),
     ...(value ? validateReviewer(value.identity) : []),
   ];

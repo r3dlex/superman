@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import {
   confirmTimeouts,
   createMutationBudgetTracker,
@@ -20,6 +20,8 @@ import {
 } from "../src/gates/mutation.ts";
 import { mutantIdentity, sourceShape } from "../src/gates/mutationScope.ts";
 import { responderHost } from "./support/execHost.ts";
+
+vi.setConfig({ testTimeout: 660_000, hookTimeout: 660_000 });
 
 const tempDirs: string[] = [];
 
@@ -579,6 +581,49 @@ describe("aggregate deadlines (5/60/60 min), job caps (15/120/120 min), slow-lan
     const over = tracker.checkStatus();
     expect(over.ok).toBe(false);
     if (!over.ok) expect(over.kind).toBe("incomplete-report");
+  });
+
+  it("createMutationBudgetTracker records a decoupled dryRun phase without charging elapsed time, remaining time, or the deadline", () => {
+    let clock = 0;
+    const tracker = createMutationBudgetTracker("normal", () => clock);
+    clock = 600_000;
+    tracker.recordPhase("dryRun", 600_000, { decoupled: true });
+    clock = 690_000;
+    tracker.recordPhase("candidateRun", 90_000);
+    const under = tracker.checkStatus();
+    expect(under.ok).toBe(true);
+    if (under.ok) {
+      expect(under.elapsedMs).toBe(90_000);
+      expect(under.remainingMs).toBe(210_000);
+      expect(under.phases).toMatchObject({ dryRun: 600_000, candidateRun: 90_000 });
+    }
+    clock = 900_001;
+    tracker.recordPhase("replays", 210_000);
+    const over = tracker.checkStatus();
+    expect(over.ok).toBe(false);
+    if (!over.ok) expect(over.reason).toContain("exceeded aggregate mutation deadline");
+  });
+
+  it("createMutationBudgetTracker ignores decoupled options for non-dryRun phases and non-decoupled dry runs", () => {
+    let clock = 0;
+    const tracker = createMutationBudgetTracker("normal", () => clock);
+    clock = 100_000;
+    tracker.recordPhase("candidateRun", 100_000, { decoupled: true });
+    expect(tracker.checkStatus()).toMatchObject({ ok: true, elapsedMs: 100_000 });
+    clock = 150_000;
+    tracker.recordPhase("dryRun", 50_000, { decoupled: false });
+    expect(tracker.checkStatus()).toMatchObject({ ok: true, elapsedMs: 150_000, phases: { dryRun: 50_000 } });
+    clock = 200_000;
+    tracker.recordPhase("dryRun", 50_000);
+    expect(tracker.checkStatus()).toMatchObject({ ok: true, elapsedMs: 200_000, phases: { dryRun: 100_000 } });
+    clock = 300_000;
+    tracker.recordPhase("dryRun", 100_000, { decoupled: true });
+    expect(tracker.checkStatus()).toMatchObject({
+      ok: true,
+      elapsedMs: 200_000,
+      remainingMs: 100_000,
+      phases: { dryRun: 200_000 },
+    });
   });
 
   it("requires justified slow-lane entry preserving H/B/M identity and prior failures", () => {

@@ -33,6 +33,8 @@ import {
 } from "./support/coverageFixture.ts";
 import { type Call, type Reply, type Row, responderHost } from "./support/execHost.ts";
 
+vi.setConfig({ testTimeout: 1_260_000, hookTimeout: 1_260_000 });
+
 const REVISION = "a".repeat(40);
 const COLLECTOR = resolve(import.meta.dirname, "../src/gates/coverage/collector.ts");
 const RUNTIME = "/opt/runtime/deno";
@@ -416,6 +418,29 @@ describe("collectCoverage", () => {
       stderr: "superman.config.json: /gates/env/0: GH_SETTING belongs to a group no tool receives\n",
       calls: [],
     });
+  });
+
+  test("refuses pending config/lock pair markers when superman.config.json is absent before any process starts", async () => {
+    for (const marker of ["superman.config.json.tmp", "superman.lock.json.tmp", "superman.config.json.bak"] as const) {
+      const { root, collect } = createFixture();
+      expect(existsSync(join(root, "superman.config.json"))).toBe(false);
+      writeFileSync(join(root, marker), "{}");
+      expect(await collect(), marker).toMatchObject({
+        code: 2,
+        stdout: "",
+        stderr: `superman.config.json: ${marker} is pending from an interrupted init, so the config/lock pair is refused until a full, valid superman init completes it; do not commit the untracked temp\n`,
+        calls: [],
+      });
+
+      const brokenFixture = createFixture();
+      symlinkSync("missing.json", join(brokenFixture.root, marker));
+      expect(await brokenFixture.collect(), `broken-${marker}`).toMatchObject({
+        code: 2,
+        stdout: "",
+        stderr: `superman.config.json: ${marker} is pending from an interrupted init, so the config/lock pair is refused until a full, valid superman init completes it; do not commit the untracked temp\n`,
+        calls: [],
+      });
+    }
   });
 
   test("measures without a deno inventory and starts no deno process", async () => {

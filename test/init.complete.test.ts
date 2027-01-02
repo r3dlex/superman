@@ -594,7 +594,9 @@ test("a resolved profile renders the reviewed self-hosted workflow and preserves
   expect((await init(cwd, ["--ci-profile", "profile.json"])).code).toBe(0);
   const path = join(cwd, ".github", "workflows", "superman.yml");
   const workflow = readFileSync(path, "utf8");
-  expect(workflow).toContain("    if: github.event_name != 'schedule'\n");
+  expect(workflow).toContain(
+    "    if: github.event_name != 'schedule' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)\n",
+  );
   expect(workflow).toContain(
     "    runs-on:\n      group: ${{ matrix.runnerGroup }}\n      labels: ${{ matrix.runsOn }}\n",
   );
@@ -637,4 +639,23 @@ test("the generated Deno hook runs under real Deno and delegates to the resolved
     execFileSync(join(cwd, ".superman", "hooks", "pre-commit"), [], { cwd, env, timeout: 30_000 });
     expect(readFileSync(marker, "utf8")).toBe("ran");
   });
+});
+
+test("re-init preserves enabled: false with only N/A engine entries byte-stably", async () => {
+  const cwd = fixture();
+  expect((await init(cwd)).code).toBe(0);
+  const configPath = join(cwd, "superman.config.json");
+  const config = JSON.parse(readFileSync(configPath, "utf8")) as { gates: Record<string, unknown> };
+  config.gates.mutation = {
+    enabled: false,
+    engines: [{ language: "ts", status: "n/a", reason: "declared unmeasured" }],
+  };
+  const before = `${JSON.stringify(config, null, 2)}\n`;
+  writeFileSync(configPath, before);
+  git(cwd, "add", "-A");
+  git(cwd, "commit", "-qm", "unmeasured");
+  const rerun = await init(cwd);
+  expect(rerun).toEqual({ code: 0, stdout: "init: ok\n", stderr: "" });
+  expect(readFileSync(configPath, "utf8")).toBe(before);
+  expect(git(cwd, "status", "--porcelain")).toBe("");
 });

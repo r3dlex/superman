@@ -9,7 +9,6 @@ import { createTsProvider } from "../affected/ts.ts";
 import type { RepoContext } from "../affected/types.ts";
 import { canonicalJson } from "../canonicalJson.ts";
 import type { SupermanConfig } from "../config.ts";
-import { nonEmptyText } from "../core/json.ts";
 import type { ExecHost } from "../exec.ts";
 import { branchMatches } from "../glob.ts";
 import type { ReceiptResultInput } from "../receipt.ts";
@@ -22,6 +21,7 @@ import {
   type EngineSelectionPlan,
   type EvaluatedEngineOutcomes,
   evaluateEngineOutcomes,
+  inspectUnmeasuredTransition,
   isEngineDeclaration,
   MUTATION_LANGUAGES,
   type MutationEngineAdapter,
@@ -39,6 +39,7 @@ import {
   resolveStageEngineLeg,
   validateEngineMutantEntry,
   validateEngineOptions,
+  validateMutationConfig,
   validateMutationEnginesConfig,
 } from "./mutationEngine.ts";
 
@@ -81,6 +82,7 @@ export type MutationEngineSeamContext = {
   baseSha: string;
   evaluatedSha: string;
   lane: MutationEngineLane;
+  mutationEnabled?: boolean;
   mutationEngines: readonly MutationEngineConfigEntry[];
   mutationEngine?: string;
   adapters: readonly MutationEngineAdapter[];
@@ -158,45 +160,6 @@ export async function detectRepositoryLanguages(
     if (await provider.detect(repo)) detected.add(provider.id as MutationLanguage);
   }
   return [...detected].sort();
-}
-
-function findNaDeclaration(
-  declarations: readonly GateStatusDeclaration[],
-  stage: "pre-pr" | "ci" | "nightly",
-  currentLeg: string,
-  engine: string | undefined,
-): GateStatusDeclaration | undefined {
-  return declarations.find(
-    (entry) =>
-      entry.gate === "G6" &&
-      entry.engine === engine &&
-      entry.stage === stage &&
-      normalizePlatformLeg(entry.leg) === currentLeg &&
-      entry.status === "n/a",
-  );
-}
-
-function checkEmptySelectionDeclaration(
-  engine: string,
-  stage: "pre-pr" | "ci" | "nightly",
-  leg: string,
-  declarations: readonly GateStatusDeclaration[],
-  fallbackReason: string,
-): { ok: true; reason: string } | { ok: false; reason: string } {
-  const currentLeg = normalizePlatformLeg(leg);
-  const decl =
-    findNaDeclaration(declarations, stage, currentLeg, engine) ??
-    findNaDeclaration(declarations, stage, currentLeg, undefined);
-  if (decl) {
-    const reason = nonEmptyText(decl.reason);
-    return reason
-      ? { ok: true, reason }
-      : { ok: false, reason: `G6: declaration for ${engine} n/a requires a non-empty reason` };
-  }
-  return {
-    ok: false,
-    reason: `G6: undeclared n/a for ${engine} (${fallbackReason}) on ${stage}/${currentLeg}`,
-  };
 }
 
 function verifyFreshOwnedReportFile(
@@ -688,18 +651,20 @@ function buildEmptySelectionSubResult(params: {
     ...(omissions.length > 0 ? { omissions } : {}),
     ...(rawCounts ? { rawCounts } : {}),
   };
-  if (allowSlowLaneNa) {
-    return {
-      ...baseMeta,
-      status: "n/a",
-      reason: `g6-slow (${entry.tool}): ${fallbackReason}`,
-    };
+  const observedReason = allowSlowLaneNa ? `g6-slow (${entry.tool}): ${fallbackReason}` : fallbackReason;
+  const verdict = evaluateGateStatus(
+    { gate: "G6", engine: entry.tool, status: "n/a", reason: observedReason },
+    ctx.gateDeclarations,
+    { stage: ctx.stage, leg },
+  );
+  if (!verdict.ok) {
+    return { ...baseMeta, status: "fail", kind: "policy-refusal", reason: verdict.reason };
   }
-  const decl = checkEmptySelectionDeclaration(entry.tool, ctx.stage, leg, ctx.gateDeclarations, fallbackReason);
-  if (!decl.ok) {
-    return { ...baseMeta, status: "fail", kind: "policy-refusal", reason: decl.reason };
-  }
-  return { ...baseMeta, status: "n/a", reason: decl.reason };
+  return {
+    ...baseMeta,
+    status: "n/a",
+    reason: allowSlowLaneNa ? `${observedReason} (${verdict.reason})` : verdict.reason,
+  };
 }
 
 type PlannedMeasuredRun = {
@@ -1680,15 +1645,37 @@ async function runSingleLocalEngine(params: {
       declaredOptions,
       version: installed.version,
     });
-    const status = outcome.result.status === "pass" ? "pass" : outcome.result.status === "n/a" ? "n/a" : "fail";
+    const rawStatus = outcome.result.status === "pass" ? "pass" : outcome.result.status === "n/a" ? "n/a" : "fail";
+    let status: "pass" | "n/a" | "fail" = rawStatus;
+    let kind = outcome.result.kind as MutationEngineFailureKind | undefined;
+    let reason = outcome.result.reason;
+    if (rawStatus === "n/a") {
+      const verdict = evaluateGateStatus(
+        {
+          gate: "G6",
+          engine: STRYKER_ENGINE_NAME,
+          status: "n/a",
+          reason: reason ?? "no Stryker mutation scope",
+        },
+        ctx.gateDeclarations,
+        { stage: ctx.stage, leg: currentLeg },
+      );
+      if (!verdict.ok) {
+        status = "fail";
+        kind = "policy-refusal";
+        reason = verdict.reason;
+      } else {
+        reason = verdict.reason;
+      }
+    }
     const sub: MutationEngineSubResult = {
       language: entry.language,
       engine: STRYKER_ENGINE_NAME,
       version: installed.version,
       leg: currentLeg,
       status,
-      ...(outcome.result.kind ? { kind: outcome.result.kind as MutationEngineFailureKind } : {}),
-      ...(outcome.result.reason ? { reason: outcome.result.reason } : {}),
+      ...(kind ? { kind } : {}),
+      ...(reason ? { reason } : {}),
       selectionRule: outcome.result.selectionRule ?? selectionRule,
       ...(outcome.result.score !== undefined ? { score: outcome.result.score } : {}),
       ...(outcome.result.survivors ? { survivors: outcome.result.survivors } : {}),
@@ -1794,37 +1781,14 @@ function aggregateLegResults(
   const allNa = subResults.every((sub) => sub.status === "n/a");
   if (allNa) {
     const allDelegated = subResults.every((sub) => sub.delegatedTo !== undefined);
-    if (allDelegated) {
-      const gateVerdict = evaluateGateStatus(
-        { gate: "G6", status: "n/a", reason: "all declared mutation engines delegated on this leg" },
-        ctx.gateDeclarations,
-        { stage: ctx.stage, leg: currentLeg },
-      );
-      if (!gateVerdict.ok) {
-        return wrapLegOutcome(
-          ctx,
-          {
-            gate: "G6",
-            status: "fail",
-            kind: "policy-refusal",
-            reason: gateVerdict.reason,
-            ...singleFields,
-          },
-          subResults,
-        );
-      }
-      return wrapLegOutcome(
-        ctx,
-        { gate: "G6", status: "n/a", reason: gateVerdict.reason, ...singleFields },
-        subResults,
-      );
-    }
     return wrapLegOutcome(
       ctx,
       {
         gate: "G6",
         status: "n/a",
-        reason: subResults.map((sub) => sub.reason).join("; "),
+        reason: allDelegated
+          ? "all declared mutation engines delegated on this leg"
+          : subResults.map((sub) => sub.reason).join("; "),
         ...singleFields,
       },
       subResults,
@@ -1846,12 +1810,31 @@ function aggregateLegResults(
 
 export async function executeMutationEngineSeam(ctx: MutationEngineSeamContext): Promise<MutationEngineSeamOutcome> {
   const currentLeg = normalizePlatformLeg(ctx.leg);
-  const configErrors = validateMutationEnginesConfig(ctx.mutationEngines);
+  const configErrors =
+    ctx.mutationEnabled !== undefined
+      ? validateMutationConfig({ enabled: ctx.mutationEnabled, engines: ctx.mutationEngines })
+      : validateMutationEnginesConfig(ctx.mutationEngines);
   if (configErrors.length > 0) {
     return policyRefusalOutcome(
       `G6: invalid gates.mutation.engines: ${configErrors.map((e) => `${e.pointer}: ${e.message}`).join("; ")}`,
     );
   }
+  const candRatchetBlob =
+    (await ctx.readGitBlob(ctx.evaluatedSha, "superman.ratchet.json")) ??
+    (ctx.candidateFiles.includes("superman.ratchet.json")
+      ? readDiskBytes(ctx.scanRoot, "superman.ratchet.json")?.toString("utf8")
+      : undefined);
+  const transition = await inspectUnmeasuredTransition({
+    gate: "G6",
+    baseSha: ctx.baseSha,
+    evaluatedSha: ctx.evaluatedSha,
+    branch: ctx.branch,
+    scanRoot: ctx.scanRoot,
+    candidateFiles: ctx.candidateFiles,
+    candRatchetBlob,
+    readGitBlob: ctx.readGitBlob,
+  });
+  if (!transition.ok) return policyRefusalOutcome(transition.reason, currentLeg);
   const detectedLanguages = await detectRepositoryLanguages(ctx);
   const declaredByLanguage = new Map(ctx.mutationEngines.map((entry) => [entry.language, entry]));
   const missingLanguages = detectedLanguages.filter((lang) => !declaredByLanguage.has(lang));
@@ -1866,6 +1849,15 @@ export async function executeMutationEngineSeam(ctx: MutationEngineSeamContext):
     return policyRefusalOutcome(`G6: requested slow-lane mutation engine "${slowTarget}" is not declared`);
   }
   if (activeDeclarations.length === 0) {
+    if (ctx.mutationEngines.length === 0) {
+      return policyRefusalOutcome(
+        "G6: gates.mutation.engines is empty; declared unmeasured requires at least one N/A engine entry",
+        currentLeg,
+      );
+    }
+    if (candRatchetBlob !== undefined) {
+      return policyRefusalOutcome("G6: declared unmeasured state forbids superman.ratchet.json", currentLeg);
+    }
     const naReasons = ctx.mutationEngines
       .map((entry) => `${entry.language}: ${(entry as { reason: string }).reason}`)
       .join("; ");
@@ -1873,7 +1865,7 @@ export async function executeMutationEngineSeam(ctx: MutationEngineSeamContext):
       result: {
         gate: "G6",
         status: "n/a",
-        reason: naReasons || "all detected languages declared n/a",
+        reason: naReasons,
         leg: currentLeg,
         engines: [],
       },

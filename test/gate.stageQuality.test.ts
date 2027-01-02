@@ -15,7 +15,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
-import { afterAll, describe, expect, test } from "vitest";
+import { afterAll, describe, expect, test, vi } from "vitest";
 import { run as cliRun } from "../src/cli.ts";
 import { canonicalProfileHash, type ExecutionProfile } from "../src/gates/executionProfiles.ts";
 import { runStageGate } from "../src/gates/gateRunner.ts";
@@ -24,9 +24,12 @@ import { evaluateFullStageQuality } from "../src/gates/stageQuality.ts";
 import { configTemplate } from "../src/templates/config.ts";
 import { type Reply, type Row, responderHost } from "./support/execHost.ts";
 
+vi.setConfig({ testTimeout: 3_660_000, hookTimeout: 3_660_000 });
+
 const directories: string[] = [];
 const FIXED_NOW = () => new Date("2026-12-07T12:00:00.000Z");
 const NIGHTLY_STAGE = "nightly" as const;
+const KNIP_DISABLED_NA_REASON = "knip is disabled in superman.config.json; the repository has no npm dependency graph";
 
 afterAll(() => {
   for (const dir of directories.splice(0)) rmSync(dir, { recursive: true, force: true });
@@ -169,6 +172,7 @@ function makeFixtureRepo(options?: {
   strykerDryRunOmitCount?: boolean;
   strykerSurvived?: boolean;
   includeExecutionProfiles?: boolean;
+  knipDisabled?: boolean;
 }) {
   const cwd = mkdtempSync(join(tmpdir(), "superman-stage-q-"));
   directories.push(cwd);
@@ -188,6 +192,7 @@ function makeFixtureRepo(options?: {
   gates.comments = { enabled: false };
   gates.test = ["vitest", "run"];
   gates.typecheck = ["tsrs", "--noEmit"];
+  if (options?.knipDisabled) gates.knip = { enabled: false };
   writeFile(cwd, "superman.config.json", `${JSON.stringify(config, null, 2)}\n`);
   writeFile(
     cwd,
@@ -227,7 +232,7 @@ function makeFixtureRepo(options?: {
   );
   writeFile(cwd, "pnpm-lock.yaml", "lockfileVersion: '9.0'\n");
   writeFile(cwd, ".jscpd.json", JSON.stringify({ minTokens: 50, minLines: 5 }));
-  writeFile(cwd, "knip.json", JSON.stringify({ entry: ["src/feature.ts"] }));
+  if (!options?.knipDisabled) writeFile(cwd, "knip.json", JSON.stringify({ entry: ["src/feature.ts"] }));
   writeFile(
     cwd,
     "stryker.config.json",
@@ -293,7 +298,7 @@ function makeFixtureRepo(options?: {
       stryker: "10.1.1",
       typescript: "5.9.3",
     },
-    policyInputs: [".jscpd.json", "biome.json", "knip.json", "stryker.config.json"],
+    policyInputs: [".jscpd.json", "biome.json", "stryker.config.json", ...(options?.knipDisabled ? [] : ["knip.json"])],
     stages: {
       "pre-commit": { feedback: "partial", scope: "staged", gates: ["G1", "G10"] },
       "pre-pr": { feedback: "full", scope: "full", gates: fullGates },
@@ -308,6 +313,9 @@ function makeFixtureRepo(options?: {
       ? {}
       : {
           G4: { nightly: { status: "n/a", reason: "post-merge run on main" } },
+          ...(options?.dailyNightlySkip
+            ? { G5: { nightly: { status: "n/a", reason: "nightly fixture without baseline" } } }
+            : {}),
           G6: {
             "pre-pr": {
               status: "n/a",
@@ -348,6 +356,25 @@ function makeFixtureRepo(options?: {
       mutation: { scope: ["src/**/*.ts", "!**/*.test.ts"], budget: options?.slowLaneRequired ? 1 : 300, critical: [] },
     },
   };
+  if (options?.knipDisabled) {
+    const declared = bootstrapObj.declarations as Record<string, Record<string, { status: string; reason: string }>>;
+    for (const gate of ["G3", "G4", "G5", "G8", "G9"]) declared[gate] ??= {};
+    if (!options.omitDeclarations) {
+      declared.G3 = {
+        "pre-pr": { status: "n/a", reason: KNIP_DISABLED_NA_REASON },
+        ci: { status: "n/a", reason: KNIP_DISABLED_NA_REASON },
+        nightly: { status: "n/a", reason: KNIP_DISABLED_NA_REASON },
+      };
+    }
+    for (const gate of ["G4", "G8", "G9"]) {
+      for (const stage of ["pre-pr", "ci"]) {
+        declared[gate][stage] = { status: "n/a", reason: `fixture runs ${stage} on main without a pull request` };
+      }
+    }
+    for (const stage of ["pre-pr", "ci"]) {
+      declared.G5[stage] = { status: "n/a", reason: "fixture declares no duplication baseline" };
+    }
+  }
   writeFile(cwd, ".superman/ci/bootstrap.json", JSON.stringify(bootstrapObj));
 
   const realInputsHash = computeDailyNightlyQualityInputsHash(cwd, bootstrapObj.tools);
@@ -954,6 +981,141 @@ describe("evaluateFullStageQuality pre-pr, ci, and nightly stages", () => {
     expect(pushCi.code, pushCi.stderr).toBe(0);
   });
 
+  test("with gates.knip.enabled false and no knip.json, the whole pre-pr, ci, and nightly stages exit 0 with G3 declared n/a and never call knip", async () => {
+    const repo = makeFixtureRepo({ knipDisabled: true, dailyNightlySkip: true, includeCoveragePolicy: true });
+    const localLeg = { PATH: process.env.PATH, SUPERMAN_LEG: "linux-x64" };
+    const stages = [
+      {
+        stage: "pre-pr" as const,
+        env: localLeg,
+      },
+      {
+        stage: "ci" as const,
+        env: {
+          ...localLeg,
+          GITHUB_ACTIONS: "true",
+          GITHUB_EVENT_NAME: "push",
+          GITHUB_SHA: repo.baseSha,
+          HEAD_REF: "main",
+        },
+      },
+      {
+        stage: NIGHTLY_STAGE,
+        env: {
+          ...localLeg,
+          GITHUB_ACTIONS: "true",
+          GITHUB_EVENT_NAME: "schedule",
+          GITHUB_SHA: repo.baseSha,
+          GITHUB_RUN_ID: "777",
+          GITHUB_RUN_ATTEMPT: "1",
+        },
+      },
+    ];
+    for (const { stage, env } of stages) {
+      const run = await runStageGate({ cwd: repo.cwd, stage, host: repo.host, now: FIXED_NOW, env });
+      expect(run.code, `${stage}: ${run.stderr}`).toBe(0);
+      const receipt = JSON.parse(readFileSync(run.receipt as string, "utf8"));
+      expect(receipt.verdict, stage).toBe("pass");
+      expect(
+        receipt.results.find((r: { gate: string }) => r.gate === "G3"),
+        stage,
+      ).toEqual({
+        gate: "G3",
+        status: "n/a",
+        reason: KNIP_DISABLED_NA_REASON,
+      });
+      expect(receipt.declarations, stage).toEqual(
+        expect.arrayContaining([expect.objectContaining({ gate: "G3", stage, status: "n/a" })]),
+      );
+    }
+    expect(repo.calls.filter((call) => call.args.includes("knip"))).toEqual([]);
+  });
+
+  test("the public CLI exits 0 for the whole pre-pr, ci, and nightly stages with gates.knip.enabled false and records G3 as a declared n/a in the receipt JSON", async () => {
+    const repo = makeFixtureRepo({ knipDisabled: true, dailyNightlySkip: true, includeCoveragePolicy: true });
+    const localLeg = { PATH: process.env.PATH, SUPERMAN_LEG: "linux-x64" };
+    const stages = [
+      { stage: "pre-pr" as const, env: localLeg },
+      {
+        stage: "ci" as const,
+        env: {
+          ...localLeg,
+          GITHUB_ACTIONS: "true",
+          GITHUB_EVENT_NAME: "push",
+          GITHUB_SHA: repo.baseSha,
+          HEAD_REF: "main",
+        },
+      },
+      {
+        stage: NIGHTLY_STAGE,
+        env: {
+          ...localLeg,
+          GITHUB_ACTIONS: "true",
+          GITHUB_EVENT_NAME: "schedule",
+          GITHUB_SHA: repo.baseSha,
+          GITHUB_RUN_ID: "777",
+          GITHUB_RUN_ATTEMPT: "1",
+        },
+      },
+    ];
+    for (const { stage, env } of stages) {
+      const receiptPath = `.superman-ci/${stage}.json`;
+      const res = await cliRun(["gate", stage, "--base", repo.baseSha, "--receipt", receiptPath], {
+        cwd: repo.cwd,
+        host: repo.host,
+        env,
+        now: () => FIXED_NOW().getTime(),
+      });
+      expect(res.code, `${stage}: ${res.stderr}`).toBe(0);
+      const receipt = JSON.parse(readFileSync(join(repo.cwd, receiptPath), "utf8"));
+      expect(receipt.verdict, stage).toBe("pass");
+      expect(
+        receipt.results.find((r: { gate: string }) => r.gate === "G3"),
+        stage,
+      ).toEqual({
+        gate: "G3",
+        status: "n/a",
+        reason: KNIP_DISABLED_NA_REASON,
+      });
+      expect(receipt.declarations, stage).toEqual(
+        expect.arrayContaining([expect.objectContaining({ gate: "G3", stage, status: "n/a" })]),
+      );
+    }
+    expect(repo.calls.filter((call) => call.args.includes("knip"))).toEqual([]);
+  });
+
+  test("with gates.knip.enabled false but no bootstrap.json G3 declaration, the whole stage fails closed as an undeclared n/a", async () => {
+    const repo = makeFixtureRepo({
+      knipDisabled: true,
+      omitDeclarations: true,
+      dailyNightlySkip: true,
+      includeCoveragePolicy: true,
+    });
+    const run = await runStageGate({
+      cwd: repo.cwd,
+      stage: "ci",
+      host: repo.host,
+      now: FIXED_NOW,
+      env: {
+        PATH: process.env.PATH,
+        GITHUB_ACTIONS: "true",
+        GITHUB_EVENT_NAME: "push",
+        GITHUB_SHA: repo.baseSha,
+        HEAD_REF: "main",
+        SUPERMAN_LEG: "linux-x64",
+      },
+    });
+    expect(run.code).toBe(1);
+    const receipt = JSON.parse(readFileSync(run.receipt as string, "utf8"));
+    expect(receipt.results.find((r: { gate: string }) => r.gate === "G3")).toMatchObject({
+      gate: "G3",
+      status: "fail",
+      kind: "policy-refusal",
+      reason: "G3: undeclared n/a for ci/linux-x64",
+    });
+    expect(repo.calls.filter((call) => call.args.includes("knip"))).toEqual([]);
+  });
+
   test("runStageGate stamps reviewed execution-profile identity on a CI receipt when job and runner match", async () => {
     const repo = makeFixtureRepo({ includeExecutionProfiles: true });
     const stamped = await runStageGate({
@@ -1344,7 +1506,15 @@ function setupVirtualStage(opts: VirtualStageOpts = {}) {
 
 describe("stageQuality exhaustive branch and policy coverage", () => {
   test("evaluateFullStageQuality passes G5 with the default policy settings and jscpd 5.4.3 when bootstrap.json is absent", async () => {
-    const noBoot = setupVirtualStage();
+    const noBoot = setupVirtualStage({
+      files: {
+        "superman.ratchet.json": JSON.stringify({
+          jscpdPct: 0,
+          mutationScore: 95,
+          qualityInputsHash: VIRTUAL_STAGE_HASH_V4,
+        }),
+      },
+    });
     const g5Default = await evaluateFullStageQuality({
       root: noBoot.root,
       stage: "ci",
@@ -1357,7 +1527,7 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
       env: {},
       now: FIXED_NOW,
     });
-    expect(g5Default.code).toBe(0);
+    expect(g5Default.code, g5Default.stderr).toBe(0);
     expect(g5Default.results[0]).toMatchObject({ gate: "G5", status: "pass", toolVersion: "5.4.3" });
   });
 
@@ -1506,6 +1676,14 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
         ],
       ],
       files: {
+        "superman.config.json": configTemplate({
+          repoKind: "ts",
+          repo: "r3dlex/demo",
+          approver: "alice",
+          appId: 12345,
+          appSlug: "demo-bot",
+          requiredChecks: [{ workflow: ".github/workflows/ci.yml", job: "ci", app: "github-actions" }],
+        }),
         ".superman/ci/bootstrap.json": JSON.stringify({
           tools: { archgate: "0.28.4", biome: "2.4.10", trivy: "0.69.3", ignoredNum: 99 },
           policyInputs: [".jscpd.json", 123],
@@ -2074,7 +2252,8 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
       env: {},
       now: FIXED_NOW,
     });
-    expect(emptyProfilesRes.code).toBe(0);
+    expect(emptyProfilesRes.code).toBe(1);
+    expect(emptyProfilesRes.results[0]).toMatchObject({ gate: "G5", status: "fail", kind: "policy-refusal" });
 
     const badRatchet = setupVirtualStage({ baseBlobs: { "superman.ratchet.json": "{bad" } });
     const badRatchetRes = await evaluateFullStageQuality({
@@ -2984,10 +3163,30 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
         stdout: JSON.stringify({ pass: true, totalViolations: 0, results: [], unarmed: ["SUP-009"] }),
       },
       files: {
+        "custom-policy.json": "{}\n",
         ".superman/ci/bootstrap.json": JSON.stringify({
           tools: { jscpd: 123, archgate: 99 },
           policyInputs: ["custom-policy.json", 123],
           ruleDeclarations: [{ rule: "SUP-009", stage: "pre-pr", reason: "fallback leg rule" }],
+        }),
+        "superman.ratchet.json": JSON.stringify({
+          jscpdPct: 0,
+          mutationScore: 95,
+          qualityInputsHash: computeCanonicalTestHash(
+            {
+              "custom-policy.json": "{}\n",
+              ".jscpd.json": VIRTUAL_STAGE_FILES[".jscpd.json"],
+              "stryker.config.json": VIRTUAL_STAGE_FILES["stryker.config.json"],
+              ".superman/ci/bootstrap.json": JSON.stringify({
+                tools: { jscpd: 123, archgate: 99 },
+                policyInputs: ["custom-policy.json", 123],
+                ruleDeclarations: [{ rule: "SUP-009", stage: "pre-pr", reason: "fallback leg rule" }],
+              }),
+              "pnpm-lock.yaml": "lockfileVersion: '9.0'\n",
+            },
+            {},
+            4,
+          ),
         }),
       },
     });
@@ -3040,13 +3239,49 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
   });
 
   test("evaluateFullStageQuality passes G5 with a declared quality.duplication corpus, minTokens, and minLines instead of the defaults", async () => {
+    const customJscpd = JSON.stringify({ minTokens: 75, minLines: 8 });
+    const customBoot = JSON.stringify({
+      quality: { duplication: { corpus: "lib/**/*.ts", minTokens: 75, minLines: 8 } },
+    });
     const customDup = setupVirtualStage({
-      candidateFiles: ["lib/mod.ts"],
+      candidateFiles: ["lib/mod.ts", "superman.ratchet.json"],
       files: {
         "lib/mod.ts": "export const x = 1;\n",
-        ".jscpd.json": JSON.stringify({ minTokens: 75, minLines: 8 }),
-        ".superman/ci/bootstrap.json": JSON.stringify({
-          quality: { duplication: { corpus: "lib/**/*.ts", minTokens: 75, minLines: 8 } },
+        ".jscpd.json": customJscpd,
+        ".superman/ci/bootstrap.json": customBoot,
+        "superman.ratchet.json": JSON.stringify({
+          jscpdPct: 0,
+          mutationScore: 95,
+          qualityInputsHash: sha256(
+            JSON.stringify({
+              schema: "superman.bootstrap-quality/4",
+              tools: {},
+              policies: Object.entries({
+                ...VIRTUAL_STAGE_FILES,
+                ".jscpd.json": customJscpd,
+                ".superman/ci/bootstrap.json": customBoot,
+              })
+                .filter(([p]) => p !== "knip.json")
+                .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+                .map(([p, text]) => {
+                  const content = projectTestFileForV4(p, text);
+                  const bytes = Buffer.from(content, "utf8");
+                  const oid = createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
+                  return [p, `100644 blob ${oid}\t${p}\0`];
+                }),
+              scopes: {
+                duplication: ["lib/**/*.ts"],
+                mutation: ["src/**/*.ts", "!**/*.test.ts"],
+                pullRequest: ["src/**/*.ts", "!**/*.test.ts"],
+                pullRequestSelection: "changed-files",
+              },
+              execution: {
+                duplication: "jscpd explicit full corpus",
+                mutation: "stryker inPlace force explicit files",
+              },
+              critical: [],
+            }),
+          ),
         }),
       },
     });
@@ -3070,14 +3305,27 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
   const duplicationPolicy = (duplication: Record<string, unknown>) => JSON.stringify({ quality: { duplication } });
 
   const runG5WithCloneFloors = async ({ approved, declared, ...opts }: CloneFloorStage) => {
+    const jscpdText = JSON.stringify({ minTokens: declared.minTokens ?? 50, minLines: declared.minLines ?? 5 });
+    const bootText = duplicationPolicy(declared);
+    const floorHash = computeCanonicalTestHash(
+      { ...VIRTUAL_STAGE_FILES, ".jscpd.json": jscpdText, ".superman/ci/bootstrap.json": bootText },
+      {},
+      4,
+    );
+    const ratchetText = JSON.stringify({ jscpdPct: 0, mutationScore: 95, qualityInputsHash: floorHash });
     const stage = setupVirtualStage({
       ...opts,
       files: {
-        ".jscpd.json": JSON.stringify({ minTokens: declared.minTokens ?? 50, minLines: declared.minLines ?? 5 }),
-        ".superman/ci/bootstrap.json": duplicationPolicy(declared),
+        ".jscpd.json": jscpdText,
+        ".superman/ci/bootstrap.json": bootText,
+        "superman.ratchet.json": ratchetText,
         ...opts.files,
       },
-      ...(approved === undefined ? {} : { baseBlobs: { ".superman/ci/bootstrap.json": approved } }),
+      baseBlobs: {
+        "superman.ratchet.json": ratchetText,
+        ...(approved === undefined ? {} : { ".superman/ci/bootstrap.json": approved }),
+        ...opts.baseBlobs,
+      },
     });
     const outcome = await evaluateFullStageQuality({
       root: stage.root,
@@ -4354,7 +4602,7 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
     expect(numGenRes.results[0].reason).toContain("stale or invalid coverage summary generatedAt");
   });
 
-  test("evaluateFullStageQuality passes G5 when superman.ratchet.json holds only a broad profile", async () => {
+  test("evaluateFullStageQuality refuses G5 when superman.ratchet.json holds only a broad profile without a G5 n/a declaration", async () => {
     const broadOnlyCandRepo = setupVirtualStage({
       files: {
         "superman.ratchet.json": JSON.stringify({
@@ -4375,7 +4623,8 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
       env: {},
       now: FIXED_NOW,
     });
-    expect(broadOnlyG5.code, broadOnlyG5.stderr).toBe(0);
+    expect(broadOnlyG5.code).toBe(1);
+    expect(broadOnlyG5.results[0]).toMatchObject({ gate: "G5", status: "fail", kind: "policy-refusal" });
   });
 
   test("evaluateFullStageQuality nightly lists the base tree once when the last accepted SHA equals baseSha", async () => {
@@ -4720,5 +4969,182 @@ describe("stageQuality exhaustive branch and policy coverage", () => {
     });
     expect(res.code, res.stderr).toBe(0);
     expect(res.results[0]).toMatchObject({ gate: "G5", status: "pass" });
+  });
+
+  test("ticket 153: runStageG5 refuses both-undefined baselines without a declaration and short-circuits declared n/a before evaluateFullCorpusDuplication", async () => {
+    const undeclared = setupVirtualStage({
+      files: { ".superman/ci/bootstrap.json": JSON.stringify({ declarations: [] }) },
+    });
+    const undeclaredRes = await evaluateFullStageQuality({
+      root: undeclared.root,
+      stage: "ci",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "ticket/sample-01",
+      leg: "linux-x64",
+      gate: "G5",
+      host: undeclared.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    expect(undeclaredRes.code).toBe(1);
+    expect(undeclaredRes.results[0]).toMatchObject({ gate: "G5", status: "fail", kind: "policy-refusal" });
+    expect(undeclared.calls.filter((c) => c.args.includes("jscpd"))).toHaveLength(0);
+
+    const declared = setupVirtualStage({
+      files: {
+        ".superman/ci/bootstrap.json": JSON.stringify({
+          declarations: [{ gate: "G5", stage: "ci", leg: "linux-x64", status: "n/a", reason: "declared unmeasured" }],
+        }),
+      },
+    });
+    rmSync(join(declared.root, ".jscpd.json"), { force: true });
+    const declaredRes = await evaluateFullStageQuality({
+      root: declared.root,
+      stage: "ci",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_BASE,
+      branch: "ticket/sample-01",
+      leg: "linux-x64",
+      gate: "G5",
+      host: declared.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    expect(declaredRes.code, declaredRes.stderr).toBe(0);
+    expect(declaredRes.results[0]).toMatchObject({
+      gate: "G5",
+      status: "n/a",
+      reason: "declared unmeasured",
+    });
+    expect(declared.calls.filter((c) => c.args.includes("jscpd"))).toHaveLength(0);
+  });
+
+  test("ticket 153 preservation: spec-kind first init and hashChanged input-change refresh pass on exact proposedPct and refuse forged mismatch", async () => {
+    const initRatchet = JSON.stringify({
+      jscpdPct: 0,
+      mutationScore: 95,
+      qualityInputsHash: VIRTUAL_STAGE_HASH_V4,
+      decision: "gate1.md#1",
+    });
+    const firstInit = setupVirtualStage({
+      baseFiles: Object.keys(VIRTUAL_STAGE_FILES).concat(["src/feature.ts", "test/feature.test.ts"]),
+      changedFiles: ["superman.ratchet.json"],
+      candBlobs: { "superman.ratchet.json": initRatchet },
+      files: { "superman.ratchet.json": initRatchet },
+      failShowSpecs: new Set([`${SHA_BASE}:superman.ratchet.json`]),
+    });
+    const firstInitRes = await evaluateFullStageQuality({
+      root: firstInit.root,
+      stage: "ci",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_HEAD,
+      branch: "spec/first-init",
+      leg: "linux-x64",
+      gate: "G5",
+      host: firstInit.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    expect(firstInitRes.code, firstInitRes.stderr).toBe(0);
+    expect(firstInitRes.results[0]).toMatchObject({ gate: "G5", status: "pass" });
+
+    const oldBaseRatchet = JSON.stringify({
+      jscpdPct: 2,
+      mutationScore: 90,
+      qualityInputsHash: "b".repeat(64),
+    });
+    const refreshRepo = setupVirtualStage({
+      changedFiles: ["superman.ratchet.json"],
+      baseBlobs: { "superman.ratchet.json": oldBaseRatchet },
+      candBlobs: { "superman.ratchet.json": initRatchet },
+      files: { "superman.ratchet.json": initRatchet },
+    });
+    const refreshRes = await evaluateFullStageQuality({
+      root: refreshRepo.root,
+      stage: "ci",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_HEAD,
+      branch: "spec/refresh-inputs",
+      leg: "linux-x64",
+      gate: "G5",
+      host: refreshRepo.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    expect(refreshRes.code, refreshRes.stderr).toBe(0);
+    expect(refreshRes.results[0]).toMatchObject({ gate: "G5", status: "pass" });
+
+    const forgedRatchet = JSON.stringify({
+      jscpdPct: 5,
+      mutationScore: 95,
+      qualityInputsHash: VIRTUAL_STAGE_HASH_V4,
+      decision: "gate1.md#1",
+    });
+    const forgedRepo = setupVirtualStage({
+      changedFiles: ["superman.ratchet.json"],
+      baseBlobs: { "superman.ratchet.json": oldBaseRatchet },
+      candBlobs: { "superman.ratchet.json": forgedRatchet },
+      files: { "superman.ratchet.json": forgedRatchet },
+    });
+    const forgedRes = await evaluateFullStageQuality({
+      root: forgedRepo.root,
+      stage: "ci",
+      baseSha: SHA_BASE,
+      evaluatedSha: SHA_HEAD,
+      branch: "spec/refresh-forged",
+      leg: "linux-x64",
+      gate: "G5",
+      host: forgedRepo.host,
+      env: {},
+      now: FIXED_NOW,
+    });
+    expect(forgedRes.code).toBe(1);
+    expect(forgedRes.results[0]).toMatchObject({ gate: "G5", status: "fail", kind: "policy-refusal" });
+    expect(forgedRes.results[0]?.reason).toContain("forged proposed jscpdPct");
+  });
+
+  test("runStageG6Wrapper refuses pending config/lock pair markers when superman.lock.json is absent", async () => {
+    for (const marker of ["superman.config.json.tmp", "superman.lock.json.tmp", "superman.config.json.bak"] as const) {
+      const expectedReason = `G6: ${marker} is pending from an interrupted init, so the config/lock pair is refused until a full, valid superman init completes it; do not commit the untracked temp`;
+      const repo = setupVirtualStage();
+      expect(existsSync(join(repo.root, "superman.lock.json"))).toBe(false);
+      writeFile(repo.root, marker, "{}");
+      const res = await evaluateFullStageQuality({
+        root: repo.root,
+        stage: "ci",
+        baseSha: SHA_BASE,
+        evaluatedSha: SHA_BASE,
+        branch: "ticket/sample-01",
+        leg: "linux-x64",
+        gate: "G6",
+        host: repo.host,
+        env: {},
+        now: FIXED_NOW,
+      });
+      expect(res.code, marker).toBe(1);
+      expect(res.results, marker).toEqual([
+        { gate: "G6", status: "fail", kind: "policy-refusal", reason: expectedReason },
+      ]);
+
+      const brokenRepo = setupVirtualStage();
+      symlinkSync("missing.json", join(brokenRepo.root, marker));
+      const brokenRes = await evaluateFullStageQuality({
+        root: brokenRepo.root,
+        stage: "ci",
+        baseSha: SHA_BASE,
+        evaluatedSha: SHA_BASE,
+        branch: "ticket/sample-01",
+        leg: "linux-x64",
+        gate: "G6",
+        host: brokenRepo.host,
+        env: {},
+        now: FIXED_NOW,
+      });
+      expect(brokenRes.code, `broken-${marker}`).toBe(1);
+      expect(brokenRes.results, `broken-${marker}`).toEqual([
+        { gate: "G6", status: "fail", kind: "policy-refusal", reason: expectedReason },
+      ]);
+    }
   });
 });

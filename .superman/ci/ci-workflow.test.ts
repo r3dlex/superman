@@ -23,8 +23,9 @@ const toolAssetsPath = join(repository, ".superman/ci/tool-assets.json");
 const isolated = fixtureEnvironment();
 
 const PR_SLOW_SHARD_COUNT = 8;
+const PR_SLOW_SHARD_MAX_PARALLEL = 2;
 const NIGHTLY_SHARD_COUNT = 12;
-const NIGHTLY_BOOTSTRAP_GATES = ["G1", "G2", "G3", "G5", "G7", "G10", "G11", "G13"] as const;
+const NIGHTLY_BOOTSTRAP_GATES = ["G1", "G2", "G3", "G5", "G7", "G10", "G11", "G12", "G13"] as const;
 const FROZEN_PNPM_INSTALL = "pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile";
 
 const PINNED_CHECKOUT = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1";
@@ -125,7 +126,8 @@ function expression(body: string): string {
   return `\${{ ${body} }}`;
 }
 
-const G6_SLOW_FAN_IN_IF = expression("!cancelled() && github.event_name == 'pull_request'");
+const SAME_REPO_PR_GUARD = "github.event.pull_request.head.repo.full_name == github.repository";
+const G6_SLOW_FAN_IN_IF = expression(`!cancelled() && github.event_name == 'pull_request' && ${SAME_REPO_PR_GUARD}`);
 const G6_SLOW_SINGLE_IF = "needs.g6-slow-plan.result == 'success' && needs.g6-slow-plan.outputs.mode == 'single'";
 const G6_SLOW_SHARDED_IF =
   "needs.g6-slow-plan.result == 'success' && needs.g6-slow-plan.outputs.mode == 'sharded-refresh'";
@@ -151,6 +153,7 @@ type WorkflowJob = {
   timeoutMinutes?: string;
   if?: string;
   failFast?: string;
+  maxParallel?: string;
   needs: string[];
   outputs: Record<string, string>;
   env: Record<string, string>;
@@ -388,6 +391,7 @@ function parseJob(id: string, block: SourceLine[]): WorkflowJob {
       const inner = readBlock(block, index + 1, 6);
       const strategyMap = readMapping(inner.lines, 6);
       if (strategyMap["fail-fast"] !== undefined) job.failFast = strategyMap["fail-fast"];
+      if (strategyMap["max-parallel"] !== undefined) job.maxParallel = strategyMap["max-parallel"];
       job.legs = readMatrixLegs(inner.lines);
       index = inner.next;
       continue;
@@ -1347,7 +1351,7 @@ test("ci.yml produces all required check producers plus corpus shard/plan/merge 
   assert.equal(ci.nightlyG6ShardWave3.timeoutMinutes, "60");
   assert.equal(ci.nightlyCorpusMerge.timeoutMinutes, "15");
   assert.equal(ci.g6SlowPlan.timeoutMinutes, "15");
-  assert.equal(ci.g6SlowShard.timeoutMinutes, "60");
+  assert.equal(ci.g6SlowShard.timeoutMinutes, "195");
   assert.equal(ci.g6Slow.timeoutMinutes, "300");
 
   for (const job of ci.workflow.jobs) {
@@ -1470,7 +1474,7 @@ test("ci.yml enforces D25 nightly four-wave K=12 corpus sharding, main-only guar
   );
 
   const bootstrapUnshardedNightly = ci.bootstrap.steps.some((step) =>
-    /src\/main\.ts gate nightly(?! --gate G(?:1|2|3|5|7|10|11|13)\b)/u.test(step.run ?? ""),
+    /src\/main\.ts gate nightly(?! --gate G(?:1|2|3|5|7|10|11|12|13)\b)/u.test(step.run ?? ""),
   );
   assert.equal(bootstrapUnshardedNightly, false, "bootstrap must not run unsharded whole-scope G6 on nightly");
   const nightlyBootstrapMasquerade = ci.bootstrap.steps.some((step) =>
@@ -1497,7 +1501,8 @@ test("ci.yml enforces D25 nightly four-wave K=12 corpus sharding, main-only guar
 test("ci.yml enforces D26 PR g6-slow-plan, K=8 g6-slow-shard matrix, pre-download cleanup, run-unique shard staging, and fail-closed g6-slow fan-in", () => {
   const ci = readCi();
 
-  assert.equal(ci.g6SlowPlan.if, "github.event_name == 'pull_request'");
+  assert.equal(ci.bootstrap.if, `github.event_name != 'pull_request' || ${SAME_REPO_PR_GUARD}`);
+  assert.equal(ci.g6SlowPlan.if, `github.event_name == 'pull_request' && ${SAME_REPO_PR_GUARD}`);
   assert.deepEqual(ci.g6SlowPlan.needs, []);
   assert.equal(ci.g6SlowPlan.outputs.mode, expression("steps.plan.outputs.mode"));
   assert.deepEqual(denoOnlyFindings(ci.g6SlowPlan), []);
@@ -1508,9 +1513,10 @@ test("ci.yml enforces D26 PR g6-slow-plan, K=8 g6-slow-shard matrix, pre-downloa
   assert.deepEqual(ci.g6SlowShard.needs, ["g6-slow-plan"]);
   assert.equal(
     ci.g6SlowShard.if,
-    "github.event_name == 'pull_request' && needs.g6-slow-plan.result == 'success' && needs.g6-slow-plan.outputs.mode == 'sharded-refresh'",
+    `github.event_name == 'pull_request' && ${SAME_REPO_PR_GUARD} && needs.g6-slow-plan.result == 'success' && needs.g6-slow-plan.outputs.mode == 'sharded-refresh'`,
   );
   assert.equal(ci.g6SlowShard.failFast, "false");
+  assert.equal(ci.g6SlowShard.maxParallel, String(PR_SLOW_SHARD_MAX_PARALLEL));
   assert.deepEqual(
     ci.g6SlowShard.legs.map((leg) => leg.shard),
     Array.from({ length: PR_SLOW_SHARD_COUNT }, (_, idx) => String(idx)),
@@ -1981,6 +1987,10 @@ test("ci.yml carries the reviewed permission profile, no blanket grant, no banne
 
 const EXEC_ENV_I = "exec env -i ";
 const COVERAGE_PASSTHROUGH = 'COVERAGE_MODE="$COVERAGE_MODE"';
+const COVERAGE_TIMEOUT_KEY = "COVERAGE_TEST_TIMEOUT_MS";
+const COVERAGE_TIMEOUT_PASSTHROUGH = `${COVERAGE_TIMEOUT_KEY}="$${COVERAGE_TIMEOUT_KEY}"`;
+const COVERAGE_TIMEOUT_GUARD = `\${${COVERAGE_TIMEOUT_KEY}:+${COVERAGE_TIMEOUT_PASSTHROUGH}}`;
+const COVERAGE_TIMEOUT_LEG_BUDGET = expression(`matrix.platform == 'linux-x64' && '2400000' || ''`);
 const JOB_DIRECTORY = "`<job>";
 
 type PassthroughReference = { superman: string[]; coverage: string[] };
@@ -2042,7 +2052,10 @@ function cloneDrift(expected: readonly string[], actual: readonly string[]): str
 }
 
 function repeatedAssignments(inv: DenoInvocation): string[] {
-  return Object.keys(inv.envAssignments).filter((key) => inv.line.split(` ${key}=`).length !== 2);
+  return Object.keys(inv.envAssignments).filter((key) => {
+    const assignments = new RegExp(`(?<![A-Za-z0-9_])${key}=`, "gu");
+    return [...inv.line.matchAll(assignments)].length !== 1;
+  });
 }
 
 function envIBlockCloneFindings(job: WorkflowJob, inv: DenoInvocation, reference: PassthroughReference): string[] {
@@ -2055,7 +2068,7 @@ function envIBlockCloneFindings(job: WorkflowJob, inv: DenoInvocation, reference
   const expected = isCoverageCollector ? reference.coverage : reference.superman;
   const assignments = passthroughAssignments(inv);
   if (sameSequence(assignments, expected)) return [];
-  const family = isCoverageCollector ? " plus COVERAGE_MODE" : "";
+  const family = isCoverageCollector ? " plus COVERAGE_MODE and COVERAGE_TEST_TIMEOUT_MS" : "";
   return [`${label} is not a clone of bootstrap's reference${family}: ${cloneDrift(expected, assignments)}`];
 }
 
@@ -2065,7 +2078,12 @@ function passthroughCloneFindings(workflow: WorkflowPolicy, source: string): str
   if (!referenceInv) return [`ci.yml declares no bootstrap ${EXEC_ENV_I}src/main.ts reference block`];
   const superman = passthroughAssignments(referenceInv);
   const fixedIndex = superman.indexOf("DENO_NO_UPDATE_CHECK=1");
-  const coverage = [...superman.slice(0, fixedIndex), COVERAGE_PASSTHROUGH, ...superman.slice(fixedIndex)];
+  const coverage = [
+    ...superman.slice(0, fixedIndex),
+    COVERAGE_PASSTHROUGH,
+    COVERAGE_TIMEOUT_PASSTHROUGH,
+    ...superman.slice(fixedIndex),
+  ];
   const invocations = workflow.jobs.flatMap((job) => denoInvocations(job).map((inv) => ({ job, inv })));
   const findings = invocations
     .filter(({ inv }) => inv.hasEnvI)
@@ -2207,7 +2225,7 @@ test("ci.yml keeps every exec env -i passthrough block and every Deno/Archgate p
   assert.deepEqual(
     passthroughCloneFindingsOf(ci.source),
     [],
-    "every exec env -i src/main.ts block must equal bootstrap's first passthrough up to the SUPERMAN_JOB value, and the env -i coverage collector block must equal it plus COVERAGE_MODE",
+    "every exec env -i src/main.ts block must equal bootstrap's first passthrough up to the SUPERMAN_JOB value, and the env -i coverage collector block must equal it plus COVERAGE_MODE and COVERAGE_TEST_TIMEOUT_MS",
   );
   assert.deepEqual(provisionCloneFindingsOf(ci.source), []);
   assertPassthroughCloneMutations(ci.source);
@@ -2226,6 +2244,84 @@ test("ci.yml runs a single hard-failing Deno coverage step with no shortfall tol
   const findings = hardFailingCoverageFindings(parseWorkflow(tolerated).jobs[0]);
   assert.equal(findings.length, 1);
   assert.match(findings[0], /set \+e/u);
+});
+
+function coverageTimeoutBudgetFindings(workflow: WorkflowPolicy): string[] {
+  const findings: string[] = [];
+  const bootstrap = requireJob(workflow, "bootstrap");
+  const coverage = bootstrap.steps.find((step) => (step.run ?? "").includes(COVERAGE_COLLECTOR));
+  if (!coverage) return ["bootstrap runs no Deno coverage step"];
+  if (coverage.if !== undefined)
+    findings.push(`the coverage step must run on every leg, but carries if: ${coverage.if}`);
+  if (coverage.env[COVERAGE_TIMEOUT_KEY] !== COVERAGE_TIMEOUT_LEG_BUDGET)
+    findings.push(
+      `the coverage step must budget ${COVERAGE_TIMEOUT_KEY} as ${COVERAGE_TIMEOUT_LEG_BUDGET} (got ${coverage.env[COVERAGE_TIMEOUT_KEY]})`,
+    );
+  const [command] = logicalCommands(coverage);
+  if (!command?.includes(` ${COVERAGE_PASSTHROUGH} ${COVERAGE_TIMEOUT_GUARD} DENO_NO_UPDATE_CHECK=1 `))
+    findings.push(
+      `the coverage env -i block must pass ${COVERAGE_TIMEOUT_GUARD} after COVERAGE_MODE and before DENO_NO_UPDATE_CHECK=1`,
+    );
+  if (!readRuntimeEnv().allowlist.includes(COVERAGE_TIMEOUT_KEY))
+    findings.push(`runtime-env.json allowlist must admit ${COVERAGE_TIMEOUT_KEY}`);
+  const stepNames = (step: WorkflowStep) =>
+    [step.name ?? "", step.uses ?? "", step.if ?? "", step.run ?? "", ...Object.entries(step.env).flat()]
+      .join("\n")
+      .includes(COVERAGE_TIMEOUT_KEY);
+  const names = (entries: Record<string, string>) =>
+    Object.entries(entries).flat().join("\n").includes(COVERAGE_TIMEOUT_KEY);
+  const foreign = workflow.jobs.flatMap((job) => [
+    ...(names(job.env) ? [`job ${job.id} env`] : []),
+    ...job.steps
+      .filter((step) => step !== coverage && stepNames(step))
+      .map((step) => `job ${job.id} step "${step.name}"`),
+  ]);
+  if (names(workflow.env)) foreign.unshift("workflow env");
+  findings.push(...foreign.map((where) => `${where} names ${COVERAGE_TIMEOUT_KEY} outside the coverage step`));
+  const x64Legs = bootstrap.legs.filter((leg) => leg.platform === "linux-x64").map((leg) => leg.os);
+  if (!sameSequence(x64Legs, ["ubuntu-24.04"]))
+    findings.push(`linux-x64 must be the ubuntu-24.04 leg alone, not [${x64Legs.join(", ")}]`);
+  return findings;
+}
+
+test("ci.yml budgets the coverage test-process timeout at 40 minutes on the Linux x64 leg alone and hands it to the collector only when set", () => {
+  const ci = readCi();
+  assert.deepEqual(coverageTimeoutBudgetFindings(ci.workflow), []);
+  const ceiling = expression(
+    "(github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 60 || 75",
+  );
+  assert.equal(ci.bootstrap.timeoutMinutes, ceiling);
+
+  const guardLine = `            ${COVERAGE_TIMEOUT_GUARD} \\\n`;
+  const mutations: Array<[string, RegExp]> = [
+    [
+      mutate(ci.source, guardLine, `            ${COVERAGE_TIMEOUT_PASSTHROUGH} \\\n`),
+      /must pass \$\{COVERAGE_TEST_TIMEOUT_MS:\+/u,
+    ],
+    [mutate(ci.source, guardLine, ""), /must pass \$\{COVERAGE_TEST_TIMEOUT_MS:\+/u],
+    [mutate(ci.source, "'2400000'", "'1200000'"), /must budget COVERAGE_TEST_TIMEOUT_MS as .*2400000/u],
+    [
+      mutate(
+        ci.source,
+        COVERAGE_TIMEOUT_LEG_BUDGET,
+        expression("matrix.platform == 'linux-x64' && '2400000' || '1200000'"),
+      ),
+      /must budget COVERAGE_TEST_TIMEOUT_MS as .*'' \}\}/u,
+    ],
+    [
+      mutate(
+        ci.source,
+        `    timeout-minutes: ${ceiling}`,
+        `    timeout-minutes: ${ceiling}\n    env:\n      COVERAGE_TEST_TIMEOUT_MS: '1200000'`,
+      ),
+      /job bootstrap env names COVERAGE_TEST_TIMEOUT_MS outside the coverage step/u,
+    ],
+  ];
+  for (const [workflow, expected] of mutations) {
+    const findings = coverageTimeoutBudgetFindings(parseWorkflow(workflow));
+    assert.equal(findings.length, 1, `${findings.join("\n")}\n${expected}`);
+    assert.match(findings[0], expected);
+  }
 });
 
 function replaceNth(source: string, target: string, replacement: string, index: number): string {

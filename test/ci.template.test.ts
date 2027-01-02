@@ -239,7 +239,9 @@ test("ciTemplate emits real runs-on group/labels and schedule guard on jobs.gate
   const rendered = ciTemplate(profile() as unknown as CiProfile);
   const gatesSection = rendered.slice(rendered.indexOf("  gates:"), rendered.indexOf("  nightly:"));
   const nightlySection = rendered.slice(rendered.indexOf("  nightly:"));
-  expect(gatesSection).toContain("    if: github.event_name != 'schedule'\n");
+  expect(gatesSection).toContain(
+    "    if: github.event_name != 'schedule' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)\n",
+  );
   expect(gatesSection).toContain(
     `    env:\n      HEAD_REF: ${"$"}{{ github.head_ref || github.ref_name }}\n      SUPERMAN_LEG: ${"$"}{{ matrix.platform }}\n`,
   );
@@ -910,4 +912,40 @@ test("requiredChecks derives the three native checks from the reviewed profile",
     { workflow: ".github/workflows/superman.yml", job: "gates (ubuntu-24.04)", app: "github-actions" },
     { workflow: ".github/workflows/superman.yml", job: "gates (ubuntu-24.04-arm)", app: "github-actions" },
   ]);
+});
+
+test("ciTemplate guards both gates and g6-slow-<slug> against fork pull requests on self-hosted runners", () => {
+  const rendered = ciTemplate(profile() as unknown as CiProfile, [
+    {
+      language: "elixir",
+      tool: "muex",
+      scope: ["lib/**/*.ex"],
+      options: [],
+      leg: "linux-arm64",
+      normalLane: { budget: 25, p95TargetSeconds: 30, hardSeconds: 90 },
+    },
+    {
+      language: "rust",
+      tool: "cargo-mutants",
+      scope: ["src/**/*.rs"],
+      options: [],
+      leg: "linux-x64",
+      normalLane: { budget: 25, p95TargetSeconds: 30, hardSeconds: 90 },
+    },
+  ]);
+  const gatesSection = rendered.slice(rendered.indexOf("  gates:"), rendered.indexOf("  g6-slow-cargo-mutants:"));
+  const cargoSlowSection = rendered.slice(
+    rendered.indexOf("  g6-slow-cargo-mutants:"),
+    rendered.indexOf("  g6-slow-muex:"),
+  );
+  const muexSlowSection = rendered.slice(rendered.indexOf("  g6-slow-muex:"), rendered.indexOf("  nightly:"));
+  expect(gatesSection).toContain(
+    "    if: github.event_name != 'schedule' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)\n",
+  );
+  expect(cargoSlowSection).toContain(
+    "    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository\n",
+  );
+  expect(muexSlowSection).toContain(
+    "    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository\n",
+  );
 });

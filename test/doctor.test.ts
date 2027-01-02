@@ -1965,3 +1965,288 @@ test("doctor handles unreadable PATH dirs, symlink loops, execute-only binaries,
     chmodSync(execOnlyBin, 0o644);
   }
 });
+
+test("doctor reports reviewed unmeasured declaration for enabled: false and preserves legacy skip for absent gates.mutation", async () => {
+  const leg = `${process.platform}-${process.arch}`;
+  const unmeasured = fixture();
+  const cfgPath = join(unmeasured.root, "superman.config.json");
+  const cfg = JSON.parse(readFileSync(cfgPath, "utf8")) as { gates: Record<string, unknown> };
+  cfg.gates.mutation = {
+    enabled: false,
+    engines: [{ language: "python", status: "n/a", reason: "no python mutation engine yet" }],
+  };
+  writeFileSync(cfgPath, `${JSON.stringify(cfg, null, 2)}\n`);
+  const missingRes = await doctor(unmeasured, baseRoutes(), environment(unmeasured));
+  expect(missingRes.code).toBe(1);
+  expect(missingRes.stderr).toContain(".superman/ci/bootstrap.json");
+
+  mkdirSync(join(unmeasured.root, ".superman", "ci"), { recursive: true });
+  writeFileSync(
+    join(unmeasured.root, ".superman", "ci", "bootstrap.json"),
+    JSON.stringify({
+      version: 1,
+      declarations: (["pre-pr", "ci", "nightly"] as const).flatMap((stage) => [
+        { gate: "G5", stage, leg, status: "n/a", reason: "declared unmeasured (gate1.md#1)" },
+        { gate: "G6", stage, leg, status: "n/a", reason: "declared unmeasured (gate1.md#1)" },
+      ]),
+    }),
+  );
+  const okRes = await doctor(unmeasured, baseRoutes(), environment(unmeasured));
+  expect(okRes.code, okRes.stderr).toBe(0);
+  expect(okRes.stdout).toContain("declared unmeasured");
+
+  const absent = fixture();
+  const absentCfgPath = join(absent.root, "superman.config.json");
+  const absentCfg = JSON.parse(readFileSync(absentCfgPath, "utf8")) as { gates: Record<string, unknown> };
+  delete absentCfg.gates.mutation;
+  writeFileSync(absentCfgPath, `${JSON.stringify(absentCfg, null, 2)}\n`);
+  const absentRes = await doctor(absent, baseRoutes(), environment(absent));
+  expect(absentRes.code, absentRes.stderr).toBe(0);
+  expect(absentRes.stdout).not.toContain("declared unmeasured");
+  const absentReceipt = JSON.parse(readFileSync(absentRes.receipt as string, "utf8")) as {
+    results: { gate: string }[];
+  };
+  expect(absentReceipt.results.some((r) => r.gate === "mutation-engines")).toBe(false);
+});
+
+const CI_NA_REASON = "agent-only preflight check skipped in GitHub Actions CI (spec §8.5/§9.3)";
+const CI_APP_KEY_FORBIDDEN = "GitHub App private key must not be present in CI jobs (spec §8.5/§9.3)";
+
+test("in GitHub Actions CI without SUPERMAN_APP_KEY_PATH, doctor records auth/push/identity as n/a and still runs CI checks", async () => {
+  const data = fixture();
+  const lock = JSON.parse(readFileSync(join(data.root, "superman.lock.json"), "utf8")) as {
+    tools: Record<string, string>;
+  };
+  lock.tools.pnpm = "12.29.0";
+  writeFileSync(join(data.root, "superman.lock.json"), JSON.stringify(lock));
+
+  const host = fakeHost(
+    [
+      { program: "gh", args: ["auth", "status"], missing: true },
+      ...pushUrlRoutes({ stdout: "", code: 1 }),
+      { program: "git", args: ["config", "--null", "--get-regexp", "^credential(\\..+)?\\.helper$"], code: 1 },
+      { program: "pnpm", args: ["--version"], stdout: "12.29.0\n" },
+      { program: "trivy", args: ["--version"], stdout: "Version: 0.76.1\n" },
+      { program: "deno", args: ["--version"], stdout: DENO_VERSION },
+      { program: "deno", startsWith: "eval", stdout: '{"main":"file:///tmp/$deno$eval.mts","exec":"/opt/deno"}\n' },
+      { program: "node", args: ["--version"], stdout: "v26.0.0\n" },
+      { program: "node", args: ["-p", "typeof Deno"], stdout: "undefined\n" },
+      { program: "git", args: ["rev-parse", "--git-path", "superman/receipts"], stdout: ".git/superman/receipts\n" },
+      { program: "git", args: ["rev-parse", "--path-format=absolute", "--git-common-dir"], stdout: ".git\n" },
+      { program: "git", args: ["rev-parse", "HEAD"], stdout: `${"a".repeat(40)}\n` },
+    ],
+    data.denoBin,
+  );
+  const http = fakeHttp({});
+  const ciEnv = environment(data, { GITHUB_ACTIONS: "true", SUPERMAN_APP_KEY_PATH: undefined });
+  const result = await run(["doctor"], {
+    cwd: data.root,
+    host: host.host,
+    env: ciEnv,
+    http: http.http,
+    now: () => now,
+  });
+
+  expect(result).toEqual({ code: 0, stdout: "doctor: ok\n", stderr: "", receipt: expect.any(String) });
+  expect(host.calls.some((call) => call.program === "gh")).toBe(false);
+  expect(host.calls.some((call) => call.program === "git" && call.args[0] === "remote")).toBe(false);
+  expect(http.calls).toEqual([]);
+  const receipt = JSON.parse(assertAndReadReceipt(result.receipt ?? "")) as {
+    verdict: string;
+    results: { gate: string; status: string; reason?: string }[];
+  };
+  expect(receipt.verdict).toBe("pass");
+  expect(receipt.results).toEqual(
+    expect.arrayContaining([
+      { gate: "config", status: "pass" },
+      { gate: "tsrs", status: "pass" },
+      { gate: "archgate", status: "pass" },
+      { gate: "auth-status", status: "n/a", reason: CI_NA_REASON },
+      { gate: "push-remote", status: "n/a", reason: CI_NA_REASON },
+      { gate: "push-credential", status: "n/a", reason: CI_NA_REASON },
+      { gate: "identity", status: "n/a", reason: CI_NA_REASON },
+      { gate: "lock", status: "pass" },
+      { gate: "pins", status: "pass" },
+      { gate: "trivy", status: "pass" },
+      { gate: "runtime", status: "pass" },
+    ]),
+  );
+});
+
+test("in GitHub Actions CI without SUPERMAN_APP_KEY_PATH, doctor still fails on TSRS_FAST, ARCHGATE_TELEMETRY, pins, and runtime mismatches", async () => {
+  const data = fixture();
+  const lock = JSON.parse(readFileSync(join(data.root, "superman.lock.json"), "utf8")) as {
+    tools: Record<string, string>;
+  };
+  lock.tools.pnpm = "12.29.0";
+  writeFileSync(join(data.root, "superman.lock.json"), JSON.stringify(lock));
+
+  const badCi = await run(["doctor"], {
+    cwd: data.root,
+    host: fakeHost(
+      [
+        { program: "pnpm", args: ["--version"], stdout: "12.28.0\n" },
+        { program: "trivy", args: ["--version"], stdout: "Version: 0.76.1\n" },
+        {
+          program: "deno",
+          args: ["--version"],
+          stdout: "deno 2.9.7 (stable, release, aarch64-apple-darwin)\nv8 14.2.231.9\ntypescript 5.9.2\n",
+        },
+        { program: "deno", startsWith: "eval", stdout: '{"main":"file:///tmp/$deno$eval.mts","exec":"/opt/deno"}\n' },
+        { program: "node", args: ["--version"], stdout: "v26.0.0\n" },
+        { program: "node", args: ["-p", "typeof Deno"], stdout: "undefined\n" },
+        { program: "git", args: ["rev-parse", "--git-path", "superman/receipts"], stdout: ".git/superman/receipts\n" },
+        { program: "git", args: ["rev-parse", "--path-format=absolute", "--git-common-dir"], stdout: ".git\n" },
+        { program: "git", args: ["rev-parse", "HEAD"], stdout: `${"a".repeat(40)}\n` },
+      ],
+      data.denoBin,
+    ).host,
+    env: environment(data, {
+      GITHUB_ACTIONS: "true",
+      SUPERMAN_APP_KEY_PATH: undefined,
+      TSRS_FAST: "1",
+      ARCHGATE_TELEMETRY: "1",
+    }),
+    http: fakeHttp({}).http,
+    now: () => now,
+  });
+  expect(badCi.code).toBe(1);
+  expect(badCi.stderr).toContain("doctor: TSRS_FAST is set; the pinned tsrs run is not reproducible\n");
+  expect(badCi.stderr).toContain('doctor: ARCHGATE_TELEMETRY is "1"; expected "0"\n');
+  expect(badCi.stderr).toContain("doctor: pnpm 12.28.0 does not match the lock pin 12.29.0\n");
+  expect(badCi.stderr).toContain("doctor: deno version is 2.9.7, expected 2.9.8\n");
+});
+
+test("in GitHub Actions CI with SUPERMAN_APP_KEY_PATH set, doctor fails closed on identity", async () => {
+  const data = fixture();
+  const http = fakeHttp(appRoutes());
+  const result = await doctor(data, baseRoutes(), environment(data, { GITHUB_ACTIONS: "true" }), http);
+  expect(result.code).toBe(1);
+  expect(result.stderr).toBe(`doctor: ${CI_APP_KEY_FORBIDDEN}\n`);
+  expect(http.calls).toEqual([]);
+  const receipt = JSON.parse(assertAndReadReceipt(result.receipt ?? "")) as {
+    verdict: string;
+    results: { gate: string; status: string; reason?: string }[];
+  };
+  expect(receipt.verdict).toBe("fail");
+  expect(receipt.results).toEqual(
+    expect.arrayContaining([
+      { gate: "auth-status", status: "n/a", reason: CI_NA_REASON },
+      { gate: "push-remote", status: "n/a", reason: CI_NA_REASON },
+      { gate: "push-credential", status: "n/a", reason: CI_NA_REASON },
+      { gate: "identity", status: "fail", reason: CI_APP_KEY_FORBIDDEN },
+    ]),
+  );
+});
+
+test("outside GitHub Actions CI, doctor still requires SUPERMAN_APP_KEY_PATH, gh auth status, and push credentials and refuses approvers", async () => {
+  const data = fixture();
+  for (const githubActions of [undefined, "false"]) {
+    const noKey = await doctor(
+      data,
+      baseRoutes(),
+      environment(data, { GITHUB_ACTIONS: githubActions, SUPERMAN_APP_KEY_PATH: undefined }),
+    );
+    expect(noKey.code).toBe(1);
+    expect(noKey.stderr).toBe("doctor: SUPERMAN_APP_KEY_PATH is not set\n");
+
+    const approverAuth = await doctor(
+      data,
+      baseRoutes([
+        {
+          program: "gh",
+          args: ["auth", "status"],
+          stdout: "github.com\n  ✓ Logged in to github.com account br4vesirrobin\n",
+        },
+      ]),
+      environment(data, { GITHUB_ACTIONS: githubActions }),
+    );
+    expect(approverAuth.code).toBe(1);
+    expect(approverAuth.stderr).toBe("doctor: gh auth status names an approver: br4vesirrobin\n");
+
+    const badCred = await doctor(
+      data,
+      baseRoutes([helperRoute("credential.helper\nosxkeychain\0")]),
+      environment(data, { GITHUB_ACTIONS: githubActions }),
+    );
+    expect(badCred.code).toBe(1);
+    expect(badCred.stderr).toBe("doctor: push remote origin uses credential helper osxkeychain\n");
+  }
+});
+
+test("local app-mode doctor records auth-status pass, exits 2 when gh is missing, checks key before token, and rethrows unexpected errors", async () => {
+  const data = fixture();
+  const appOk = await doctor(data);
+  const appReceipt = JSON.parse(assertAndReadReceipt(appOk.receipt ?? "")) as {
+    results: { gate: string; status: string }[];
+  };
+  expect(appReceipt.results).toContainEqual({ gate: "auth-status", status: "pass" });
+
+  const missingGh = await doctor(data, baseRoutes([{ program: "gh", args: ["auth", "status"], missing: true }]));
+  expect(missingGh.code).toBe(2);
+  expect(missingGh.stderr).toBe("doctor: gh is not installed\n");
+
+  const approverNoKey = fixture();
+  const cfg = JSON.parse(readFileSync(join(approverNoKey.root, "superman.config.json"), "utf8")) as {
+    identity: { approvers: string[] };
+  };
+  cfg.identity.approvers.push("r3dlex-superman-bot[bot]");
+  writeFileSync(join(approverNoKey.root, "superman.config.json"), JSON.stringify(cfg));
+  const keyFirst = await doctor(
+    approverNoKey,
+    baseRoutes([{ program: "gh", args: ["auth", "status"], stdout: "not logged in\n", code: 1 }]),
+    environment(approverNoKey, { SUPERMAN_APP_KEY_PATH: undefined }),
+  );
+  expect(keyFirst.code).toBe(1);
+  expect(keyFirst.stderr).toBe("doctor: SUPERMAN_APP_KEY_PATH is not set\n");
+
+  const explodingHttp: Http = async () => ({
+    status: 200,
+    text: async () => {
+      throw new Error("unexpected stream error");
+    },
+  });
+  const exploded = await doctor(data, baseRoutes(), environment(data), { http: explodingHttp, calls: [] });
+  expect(exploded).toEqual({ code: 2, stdout: "", stderr: "doctor: tool failure\n" });
+});
+
+test("local machine-user doctor records identity and scopes passes, refuses nonzero /user with valid body, and requires both repo and workflow scopes", async () => {
+  const machine = fixture(machineAgent);
+  const machineOk = await doctor(machine, machineRoutes(), machineEnvironment(machine), fakeHttp({}));
+  const machineReceipt = JSON.parse(assertAndReadReceipt(machineOk.receipt ?? "")) as {
+    results: { gate: string; status: string }[];
+  };
+  expect(machineReceipt.results).toEqual(
+    expect.arrayContaining([
+      { gate: "identity", status: "pass" },
+      { gate: "scopes", status: "pass" },
+      { gate: "permission", status: "pass" },
+    ]),
+  );
+
+  const nonZeroWithBody = await doctor(
+    machine,
+    machineRoutes([{ program: "gh", args: ["api", "/user"], stdout: '{"login":"r3dlex-bot"}\n', code: 1 }]),
+    machineEnvironment(machine),
+    fakeHttp({}),
+  );
+  expect(nonZeroWithBody.code).toBe(2);
+  expect(nonZeroWithBody.stderr).toBe("doctor: identity check failed\n");
+
+  for (const singleScope of ["repo", "workflow"]) {
+    const partial = await doctor(
+      machine,
+      machineRoutes([
+        {
+          program: "gh",
+          args: ["auth", "status"],
+          stdout: `github.com\n  ✓ Logged in to github.com account r3dlex-bot\n  - Token scopes: '${singleScope}'\n`,
+        },
+      ]),
+      machineEnvironment(machine),
+      fakeHttp({}),
+    );
+    expect(partial.code).toBe(1);
+    expect(partial.stderr).toBe(`doctor: machine-user token lacks the repo/workflow scopes: ${singleScope}\n`);
+  }
+});

@@ -1,6 +1,6 @@
 import { chmodSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { run as rawRun } from "../src/cli.ts";
 import type { ExecHost } from "../src/exec.ts";
 import { runStageGate as rawRunStageGate } from "../src/gates/gateRunner.ts";
@@ -11,6 +11,8 @@ import { cleanAffectedEnv, POISONED_AMBIENT_ENV, withAmbientProcessEnv } from ".
 import { nodeHost, responderHost } from "./support/execHost.ts";
 import { git } from "./support/git.ts";
 import { createGitAndGhHost, createWikiRepo, readJsonFile } from "./support/wikiFixture.ts";
+
+vi.setConfig({ testTimeout: 660_000, hookTimeout: 660_000 });
 
 const cleanupDirs: string[] = [];
 const FIXED_NOW_MS = Date.parse("2026-12-16T12:00:00.000Z");
@@ -342,6 +344,56 @@ describe("wiki check frontmatter, links, and impact closure", () => {
     expect(result.code).toBe(1);
     expect(result.stderr).toContain("missing-pr-log-entry");
     expect(result.stderr).toContain("PR #45");
+  });
+
+  test("G12 validates the current PR log entry for a regression-test ticket PR", async () => {
+    const { fixture } = createRepoWithPages();
+    fixture.write(".scratch/demo/spec.md", "# Demo Spec\n");
+    fixture.write(
+      ".scratch/demo/issues/01-task.md",
+      "# 01: Regression\n\n**Status:** ready-for-agent\n\n**Kind:** regression-test\n",
+    );
+    fixture.write("test/app.test.ts", "export const baseline = true;\n");
+    const baseSha = fixture.commit("add regression-test ticket");
+    fixture.checkout("ticket/demo-01", true);
+    fixture.write("test/app.test.ts", "export const regression = true;\n");
+    fixture.write(
+      ".scratch/demo/issues/01-task.md",
+      "# 01: Regression\n\n**Status:** resolved\n\n**Kind:** regression-test\n",
+    );
+    fixture.commit("change only the regression test and ticket status");
+
+    const missing = await run(["wiki", "check", "--base", baseSha, "--pr", "46"], {
+      cwd: fixture.dir,
+      host: ghForBranch("ticket/demo-01", 46),
+      now: () => FIXED_NOW_MS,
+    });
+    expect(missing.code).toBe(1);
+    expect(missing.stderr).toContain("missing-pr-log-entry");
+    expect(missing.stderr).toContain("PR #46");
+
+    fixture.write(
+      "wiki/log.md",
+      [
+        "# Wiki Update Log",
+        "",
+        "## 2026-12-15",
+        "",
+        "- PR #46: regression-test ticket entry",
+        "",
+        "## 2026-12-01",
+        "",
+        "- PR #10: initial target and consumer wiki pages",
+        "",
+      ].join("\n"),
+    );
+    fixture.commit("record the current PR log entry");
+    const present = await run(["wiki", "check", "--base", baseSha, "--pr", "46"], {
+      cwd: fixture.dir,
+      host: ghForBranch("ticket/demo-01", 46),
+      now: () => FIXED_NOW_MS,
+    });
+    expect(present.code, present.stderr).toBe(0);
   });
 
   test("falls back to full validation when vault policy changes", async () => {

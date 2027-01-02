@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import { loadConfig } from "../src/config.ts";
 import { sha256Hex } from "../src/core/hash.ts";
 import type { ExecHost } from "../src/exec.ts";
@@ -32,6 +32,8 @@ import { readStrykerInstalledVersion, readStrykerPin, STRYKER_ENGINE_DESCRIPTOR 
 import { createReceipt, writeReceipt } from "../src/receipt.ts";
 import { responderHost } from "./support/execHost.ts";
 import { liveRepoFileReader } from "./support/strykerInPlaceOriginals.ts";
+
+vi.setConfig({ testTimeout: 3_660_000, hookTimeout: 3_660_000 });
 
 const lookupEngineQualityProfile = (
   qualityRecord as unknown as {

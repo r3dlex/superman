@@ -225,13 +225,13 @@ function hermeticEnvironment(temporary: string, env: ProcessEnv): ProcessEnv {
 const TOOL_CALL_MS = 120_000;
 /**
  * Bounded safety timeout for Stryker `--dryRunOnly` mutant-counting preflight:
- * 11 minutes, strictly above `stryker.config.json`'s declared `dryRunTimeoutMinutes`
- * (10 min) so Stryker's clean timeout fires before `runOwned` sends `SIGKILL`.
+ * 21 minutes, strictly above `stryker.config.json`'s declared `dryRunTimeoutMinutes`
+ * (20 min) so Stryker's clean timeout fires before `runOwned` sends `SIGKILL`.
  * Fast pull-request lanes run it decoupled from `FAST_LANE_STRYKER_MS` (60 s);
  * `g6-slow` deducts it from its 50-minute / 75-minute lane deadline via
  * `Math.min(DRY_RUN_COUNT_MS, remaining)` to stay inside the 140-minute job cap (decision 68).
  */
-const DRY_RUN_COUNT_MS = 660_000;
+const DRY_RUN_COUNT_MS = 1_260_000;
 /** Bounded timeout for tool `--version` identity probes on loaded or contended runners. */
 const VERSION_PROBE_MS = 30_000;
 /** A whole-scope measurement: the corpus lane, a manual scoped run or an unproposed initialization. */
@@ -263,7 +263,7 @@ type StrykerTimeoutOptions = {
  * Stryker lane cap, and the exact timeout for each invocation.
  * In the fast pull-request lane (`!slowLane`), Stryker `--dryRunOnly`
  * mutant-counting preflight runs decoupled under bounded DRY_RUN_COUNT_MS
- * (11 min, above `stryker.config.json`'s `dryRunTimeoutMinutes: 10`) without
+ * (21 min, above `stryker.config.json`'s `dryRunTimeoutMinutes: 20`) without
  * starting or deducting from the measurement lane deadline, so larger PRs on
  * slower runners complete routing cleanly before `g6-slow` handoff. In
  * `g6-slow` (`slowLane`), `--dryRunOnly` starts and deducts from the active
@@ -2059,7 +2059,7 @@ export async function qualityGate(
     // proposed baseline refreshes, first-baseline initializations, and
     // whole-scope ratchet tightening. In the fast lane, Stryker `--dryRunOnly`
     // mutant-counting preflight runs decoupled under bounded DRY_RUN_COUNT_MS
-    // (11 min, above `stryker.config.json`'s `dryRunTimeoutMinutes: 10`) and is
+    // (21 min, above `stryker.config.json`'s `dryRunTimeoutMinutes: 20`) and is
     // recorded in `slowLane.dryRunMs` so larger PRs route to `g6-slow` without
     // hitting FAST_LANE_STRYKER_MS; in `g6-slow`, `--dryRunOnly` is capped at
     // `Math.min(DRY_RUN_COUNT_MS, remaining)` and deducted from the lane cap to

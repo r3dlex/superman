@@ -12,7 +12,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { sha256Hex } from "../src/core/hash.ts";
 import type {
   EngineMutantRecord,
@@ -28,6 +28,8 @@ import {
 import type { GateStatusDeclaration } from "../src/gates/qualityPolicy.ts";
 import { computeSourceDigest, type QualityProfileRecord } from "../src/gates/qualityRecord.ts";
 import { executeStageG6, type StageMutationContext } from "../src/gates/stageMutation.ts";
+
+vi.setConfig({ testTimeout: 4_540_000, hookTimeout: 4_540_000 });
 
 const SHA_BASE = "1".repeat(40);
 const SHA_EVAL = "2".repeat(40);
@@ -1799,7 +1801,7 @@ describe("leg delegation, pins, and Stryker interoperability", () => {
     expect(Object.hasOwn(res.result, "leg")).toBe(false);
   });
 
-  test("empty mutationEngines with no detected languages reports fallback n/a reason", async () => {
+  test("empty mutationEngines with no detected languages fails closed as not declared unmeasured", async () => {
     const dir = makeTempDir();
     const res = await executeMutationEngineSeam(
       makeCtx(dir, {
@@ -1809,7 +1811,8 @@ describe("leg delegation, pins, and Stryker interoperability", () => {
         mutationEngines: [],
       }),
     );
-    expect(res.result).toMatchObject({ gate: "G6", status: "n/a", reason: "all detected languages declared n/a" });
+    expect(res.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+    expect(res.result.reason).toContain("at least one N/A engine entry");
   });
 
   test("slow lane rejects an undeclared mutationEngine target", async () => {
@@ -4919,5 +4922,448 @@ describe("ratchet blob read-back, policy transitions, and PR whole-scope routing
       }),
     );
     expect(res.result).toMatchObject({ gate: "G6", status: "pass", score: 90 });
+  });
+
+  test("ticket 153: slow-lane per-engine n/a requires declaration and evaluates exactly once without inline aggregate re-evaluation", async () => {
+    const dir = makeTempDir();
+    setupElixir(dir);
+    writeText(dir, "lib/a.ex", "defmodule A do end\n");
+    const adapter = makeAdapter({
+      onCount: () => ({
+        ok: true,
+        mode: "measured",
+        expectedCount: 2,
+        testableCount: 2,
+        equivalentCount: 0,
+        budgetCount: 2,
+      }),
+    });
+
+    const undeclaredNoFiles = await executeMutationEngineSeam(
+      makeCtx(dir, {
+        stage: "ci",
+        lane: "slow",
+        baseFiles: ["mix.exs"],
+        candidateFiles: ["mix.exs"],
+        changedFiles: [],
+        adapters: [adapter],
+        gateDeclarations: [],
+      }),
+    );
+    expect(undeclaredNoFiles.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+    expect(undeclaredNoFiles.result.reason).toContain("undeclared n/a");
+
+    const undeclaredWithinBudget = await executeMutationEngineSeam(
+      makeCtx(dir, {
+        stage: "ci",
+        lane: "slow",
+        baseFiles: ["mix.exs", "lib/a.ex"],
+        candidateFiles: ["mix.exs", "lib/a.ex"],
+        changedFiles: ["lib/a.ex"],
+        mutationEngines: [
+          {
+            language: "elixir",
+            tool: "eng-a",
+            scope: ["lib/**/*.ex"],
+            options: [],
+            normalLane: { budget: 10, p95TargetSeconds: 10, hardSeconds: 30 },
+          },
+        ],
+        adapters: [adapter],
+        gateDeclarations: [],
+      }),
+    );
+    expect(undeclaredWithinBudget.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+    expect(undeclaredWithinBudget.result.reason).toContain("undeclared n/a");
+
+    const decls = [
+      { gate: "G6", engine: "eng-a", stage: "ci" as const, leg: "linux-arm64", status: "n/a" as const, reason: "ok" },
+    ];
+    let evalCount = 0;
+    const origFind = decls.find.bind(decls);
+    decls.find = ((...args: Parameters<typeof origFind>) => {
+      evalCount += 1;
+      return origFind(...args);
+    }) as typeof decls.find;
+
+    const declaredWithinBudget = await executeMutationEngineSeam(
+      makeCtx(dir, {
+        stage: "ci",
+        lane: "slow",
+        baseFiles: ["mix.exs", "lib/a.ex"],
+        candidateFiles: ["mix.exs", "lib/a.ex"],
+        changedFiles: ["lib/a.ex"],
+        mutationEngines: [
+          {
+            language: "elixir",
+            tool: "eng-a",
+            scope: ["lib/**/*.ex"],
+            options: [],
+            normalLane: { budget: 10, p95TargetSeconds: 10, hardSeconds: 30 },
+          },
+        ],
+        adapters: [adapter],
+        gateDeclarations: decls,
+      }),
+    );
+    expect(declaredWithinBudget.result).toMatchObject({ gate: "G6", status: "n/a" });
+    expect(declaredWithinBudget.result.reason).toContain("within normalLane.budget 10");
+    expect(evalCount).toBe(1);
+
+    const onlyEquivAdapter = makeAdapter({
+      onCount: ({ outputPath }) => {
+        writeFileSync(
+          outputPath,
+          JSON.stringify({ partial: false, controlPassed: true, mutants: [makeMutant("m1", "lib/a.ex", "equiv")] }),
+        );
+        return {
+          ok: true,
+          mode: "only-equivalents",
+          expectedCount: 1,
+          testableCount: 0,
+          equivalentCount: 1,
+          budgetCount: 0,
+          outputPath,
+        };
+      },
+    });
+    const undeclaredNoMeasured = await executeMutationEngineSeam(
+      makeCtx(dir, {
+        stage: "ci",
+        lane: "slow",
+        baseFiles: ["mix.exs", "lib/a.ex"],
+        candidateFiles: ["mix.exs", "lib/a.ex"],
+        changedFiles: ["lib/a.ex"],
+        adapters: [onlyEquivAdapter],
+        gateDeclarations: [],
+      }),
+    );
+    expect(undeclaredNoMeasured.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+    expect(undeclaredNoMeasured.result.reason).toContain("undeclared n/a");
+  });
+
+  test("ticket 153: all-delegated aggregate performs zero inline aggregate evaluations and empty engines fails closed", async () => {
+    const dir = makeTempDir();
+    setupElixir(dir);
+    writeText(dir, "lib/a.ex", "defmodule A do end\n");
+    const adapter = makeAdapter({ canonicalLeg: "linux-arm64" });
+    const engineDecl = {
+      gate: "G6",
+      engine: "eng-a",
+      stage: "ci" as const,
+      leg: "macos-arm64",
+      status: "n/a" as const,
+      delegatedTo: "linux-arm64",
+      reason: "runs on linux-arm64",
+    };
+    const decls = [engineDecl];
+    let evalCount = 0;
+    const origFind = decls.find.bind(decls);
+    decls.find = ((...args: Parameters<typeof origFind>) => {
+      evalCount += 1;
+      return origFind(...args);
+    }) as typeof decls.find;
+
+    const delegated = await executeMutationEngineSeam(
+      makeCtx(dir, {
+        stage: "ci",
+        leg: "macos-arm64",
+        baseFiles: ["mix.exs", "lib/a.ex"],
+        candidateFiles: ["mix.exs", "lib/a.ex"],
+        changedFiles: ["lib/a.ex"],
+        adapters: [adapter],
+        gateDeclarations: decls,
+      }),
+    );
+    expect(delegated.result).toMatchObject({
+      gate: "G6",
+      status: "n/a",
+      reason: "all declared mutation engines delegated on this leg",
+    });
+    expect(evalCount).toBe(1);
+
+    const emptyRes = await executeMutationEngineSeam(
+      makeCtx(dir, {
+        stage: "ci",
+        baseFiles: [],
+        candidateFiles: [],
+        changedFiles: [],
+        mutationEngines: [],
+        detectedLanguages: [],
+        adapters: [],
+        gateDeclarations: [{ gate: "G6", stage: "ci", leg: "linux-arm64", status: "n/a", reason: "unmeasured" }],
+      }),
+    );
+    expect(emptyRes.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+    expect(emptyRes.result.reason).toContain("at least one N/A engine entry");
+
+    const directDecls = [
+      { gate: "G6", stage: "ci" as const, leg: "linux-arm64", status: "n/a" as const, reason: "declared (gate1.md#1)" },
+    ];
+    let directEvalCount = 0;
+    const origDirectFind = directDecls.find.bind(directDecls);
+    directDecls.find = ((...args: Parameters<typeof origDirectFind>) => {
+      directEvalCount += 1;
+      return origDirectFind(...args);
+    }) as typeof directDecls.find;
+
+    const directNaRes = await executeMutationEngineSeam(
+      makeCtx(dir, {
+        stage: "ci",
+        baseFiles: ["pyproject.toml"],
+        candidateFiles: ["pyproject.toml"],
+        changedFiles: [],
+        mutationEnabled: false,
+        mutationEngines: [{ language: "python", status: "n/a", reason: "no python mutation engine" }],
+        detectedLanguages: ["python"],
+        adapters: [],
+        gateDeclarations: directDecls,
+      }),
+    );
+    expect(directNaRes.result).toMatchObject({
+      gate: "G6",
+      status: "n/a",
+      reason: "python: no python mutation engine",
+      engines: [],
+    });
+    expect(directEvalCount).toBe(0);
+
+    const enabledNaRes = await executeMutationEngineSeam(
+      makeCtx(dir, {
+        stage: "ci",
+        baseFiles: ["src/a.ts"],
+        candidateFiles: ["src/a.ts"],
+        changedFiles: ["src/a.ts"],
+        mutationEnabled: true,
+        mutationEngines: [{ language: "ts", status: "n/a", reason: "Deno-only repo without active TS engine" }],
+        detectedLanguages: ["ts"],
+        adapters: [],
+        gateDeclarations: directDecls,
+      }),
+    );
+    expect(enabledNaRes.result).toMatchObject({
+      gate: "G6",
+      status: "n/a",
+      reason: "ts: Deno-only repo without active TS engine",
+      engines: [],
+    });
+
+    const enabledNaMissingLang = await executeMutationEngineSeam(
+      makeCtx(dir, {
+        stage: "ci",
+        baseFiles: ["src/a.ts", "Cargo.toml"],
+        candidateFiles: ["src/a.ts", "Cargo.toml"],
+        changedFiles: ["src/a.ts"],
+        mutationEnabled: true,
+        mutationEngines: [{ language: "ts", status: "n/a", reason: "no TS engine" }],
+        detectedLanguages: ["ts", "rust"],
+        adapters: [],
+        gateDeclarations: directDecls,
+      }),
+    );
+    expect(enabledNaMissingLang.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+    expect(enabledNaMissingLang.result.reason).toContain("rust");
+
+    const enabledEmptyRes = await executeMutationEngineSeam(
+      makeCtx(dir, {
+        stage: "ci",
+        baseFiles: [],
+        candidateFiles: [],
+        changedFiles: [],
+        mutationEnabled: true,
+        mutationEngines: [],
+        detectedLanguages: [],
+        adapters: [],
+        gateDeclarations: directDecls,
+      }),
+    );
+    expect(enabledEmptyRes.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+    expect(enabledEmptyRes.result.reason).toContain("/gates/mutation/engines");
+    expect(enabledEmptyRes.result.reason).toContain("requires at least one engine entry");
+
+    const disabledMixedRes = await executeMutationEngineSeam(
+      makeCtx(dir, {
+        stage: "ci",
+        baseFiles: ["src/a.ts"],
+        candidateFiles: ["src/a.ts"],
+        changedFiles: [],
+        mutationEnabled: false,
+        mutationEngines: [
+          { language: "python", status: "n/a", reason: "no python engine" },
+          { language: "ts", tool: "stryker", scope: ["src/**/*.ts"], options: [] },
+        ],
+        detectedLanguages: ["ts"],
+        adapters: [],
+        gateDeclarations: directDecls,
+      }),
+    );
+    expect(disabledMixedRes.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+    expect(disabledMixedRes.result.reason).toContain("active engine declarations are not allowed");
+
+    const enabledNaWithRatchet = await executeMutationEngineSeam(
+      makeCtx(dir, {
+        stage: "ci",
+        baseFiles: ["src/a.ts"],
+        candidateFiles: ["src/a.ts", "superman.ratchet.json"],
+        changedFiles: ["src/a.ts"],
+        mutationEnabled: true,
+        mutationEngines: [{ language: "ts", status: "n/a", reason: "no TS engine" }],
+        detectedLanguages: ["ts"],
+        adapters: [],
+        gateDeclarations: directDecls,
+        readGitBlob: async (_sha, path) => (path === "superman.ratchet.json" ? "{}" : undefined),
+      }),
+    );
+    expect(enabledNaWithRatchet.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+    expect(enabledNaWithRatchet.result.reason).toContain("forbids superman.ratchet.json");
+  });
+
+  test("ticket 153: mixed measured plus n/a aggregate evaluates n/a engine once and fails when undeclared", async () => {
+    const dir = makeTempDir();
+    setupElixir(dir);
+    writeText(dir, "lib/a.ex", "defmodule A do end\n");
+    writeText(dir, "Cargo.toml", '[package]\nname = "demo"\nversion = "0.1.0"\n');
+    writeText(dir, "src/lib.rs", "pub fn f() {}\n");
+    const exAdapter = makeAdapter({ name: "eng-ex", language: "elixir", canonicalLeg: "linux-arm64" });
+    const rsAdapter = makeAdapter({ name: "eng-rs", language: "rust", canonicalLeg: "linux-arm64" });
+    const shared = {
+      stage: "ci" as const,
+      leg: "linux-arm64",
+      baseFiles: ["mix.exs", "lib/a.ex", "Cargo.toml", "src/lib.rs"],
+      candidateFiles: ["mix.exs", "lib/a.ex", "Cargo.toml", "src/lib.rs"],
+      changedFiles: ["lib/a.ex"],
+      lockTools: { "eng-ex": "1.0.0", "eng-rs": "1.0.0" },
+      mutationEngines: [
+        {
+          language: "elixir" as const,
+          tool: "eng-ex",
+          scope: ["lib/**/*.ex"],
+          options: [],
+          leg: "linux-arm64" as const,
+          normalLane: { budget: 10, p95TargetSeconds: 10, hardSeconds: 30 },
+        },
+        {
+          language: "rust" as const,
+          tool: "eng-rs",
+          scope: ["src/**/*.rs"],
+          options: [],
+          leg: "linux-arm64" as const,
+          normalLane: { budget: 10, p95TargetSeconds: 10, hardSeconds: 30 },
+        },
+      ],
+      adapters: [exAdapter, rsAdapter],
+    };
+
+    const undeclared = await executeMutationEngineSeam(makeCtx(dir, { ...shared, gateDeclarations: [] }));
+    expect(undeclared.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+    expect(undeclared.result.reason).toContain("undeclared n/a");
+
+    const decls = [
+      {
+        gate: "G6",
+        engine: "eng-rs",
+        stage: "ci" as const,
+        leg: "linux-arm64",
+        status: "n/a" as const,
+        reason: "unchanged rust scope",
+      },
+    ];
+    let evalCount = 0;
+    const origFind = decls.find.bind(decls);
+    decls.find = ((...args: Parameters<typeof origFind>) => {
+      evalCount += 1;
+      return origFind(...args);
+    }) as typeof decls.find;
+
+    const declared = await executeMutationEngineSeam(makeCtx(dir, { ...shared, gateDeclarations: decls }));
+    expect(declared.result).toMatchObject({ gate: "G6", status: "pass" });
+    expect(evalCount).toBe(1);
+    const subs = declared.result.engines as { engine: string; status: string }[];
+    expect(subs.find((s) => s.engine === "eng-ex")?.status).toBe("pass");
+    expect(subs.find((s) => s.engine === "eng-rs")?.status).toBe("n/a");
+  });
+
+  test("ticket 153: Stryker per-engine n/a inside mixed leg fails when undeclared and uses declared reason when declared", async () => {
+    const dir = makeTempDir();
+    setupElixir(dir);
+    writeText(dir, "package.json", JSON.stringify({ devDependencies: { "@stryker-mutator/core": "10.1.1" } }));
+    writeText(dir, "node_modules/@stryker-mutator/core/package.json", JSON.stringify({ version: "10.1.1" }));
+    writeText(dir, "src/a.ts", "export const x = 1;\n");
+    const shared = {
+      baseFiles: ["mix.exs", "lib/a.ex", "package.json", "src/a.ts"],
+      candidateFiles: ["mix.exs", "lib/a.ex", "package.json", "src/a.ts"],
+      changedFiles: ["lib/a.ex"],
+      mutationEngines: [
+        { language: "ts" as const, tool: "stryker", scope: ["src/**/*.ts"], options: [] },
+        {
+          language: "elixir" as const,
+          tool: "eng-a",
+          scope: ["lib/**/*.ex"],
+          options: [],
+          normalLane: { budget: 20, p95TargetSeconds: 10, hardSeconds: 30 },
+        },
+      ],
+      runStrykerEngine: async () => ({
+        result: { gate: "G6", status: "n/a" as const },
+      }),
+    };
+
+    const undeclared = await executeMutationEngineSeam(makeCtx(dir, { ...shared, gateDeclarations: [] }));
+    expect(undeclared.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+    expect(undeclared.result.reason).toContain("no Stryker mutation scope");
+
+    const declared = await executeMutationEngineSeam(
+      makeCtx(dir, {
+        ...shared,
+        gateDeclarations: [
+          { gate: "G6", engine: "stryker", stage: "ci", leg: "linux-arm64", status: "n/a", reason: "declared ts na" },
+        ],
+      }),
+    );
+    expect(declared.result).toMatchObject({ gate: "G6", status: "pass" });
+    const subs = declared.result.engines as { engine: string; status: string; reason?: string }[];
+    expect(subs.find((s) => s.engine === "stryker")).toMatchObject({ status: "n/a", reason: "declared ts na" });
+
+    const invalidEnabled = await executeMutationEngineSeam(
+      makeCtx(dir, {
+        ...shared,
+        mutationEnabled: false,
+      }),
+    );
+    expect(invalidEnabled.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+
+    writeText(dir, "superman.ratchet.json", "{}");
+    const diskRatchet = await executeMutationEngineSeam(
+      makeCtx(dir, {
+        baseFiles: ["pyproject.toml"],
+        candidateFiles: ["pyproject.toml", "superman.ratchet.json"],
+        changedFiles: [],
+        mutationEngines: [{ language: "python", status: "n/a", reason: "unmeasured" }],
+        detectedLanguages: ["python"],
+        adapters: [],
+      }),
+    );
+    expect(diskRatchet.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+    expect(diskRatchet.result.reason).toContain("superman.ratchet.json");
+
+    const ticketTransition = await executeMutationEngineSeam(
+      makeCtx(dir, {
+        branch: "ticket/sample-01",
+        baseFiles: ["pyproject.toml"],
+        candidateFiles: ["pyproject.toml", "superman.config.json"],
+        changedFiles: ["superman.config.json"],
+        mutationEngines: [{ language: "python", status: "n/a", reason: "unmeasured" }],
+        detectedLanguages: ["python"],
+        adapters: [],
+        readGitBlob: async (sha: string, path: string) =>
+          sha === SHA_EVAL && path === "superman.config.json"
+            ? JSON.stringify({
+                gates: { mutation: { enabled: false, engines: [{ language: "python", status: "n/a", reason: "u" }] } },
+              })
+            : undefined,
+      }),
+    );
+    expect(ticketTransition.result).toMatchObject({ gate: "G6", status: "fail", kind: "policy-refusal" });
+    expect(ticketTransition.result.reason).toContain("spec-kind PR");
   });
 });

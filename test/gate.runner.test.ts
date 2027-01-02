@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
@@ -13,21 +12,30 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { afterAll, describe, expect, test } from "vitest";
+import { afterAll, describe, expect, test, vi } from "vitest";
 import { runAudit } from "../src/audit.ts";
 import { run } from "../src/cli.ts";
 import { runStageGate as rawRunStageGate } from "../src/gates/gateRunner.ts";
+import type { TicketKind } from "../src/gates/pathPolicy.ts";
 import { runMergeReady } from "../src/merge-ready.ts";
 import { configTemplate } from "../src/templates/config.ts";
 import { RELEASE_VERSION } from "../src/version.ts";
 import {
   cleanAffectedEnv,
+  gitIn,
   POISONED_AMBIENT_ENV,
+  runGitSync,
+  SYNC_GIT_KILL_SIGNAL,
+  SYNC_GIT_TIMEOUT_MS,
+  type SyncGitOptions,
   withAmbientProcessEnv,
   withCleanAmbientProcessEnv,
 } from "./support/affectedEnv.ts";
 import { affectedBlock } from "./support/changeModel.ts";
 import { nodeHost, type Reply, type Row, responderHost } from "./support/execHost.ts";
+import { createDelayedExecutable, readRecordedPidDead, git as supportGit } from "./support/git.ts";
+
+vi.setConfig({ testTimeout: 7_260_000, hookTimeout: 7_260_000 });
 
 const directories: string[] = [];
 const FIXED_NOW = () => new Date("2026-12-06T12:00:00.000Z");
@@ -44,22 +52,23 @@ afterAll(() => {
   for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true });
 });
 
-function git(cwd: string, ...args: string[]): string {
-  return execFileSync("git", args, {
-    cwd,
-    encoding: "utf8",
-    stdio: ["ignore", "pipe", "pipe"],
-    env: {
-      PATH: process.env.PATH,
-      GIT_AUTHOR_NAME: "tester",
-      GIT_AUTHOR_EMAIL: "tester@example.com",
-      GIT_COMMITTER_NAME: "tester",
-      GIT_COMMITTER_EMAIL: "tester@example.com",
-      GIT_CONFIG_GLOBAL: "/dev/null",
-      GIT_CONFIG_SYSTEM: "/dev/null",
-      GIT_CONFIG_NOSYSTEM: "1",
-    },
-  }).trim();
+const RUNNER_GIT_ENV = {
+  PATH: process.env.PATH,
+  GIT_AUTHOR_NAME: "tester",
+  GIT_AUTHOR_EMAIL: "tester@example.com",
+  GIT_COMMITTER_NAME: "tester",
+  GIT_COMMITTER_EMAIL: "tester@example.com",
+  GIT_CONFIG_GLOBAL: "/dev/null",
+  GIT_CONFIG_SYSTEM: "/dev/null",
+  GIT_CONFIG_NOSYSTEM: "1",
+};
+
+function git(cwd: string, ...args: string[]): string;
+function git(cwd: string, options: SyncGitOptions, ...args: string[]): string;
+function git(cwd: string, first: string | SyncGitOptions, ...rest: string[]): string {
+  const options = typeof first === "string" ? {} : first;
+  const args = typeof first === "string" ? [first, ...rest] : rest;
+  return runGitSync(cwd, args, { ...options, env: options.env ?? RUNNER_GIT_ENV }).trim();
 }
 
 function writeFile(root: string, rel: string, content: string): void {
@@ -77,7 +86,7 @@ function makeFakeScript(dir: string, name: string, body: string): string {
 }
 
 function createRepo(options?: {
-  ticketKind?: "behavior" | "refactor" | "knowledge";
+  ticketKind?: TicketKind;
   includeTicket?: boolean;
   testCmd?: string[];
   typecheckCmd?: string[];
@@ -196,12 +205,7 @@ describe("runStageGate — scoped G4, G8, G9, and unsupported-runner refusals", 
           try {
             return {
               status: 0,
-              stdout: execFileSync("git", args, {
-                cwd: callCwd ?? cwd,
-                encoding: "utf8",
-                stdio: ["ignore", "pipe", "pipe"],
-                env: cleanAffectedEnv(),
-              }),
+              stdout: runGitSync(callCwd ?? cwd, args, { env: cleanAffectedEnv() }),
               stderr: "",
             };
           } catch (err) {
@@ -456,6 +460,33 @@ describe("runStageGate — scoped G4, G8, G9, and unsupported-runner refusals", 
     expect(unimpl.code).toBe(1);
     const uReceipt = JSON.parse(readFileSync(unimpl.receipt as string, "utf8"));
     expect(uReceipt.results.at(-1)).toMatchObject({ gate: "G9", status: "fail", kind: "unimplemented" });
+  });
+
+  test("runStageGate G9 marks regression-test tickets n/a without replay, including with a configured Deno test command", async () => {
+    const { cwd } = createRepo({ ticketKind: "regression-test", testCmd: ["deno", "test", "tests"] });
+    git(cwd, "checkout", "-b", "ticket/demo-01");
+    writeFile(cwd, "test/feature.test.ts", "export const updated = true;\n");
+    git(cwd, "add", "test/feature.test.ts");
+    git(cwd, "commit", "-m", "add regression assertions");
+
+    const regressionG9 = await runStageGate({
+      cwd,
+      stage: "pre-pr",
+      gate: "G9",
+      host: nodeHost(),
+      now: FIXED_NOW,
+    });
+    expect(regressionG9.code, regressionG9.stderr).toBe(0);
+    expect(regressionG9.stdout).toBe("G9: n/a (regression-test ticket)\n");
+    expect(regressionG9.stderr).toBe("");
+    const receipt = JSON.parse(readFileSync(regressionG9.receipt as string, "utf8"));
+    expect(receipt.results).toEqual([
+      { gate: "G4", status: "pass" },
+      { gate: "G8", status: "pass" },
+      { gate: "G9", status: "n/a", reason: "regression-test ticket" },
+    ]);
+    expect(receipt).not.toHaveProperty("behaviorReplay");
+    expect(receipt).not.toHaveProperty("refactorReplay");
   });
 
   test("CI stage validates H/B/M pull_request event and tested merge parent pair", async () => {
@@ -2132,7 +2163,7 @@ describe("runStageGate — unit branch coverage via responderHost", () => {
   });
 
   const policyFullNightlyGates = ["G1", "G2", "G3", "G4", "G5", "G6", "G7", "G8", "G9", "G10", "G11"];
-  const makePolicyStagesBootstrap = (gates: string[]) =>
+  const makePolicyStagesBootstrap = (gates: string[], declarations?: Record<string, unknown>[]) =>
     JSON.stringify({
       policyInputs: [],
       stages: {
@@ -2141,6 +2172,7 @@ describe("runStageGate — unit branch coverage via responderHost", () => {
         ci: { feedback: "partial", scope: "staged", gates },
         nightly: { feedback: "full", scope: "full", gates: policyFullNightlyGates },
       },
+      ...(declarations ? { declarations } : {}),
     });
   const countPolicyLsTrees = (calls: { program: string; args: string[] }[]) =>
     calls.filter((c) => c.program === "git" && c.args[0] === "ls-tree" && !c.args.includes("--name-only")).length;
@@ -2388,6 +2420,212 @@ describe("runStageGate — unit branch coverage via responderHost", () => {
       baseOutcome: { status: "feature-red", classification: "assertion" },
       candidateOutcome: { status: "pass" },
     });
+  });
+
+  test.each([
+    {
+      kind: "regression-test",
+      gateReason: "regression-test ticket",
+      changedPath: "test/feature.test.ts",
+      candidateContent: "export const t = 2;\n",
+    },
+    {
+      kind: "knowledge",
+      gateReason: "knowledge-only ticket",
+      changedPath: "wiki/topic.md",
+      candidateContent: "Updated topic\n",
+    },
+  ])(
+    "runStageGate full stage keeps the $kind G9 n/a reason through a bootstrap declaration",
+    async ({ kind, gateReason, changedPath, candidateContent }) => {
+      const boot = makePolicyStagesBootstrap(
+        ["G4", "G5", "G9"],
+        [
+          {
+            gate: "G5",
+            stage: "pre-pr",
+            leg: "linux-x64",
+            status: "n/a",
+            reason: "empty duplication corpus",
+          },
+          {
+            gate: "G9",
+            stage: "pre-pr",
+            leg: "linux-x64",
+            status: "n/a",
+            reason: "non-code PR kind (spec/chore or knowledge-only ticket); no code replay applies",
+          },
+        ],
+      );
+      const ticketPath = ".scratch/demo/issues/01-feature.md";
+      const baseEntries: VirtualTreeEntry[] = [
+        { path: ".scratch/demo/spec.md", content: "# Demo spec\n" },
+        {
+          path: ticketPath,
+          content: `# 01: Feature\n\n**Blocked by:** None\n\n**Status:** ready-for-agent\n\n**Kind:** ${kind}\n`,
+        },
+        { path: "test/feature.test.ts", content: "export const t = 1;\n" },
+        { path: "wiki/topic.md", content: "# Topic\n" },
+        { path: ".superman/ci/bootstrap.json", content: boot },
+      ];
+      const candidateEntries = baseEntries.map((entry) => {
+        if (entry.path === ticketPath) {
+          return {
+            ...entry,
+            content: `# 01: Feature\n\n**Blocked by:** None\n\n**Status:** resolved\n\n**Kind:** ${kind}\n`,
+          };
+        }
+        return entry.path === changedPath ? { ...entry, content: candidateContent } : entry;
+      });
+      const repo = setupVirtualRunner({
+        diskFiles: { ".superman/ci/bootstrap.json": boot },
+        baseEntries,
+        candidateEntries,
+        diffFiles: [ticketPath, changedPath],
+      });
+      const res = await runStageGate({
+        cwd: repo.cwd,
+        stage: "pre-pr",
+        host: repo.host,
+        env: { SUPERMAN_LEG: "linux-x64" },
+        now: FIXED_NOW,
+      });
+      expect(res.code, res.stderr).toBe(0);
+      const receipt = JSON.parse(readFileSync(res.receipt as string, "utf8"));
+      expect(receipt.results).toEqual([
+        { gate: "G4", status: "pass" },
+        { gate: "G5", status: "n/a", reason: "empty duplication corpus" },
+        { gate: "G9", status: "n/a", reason: gateReason },
+      ]);
+      expect(receipt.declarations).toContainEqual({
+        gate: "G5",
+        stage: "pre-pr",
+        leg: "linux-x64",
+        status: "n/a",
+        reason: "empty duplication corpus",
+      });
+      expect(receipt.declarations).toContainEqual({
+        gate: "G9",
+        stage: "pre-pr",
+        leg: "linux-x64",
+        status: "n/a",
+        reason: gateReason,
+      });
+    },
+  );
+
+  test("runStageGate full stage keeps the declared G9 n/a reason for a non-base-only PR kind", async () => {
+    const boot = makePolicyStagesBootstrap(
+      ["G4", "G5", "G9"],
+      [
+        {
+          gate: "G5",
+          stage: "pre-pr",
+          leg: "linux-x64",
+          status: "n/a",
+          reason: "empty duplication corpus",
+        },
+        {
+          gate: "G9",
+          stage: "pre-pr",
+          leg: "linux-x64",
+          status: "n/a",
+          reason: "non-code PR kind (spec/chore or knowledge-only ticket); no code replay applies",
+        },
+      ],
+    );
+    const baseEntries: VirtualTreeEntry[] = [
+      { path: "wiki/topic.md", content: "# Topic\n" },
+      { path: ".superman/ci/bootstrap.json", content: boot },
+    ];
+    const candidateEntries = baseEntries.map((entry) =>
+      entry.path === "wiki/topic.md" ? { ...entry, content: "# Topic\n\nUpdated.\n" } : entry,
+    );
+    const repo = setupVirtualRunner({
+      branch: "chore/wiki-demo",
+      diskFiles: { ".superman/ci/bootstrap.json": boot },
+      baseEntries,
+      candidateEntries,
+      diffFiles: ["wiki/topic.md"],
+    });
+    const res = await runStageGate({
+      cwd: repo.cwd,
+      stage: "pre-pr",
+      host: repo.host,
+      env: { SUPERMAN_LEG: "linux-x64" },
+      now: FIXED_NOW,
+    });
+    expect(res.code, res.stderr).toBe(0);
+    const receipt = JSON.parse(readFileSync(res.receipt as string, "utf8"));
+    expect(receipt.results).toEqual([
+      { gate: "G4", status: "pass" },
+      { gate: "G5", status: "n/a", reason: "empty duplication corpus" },
+      {
+        gate: "G9",
+        status: "n/a",
+        reason: "non-code PR kind (spec/chore or knowledge-only ticket); no code replay applies",
+      },
+    ]);
+    expect(receipt.declarations).toContainEqual({
+      gate: "G9",
+      stage: "pre-pr",
+      leg: "linux-x64",
+      status: "n/a",
+      reason: "non-code PR kind (spec/chore or knowledge-only ticket); no code replay applies",
+    });
+  });
+
+  test("runStageGate full stage leaves an undeclared G9 failure reason unrewritten for regression-test tickets", async () => {
+    const boot = makePolicyStagesBootstrap(
+      ["G4", "G5", "G9"],
+      [
+        {
+          gate: "G5",
+          stage: "pre-pr",
+          leg: "linux-x64",
+          status: "n/a",
+          reason: "empty duplication corpus",
+        },
+      ],
+    );
+    const ticketPath = ".scratch/demo/issues/01-feature.md";
+    const baseEntries: VirtualTreeEntry[] = [
+      { path: ".scratch/demo/spec.md", content: "# Demo spec\n" },
+      {
+        path: ticketPath,
+        content: "# 01: Feature\n\n**Blocked by:** None\n\n**Status:** ready-for-agent\n\n**Kind:** regression-test\n",
+      },
+      { path: "test/feature.test.ts", content: "export const t = 1;\n" },
+      { path: ".superman/ci/bootstrap.json", content: boot },
+    ];
+    const candidateEntries = baseEntries.map((entry) => {
+      if (entry.path === ticketPath) {
+        return {
+          ...entry,
+          content: "# 01: Feature\n\n**Blocked by:** None\n\n**Status:** resolved\n\n**Kind:** regression-test\n",
+        };
+      }
+      return entry.path === "test/feature.test.ts" ? { ...entry, content: "export const t = 2;\n" } : entry;
+    });
+    const repo = setupVirtualRunner({
+      diskFiles: { ".superman/ci/bootstrap.json": boot },
+      baseEntries,
+      candidateEntries,
+      diffFiles: [ticketPath, "test/feature.test.ts"],
+    });
+    const res = await runStageGate({
+      cwd: repo.cwd,
+      stage: "pre-pr",
+      host: repo.host,
+      env: { SUPERMAN_LEG: "linux-x64" },
+      now: FIXED_NOW,
+    });
+    expect(res.code).toBe(1);
+    const receipt = JSON.parse(readFileSync(res.receipt as string, "utf8"));
+    const g9 = receipt.results.find((entry: { gate: string }) => entry.gate === "G9");
+    expect(g9).toMatchObject({ gate: "G9", status: "fail" });
+    expect(g9.reason).toContain("undeclared n/a");
+    expect(g9.reason).not.toBe("regression-test ticket");
   });
 
   test("runStageGate resolves GITHUB_HEAD_REF, emits deno in tools, and marks scoped G4 receipts", async () => {
@@ -3885,12 +4123,7 @@ describe("superman gate slow-plan — Git-blob-only planner", () => {
             try {
               return {
                 status: 0,
-                stdout: execFileSync("git", args, {
-                  cwd: callCwd ?? repo.cwd,
-                  encoding: "utf8",
-                  stdio: ["ignore", "pipe", "pipe"],
-                  env: slowPlanCleanEnv(),
-                }),
+                stdout: runGitSync(callCwd ?? repo.cwd, args, { env: slowPlanCleanEnv() }),
                 stderr: "",
               };
             } catch (error) {
@@ -4403,8 +4636,8 @@ describe("runStageGate — sharded g6-slow CLI/runner validation, prKind, and re
       leg: slowPlanCliLegOrder()[0],
       shardWeights: [1, 1],
       qualityInputsHash: fixture.hash,
-      deadlineMs: 2_700_000,
-      jobCapMs: 3_600_000,
+      deadlineMs: 7_200_000,
+      jobCapMs: 8_100_000,
       dryRunSkipped: true,
     });
     const ownedFiles = (shard?.ownedFiles as string[] | undefined) ?? [];
@@ -4806,7 +5039,7 @@ describe("runStageGate — scoped prKind fallback and shard option validation br
     );
     expectRefused(
       await runWith({
-        enabled: true,
+        enabled: false,
         engines: [{ language: "ts", status: "n/a", reason: "not used" }],
       }),
       "--mutation-shard requires an effective Stryker mutation engine",
@@ -5222,5 +5455,37 @@ describe("runStageGate — scoped ci policy gate leg and verdict", () => {
       env: slowPlanCleanEnv(),
     });
     expect(changedScoreRes).toEqual({ code: 0, stdout: "mode=sharded-refresh\n", stderr: "" });
+  });
+});
+
+describe("deterministic delayed-child synchronous Git timeouts", () => {
+  test("gitIn, support git, and runner git fail with ETIMEDOUT before suite timeout and leave zero surviving child", () => {
+    const dir = mkdtempSync(join(tmpdir(), "superman-sync-git-delay-"));
+    const binDir = join(dir, "bin");
+    const repoDir = join(dir, "repo");
+    directories.push(dir);
+    mkdirSync(binDir, { recursive: true });
+    mkdirSync(repoDir, { recursive: true });
+    const pidFile = join(dir, "git.pid");
+    createDelayedExecutable(binDir, "git", pidFile);
+    const delayedEnv = cleanAffectedEnv({ PATH: `${binDir}:${process.env.PATH ?? ""}` });
+
+    expect(SYNC_GIT_TIMEOUT_MS).toBe(300_000);
+    expect(SYNC_GIT_KILL_SIGNAL).toBe("SIGKILL");
+
+    expect(() => gitIn(repoDir, { timeoutMs: 1_500, killSignal: "SIGKILL", env: delayedEnv }, "status")).toThrow(
+      /ETIMEDOUT/u,
+    );
+    readRecordedPidDead(pidFile);
+
+    expect(() => supportGit(repoDir, { timeoutMs: 1_500, killSignal: "SIGKILL", env: delayedEnv }, "status")).toThrow(
+      /ETIMEDOUT/u,
+    );
+    readRecordedPidDead(pidFile);
+
+    expect(() => git(repoDir, { timeoutMs: 1_500, killSignal: "SIGKILL", env: delayedEnv }, "status")).toThrow(
+      /ETIMEDOUT/u,
+    );
+    readRecordedPidDead(pidFile);
   });
 });

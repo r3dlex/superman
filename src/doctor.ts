@@ -1,4 +1,4 @@
-import { existsSync, statSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseElixirVersion, supportsXrefJson } from "./affected/elixir.ts";
 import { inspectRemoteCacheDoctor } from "./cache/remoteDoctor.ts";
@@ -16,6 +16,14 @@ import {
   isEngineDeclaration,
   type MutationEngineConfigEntry,
 } from "./gates/mutationEngine.ts";
+import {
+  declarationHasDecisionCitation,
+  evaluateGateStatus,
+  type GateStatusDeclaration,
+  normalizePlatformLeg,
+  type PolicyStage,
+} from "./gates/qualityPolicy.ts";
+import { loadBootstrapPolicy } from "./gates/stageQuality.ts";
 import {
   readStrykerInstalledVersion,
   readStrykerPackagePin,
@@ -361,17 +369,136 @@ async function checkSingleMutationEnginePin(params: {
   return { ok: true, version: actual };
 }
 
+type UnmeasuredDoctorDeclaration = {
+  languages: string[];
+  declarations: GateStatusDeclaration[];
+};
+
+const REQUIRED_UNMEASURED_STAGES: readonly PolicyStage[] = ["pre-pr", "ci", "nightly"];
+const REQUIRED_UNMEASURED_GATES = ["G5", "G6"] as const;
+
+function findUnmeasuredContradictions(declarations: readonly GateStatusDeclaration[]): PinFailure[] {
+  const failures: PinFailure[] = [];
+  const seen = new Set<string>();
+  for (const decl of declarations) {
+    if (decl.gate !== "G5" && decl.gate !== "G6") continue;
+    if (decl.status !== "n/a") {
+      failures.push({
+        line: `contradictory ${decl.gate} declaration (${decl.status}) for ${decl.stage}/${decl.leg}`,
+        tool: false,
+      });
+    }
+    if (decl.engine !== undefined || decl.delegatedTo !== undefined) {
+      failures.push({
+        line: `contradictory ${decl.gate} declaration for ${decl.stage}/${decl.leg}: engine/delegatedTo not allowed when gates.mutation.enabled is false`,
+        tool: false,
+      });
+    }
+    const key = `${decl.gate}|${decl.stage}|${normalizePlatformLeg(decl.leg)}`;
+    if (seen.has(key)) {
+      failures.push({
+        line: `contradictory duplicate ${decl.gate} declaration for ${decl.stage}/${decl.leg}`,
+        tool: false,
+      });
+    }
+    seen.add(key);
+  }
+  return failures;
+}
+
+function collectRequiredUnmeasuredDeclarations(
+  declarations: readonly GateStatusDeclaration[],
+  currentLeg: string,
+): { failures: PinFailure[]; matched: GateStatusDeclaration[] } {
+  const failures: PinFailure[] = [];
+  const matched: GateStatusDeclaration[] = [];
+  for (const stage of REQUIRED_UNMEASURED_STAGES) {
+    for (const gate of REQUIRED_UNMEASURED_GATES) {
+      const verdict = evaluateGateStatus({ gate, status: "n/a", reason: "declared unmeasured" }, declarations, {
+        stage,
+        leg: currentLeg,
+      });
+      if (!verdict.ok) {
+        failures.push({
+          line: verdict.reason as string,
+          tool: false,
+        });
+      } else {
+        const decl = verdict.declaration as GateStatusDeclaration;
+        if (!declarationHasDecisionCitation(decl)) {
+          failures.push({
+            line: `${gate}: declared unmeasured n/a for ${stage}/${currentLeg} requires a decision citation (<record>#<number>)`,
+            tool: false,
+          });
+        } else {
+          matched.push(decl);
+        }
+      }
+    }
+  }
+  return { failures, matched };
+}
+
+function checkUnmeasuredMutationDeclarations(params: {
+  mutation: { enabled: boolean; tool?: string; engines?: MutationEngineConfigEntry[] };
+  cwd: string;
+  env: Record<string, string | undefined>;
+}): { failures: PinFailure[]; unmeasured?: UnmeasuredDoctorDeclaration } {
+  const { mutation, cwd, env } = params;
+  const fail = (line: string): { failures: PinFailure[] } => ({ failures: [{ line, tool: false }] });
+  if (!mutation.engines || mutation.engines.length === 0) {
+    return fail(
+      "gates.mutation.enabled is false without declared N/A engine entries; declared unmeasured requires at least one N/A engine entry",
+    );
+  }
+  if (existsSync(join(cwd, "superman.ratchet.json"))) {
+    return fail("declared unmeasured state forbids superman.ratchet.json");
+  }
+  const bootstrapPath = join(cwd, ".superman", "ci", "bootstrap.json");
+  if (!existsSync(bootstrapPath)) {
+    return fail("declared unmeasured requires .superman/ci/bootstrap.json");
+  }
+  try {
+    readFileSync(bootstrapPath, "utf8");
+  } catch {
+    return fail("declared unmeasured cannot read .superman/ci/bootstrap.json");
+  }
+  const currentLeg = env.SUPERMAN_LEG?.trim() || `${process.platform}-${process.arch}`;
+  const loaded = loadBootstrapPolicy(cwd, currentLeg);
+  if (!loaded.ok) return fail(loaded.reason);
+  const contradictions = findUnmeasuredContradictions(loaded.policy.gateDeclarations);
+  const required = collectRequiredUnmeasuredDeclarations(loaded.policy.gateDeclarations, currentLeg);
+  const failures = [...contradictions, ...required.failures];
+  if (failures.length > 0) return { failures };
+  return {
+    failures: [],
+    unmeasured: {
+      languages: mutation.engines.map((entry) => entry.language),
+      declarations: required.matched,
+    },
+  };
+}
+
 async function checkMutationEnginePins(params: {
   mutation: { enabled: boolean; tool?: string; engines?: MutationEngineConfigEntry[] } | undefined;
   lock: Lock | undefined;
   cwd: string;
   env: Record<string, string | undefined>;
   host: ExecHost;
-}): Promise<{ checked: number; failures: PinFailure[]; versions: Record<string, string> }> {
+}): Promise<{
+  checked: number;
+  failures: PinFailure[];
+  versions: Record<string, string>;
+  unmeasured?: UnmeasuredDoctorDeclaration;
+}> {
   const failures: PinFailure[] = [];
   const versions: Record<string, string> = {};
   const { mutation, lock, cwd, env, host } = params;
-  if (!mutation?.enabled) return { checked: 0, failures, versions };
+  if (mutation === undefined) return { checked: 0, failures, versions };
+  if (!mutation.enabled) {
+    const reviewed = checkUnmeasuredMutationDeclarations({ mutation, cwd, env });
+    return { checked: 0, failures: reviewed.failures, versions, unmeasured: reviewed.unmeasured };
+  }
   const toolsToCheck: string[] = [];
   if (mutation.engines !== undefined) {
     for (const entry of mutation.engines) {
@@ -400,6 +527,24 @@ function checkAssetPins(lock: Lock, assetVersions: Record<string, string>): { ch
     }
   }
   return { checked, failures };
+}
+
+const CI_AGENT_PREFLIGHT_NA_REASON = "agent-only preflight check skipped in GitHub Actions CI (spec §8.5/§9.3)";
+const CI_FORBIDDEN_APP_KEY_REASON = "GitHub App private key must not be present in CI jobs (spec §8.5/§9.3)";
+
+function recordCiAgentPreflightChecks(
+  env: Record<string, string | undefined>,
+  results: ReceiptInput["results"],
+  fail: (gate: string, reason: string, tool?: boolean) => void,
+): void {
+  for (const gate of ["auth-status", "push-remote", "push-credential"] as const) {
+    results.push({ gate, status: "n/a", reason: CI_AGENT_PREFLIGHT_NA_REASON });
+  }
+  if (env.SUPERMAN_APP_KEY_PATH) {
+    fail("identity", CI_FORBIDDEN_APP_KEY_REASON);
+  } else {
+    results.push({ gate: "identity", status: "n/a", reason: CI_AGENT_PREFLIGHT_NA_REASON });
+  }
 }
 
 export async function runDoctor(options: DoctorOptions): Promise<DoctorResult> {
@@ -440,96 +585,100 @@ export async function runDoctor(options: DoctorOptions): Promise<DoctorResult> {
     fail("archgate", `ARCHGATE_TELEMETRY is ${value}; expected "0"`);
   } else pass("archgate");
 
-  const auth = await exec(["gh", "auth", "status"], { cwd, env, timeoutMs: TOOL_TIMEOUT_MS }, host);
-  const authOutput = `${auth.stdout}\n${auth.stderr}`;
-  if (auth.error?.code === "ENOENT") fail("auth-status", "gh is not installed", true);
-  else if (auth.error) fail("auth-status", "gh auth status failed", true);
-  else {
-    const approver = approverIn(authOutput, typed.identity.approvers);
-    if (approver) fail("auth-status", `gh auth status names an approver: ${approver}`);
-    else pass("auth-status");
-  }
-
-  const identity = createIdentity(typed, {
-    cwd,
-    env,
-    http: options.http ?? defaultHttp,
-    now,
-  });
-
-  const remote = identity.pushRemote();
-  const push = await exec(
-    ["git", "remote", "get-url", "--push", "--all", remote.name],
-    { cwd, env, timeoutMs: TOOL_TIMEOUT_MS },
-    host,
-  );
-  if (push.error || push.status !== 0) {
-    fail("push-remote", `push remote ${remote.name} is not configured`, Boolean(push.error));
-  } else if (normalizeRemote(push.stdout) !== remote.repo.toLowerCase()) {
-    fail("push-remote", `push remote ${remote.name} is ${normalizeRemote(push.stdout)}, expected ${remote.repo}`);
+  if (env.GITHUB_ACTIONS === "true") {
+    recordCiAgentPreflightChecks(env, results, fail);
   } else {
-    pass("push-remote");
-    const credential = await checkPushCredential({
-      remoteName: remote.name,
-      remoteUrl: push.stdout,
+    const auth = await exec(["gh", "auth", "status"], { cwd, env, timeoutMs: TOOL_TIMEOUT_MS }, host);
+    const authOutput = `${auth.stdout}\n${auth.stderr}`;
+    if (auth.error?.code === "ENOENT") fail("auth-status", "gh is not installed", true);
+    else if (auth.error) fail("auth-status", "gh auth status failed", true);
+    else {
+      const approver = approverIn(authOutput, typed.identity.approvers);
+      if (approver) fail("auth-status", `gh auth status names an approver: ${approver}`);
+      else pass("auth-status");
+    }
+
+    const identity = createIdentity(typed, {
       cwd,
       env,
-      host,
+      http: options.http ?? defaultHttp,
+      now,
     });
-    if (credential.status === "pass") pass("push-credential");
-    else fail("push-credential", credential.reason, credential.tool);
-  }
 
-  let machineLogin: string | undefined;
-  if (typed.identity.agent.mode === "app") {
-    const suppliedKey = env.GH_TOKEN ? "GH_TOKEN" : env.GITHUB_TOKEN ? "GITHUB_TOKEN" : undefined;
-    if (suppliedKey) fail("identity", `independently supplied ${suppliedKey} cannot be verified as the agent`);
-    else {
-      const keyProblem = appKeyProblem(env);
-      if (keyProblem) fail("identity", keyProblem);
+    const remote = identity.pushRemote();
+    const push = await exec(
+      ["git", "remote", "get-url", "--push", "--all", remote.name],
+      { cwd, env, timeoutMs: TOOL_TIMEOUT_MS },
+      host,
+    );
+    if (push.error || push.status !== 0) {
+      fail("push-remote", `push remote ${remote.name} is not configured`, Boolean(push.error));
+    } else if (normalizeRemote(push.stdout) !== remote.repo.toLowerCase()) {
+      fail("push-remote", `push remote ${remote.name} is ${normalizeRemote(push.stdout)}, expected ${remote.repo}`);
+    } else {
+      pass("push-remote");
+      const credential = await checkPushCredential({
+        remoteName: remote.name,
+        remoteUrl: push.stdout,
+        cwd,
+        env,
+        host,
+      });
+      if (credential.status === "pass") pass("push-credential");
+      else fail("push-credential", credential.reason, credential.tool);
+    }
+
+    let machineLogin: string | undefined;
+    if (typed.identity.agent.mode === "app") {
+      const suppliedKey = env.GH_TOKEN ? "GH_TOKEN" : env.GITHUB_TOKEN ? "GITHUB_TOKEN" : undefined;
+      if (suppliedKey) fail("identity", `independently supplied ${suppliedKey} cannot be verified as the agent`);
       else {
-        try {
-          await identity.token();
-          pass("identity");
-        } catch (error) {
-          if (!(error instanceof IdentityError)) throw error;
-          fail("identity", error.message, error.tool);
+        const keyProblem = appKeyProblem(env);
+        if (keyProblem) fail("identity", keyProblem);
+        else {
+          try {
+            await identity.token();
+            pass("identity");
+          } catch (error) {
+            if (!(error instanceof IdentityError)) throw error;
+            fail("identity", error.message, error.tool);
+          }
         }
       }
-    }
-  } else {
-    const user = await exec(["gh", "api", "/user"], { cwd, env, timeoutMs: TOOL_TIMEOUT_MS }, host);
-    if (user.error || user.status !== 0) fail("identity", "identity check failed", true);
-    else {
-      const login = parseJsonObject(user.stdout)?.login;
-      if (typeof login !== "string") fail("identity", "identity check failed", true);
-      else if (typed.identity.approvers.includes(login)) fail("identity", `agent identity is an approver: ${login}`);
-      else if (login !== identity.expectedAuthor()) {
-        fail("identity", `agent login is ${login}, expected ${identity.expectedAuthor()}`);
-      } else {
-        machineLogin = login;
-        pass("identity");
+    } else {
+      const user = await exec(["gh", "api", "/user"], { cwd, env, timeoutMs: TOOL_TIMEOUT_MS }, host);
+      if (user.error || user.status !== 0) fail("identity", "identity check failed", true);
+      else {
+        const login = parseJsonObject(user.stdout)?.login;
+        if (typeof login !== "string") fail("identity", "identity check failed", true);
+        else if (typed.identity.approvers.includes(login)) fail("identity", `agent identity is an approver: ${login}`);
+        else if (login !== identity.expectedAuthor()) {
+          fail("identity", `agent login is ${login}, expected ${identity.expectedAuthor()}`);
+        } else {
+          machineLogin = login;
+          pass("identity");
+        }
       }
-    }
-    const scopes = tokenScopes(authOutput);
-    if (!scopes) unarmed("scopes", "machine-user token scopes are not reported by gh auth status");
-    else if (!scopes.includes("repo") || !scopes.includes("workflow")) {
-      fail("scopes", `machine-user token lacks the repo/workflow scopes: ${scopes.join(", ")}`);
-    } else pass("scopes");
-    if (machineLogin) {
-      const permission = await exec(
-        ["gh", "api", `repos/${typed.forge.repo}/collaborators/${machineLogin}/permission`],
-        { cwd, env, timeoutMs: TOOL_TIMEOUT_MS },
-        host,
-      );
-      if (permission.error || permission.status !== 0) {
-        fail("permission", "cannot read the machine-user collaborator permission", true);
-      } else {
-        const value = parseJsonObject(permission.stdout)?.permission;
-        if (typeof value !== "string") {
+      const scopes = tokenScopes(authOutput);
+      if (!scopes) unarmed("scopes", "machine-user token scopes are not reported by gh auth status");
+      else if (!scopes.includes("repo") || !scopes.includes("workflow")) {
+        fail("scopes", `machine-user token lacks the repo/workflow scopes: ${scopes.join(", ")}`);
+      } else pass("scopes");
+      if (machineLogin) {
+        const permission = await exec(
+          ["gh", "api", `repos/${typed.forge.repo}/collaborators/${machineLogin}/permission`],
+          { cwd, env, timeoutMs: TOOL_TIMEOUT_MS },
+          host,
+        );
+        if (permission.error || permission.status !== 0) {
           fail("permission", "cannot read the machine-user collaborator permission", true);
-        } else if (value !== "read") fail("permission", `machine-user permission is ${value}, expected read`);
-        else pass("permission");
+        } else {
+          const value = parseJsonObject(permission.stdout)?.permission;
+          if (typeof value !== "string") {
+            fail("permission", "cannot read the machine-user collaborator permission", true);
+          } else if (value !== "read") fail("permission", `machine-user permission is ${value}, expected read`);
+          else pass("permission");
+        }
       }
     }
   }
@@ -551,7 +700,23 @@ export async function runDoctor(options: DoctorOptions): Promise<DoctorResult> {
 
   const enginePins = await checkMutationEnginePins({ mutation: typed.gates.mutation, lock, cwd, env, host });
   for (const failure of enginePins.failures) fail("mutation-engines", failure.line, failure.tool);
-  if (enginePins.checked > 0 && !enginePins.failures.length) pass("mutation-engines");
+  if (enginePins.unmeasured) {
+    const summary = `declared unmeasured (G5/G6 n/a for ${enginePins.unmeasured.languages.join(", ")})`;
+    diagnostics.push(`doctor: mutation-engines: ${summary}`);
+    results.push({
+      gate: "mutation-engines",
+      status: "pass",
+      reason: summary,
+      evidence: {
+        mode: "declared-unmeasured",
+        languages: enginePins.unmeasured.languages,
+        declarations: enginePins.unmeasured.declarations,
+      },
+    });
+    tools.mutation = { mode: "declared-unmeasured", languages: enginePins.unmeasured.languages };
+  } else if (enginePins.checked > 0 && !enginePins.failures.length) {
+    pass("mutation-engines");
+  }
   for (const [name, version] of Object.entries(enginePins.versions)) tools[name] = version;
 
   const trivyBin = env.TRIVY_BIN || "trivy";

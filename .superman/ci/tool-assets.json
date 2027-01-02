@@ -67,7 +67,7 @@
       {
         "name": "runtime-env",
         "path": ".superman/deno-bootstrap/runtime-env.json",
-        "sha256": "72f2202bb4112a3afdfbbdbf8edece1a0c7b9b9cab75638d48a1032caad7ef23"
+        "sha256": "e68fbcbfec0c1b116286d8eb7560dc4778ad5b3c989d4ea83e4e328626960680"
       },
       {
         "name": "runtime-declaration",

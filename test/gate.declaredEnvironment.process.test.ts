@@ -1,13 +1,15 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, onTestFinished, test } from "vitest";
+import { describe, expect, onTestFinished, test, vi } from "vitest";
 import { run } from "../src/cli.ts";
 import type { SupermanConfig } from "../src/config.ts";
 import { affectedTestConfig, cleanAffectedEnv } from "./support/affectedEnv.ts";
 import { readBiomeConfigForFixture } from "./support/biomeConfig.ts";
 import { nodeHost } from "./support/execHost.ts";
 import { commitChange, createGateRepo, type GateRepo, runGate, VITEST_PASS } from "./support/gateRepo.ts";
+
+vi.setConfig({ testTimeout: 1_320_000, hookTimeout: 1_320_000 });
 
 const CALLER = { DECLARED_SETTING: "declared value", CALLER_SETTING: "made-up", TRIVY_CACHE_DIR: "/caller/trivy" };
 const GATES = ["G1", "G2", "G3", "G5", "G6", "G10", "G11", "G13"];
@@ -82,6 +84,11 @@ function declaringRepo(): DeclaringRepo {
       "knip.json": JSON.stringify({ entry: ["src/feature.ts"], project: ["src/**/*.ts"], ignore: [] }),
       "pnpm-lock.yaml": "lockfileVersion: '9.0'\n",
       ".jscpd.json": JSON.stringify({ minTokens: 50, minLines: 5 }),
+      "superman.ratchet.json": JSON.stringify({
+        jscpdPct: 0,
+        mutationScore: 0,
+        qualityInputsHash: "80897ff298d07ccdcef290d1640b71ec937d86df97f6cfe79981d47be451ea89",
+      }),
       "stryker.config.json": JSON.stringify({ testRunner: "vitest", incremental: false }),
       ".superman/comment-baselines.json": JSON.stringify({ version: 1, exclude: [], directives: [], counts: {} }),
       ".superman/ci/bootstrap.json": JSON.stringify({

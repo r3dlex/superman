@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, expect, test } from "vitest";
 import { run } from "../src/cli.ts";
+import { readSchema, validateSchema } from "../src/schema.ts";
 
 const valid = readFileSync(new URL("./fixtures/config.valid.json", import.meta.url), "utf8");
 const directories: string[] = [];
@@ -346,4 +347,90 @@ test("declared variables given as an object of values are refused", async () => 
     stdout: "",
     stderr: "superman.config.json: /gates/env: expected array\n",
   });
+});
+
+test("gates.mutation enablement truth table is enforced identically by schema and config validation", async () => {
+  const activeTs = { language: "ts", tool: "stryker", scope: ["src/**/*.ts"], options: [] };
+  const naPython = { language: "python", status: "n/a", reason: "no python mutation engine yet" };
+  const naTs = { language: "ts", status: "n/a", reason: "no ts tests yet" };
+
+  const absent = fixture((config) => {
+    delete (config.gates as Record<string, unknown>).mutation;
+  });
+  expect(await doctor(absent)).toEqual({ code: 0, stdout: "doctor: ok\n", stderr: "" });
+
+  const disabledNaOnly = fixture((config) => {
+    (config.gates as Record<string, unknown>).mutation = { enabled: false, engines: [naPython] };
+  });
+  expect(await doctor(disabledNaOnly)).toEqual({ code: 0, stdout: "doctor: ok\n", stderr: "" });
+
+  const disabledEmpty = fixture((config) => {
+    (config.gates as Record<string, unknown>).mutation = { enabled: false, engines: [] };
+  });
+  expect(await doctor(disabledEmpty)).toEqual({ code: 0, stdout: "doctor: ok\n", stderr: "" });
+
+  const enabledMixed = fixture((config) => {
+    (config.gates as Record<string, unknown>).mutation = { enabled: true, engines: [activeTs, naPython] };
+  });
+  expect(await doctor(enabledMixed)).toEqual({ code: 0, stdout: "doctor: ok\n", stderr: "" });
+
+  const schema = readSchema("config");
+  const parseValid = () => JSON.parse(valid) as Record<string, unknown>;
+
+  const disabledWithActive = fixture((config) => {
+    (config.gates as Record<string, unknown>).mutation = { enabled: false, engines: [activeTs] };
+  });
+  expect((await doctor(disabledWithActive)).code).toBe(2);
+  const schemaDisabledActive = parseValid();
+  (schemaDisabledActive.gates as Record<string, unknown>).mutation = { enabled: false, engines: [activeTs] };
+  expect(validateSchema(schemaDisabledActive, schema).length).toBeGreaterThan(0);
+
+  const disabledWithMixed = fixture((config) => {
+    (config.gates as Record<string, unknown>).mutation = { enabled: false, engines: [activeTs, naPython] };
+  });
+  expect((await doctor(disabledWithMixed)).code).toBe(2);
+  const schemaDisabledMixed = parseValid();
+  (schemaDisabledMixed.gates as Record<string, unknown>).mutation = { enabled: false, engines: [activeTs, naPython] };
+  expect(validateSchema(schemaDisabledMixed, schema).length).toBeGreaterThan(0);
+
+  const disabledWithTool = fixture((config) => {
+    (config.gates as Record<string, unknown>).mutation = { enabled: false, tool: "stryker" };
+  });
+  expect((await doctor(disabledWithTool)).code).toBe(2);
+
+  const enabledNaOnly = fixture((config) => {
+    (config.gates as Record<string, unknown>).mutation = { enabled: true, engines: [naTs] };
+  });
+  expect(await doctor(enabledNaOnly)).toEqual({ code: 0, stdout: "doctor: ok\n", stderr: "" });
+  const schemaEnabledNaOnly = parseValid();
+  (schemaEnabledNaOnly.gates as Record<string, unknown>).mutation = { enabled: true, engines: [naTs] };
+  expect(validateSchema(schemaEnabledNaOnly, schema)).toEqual([]);
+
+  const enabledEmpty = fixture((config) => {
+    (config.gates as Record<string, unknown>).mutation = { enabled: true, engines: [] };
+  });
+  const enabledEmptyRes = await doctor(enabledEmpty);
+  expect(enabledEmptyRes.code).toBe(2);
+  expect(enabledEmptyRes.stderr).toContain("/gates/mutation/engines");
+  const schemaEnabledEmpty = parseValid();
+  (schemaEnabledEmpty.gates as Record<string, unknown>).mutation = { enabled: true, engines: [] };
+  expect(validateSchema(schemaEnabledEmpty, schema).length).toBeGreaterThan(0);
+
+  const duplicateLanguage = fixture((config) => {
+    (config.gates as Record<string, unknown>).mutation = { enabled: true, engines: [naTs, naTs] };
+  });
+  const dupRes = await doctor(duplicateLanguage);
+  expect(dupRes.code).toBe(2);
+  expect(dupRes.stderr).toContain("duplicate declaration for language");
+  expect(dupRes.stderr).not.toContain("requires at least one engine entry");
+
+  for (const topKey of ["mutationActiveEngine", "mutationNaEngine"] as const) {
+    const unknownTop = fixture((config) => {
+      config[topKey] = topKey === "mutationActiveEngine" ? activeTs : naPython;
+    });
+    expect((await doctor(unknownTop)).code, topKey).toBe(2);
+    const schemaUnknownTop = parseValid();
+    schemaUnknownTop[topKey] = topKey === "mutationActiveEngine" ? activeTs : naPython;
+    expect(validateSchema(schemaUnknownTop, schema).length, topKey).toBeGreaterThan(0);
+  }
 });

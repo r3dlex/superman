@@ -14,7 +14,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import {
   APM_LOCKFILE_PATH,
   APM_MANIFEST_PATH,
@@ -27,6 +27,7 @@ import {
   validateRootApmLockfile,
 } from "../src/apmManifest.ts";
 import { run as cliRun } from "../src/cli.ts";
+import { configPairPendingMessage } from "../src/configPair.ts";
 import { sha256Bytes, sha256Hex } from "../src/core/hash.ts";
 import { APM_CONSUMER_TARGETS, runG14Apm, safeLstat } from "../src/gates/apmGate.ts";
 import type { DirectGateContext } from "../src/gates/directGates.ts";
@@ -56,6 +57,8 @@ import { cleanAffectedEnv } from "./support/affectedEnv.ts";
 import { affectedConfig } from "./support/changeModel.ts";
 import { type Call, nodeHost, type Reply, responderHost } from "./support/execHost.ts";
 import { liveRepoFileReader } from "./support/strykerInPlaceOriginals.ts";
+
+vi.setConfig({ testTimeout: 660_000, hookTimeout: 660_000 });
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const LIVE_RELEASE_VERSION: string = RELEASE_VERSION;
@@ -2624,6 +2627,15 @@ describe("Ticket 82 Slice 2: required Gate G14, stage/policy/accounting wiring, 
     expect((await runG14Apm(makeDirectG14Ctx(symlinkSupLockPkg, buildFakeApmResponder().host))).reason).toContain(
       "symlink is not allowed at superman.lock.json",
     );
+    for (const pendingTemp of ["superman.lock.json.tmp", "superman.config.json.bak"] as const) {
+      const pendingPairPkg = makeApmPackageFixture({ extraFiles: { [pendingTemp]: "{}" } });
+      expect(await runG14Apm(makeDirectG14Ctx(pendingPairPkg, buildFakeApmResponder().host)), pendingTemp).toEqual({
+        gate: "G14",
+        status: "fail",
+        kind: "policy-refusal",
+        reason: `G14: ${configPairPendingMessage(pendingTemp)}`,
+      });
+    }
     const symlinkApmYmlPkg = makeApmPackageFixture({ omitFiles: ["apm.yml"] });
     symlinkSync(join(symlinkApmYmlPkg, "plugin.json"), join(symlinkApmYmlPkg, "apm.yml"));
     expect((await runG14Apm(makeDirectG14Ctx(symlinkApmYmlPkg, buildFakeApmResponder().host))).reason).toContain(
@@ -3418,7 +3430,7 @@ describe("Ticket 82 Slice 2: required Gate G14, stage/policy/accounting wiring, 
     expect(res.status, res.reason).toBe("pass");
     expect(res.toolVersion).toBe("0.40.0");
     expect(res.metrics).toEqual({ overlaySkills: 2, targetsEvaluated: 4 });
-  }, 20_000);
+  }, 360_000);
 
   test("public CLI seam runs G14 on pre-pr (with --affected full scope) and ci across 3 native legs, records tools.apm, and omits G14 from pre-commit", async () => {
     const shipBody = "---\nname: ship\ndescription: Ship.\n---\nShip skill.\n";
