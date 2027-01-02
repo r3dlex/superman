@@ -320,9 +320,9 @@ function hasSecretMisconfigScanners(metrics: Record<string, unknown> | undefined
   return Array.isArray(scanners) && scanners.length === 2 && scanners[0] === "secret" && scanners[1] === "misconfig";
 }
 
-function hasFallbackAuditScanners(metrics: Record<string, unknown> | undefined): boolean {
+function hasFallbackAuditScanners(metrics: Record<string, unknown>): boolean {
   if (hasSecretMisconfigScanners(metrics)) return true;
-  const scanners = metrics?.scanners;
+  const { scanners } = metrics;
   return (
     Array.isArray(scanners) &&
     scanners.length === 3 &&

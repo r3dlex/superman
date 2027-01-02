@@ -451,7 +451,7 @@ describe("ticket 178: G11 dependency evidence classification and Deno audit pref
       ),
     ).toEqual({
       ok: false,
-      reason: "G11: deno.lock is out of date (stale specifier npm:zod@^3.24.0 not declared in Deno manifests)",
+      reason: "G11: deno.lock is out of date (stale specifier npm:zod@^3.24.0 not declared in deno manifests)",
     });
     expect(
       preflightDenoAudit(
@@ -1084,7 +1084,7 @@ describe("ticket 178: G11 dependency evidence classification and Deno audit pref
       ),
     ).toEqual({
       ok: false,
-      reason: "G11: deno.lock is out of date (stale specifier npm:chalk@^5.0.0 not declared in Deno manifests)",
+      reason: "G11: deno.lock is out of date (stale specifier npm:chalk@^5.0.0 not declared in deno manifests)",
     });
 
     expect(
@@ -1205,7 +1205,7 @@ describe("ticket 178: G11 dependency evidence classification and Deno audit pref
       ),
     ).toEqual({
       ok: false,
-      reason: "G11: deno.lock is out of date (stale specifier npm:b-extra@^1.0.0 not declared in Deno manifests)",
+      reason: "G11: deno.lock is out of date (stale specifier npm:b-extra@^1.0.0 not declared in deno manifests)",
     });
 
     for (const [req, okVer, badVer] of [
@@ -1697,11 +1697,376 @@ describe("ticket 178: G11 dependency evidence classification and Deno audit pref
       "--index-url https://pypi.org/simple\n",
       "hg+https://example.test/r\n",
       "pkg[extra]~=1.2\n",
+      "  requests == 2.31.0  \n",
     ]) {
       expect(classifyG11DependencyEvidence(tempRepo({ "list.txt": pipLine }))).toEqual({
         mode: "unrecognized-dependency-file",
         file: "list.txt",
       });
+    }
+
+    expect(
+      classifyG11DependencyEvidence(
+        tempRepo({
+          "docs/prose.txt":
+            "Notes about -r flag and --index-url option.\nMentions git+https URLs in text.\n— x == 1\nmy-cmakelists.txt\n",
+          "docs/my-cmakelists.txt": "plain text\n",
+          "lefthook.yml": "pre-commit:\n  # no dependencies: here\n  commands: {}\n",
+          ".github/workflows/ci.yml": "on :\n  push:\njobs :\n  # no channels: here\n  b:\n    runs-on: x\n",
+          "apm.yml": "   \n  # header\nname: docs\nversion :  0.1.0\ndescription:\tDocs\n",
+        }),
+      ),
+    ).toEqual({ mode: "absence-only" });
+    for (const [txtName, txtBody] of [
+      ["constraints.txt", "plain notes\n"],
+      ["constraints-dev.txt", "plain notes\n"],
+      ["CONSTRAINTS.TXT", "plain notes\n"],
+      ["CMakeLists.txt", "plain notes\n"],
+    ] as const) {
+      expect(classifyG11DependencyEvidence(tempRepo({ [txtName]: txtBody }))).toEqual({
+        mode: "unrecognized-dependency-file",
+        file: txtName,
+      });
+    }
+
+    expect(classifyG11DependencyEvidence(tempRepo({ ".superman/deno.json": "{ broken" }))).toEqual({
+      mode: "deno-fallback",
+    });
+    for (const badApm of ["name:   \n", "bad: 1 #\n", "name_extra: x\n"]) {
+      expect(classifyG11DependencyEvidence(tempRepo({ "apm.yml": badApm }))).toEqual({
+        mode: "unbacked-manifest",
+        file: "apm.yml",
+      });
+    }
+    expect(
+      classifyG11DependencyEvidence(tempRepo({ "real.yml": "name: x\n", "apm.yml": { symlinkTo: "real.yml" } })),
+    ).toEqual({ mode: "unbacked-manifest", file: "apm.yml" });
+    expect(
+      classifyG11DependencyEvidence(
+        tempRepo({
+          "real.lock": 'lockfile_version: "1"\ndependencies: []\n',
+          "apm.lock.yaml": { symlinkTo: "real.lock" },
+        }),
+      ),
+    ).toEqual({ mode: "unsupported-lockfile", file: "apm.lock.yaml" });
+    for (const symGov of ["lefthook.yml", ".github/workflows/ci.yml", ".superman/hooks/pre-commit"]) {
+      expect(
+        classifyG11DependencyEvidence(
+          tempRepo({ "README.md": "on: push\njobs: {}\n", [symGov]: { symlinkTo: "README.md" } }),
+        ),
+      ).toEqual({ mode: "unrecognized-dependency-file", file: symGov });
+    }
+    for (const [badGov, body] of [
+      ["lefthook.yml", "dependencies : []\n"],
+      ["other/.superman/ci/foo.json", "{}\n"],
+      ["schema/config.v1.json.bak", "{}\n"],
+      ["sub/.github/workflows/ci.yml", "on: push\njobs: {}\n"],
+      [".github/workflows/ci.yml.bak", "on: push\njobs: {}\n"],
+      [".github/workflows/ci.yml", "note: run on: push\njobs: {}\n"],
+      [".github/workflows/ci.yml", "on: push\n# jobs: {}\n"],
+      ["sub/.archgate/adrs/x.rules.ts", "export default {};\n"],
+      [".archgate/adrs/x.rules.ts.bak", "export default {};\n"],
+      [".superman/hooks/pre-commit", 'import "http://example.test/x.ts";\n'],
+    ] as const) {
+      expect(classifyG11DependencyEvidence(tempRepo({ [badGov]: body }))).toEqual({
+        mode: "unrecognized-dependency-file",
+        file: badGov,
+      });
+    }
+
+    const singleTargetSdk =
+      '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup></Project>\n';
+    expect(
+      classifyG11DependencyEvidence(tempRepo({ "pnpm-lock.yaml": "v\n", "sub/deep/Tool.csproj": singleTargetSdk })),
+    ).toEqual({ mode: "trivy-full" });
+    for (const propPath of ["Directory.Build.props", "sub/Directory.Build.props", "sub/deep/Directory.Build.props"]) {
+      expect(
+        classifyG11DependencyEvidence(
+          tempRepo({ "pnpm-lock.yaml": "v\n", [propPath]: "<Project />\n", "sub/deep/Tool.csproj": singleTargetSdk }),
+        ),
+      ).toEqual({ mode: "unbacked-manifest", file: "sub/deep/Tool.csproj" });
+    }
+    for (const [projName, xml] of [
+      ["Empty.csproj", "<!-- comment only -->\n"],
+      [
+        "WrongRoot.csproj",
+        '<Other Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup></Other>',
+      ],
+      [
+        "NoTarget.csproj",
+        '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType></PropertyGroup></Project>',
+      ],
+    ] as const) {
+      expect(classifyG11DependencyEvidence(tempRepo({ "pnpm-lock.yaml": "v\n", [projName]: xml }))).toEqual({
+        mode: "unbacked-manifest",
+        file: projName,
+      });
+    }
+
+    expect(
+      classifyG11DependencyEvidence(
+        tempRepo({
+          "package.json": JSON.stringify({ workspaces: ["  ./packages/ok///  ", "a./b", " !  ./packages/skip/// "] }),
+          "package-lock.json": "{}",
+          "packages/ok/package.json": "{}",
+          "a./b/package.json": "{}",
+        }),
+      ),
+    ).toEqual({ mode: "trivy-full" });
+    expect(
+      classifyG11DependencyEvidence(
+        tempRepo({
+          "package.json": JSON.stringify({ workspaces: ["packages/*", " !  ./packages/skip/// "] }),
+          "package-lock.json": "{}",
+          "packages/skip/package.json": "{}",
+        }),
+      ),
+    ).toEqual({ mode: "unbacked-manifest", file: "packages/skip/package.json" });
+    expect(
+      classifyG11DependencyEvidence(
+        tempRepo({
+          "package.json": JSON.stringify({ workspaces: ["crates/*"] }),
+          "package-lock.json": "{}",
+          "crates/a/Cargo.toml": "[package]\n",
+        }),
+      ),
+    ).toEqual({ mode: "unbacked-manifest", file: "crates/a/Cargo.toml" });
+    expect(
+      classifyG11DependencyEvidence(
+        tempRepo({
+          "ab/package.json": JSON.stringify({ workspaces: ["x/*"] }),
+          "ab/package-lock.json": "{}",
+          "cd/x/pkg/package.json": "{}",
+        }),
+      ),
+    ).toEqual({ mode: "unbacked-manifest", file: "cd/x/pkg/package.json" });
+    expect(
+      classifyG11DependencyEvidence(
+        tempRepo({
+          "pnpm-workspace.yaml": "  - stray/*\npackages:\n  - packages/a\n\n  - packages/b\n",
+          "pnpm-lock.yaml": "v\n",
+          "packages/a/package.json": "{}",
+          "packages/b/package.json": "{}",
+        }),
+      ),
+    ).toEqual({ mode: "trivy-full" });
+    expect(
+      classifyG11DependencyEvidence(
+        tempRepo({
+          "pnpm-workspace.yaml": "  - stray/*\npackages:\n  - packages/a\n",
+          "pnpm-lock.yaml": "v\n",
+          "stray/a/package.json": "{}",
+        }),
+      ),
+    ).toEqual({ mode: "unbacked-manifest", file: "stray/a/package.json" });
+    expect(
+      classifyG11DependencyEvidence(
+        tempRepo({
+          "pnpm-workspace.yaml": "packages: [packages/ax\n",
+          "pnpm-lock.yaml": "v\n",
+          "packages/a/package.json": "{}",
+        }),
+      ),
+    ).toEqual({ mode: "unbacked-manifest", file: "packages/a/package.json" });
+    expect(
+      classifyG11DependencyEvidence(
+        tempRepo({
+          "pnpm-workspace.yaml": "packages: packages/a]\n",
+          "pnpm-lock.yaml": "v\n",
+          "packages/a/package.json": "{}",
+        }),
+      ),
+    ).toEqual({ mode: "unbacked-manifest", file: "packages/a/package.json" });
+    expect(
+      classifyG11DependencyEvidence(
+        tempRepo({
+          "pnpm-workspace.yaml": "packages: invalid\n  - stray/*\n",
+          "pnpm-lock.yaml": "v\n",
+          "stray/a/package.json": "{}",
+        }),
+      ),
+    ).toEqual({ mode: "unbacked-manifest", file: "stray/a/package.json" });
+    expect(
+      classifyG11DependencyEvidence(
+        tempRepo({
+          "pnpm-workspace.yaml": "packages: ['packages/*']\n  - stray/*\n",
+          "pnpm-lock.yaml": "v\n",
+          "stray/a/package.json": "{}",
+        }),
+      ),
+    ).toEqual({ mode: "unbacked-manifest", file: "stray/a/package.json" });
+    expect(
+      classifyG11DependencyEvidence(
+        tempRepo({
+          "Cargo.toml":
+            'members = ["stray/*"]\n[other]\nmembers = ["other/*"]\n  [ workspace ]  # members = ["bad/*"]\nmembers = [\'apps/c#li\', "crates/a#1"]\n',
+          "Cargo.lock": "v\n",
+          "apps/c#li/Cargo.toml": "[package]\n",
+          "crates/a#1/Cargo.toml": "[package]\n",
+        }),
+      ),
+    ).toEqual({ mode: "trivy-full" });
+    for (const badMember of ["stray/a/Cargo.toml", "other/a/Cargo.toml", "bad/a/Cargo.toml"]) {
+      expect(
+        classifyG11DependencyEvidence(
+          tempRepo({
+            "Cargo.toml":
+              'members = ["stray/*"]\n[other]\nmembers = ["other/*"]\n  [ workspace ]  # members = ["bad/*"]\nmembers = ["crates/*"]\n',
+            "Cargo.lock": "v\n",
+            [badMember]: "[package]\n",
+          }),
+        ),
+      ).toEqual({ mode: "unbacked-manifest", file: badMember });
+    }
+    expect(
+      classifyG11DependencyEvidence(
+        tempRepo({
+          "cabal.project":
+            "  bad/pkg\nother-packages: bad2/pkg\npackages:pkgs/a/*.cabal\n\n  pkgs/*.cabal.dir\npackages  :  pkgs/c\n",
+          "cabal.project.freeze": "v\n",
+          "pkgs/a/a.cabal": "name: a\n",
+          "pkgs/x.cabal.dir/b.cabal": "name: b\n",
+          "pkgs/c/c.cabal": "name: c\n",
+        }),
+      ),
+    ).toEqual({ mode: "trivy-full" });
+    for (const badCabal of ["bad/pkg/a.cabal", "bad2/pkg/a.cabal"]) {
+      expect(
+        classifyG11DependencyEvidence(
+          tempRepo({
+            "cabal.project": "  bad/pkg\nother-packages: bad2/pkg\npackages  :  pkgs/a\n",
+            "cabal.project.freeze": "v\n",
+            [badCabal]: "name: a\n",
+          }),
+        ),
+      ).toEqual({ mode: "unbacked-manifest", file: badCabal });
+    }
+    expect(
+      classifyG11DependencyEvidence(tempRepo({ "stack.yaml.lock": "v\n", "cabal.project": "packages: .\n" })),
+    ).toEqual({ mode: "unbacked-manifest", file: "cabal.project" });
+    expect(
+      classifyG11DependencyEvidence(tempRepo({ "stack.yaml.lock": "v\n", "pkgs/a/a.cabal": "name: a\n" })),
+    ).toEqual({ mode: "unbacked-manifest", file: "pkgs/a/a.cabal" });
+    expect(
+      classifyG11DependencyEvidence(tempRepo({ "cabal.project.freeze": "v\n", "pkgs/a/a.cabal": "name: a\n" })),
+    ).toEqual({ mode: "unbacked-manifest", file: "pkgs/a/a.cabal" });
+    expect(
+      classifyG11DependencyEvidence(
+        tempRepo({
+          "composer.lock": "{}",
+          "cabal.project": "packages: pkgs/*\n",
+          "cabal.project.freeze": "v\n",
+          "pkgs/a/composer.json": "{}",
+        }),
+      ),
+    ).toEqual({ mode: "unbacked-manifest", file: "pkgs/a/composer.json" });
+
+    expect(
+      preflightDenoAudit(
+        tempRepo({
+          "deno.json": JSON.stringify({ imports: { zod: "npm:zod/v4" } }),
+          "deno.lock": JSON.stringify({
+            version: "5",
+            specifiers: { "npm:zod": "3.24.2" },
+            npm: { "zod@3.24.2": {} },
+          }),
+        }),
+      ),
+    ).toEqual({ ok: true, auditedPackages: 1 });
+    expect(
+      preflightDenoAudit(
+        tempRepo({
+          "deno.lock": JSON.stringify({
+            version: "5",
+            specifiers: { "npm: npm:zod@^3.24.0": "3.24.2" },
+            npm: { "zod@3.24.2": {} },
+          }),
+        }),
+      ),
+    ).toEqual({ ok: false, reason: "G11: deno.lock contains invalid npm specifier npm: npm:zod@^3.24.0" });
+    for (const badPkgKey of ["justname", "bad/zod@1.0.0", "zod@1.0.0 bad"]) {
+      expect(
+        preflightDenoAudit(
+          tempRepo({
+            "deno.lock": JSON.stringify({
+              version: "5",
+              specifiers: { "npm:zod@^1.0.0": "1.0.0" },
+              npm: { [badPkgKey]: {}, "zod@1.0.0": {} },
+            }),
+          }),
+        ),
+      ).toEqual({ ok: false, reason: `G11: deno.lock contains invalid npm package entry ${badPkgKey}` });
+    }
+    expect(
+      preflightDenoAudit(
+        tempRepo({
+          "deno.lock": JSON.stringify({
+            version: "5",
+            specifiers: { "npm:zod@^3.24.0": "3.24.2", "npm:bad@": "1.0.0" },
+            npm: { "zod@3.24.2": {} },
+          }),
+        }),
+      ),
+    ).toEqual({ ok: false, reason: "G11: deno.lock contains invalid npm specifier npm:bad@" });
+    expect(
+      classifyG11DependencyEvidence(
+        tempRepo({ "real.lock": "{}\n", "superman.lock.json": { symlinkTo: "real.lock" } }),
+      ),
+    ).toEqual({ mode: "unsupported-lockfile", file: "superman.lock.json" });
+    for (const [req, okVer, badVer] of [
+      [">=1.2.0   <2.0.0", "1.5.0", "2.0.0"],
+      ["1.0.0  -  2.0.0", "1.5.0", "2.0.1"],
+      ["^1.2.3-alpha", "1.2.3-alpha", "1.2.3-1"],
+      ["^1.2.3--a", "1.2.3--a", "1.2.3-1"],
+      [">=1.2.3-0 <=1.2.3-1", "1.2.3-1", "1.2.3-alpha"],
+      [">=1.2.3-0", "1.2.3--1", "1.2.2"],
+      [">=1.2.3-2", "1.2.3-10", "1.2.3-1"],
+      [">=1.2.3-10", "1.2.3-10", "1.2.3-2"],
+      [">=1.2.3-20", "1.2.3-20", "1.2.3-10"],
+      [">=1.2.3-0 <=1.2.3-10", "1.2.3-10", "1.2.3-20"],
+      [">=1.2.3-0 <=1.2.3-9a", "1.2.3-10", "1.2.3-9z"],
+      [">=1.2.3-0 <=1.2.3-a1", "1.2.3-2", "1.2.3-z"],
+      [">=1.2.3-9a", "1.2.3-9z", "1.2.3-10"],
+      [">=1.2.3-a1", "1.2.3-z", "1.2.3-2"],
+      [">=1.2.3-alpha.1", "1.2.3-alpha.1", "1.2.3-alpha"],
+      [">=1.2.3-alpha.1", "1.2.3", "2.2.3-alpha.1"],
+      [">=1.2.3-alpha.1", "1.2.3", "1.3.3-alpha.1"],
+    ] as const) {
+      expect(
+        preflightDenoAudit(
+          tempRepo({
+            "deno.lock": JSON.stringify({
+              version: "5",
+              specifiers: { [`npm:zod@${req}`]: okVer },
+              npm: { [`zod@${okVer}`]: {} },
+            }),
+          }),
+        ),
+      ).toEqual({ ok: true, auditedPackages: 1 });
+      expect(
+        preflightDenoAudit(
+          tempRepo({
+            "deno.lock": JSON.stringify({
+              version: "5",
+              specifiers: { [`npm:zod@${req}`]: badVer },
+              npm: { [`zod@${badVer}`]: {} },
+            }),
+          }),
+        ).ok,
+      ).toBe(false);
+    }
+    for (const badRange of ["~abc1.2", "~1.2abc", "foo>=1.0.0"]) {
+      expect(
+        preflightDenoAudit(
+          tempRepo({
+            "deno.lock": JSON.stringify({
+              version: "5",
+              specifiers: { [`npm:zod@${badRange}`]: "1.2.0" },
+              npm: { "zod@1.2.0": {} },
+            }),
+          }),
+        ).ok,
+      ).toBe(false);
     }
   });
 });

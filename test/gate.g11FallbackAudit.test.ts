@@ -967,17 +967,26 @@ describe("ticket 178: G11 Cargo.lock support, Deno fallback audit, and absence-o
     expect(mixedJsrRes).toMatchObject({ status: "fail", kind: "policy-refusal" });
     expect(mixedJsrRes.reason).toContain("unsupported non-npm");
 
-    expect(
-      readG11FallbackAudit({
-        ...(okRes as Record<string, unknown>),
-        metrics: {
-          ...(okRes as { metrics: Record<string, unknown> }).metrics,
-          scanners: ["secret", "vuln", "misconfig"],
-        },
-      }),
-    ).toEqual({
-      ok: false,
-      reason: "G11 fallback audit must record mandatory secret and misconfig scanners",
-    });
+    for (const badScanners of [
+      ["secret", "vuln", "misconfig"],
+      ["vuln", "secret", "misconfig", "extra"],
+      ["other", "secret", "misconfig"],
+      ["vuln", "other", "misconfig"],
+      ["vuln", "secret", "other"],
+      "vuln,secret,misconfig",
+    ]) {
+      expect(
+        readG11FallbackAudit({
+          ...(okRes as Record<string, unknown>),
+          metrics: {
+            ...(okRes as { metrics: Record<string, unknown> }).metrics,
+            scanners: badScanners,
+          },
+        }),
+      ).toEqual({
+        ok: false,
+        reason: "G11 fallback audit must record mandatory secret and misconfig scanners",
+      });
+    }
   });
 });

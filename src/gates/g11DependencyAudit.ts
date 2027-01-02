@@ -153,7 +153,6 @@ const KNOWN_NON_DEP_EXTENSIONS = new Set([
 
 const GOVERNANCE_JSON_PATHS = new Set([
   "superman.config.json",
-  "superman.lock.json",
   ".superman/runtime.json",
   ".superman/comment-baselines.json",
   ".superman/vault/vault.json",
@@ -211,26 +210,26 @@ type DependencyScan = {
 type WalkEntry = { fullPath: string; rel: string; relDir: string; name: string };
 
 function readRegularText(fullPath: string): string | undefined {
-  try {
-    const stat = lstatSync(fullPath);
-    return !stat.isSymbolicLink() && stat.isFile() ? readFileSync(fullPath, "utf8") : undefined;
-  } catch {
-    return undefined;
-  }
+  if (!existsSync(fullPath)) return undefined;
+  const stat = lstatSync(fullPath);
+  return stat.isFile() ? readFileSync(fullPath, "utf8") : undefined;
 }
 
 function readRegularJsonObject(fullPath: string): Record<string, unknown> | undefined {
-  const raw = readRegularText(fullPath);
-  if (raw === undefined) return undefined;
+  const raw = readRegularText(fullPath) ?? "";
+  let parsed: unknown;
   try {
-    return asObject(JSON.parse(raw));
-  } catch {
-    return undefined;
-  }
+    parsed = JSON.parse(raw);
+  } catch {}
+  return asObject(parsed);
 }
 
-function isCleanGovernanceJson(fullPath: string): boolean {
-  const obj = readRegularJsonObject(fullPath);
+function isCleanGovernanceJsonText(raw: string): boolean {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {}
+  const obj = asObject(parsed);
   return obj !== undefined && !JSON_DEP_KEYS.some((key) => key in obj);
 }
 
@@ -243,11 +242,16 @@ function isZeroDepSupermanDenoConfig(fullPath: string): boolean {
   return imports !== undefined && Object.keys(imports).length === 0;
 }
 
+function hasDotnetPropsInDir(dir: string): boolean {
+  return DOTNET_DIR_IMPORTS.some((file) => existsSync(join(dir, file)));
+}
+
 function hasAncestorDotnetProps(scanRoot: string, relDir: string): boolean {
-  const parts = relDir ? relDir.split("/") : [];
-  for (let idx = 0; idx <= parts.length; idx++) {
-    const current = idx === 0 ? scanRoot : join(scanRoot, ...parts.slice(0, idx));
-    if (DOTNET_DIR_IMPORTS.some((file) => existsSync(join(current, file)))) return true;
+  let current = scanRoot;
+  if (hasDotnetPropsInDir(current)) return true;
+  for (const part of relDir.split("/")) {
+    current = join(current, part);
+    if (hasDotnetPropsInDir(current)) return true;
   }
   return false;
 }
@@ -296,46 +300,39 @@ function isPipRequirementLine(line: string): boolean {
 }
 
 function hasPipRequirementLine(raw: string): boolean {
-  for (const rawLine of raw.split(/\r?\n/u)) {
-    const line = rawLine.trim();
-    if (!line || line.startsWith("#")) continue;
-    if (isPipRequirementLine(line)) return true;
-  }
-  return false;
+  return raw.split(/\r?\n/u).some((rawLine) => isPipRequirementLine(rawLine.trim()));
 }
 
 function hasTopLevelYamlDepKey(raw: string): boolean {
   return /^(?:dependencies|channels)\s*:/mu.test(raw);
 }
 
-function isKnownGovernanceFile(fullPath: string, rel: string): boolean {
+function isKnownGovernanceFile(raw: string, rel: string): boolean {
   if (GOVERNANCE_JSON_PATHS.has(rel) || /^(?:\.superman\/ci|schema)\/[A-Za-z0-9._-]+\.json$/u.test(rel)) {
-    return isCleanGovernanceJson(fullPath);
+    return isCleanGovernanceJsonText(raw);
   }
   if (rel === "lefthook.yml") {
-    const raw = readRegularText(fullPath);
-    return raw !== undefined && !hasTopLevelYamlDepKey(raw);
+    return !hasTopLevelYamlDepKey(raw);
   }
   if (/^\.github\/workflows\/[A-Za-z0-9._-]+\.ya?ml$/u.test(rel)) {
-    const raw = readRegularText(fullPath);
-    return raw !== undefined && /^on\s*:/mu.test(raw) && /^jobs\s*:/mu.test(raw) && !hasTopLevelYamlDepKey(raw);
+    return /^on\s*:/mu.test(raw) && /^jobs\s*:/mu.test(raw) && !hasTopLevelYamlDepKey(raw);
   }
   if (rel === ".superman/hooks/pre-commit" || /^\.archgate\/adrs\/[A-Za-z0-9._-]+\.rules\.ts$/u.test(rel)) {
-    const raw = readRegularText(fullPath);
-    return raw !== undefined && !/(?:npm|jsr):|https?:\/\//u.test(raw);
+    return !/(?:npm|jsr):|https?:\/\//u.test(raw);
   }
   return false;
 }
 
 function isKnownNonDependencyFile(fullPath: string, rel: string, name: string): boolean {
-  if (isKnownGovernanceFile(fullPath, rel)) return true;
   const raw = readRegularText(fullPath);
   if (raw === undefined) return false;
+  if (isKnownGovernanceFile(raw, rel)) return true;
   if (KNOWN_NON_DEP_BASENAMES.has(name)) return true;
   const ext = extname(name).toLowerCase();
   if (KNOWN_NON_DEP_EXTENSIONS.has(ext)) return true;
   if (ext === ".txt") {
-    if (/^(?:cmakelists|constraints.*)\.txt$/iu.test(name)) return false;
+    const stem = name.slice(0, -4).toLowerCase();
+    if (stem === "cmakelists" || stem.startsWith("constraints")) return false;
     return !hasPipRequirementLine(raw);
   }
   return false;
@@ -347,7 +344,8 @@ function classifySpecialGovernanceEntry(fullPath: string, rel: string, scan: Dep
     return true;
   }
   if (rel === "superman.lock.json") {
-    if (!isCleanGovernanceJson(fullPath)) scan.unsupportedLocks.push({ rel });
+    const raw = readRegularText(fullPath);
+    if (!isCleanGovernanceJsonText(raw ?? "")) scan.unsupportedLocks.push({ rel });
     return true;
   }
   if (rel === "apm.lock.yaml") {
@@ -423,32 +421,25 @@ function collectDependencyFiles(scanRoot: string): DependencyScan {
   return scan;
 }
 
-function isStrictAncestorDir(ancestor: string, dir: string): boolean {
-  return ancestor !== dir && (ancestor === "" || dir.startsWith(`${ancestor}/`));
-}
-
 type WorkspaceGlobs = { include: string[]; exclude: string[] };
 
 function pushWorkspaceGlob(raw: string, out: WorkspaceGlobs): void {
   const trimmed = raw.trim();
-  if (!trimmed) return;
   const negated = trimmed.startsWith("!");
   const cleaned = (negated ? trimmed.slice(1) : trimmed)
     .trim()
     .replace(/^\.\//u, "")
-    .replace(/\/+\*\.cabal$/u, "")
+    .replace(/\/\*\.cabal$/u, "")
     .replace(/\/+$/u, "");
-  if (!cleaned || cleaned === ".") return;
   if (negated) out.exclude.push(cleaned);
   else out.include.push(cleaned);
 }
 
-function parseInlineYamlPackages(rest: string, out: WorkspaceGlobs): boolean {
-  if (!rest.startsWith("[") || !rest.endsWith("]")) return false;
+function parseInlineYamlPackages(rest: string, out: WorkspaceGlobs): void {
+  if (!rest.startsWith("[") || !rest.endsWith("]")) return;
   for (const item of rest.slice(1, -1).split(",")) {
     pushWorkspaceGlob(item.replaceAll("'", "").replaceAll('"', ""), out);
   }
-  return true;
 }
 
 function stripLineComment(rawLine: string, marker: string): string {
@@ -465,7 +456,8 @@ function parseYamlPackagesGlobs(raw: string, out: WorkspaceGlobs): void {
     const indented = trimmed.length < stripped.length;
     if (!indented && trimmed.startsWith("packages:")) {
       const rest = trimmed.slice("packages:".length).trim();
-      inPackages = !parseInlineYamlPackages(rest, out) && rest === "";
+      parseInlineYamlPackages(rest, out);
+      inPackages = rest === "";
     } else if (!indented) {
       inPackages = false;
     } else if (inPackages && trimmed.startsWith("-")) {
@@ -475,7 +467,7 @@ function parseYamlPackagesGlobs(raw: string, out: WorkspaceGlobs): void {
 }
 
 function stripTomlComment(line: string): string {
-  return line.replace(/("(?:\\.|[^"\\])*"|'[^']*')|#.*$/gu, (_match, quoted: string | undefined) => quoted ?? "");
+  return line.replace(/("(?:\\.|[^"\\])*"|'[^']*')|#.*/gu, (_match, quoted: string | undefined) => quoted ?? "");
 }
 
 function parseTomlSectionGlobs(raw: string, section: string, out: WorkspaceGlobs): void {
@@ -503,7 +495,7 @@ function parseTomlSectionGlobs(raw: string, section: string, out: WorkspaceGlobs
 }
 
 function pushSplitWorkspaceTokens(text: string, out: WorkspaceGlobs): void {
-  for (const token of text.split(/[\s,]+/u)) pushWorkspaceGlob(token, out);
+  for (const token of text.split(/[\s,]/u)) pushWorkspaceGlob(token, out);
 }
 
 function parseCabalProjectGlobs(raw: string, out: WorkspaceGlobs): void {
@@ -514,7 +506,7 @@ function parseCabalProjectGlobs(raw: string, out: WorkspaceGlobs): void {
     if (!trimmed) continue;
     const indented = trimmed.length < stripped.length;
     if (!indented && /^packages\s*:/iu.test(trimmed)) {
-      pushSplitWorkspaceTokens(trimmed.replace(/^packages\s*:/iu, ""), out);
+      pushSplitWorkspaceTokens(trimmed.slice(trimmed.indexOf(":") + 1), out);
       inPackages = true;
     } else if (!indented) {
       inPackages = false;
@@ -566,7 +558,7 @@ function readDeclaredWorkspaceGlobs(baseDir: string, ecosystem: string): Workspa
 
 function lockEcosystemCoversManifest(lockEcosystem: string, manifest: { rel: string; ecosystem: string }): boolean {
   if (lockEcosystem === manifest.ecosystem) return true;
-  return lockEcosystem === "haskell-stack" && manifest.ecosystem === "haskell-cabal" && manifest.rel.endsWith(".cabal");
+  return lockEcosystem === "haskell-stack" && manifest.rel.endsWith(".cabal");
 }
 
 function isManifestBacked(
@@ -578,17 +570,11 @@ function isManifestBacked(
     return true;
   }
   for (const lock of locks) {
-    if (!lockEcosystemCoversManifest(lock.ecosystem, manifest) || !isStrictAncestorDir(lock.dir, manifest.dir)) {
-      continue;
-    }
+    if (!lockEcosystemCoversManifest(lock.ecosystem, manifest)) continue;
+    if (lock.dir !== "" && !manifest.dir.startsWith(`${lock.dir}/`)) continue;
     const relMemberDir = lock.dir === "" ? manifest.dir : manifest.dir.slice(lock.dir.length + 1);
-    const baseDir = lock.dir === "" ? scanRoot : join(scanRoot, lock.dir);
-    const globs = readDeclaredWorkspaceGlobs(baseDir, lock.ecosystem);
-    if (
-      globs.include.length > 0 &&
-      matchesAnchored(globs.include, relMemberDir) &&
-      !matchesAnchored(globs.exclude, relMemberDir)
-    ) {
+    const globs = readDeclaredWorkspaceGlobs(join(scanRoot, lock.dir), lock.ecosystem);
+    if (matchesAnchored(globs.include, relMemberDir) && !matchesAnchored(globs.exclude, relMemberDir)) {
       return true;
     }
   }
@@ -705,7 +691,7 @@ function comparePrereleasePart(left: string, right: string): number {
   const rightNum = /^\d+$/u.test(right);
   if (leftNum && rightNum) return Number(left) - Number(right);
   if (leftNum !== rightNum) return leftNum ? -1 : 1;
-  return left < right ? -1 : 1;
+  return left < right ? -1 : left > right ? 1 : 0;
 }
 
 function comparePrerelease(a: string | undefined, b: string | undefined): number {
@@ -716,9 +702,8 @@ function comparePrerelease(a: string | undefined, b: string | undefined): number
   const bParts = b.split(".");
   const limit = Math.min(aParts.length, bParts.length);
   for (let idx = 0; idx < limit; idx++) {
-    const left = aParts[idx] as string;
-    const right = bParts[idx] as string;
-    if (left !== right) return comparePrereleasePart(left, right);
+    const cmp = comparePrereleasePart(aParts[idx] as string, bParts[idx] as string);
+    if (cmp !== 0) return cmp;
   }
   return aParts.length - bParts.length;
 }
@@ -775,15 +760,17 @@ function expandCaretOrTilde(prefix: "^" | "~", body: string): SemverComparator[]
   return expandPartialRange(prefix, body);
 }
 
+const COMP_OPS: ReadonlyArray<SemverComparator["op"]> = [">=", "<=", ">", "<", "="];
+
 function expandComparatorToken(token: string): SemverComparator[] | undefined {
   if (token === "*" || token === "x" || token === "X") return [];
   if (token.startsWith("^") || token.startsWith("~")) {
     return expandCaretOrTilde(token[0] as "^" | "~", token.slice(1));
   }
-  const opMatch = /^(>=|<=|>|<|=)(.+)$/u.exec(token);
-  if (opMatch) {
-    const ver = parseStrictSemver((opMatch[2] as string).trim());
-    return ver ? [{ op: opMatch[1] as SemverComparator["op"], ver }] : undefined;
+  const op = COMP_OPS.find((candidate) => token.startsWith(candidate));
+  if (op) {
+    const ver = parseStrictSemver(token.slice(op.length));
+    return ver ? [{ op, ver }] : undefined;
   }
   const exact = parseStrictSemver(token);
   if (exact) return [{ op: "=", ver: exact }];
@@ -810,8 +797,7 @@ function allowsResolvedPrerelease(resolved: StrictSemver, comparators: readonly 
 }
 
 function parseRangeBranch(rawBranch: string): SemverComparator[] | undefined {
-  const normalized = rawBranch.trim().replace(/(\S+)\s+-\s+(\S+)/gu, ">=$1 <=$2");
-  if (!normalized) return undefined;
+  const normalized = rawBranch.trim().replace(/(\S+)\s+-\s+(\S)/gu, ">=$1 <=$2");
   const comparators: SemverComparator[] = [];
   for (const token of normalized.split(/\s+/u)) {
     const expanded = expandComparatorToken(token);
@@ -950,7 +936,7 @@ function validateDiscoveredDenoFiles(
   if (stale.length > 0) {
     return {
       ok: false,
-      reason: `G11: deno.lock is out of date (stale specifier ${stale[0] as string} not declared in Deno manifests)`,
+      reason: `G11: deno.lock is out of date (stale specifier ${stale[0] as string} not declared in deno manifests)`,
     };
   }
   return { ok: true };
