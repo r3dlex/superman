@@ -190,6 +190,9 @@ const JSON_DEP_KEYS = [
   "redirects",
 ];
 
+const DENO_CONFIG_ACTIVE_KEYS = [...JSON_DEP_KEYS, "lock", "links", "patch", "vendor"];
+const DENO_SPECIFIER_PREFIXES = ["npm:", "jsr:", "http://", "https://", "data:", "blob:"];
+
 const DOTNET_DIR_IMPORTS = ["Directory.Packages.props", "Directory.Build.props", "Directory.Build.targets"];
 const DOTNET_DEP_ELEMENTS = new Set([
   "packagereference",
@@ -215,6 +218,7 @@ type DependencyScan = {
   manifests: Array<{ rel: string; dir: string; ecosystem: string }>;
   unsupportedLocks: Array<{ rel: string }>;
   denoFiles: Array<{ rel: string; name: string }>;
+  jsTsFiles: Array<{ rel: string }>;
   unrecognizedFiles: Array<{ rel: string }>;
 };
 
@@ -235,7 +239,11 @@ function readRegularJsonObject(fullPath: string): Record<string, unknown> | unde
   return asObject(parsed);
 }
 
-function isCleanGovernanceJsonText(raw: string, allowJsonc = false): boolean {
+function isCleanGovernanceJsonText(
+  raw: string,
+  allowJsonc = false,
+  disallowedKeys: readonly string[] = JSON_DEP_KEYS,
+): boolean {
   let parsed: unknown;
   if (allowJsonc) {
     parsed = parseJsoncObject(raw);
@@ -245,7 +253,7 @@ function isCleanGovernanceJsonText(raw: string, allowJsonc = false): boolean {
     } catch {}
   }
   const obj = asObject(parsed);
-  return obj !== undefined && !JSON_DEP_KEYS.some((key) => key in obj);
+  return obj !== undefined && !disallowedKeys.some((key) => key in obj);
 }
 
 function isZeroDepSupermanDenoConfig(fullPath: string): boolean {
@@ -333,9 +341,17 @@ function isJsxSourcePath(rel: string): boolean {
   return ext === ".tsx" || ext === ".jsx";
 }
 
+function parseJsTsSource(raw: string, rel: string): ReturnType<typeof parseTsSource> {
+  return parseTsSource(raw.replace(/^#![^\r\n]*/u, ""), isJsxSourcePath(rel));
+}
+
+function isDenoSchemeSpecifier(specifier: string): boolean {
+  const lower = specifier.toLowerCase();
+  return DENO_SPECIFIER_PREFIXES.some((prefix) => lower.startsWith(prefix));
+}
+
 function isZeroExternalDepJsTs(raw: string, rel: string): boolean {
-  const body = raw.replace(/^#![^\r\n]*/u, "");
-  const parsed = parseTsSource(body, isJsxSourcePath(rel));
+  const parsed = parseJsTsSource(raw, rel);
   return parsed.issues.length === 0 && parsed.specifiers.every((entry) => isInternalJsTsSpecifier(entry.specifier));
 }
 
@@ -425,6 +441,7 @@ function classifyRegularOrSymlinkEntry(scanRoot: string, item: WalkEntry, scan: 
     scan.manifests.push({ rel: item.rel, dir: item.relDir, ecosystem });
     return;
   }
+  if (isTsJsFile(item.rel)) scan.jsTsFiles.push({ rel: item.rel });
   if (!isKnownNonDependencyFile(item.fullPath, item.rel, item.name)) {
     scan.unrecognizedFiles.push({ rel: item.rel });
   }
@@ -457,6 +474,7 @@ function collectDependencyFiles(scanRoot: string): DependencyScan {
     manifests: [],
     unsupportedLocks: [],
     denoFiles: [],
+    jsTsFiles: [],
     unrecognizedFiles: [],
   };
   walkDependencyFiles(scanRoot, scanRoot, "", scan);
@@ -624,9 +642,23 @@ function isManifestBacked(
 }
 
 function isEmptyDenoConfigOrLock(scanRoot: string, entry: { rel: string; name: string }): boolean {
+  if (entry.rel === ".superman/deno.json") return false;
   if (entry.name === "import_map.json" || entry.name === "import-map.json") return false;
   const raw = readRegularText(join(scanRoot, entry.rel));
-  return raw !== undefined && isCleanGovernanceJsonText(raw, entry.name === "deno.jsonc");
+  return raw !== undefined && isCleanGovernanceJsonText(raw, entry.name === "deno.jsonc", DENO_CONFIG_ACTIVE_KEYS);
+}
+
+function hasActiveDenoJsTsSource(scanRoot: string, rel: string): boolean {
+  const raw = readRegularText(join(scanRoot, rel));
+  if (raw === undefined) return true;
+  const parsed = parseJsTsSource(raw, rel);
+  return parsed.issues.length > 0 || parsed.specifiers.some((entry) => isDenoSchemeSpecifier(entry.specifier));
+}
+
+function hasActiveDenoEvidence(scanRoot: string, scan: Pick<DependencyScan, "denoFiles" | "jsTsFiles">): boolean {
+  if (scan.denoFiles.length === 0) return false;
+  if (scan.denoFiles.some((entry) => !isEmptyDenoConfigOrLock(scanRoot, entry))) return true;
+  return scan.jsTsFiles.some((entry) => hasActiveDenoJsTsSource(scanRoot, entry.rel));
 }
 
 export function classifyG11DependencyEvidence(scanRoot: string): G11DependencyClassification {
@@ -638,8 +670,7 @@ export function classifyG11DependencyEvidence(scanRoot: string): G11DependencyCl
   if (unbacked.length > 0) return { mode: "unbacked-manifest", file: unbacked[0] as string };
   const unsupportedLocks = scan.unsupportedLocks.map((entry) => entry.rel).toSorted();
   if (unsupportedLocks.length > 0) return { mode: "unsupported-lockfile", file: unsupportedLocks[0] as string };
-  const hasActiveDeno = scan.denoFiles.some((entry) => !isEmptyDenoConfigOrLock(scanRoot, entry));
-  if (scan.locks.length > 0 && hasActiveDeno) return { mode: "trivy-and-deno" };
+  if (scan.locks.length > 0 && hasActiveDenoEvidence(scanRoot, scan)) return { mode: "trivy-and-deno" };
   if (scan.locks.length > 0) return { mode: "trivy-full" };
   if (scan.denoFiles.length > 0) return { mode: "deno-fallback" };
   const unrecognized = scan.unrecognizedFiles.map((entry) => entry.rel).toSorted();
@@ -925,6 +956,39 @@ function validateLockResolutions(
   return undefined;
 }
 
+function isRootDenoLockPath(lockPath: unknown, isRootManifest: boolean): boolean {
+  return isRootManifest && (lockPath === "deno.lock" || lockPath === "./deno.lock");
+}
+
+function isAllowedDenoManifestLock(lockVal: unknown, rel: string): boolean {
+  if (lockVal === undefined || lockVal === true) return true;
+  const isRoot = !rel.includes("/");
+  if (typeof lockVal === "string") return isRootDenoLockPath(lockVal, isRoot);
+  const lockObj = asObject(lockVal);
+  if (!lockObj) return false;
+  if (!Object.keys(lockObj).every((key) => key === "path" || key === "frozen")) return false;
+  if (lockObj.frozen !== undefined && typeof lockObj.frozen !== "boolean") return false;
+  return lockObj.path === undefined || isRootDenoLockPath(lockObj.path, isRoot);
+}
+
+function validateDenoTarget(
+  rel: string,
+  target: string,
+  lockSpecifiers: Record<string, unknown>,
+  declaredSpecifiers: Set<string>,
+): string | undefined {
+  if (!target.startsWith("npm:")) {
+    return `G11: ${rel} contains unsupported non-npm dependency ${target}`;
+  }
+  const parsedTarget = parseNpmSpecifier(target, true);
+  if (!parsedTarget) return `G11: ${rel} contains invalid npm dependency ${target}`;
+  if (!Object.hasOwn(lockSpecifiers, parsedTarget.lockKey)) {
+    return `G11: deno.lock is out of date with ${rel} (missing specifier ${target})`;
+  }
+  declaredSpecifiers.add(parsedTarget.lockKey);
+  return undefined;
+}
+
 function validateDenoManifest(
   manifestPath: string,
   rel: string,
@@ -948,48 +1012,68 @@ function validateDenoManifest(
   if (parsed.lock === false) {
     return { ok: false, reason: `G11: ${rel} disables deno.lock` };
   }
+  if (!isAllowedDenoManifestLock(parsed.lock, rel)) {
+    return { ok: false, reason: `G11: ${rel} custom lock configuration cannot be audited by deno audit` };
+  }
   const targets: string[] = [];
   const shapeErr = collectManifestTargets(parsed, targets);
   if (shapeErr) return { ok: false, reason: `G11: ${rel} ${shapeErr}` };
   for (const target of targets) {
-    if (!target.startsWith("npm:")) {
-      return { ok: false, reason: `G11: ${rel} contains unsupported non-npm dependency ${target}` };
-    }
-    const parsedTarget = parseNpmSpecifier(target, true);
-    if (!parsedTarget) return { ok: false, reason: `G11: ${rel} contains invalid npm dependency ${target}` };
-    if (!Object.hasOwn(lockSpecifiers, parsedTarget.lockKey)) {
-      return { ok: false, reason: `G11: deno.lock is out of date with ${rel} (missing specifier ${target})` };
-    }
-    manifestSpecifiers.add(parsedTarget.lockKey);
+    const issue = validateDenoTarget(rel, target, lockSpecifiers, manifestSpecifiers);
+    if (issue) return { ok: false, reason: issue };
+  }
+  return { ok: true };
+}
+
+function validateDenoJsTsSource(
+  scanRoot: string,
+  rel: string,
+  lockSpecifiers: Record<string, unknown>,
+  declaredSpecifiers: Set<string>,
+): { ok: true } | { ok: false; reason: string } {
+  const raw = readRegularText(join(scanRoot, rel));
+  if (raw === undefined) return { ok: false, reason: `G11: ${rel} must be a regular file` };
+  const parsed = parseJsTsSource(raw, rel);
+  if (parsed.issues.length > 0) {
+    return { ok: false, reason: `G11: ${rel} contains unresolvable or dynamic import` };
+  }
+  for (const entry of parsed.specifiers) {
+    if (!isDenoSchemeSpecifier(entry.specifier)) continue;
+    const issue = validateDenoTarget(rel, entry.specifier, lockSpecifiers, declaredSpecifiers);
+    if (issue) return { ok: false, reason: issue };
   }
   return { ok: true };
 }
 
 function validateDiscoveredDenoFiles(
   scanRoot: string,
-  denoFiles: ReadonlyArray<{ rel: string; name: string }>,
+  scan: Pick<DependencyScan, "denoFiles" | "jsTsFiles">,
   specifiers: Record<string, unknown>,
 ): { ok: true } | { ok: false; reason: string } {
-  const importMap = denoFiles.find((file) => file.name === "import_map.json" || file.name === "import-map.json");
+  const importMap = scan.denoFiles.find((file) => file.name === "import_map.json" || file.name === "import-map.json");
   if (importMap) {
     return { ok: false, reason: `G11: unsupported deno import map ${importMap.rel} cannot be audited by deno audit` };
   }
-  const nestedLock = denoFiles.find((file) => file.name === "deno.lock" && file.rel !== "deno.lock");
+  const nestedLock = scan.denoFiles.find((file) => file.name === "deno.lock" && file.rel !== "deno.lock");
   if (nestedLock) {
     return {
       ok: false,
       reason: `G11: nested deno.lock ${nestedLock.rel} cannot be audited by deno audit --lock deno.lock`,
     };
   }
-  const manifests = denoFiles.filter((file) => file.name === "deno.json" || file.name === "deno.jsonc");
-  const manifestSpecifiers = new Set<string>();
+  const manifests = scan.denoFiles.filter((file) => file.name === "deno.json" || file.name === "deno.jsonc");
+  const declaredSpecifiers = new Set<string>();
   for (const file of manifests) {
-    const manifest = validateDenoManifest(join(scanRoot, file.rel), file.rel, specifiers, manifestSpecifiers);
+    const manifest = validateDenoManifest(join(scanRoot, file.rel), file.rel, specifiers, declaredSpecifiers);
     if (!manifest.ok) return manifest;
   }
-  if (manifests.length === 0) return { ok: true };
+  for (const file of scan.jsTsFiles) {
+    const sourceRes = validateDenoJsTsSource(scanRoot, file.rel, specifiers, declaredSpecifiers);
+    if (!sourceRes.ok) return sourceRes;
+  }
+  if (manifests.length === 0 && declaredSpecifiers.size === 0) return { ok: true };
   const stale = Object.keys(specifiers)
-    .filter((key) => !manifestSpecifiers.has(key))
+    .filter((key) => !declaredSpecifiers.has(key))
     .toSorted();
   if (stale.length > 0) {
     return {
@@ -1057,7 +1141,7 @@ export function preflightDenoAudit(
   const resolutionError = validateLockResolutions(specifiers, npmMap);
   if (resolutionError) return { ok: false, reason: resolutionError };
   const scan = collectDependencyFiles(scanRoot);
-  const manifestsResult = validateDiscoveredDenoFiles(scanRoot, scan.denoFiles, specifiers);
+  const manifestsResult = validateDiscoveredDenoFiles(scanRoot, scan, specifiers);
   if (!manifestsResult.ok) return manifestsResult;
   return { ok: true, auditedPackages };
 }

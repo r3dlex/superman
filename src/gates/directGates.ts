@@ -2,6 +2,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { loadConfigOrFail, type TypecheckCommands } from "../config.ts";
+import { configPairPendingMessage, pendingConfigPairTemp } from "../configPair.ts";
 import { asObject, nonEmptyText } from "../core/json.ts";
 import type { ExecHost, ExecResult } from "../exec.ts";
 import { matchesAny } from "../glob.ts";
@@ -815,15 +816,40 @@ function absenceOnlyG11Result(
   };
 }
 
+function trivyFsArgv(cmd: string, hasTrivyLock: boolean): string[] {
+  return [
+    cmd,
+    "fs",
+    "--scanners",
+    hasTrivyLock ? "vuln,secret,misconfig" : "secret,misconfig",
+    "--severity",
+    "HIGH,CRITICAL",
+    "--include-dev-deps",
+    "--exit-code",
+    "1",
+    "--format",
+    "json",
+    "--timeout",
+    "15m",
+    ".",
+  ];
+}
+
+function preflightG11ScanRoot(scanRoot: string): ReceiptResultInput | undefined {
+  const pending = pendingConfigPairTemp(scanRoot);
+  if (pending) return failResult("G11", "policy-refusal", `G11: ${configPairPendingMessage(pending)}`);
+  const forbidden = findTrivyIgnoreFiles(scanRoot);
+  if (!forbidden.length) return undefined;
+  return failResult(
+    "G11",
+    "policy-refusal",
+    `G11 (SUP-007): Trivy ignore/config files are forbidden: ${forbidden.join(", ")}`,
+  );
+}
+
 export async function runG11Trivy(ctx: DirectGateContext): Promise<ReceiptResultInput> {
-  const forbidden = findTrivyIgnoreFiles(ctx.scanRoot);
-  if (forbidden.length) {
-    return failResult(
-      "G11",
-      "policy-refusal",
-      `G11 (SUP-007): Trivy ignore/config files are forbidden: ${forbidden.join(", ")}`,
-    );
-  }
+  const rootFailure = preflightG11ScanRoot(ctx.scanRoot);
+  if (rootFailure) return rootFailure;
   const delegation = resolveG11Delegation(ctx.g11Delegations, { stage: ctx.stage, leg: ctx.leg });
   if (!delegation.ok) return failResult("G11", "policy-refusal", delegation.reason);
   if (delegation.mode === "delegated") {
@@ -839,26 +865,9 @@ export async function runG11Trivy(ctx: DirectGateContext): Promise<ReceiptResult
   if (!pin.ok) return pin.result;
   const startedMs = ctx.now().getTime();
   const hasTrivyLock = depMode.mode === "trivy-full" || depMode.mode === "trivy-and-deno";
-  const scanners = hasTrivyLock ? "vuln,secret,misconfig" : "secret,misconfig";
-  const scanArgv = [
-    cmd,
-    "fs",
-    "--scanners",
-    scanners,
-    "--severity",
-    "HIGH,CRITICAL",
-    "--include-dev-deps",
-    "--exit-code",
-    "1",
-    "--format",
-    "json",
-    "--timeout",
-    "15m",
-    ".",
-  ];
   const run = await runTool(
     ctx.scanRoot,
-    scanArgv,
+    trivyFsArgv(cmd, hasTrivyLock),
     { host: ctx.host, env: ctx.env, also: "trivy", timeoutMs: ctx.timeoutMs },
     TRIVY_TIMEOUT_MS,
     TOOL_MAX_BYTES,

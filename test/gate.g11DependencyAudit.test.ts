@@ -395,7 +395,7 @@ describe("ticket 178: G11 dependency evidence classification and Deno audit pref
             /* block comment */
             "scopes": { "": { "zod": "npm:zod@^3.24.0", }, },
             "note": "http://example.test/a//b/*c*/ \\" // still a string",
-            "lock": ["ts",],
+            "exclude": ["ts",],
           }`,
         }),
       ),
@@ -421,7 +421,7 @@ describe("ticket 178: G11 dependency evidence classification and Deno audit pref
         tempRepo({
           ...lock,
           "deno.jsonc": `{"imports": {"zod": "npm:zod@^3.24.0"},/* ** / path */"scopes": {"": {"zod": "npm:zod@^3.24.0"}},// tail
-"lock": []}`,
+"exclude": []}`,
         }),
       ),
     ).toEqual({ ok: true, auditedPackages: 1 });
@@ -430,7 +430,7 @@ describe("ticket 178: G11 dependency evidence classification and Deno audit pref
         tempRepo({
           ...lock,
           "deno.jsonc": `{"imports": {"zod": "npm:zod@^3.24.0"}, "note": "\\"quoted\\"", // after
-"lock": []}`,
+"exclude": []}`,
         }),
       ),
     ).toEqual({ ok: true, auditedPackages: 1 });
@@ -2262,9 +2262,19 @@ describe("ticket 178: G11 dependency evidence classification and Deno audit pref
       classifyG11DependencyEvidence(
         tempRepo({
           "pnpm-lock.yaml": "lockfileVersion: '9.0'\n",
+          "src/dynamicLoader.ts": "export const load = (p: string) => import(p);\n",
+        }),
+      ),
+    ).toEqual({ mode: "trivy-full" });
+    expect(
+      classifyG11DependencyEvidence(
+        tempRepo({
+          "pnpm-lock.yaml": "lockfileVersion: '9.0'\n",
           "deno.json": '{"compilerOptions":{"strict":true}}\n',
           "deno.jsonc": '// comment\n{"fmt":{}}\n',
           "deno.lock": '{"version":"5"}\n',
+          "README.md": "# Title with `unclosed backtick\n",
+          "src/clean.ts": 'import "./local.ts";\nimport "vitest";\nexport const x = 1;\n',
         }),
       ),
     ).toEqual({ mode: "trivy-full" });
@@ -2274,9 +2284,158 @@ describe("ticket 178: G11 dependency evidence classification and Deno audit pref
       { "pnpm-lock.yaml": "v\n", "import-map.json": "{}\n" },
       { "pnpm-lock.yaml": "v\n", "deno.json": "// comment\n{}\n" },
       { "pnpm-lock.yaml": "v\n", "deno.json": { symlinkTo: "pnpm-lock.yaml" } },
+      { "pnpm-lock.yaml": "v\n", "deno.jsonc": { symlinkTo: "pnpm-lock.yaml" } },
+      { "pnpm-lock.yaml": "v\n", ".superman/deno.json": "{}\n" },
+      { "pnpm-lock.yaml": "v\n", "deno.json": '{"lock":false}\n' },
+      { "pnpm-lock.yaml": "v\n", "deno.json": '{"links":["../pkg"]}\n' },
+      { "pnpm-lock.yaml": "v\n", "deno.json": '{"patch":["../pkg"]}\n' },
+      { "pnpm-lock.yaml": "v\n", "deno.json": '{"vendor":true}\n' },
+      {
+        "pnpm-lock.yaml": "v\n",
+        "deno.json": "{}\n",
+        "src/clean.ts": "export const a = 1;\n",
+        "src/mod.ts": 'import "./clean.ts";\nimport "NPM:zod@^3.24.0";\n',
+      },
+      { "pnpm-lock.yaml": "v\n", "deno.json": "{}\n", "src/mod.ts": 'import "jsr:@std/path@^1.0.0";\n' },
+      { "pnpm-lock.yaml": "v\n", "deno.json": "{}\n", "src/mod.ts": 'import "http://example.test/mod.ts";\n' },
+      { "pnpm-lock.yaml": "v\n", "deno.json": "{}\n", "src/mod.ts": 'import "https://example.test/mod.ts";\n' },
+      {
+        "pnpm-lock.yaml": "v\n",
+        "deno.json": "{}\n",
+        "src/mod.ts": 'import "data:text/javascript,export default 1";\n',
+      },
+      { "pnpm-lock.yaml": "v\n", "deno.json": "{}\n", "src/mod.ts": 'import "blob:https://example.test/id";\n' },
+      { "pnpm-lock.yaml": "v\n", "deno.json": "{}\n", "src/dyn.ts": "await import(pkgName);\n" },
+      { "pnpm-lock.yaml": "v\n", "deno.json": "{}\n", "src/link.ts": { symlinkTo: "../pnpm-lock.yaml" } },
     ];
     for (const mixedActive of mixedActiveCases) {
       expect(classifyG11DependencyEvidence(tempRepo(mixedActive))).toEqual({ mode: "trivy-and-deno" });
     }
+  });
+
+  test("preflight enforces root deno.lock manifest lock settings and validates inline Deno scheme specifiers in JS/TS sources", () => {
+    for (const allowedLock of [
+      true,
+      "deno.lock",
+      "./deno.lock",
+      { path: "deno.lock" },
+      { path: "./deno.lock", frozen: true },
+      { frozen: false },
+    ]) {
+      expect(
+        preflightDenoAudit(
+          tempRepo({
+            "deno.lock": LOCK_NPM,
+            "deno.json": JSON.stringify({ lock: allowedLock, imports: { zod: "npm:zod@^3.24.0" } }),
+          }),
+        ),
+      ).toEqual({ ok: true, auditedPackages: 1 });
+    }
+    expect(
+      preflightDenoAudit(
+        tempRepo({
+          "deno.lock": LOCK_NPM,
+          "deno.json": JSON.stringify({ lock: false, imports: { zod: "npm:zod@^3.24.0" } }),
+        }),
+      ),
+    ).toEqual({ ok: false, reason: "G11: deno.json disables deno.lock" });
+    for (const [rel, badLock] of [
+      ["deno.json", "other.lock"],
+      ["deno.json", 123],
+      ["deno.json", ["ts"]],
+      ["deno.json", { path: "other.lock" }],
+      ["deno.json", { path: 123 }],
+      ["deno.json", { path: "deno.lock", extra: 1 }],
+      ["deno.json", { frozen: "yes" }],
+      ["sub/deno.json", "deno.lock"],
+      ["sub/deno.json", "./deno.lock"],
+      ["sub/deno.json", { path: "deno.lock" }],
+    ] as const) {
+      expect(
+        preflightDenoAudit(
+          tempRepo({
+            "deno.lock": LOCK_NPM,
+            [rel]: JSON.stringify({ lock: badLock, imports: { zod: "npm:zod@^3.24.0" } }),
+          }),
+        ),
+      ).toEqual({
+        ok: false,
+        reason: `G11: ${rel} custom lock configuration cannot be audited by deno audit`,
+      });
+    }
+    expect(
+      preflightDenoAudit(
+        tempRepo({
+          "deno.lock": LOCK_NPM,
+          "deno.json": "{}\n",
+          "src/mod.ts": 'import "./helper.ts";\nimport "npm:zod@^3.24.0";\n',
+        }),
+      ),
+    ).toEqual({ ok: true, auditedPackages: 1 });
+    expect(
+      preflightDenoAudit(
+        tempRepo({
+          "deno.lock": LOCK_NPM,
+          "src/link.ts": { symlinkTo: "../deno.lock" },
+        }),
+      ),
+    ).toEqual({ ok: false, reason: "G11: src/link.ts must be a regular file" });
+    expect(
+      preflightDenoAudit(
+        tempRepo({
+          "deno.lock": LOCK_NPM,
+          "src/dyn.ts": "await import(pkgName);\n",
+        }),
+      ),
+    ).toEqual({ ok: false, reason: "G11: src/dyn.ts contains unresolvable or dynamic import" });
+    expect(
+      preflightDenoAudit(
+        tempRepo({
+          "deno.lock": LOCK_NPM,
+          "src/bad.ts": 'import "jsr:@std/path@^1.0.0";\n',
+        }),
+      ),
+    ).toEqual({
+      ok: false,
+      reason: "G11: src/bad.ts contains unsupported non-npm dependency jsr:@std/path@^1.0.0",
+    });
+    expect(
+      preflightDenoAudit(
+        tempRepo({
+          "deno.lock": LOCK_NPM,
+          "src/bad.ts": 'import "npm:bad@";\n',
+        }),
+      ),
+    ).toEqual({
+      ok: false,
+      reason: "G11: src/bad.ts contains invalid npm dependency npm:bad@",
+    });
+    expect(
+      preflightDenoAudit(
+        tempRepo({
+          "deno.lock": LOCK_NPM,
+          "src/bad.ts": 'import "npm:chalk@^5.0.0";\n',
+        }),
+      ),
+    ).toEqual({
+      ok: false,
+      reason: "G11: deno.lock is out of date with src/bad.ts (missing specifier npm:chalk@^5.0.0)",
+    });
+    const twoPkgLock = JSON.stringify({
+      version: "5",
+      specifiers: { "npm:zod@^3.24.0": "3.24.2", "npm:chalk@^5.0.0": "5.3.0" },
+      npm: { "zod@3.24.2": {}, "chalk@5.3.0": {} },
+    });
+    expect(
+      preflightDenoAudit(
+        tempRepo({
+          "deno.lock": twoPkgLock,
+          "src/onlyZod.ts": 'import "npm:zod@^3.24.0";\n',
+        }),
+      ),
+    ).toEqual({
+      ok: false,
+      reason: "G11: deno.lock is out of date (stale specifier npm:chalk@^5.0.0 not declared in deno manifests)",
+    });
   });
 });

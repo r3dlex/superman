@@ -813,8 +813,15 @@ describe("ticket 178: G11 Cargo.lock support, Deno fallback audit, and absence-o
       paired: PairedJobReceipt[],
       bootstrap: Parameters<typeof evaluateQualityAccounting>[0]["bootstrap"],
       toolAssets?: Record<string, unknown>,
-    ) =>
-      evaluateQualityAccounting({ bootstrap, toolAssets, coveragePolicy: { status: "absent" }, legPlatforms, paired });
+    ) => {
+      const baseInput: Parameters<typeof evaluateQualityAccounting>[0] = {
+        bootstrap,
+        coveragePolicy: { status: "absent" },
+        legPlatforms,
+        paired,
+      };
+      return evaluateQualityAccounting(toolAssets === undefined ? baseInput : Object.assign(baseInput, { toolAssets }));
+    };
     const absenceDeclaration = { gate: "G11", stage: "ci", leg: "linux-x64", status: "n/a", reason: absenceReason };
 
     const malformedAbsence = {
@@ -1050,5 +1057,41 @@ describe("ticket 178: G11 Cargo.lock support, Deno fallback audit, and absence-o
       kind: "policy-refusal",
       reason: "G11: conflicting deno pins across bootstrap, tool-assets.json, and superman.lock.json",
     });
+
+    for (const marker of ["superman.config.json.tmp", "superman.lock.json.tmp", "superman.config.json.bak"] as const) {
+      const trivyPendingRoot = makeRoot({ "pnpm-lock.yaml": "lockfileVersion: '9.0'\n", [marker]: "{}\n" });
+      const trivyPending = makeCtx(trivyPendingRoot, trivyResponders());
+      const trivyPendingRes = await runG11Trivy(trivyPending.ctx);
+      expect(trivyPendingRes).toMatchObject({
+        gate: "G11",
+        status: "fail",
+        kind: "policy-refusal",
+        reason: expect.stringContaining(`G11: ${marker} is pending from an interrupted init`),
+      });
+      expect(trivyPending.calls).toEqual([]);
+
+      const absencePendingRoot = makeRoot({});
+      symlinkSync("missing-target", join(absencePendingRoot, marker));
+      const absencePending = makeCtx(absencePendingRoot, trivyResponders(), {
+        gateDeclarations: [{ gate: "G11", stage: "ci", leg: "linux-x64", status: "n/a", reason: "no deps" }],
+      });
+      const absencePendingRes = await runG11Trivy(absencePending.ctx);
+      expect(absencePendingRes).toMatchObject({
+        gate: "G11",
+        status: "fail",
+        kind: "policy-refusal",
+        reason: expect.stringContaining(`G11: ${marker} is pending from an interrupted init`),
+      });
+      expect(absencePending.calls).toEqual([]);
+
+      const delegatedPending = makeCtx(trivyPendingRoot, [], { leg: "darwin-arm64" });
+      const delegatedPendingRes = await runG11Trivy(delegatedPending.ctx);
+      expect(delegatedPendingRes).toMatchObject({
+        gate: "G11",
+        status: "fail",
+        kind: "policy-refusal",
+        reason: expect.stringContaining(`G11: ${marker} is pending from an interrupted init`),
+      });
+    }
   });
 });
